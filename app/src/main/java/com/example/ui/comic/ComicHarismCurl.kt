@@ -408,6 +408,9 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                     val dx = me.x - downX
                     val dy = me.y - downY
                     if (zone?.distanceDp == null && (abs(dx) <= slopPx || abs(dx) < abs(dy) * 1.2f)) return true
+                    // 真实拖拽必须等水平分量明确后再定向，不能回退到 downX 左右半屏：
+                    // 左半屏起手向左拖会被误判成从左侧起卷（后退）。
+                    if (!syntheticDrag && abs(dx) <= slopPx) return true
                     if (!swipeEnabled && !syntheticDrag) return true
                     if (!prepareForDrag()) return true
                     val forward = dx * forwardSign
@@ -422,7 +425,7 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                         android.util.Log.d("CURLDBG", "drag start -> forward to harism (moved=$moved anim=${isAnimating()} idx=${currentIndex})")
                     }
                     // Direction follows the swipe, regardless of which side was touched.
-                    dragFromLeft = if (abs(dx) > slopPx) dx > 0f else downX < width / 2f
+                    dragFromLeft = if (syntheticDrag && abs(dx) <= slopPx) downX < width / 2f else dx > 0f
                     curlStartX = bookX(if (dragFromLeft) 0.03f else 0.97f)
                     dragForwarded = dispatchSynthetic(MotionEvent.ACTION_DOWN, curlStartX, downY, downTime)
                     if (!dragForwarded) return true

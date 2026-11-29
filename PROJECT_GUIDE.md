@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准**：2026-11-07 · 1.5.16 / 258；本轮修复见第 95 章，上一版发布回执见第 94 章。
+> **校准基准**：2026-11-29 · 1.6.11 / 273；本轮 3D 卷页左手修复见第 102 章，1.6.11 编码修复见第 101 章。
 > `app` 模块：**443 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **212 文件 / 1257 项定义**；设备测试 **74 文件 / 249 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
 >
 > **覆盖度声明**：第 4 章逐包逐文件覆盖了 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose`
@@ -5354,3 +5354,35 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 文件
 
 `source/impl/AliceSw{Endpoints,Discovery,Parser,Source,Discover}.kt`、`download/AliceSwEpub.kt`（未改，接口兼容）、`data/CredentialVault.kt`、`ui/CredentialVaultScreen.kt`、`library/ZLibraryWebLoginView.kt`、`library/LibraryLoginDialog.kt`、`ui/source/ZLibraryLoginDialog.kt`、`source/SourceException.kt`、`source/zlibrary/{ZLibrarySource,ZLibraryEapiClient}.kt`、`ui/wenku/{WenkuActionSheet,WenkuMenuHost}.kt`、`ui/SettingsTabScreen.kt`、`MainActivity.kt`、`i18n/Strings.kt`、测试 `AliceSw*Test`/`CredentialVaultTest` 与夹具 `app/src/test/resources/alicesw-net/`。
+
+## 102. 第一百零八轮执行（2026-11-29：3D 卷页左手起手修复，1.6.11 / 273）
+
+### 问题与根因
+
+- 用户反馈：左手握持时，3D 仿真卷页必须把手指伸到屏幕右半部分才能向前翻页；其他翻页模式正常，小说和漫画都可能触发。
+- 小说根因：`ui/pageturn/PageCurlReaderContainer.kt` 使用 `PageCurlConfig.StartEndDragInteraction`，vendor 默认 `forward.start = rightHalf()`、`backward.start = leftHalf()`；`DragStartEnd.kt` 先按起点半屏选方向，左半屏向左拖会被选成 backward 配置并回弹。`dragStartAllowed` 只做布尔门槛，因此左半屏自定义 `swipe=PAGE` 分区也无法覆盖该判定。
+- 漫画根因：`ui/comic/ComicHarismCurl.kt` 的 `ComicCurlView` 原本在 `ACTION_MOVE` 按拖动方向补发书页边缘 DOWN，但 `dragFromLeft` 在水平位移不明确时会回退到 `downX < width / 2f`；左半屏斜向起手可能被误判为从左侧起卷。原生 `fi/harism/curl/CurlView.java` 的 `ACTION_DOWN` 仍有 `halfX` 左右半屏选择，仅在合成路径未接管时生效。
+
+### 已落地
+
+- `PageCurlReaderContainer`：`StartEndDragInteraction` 改为 `GestureDragInteraction`，任意位置按拖动方向选择 forward/backward；`dragRelease` 改用 `WenkuReaderPhysics.commit` 的 10% 屏宽 / 28–48dp / 360dp·s⁻¹ 物理，再由 `fastPageCommit` 覆盖自定义校准距离，避免方向优先后短拖误翻。
+- `ComicHarismCurl`：真实拖拽必须等水平分量超过 touch slop 后再定向；`dragFromLeft` 不再回退到 `downX` 左右半屏，只有自动翻页合成流在水平未知时保留旧回退。
+- 自定义触控分区的 `TouchZone` 模型、`NovelTouchZoneStore` profile、编辑器、JSON 存储均未改；仅保留既有 `dragStartAllowed` 与 `fastPageCommit` 桥接。
+- 新增 `TouchZoneInteractionDeviceTest` 两项：3D 左半屏起手向左拖前进、左侧 `PAGE` 分区驱动 3D 前进。
+- 版本：1.6.11 / 273（同版本名热修，`versionCode` 递增，可覆盖 272）。
+
+### 验证
+
+- `:app:compileDebugKotlin` BUILD SUCCESSFUL。
+- `:app:compileDebugAndroidTestKotlin` BUILD SUCCESSFUL（新增设备用例编译通过）。
+- 定向 JVM：`TouchZoneSystemTest`、`ComicCurlGestureArbitrationTest`、`ComicHarismCurlTest` BUILD SUCCESSFUL。
+- 未连接实体设备，设备用例未执行；3D 卷页需要在真机上复测左手握持和双页/RTL 组合。
+
+### 未做
+
+- 未运行全量 JVM/设备套件；未发布 GitHub Release，仅推送源码与 1.6.11 / 273 APK 产物。
+- 若漫画侧仍能复现右半屏限制，下一步按第 102 章 Phase 2 的 `CURLDBG` 日志定位 `ComicCurlView` 的 `mCurlState`，再决定是否 patch 原生 `CurlView`。
+
+### 文件
+
+`ui/pageturn/PageCurlReaderContainer.kt`、`ui/comic/ComicHarismCurl.kt`、`app/src/androidTest/java/com/example/ui/TouchZoneInteractionDeviceTest.kt`、`app/build.gradle.kts`、`CHANGELOG.md`、`docs/release-1.6.11-2026-11-29.md`。

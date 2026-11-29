@@ -2,6 +2,8 @@
 
 版本 **1.6.11 / 272**，2026-11-29，Android 7.0+，ARM64。
 
+> **2026-11-29 补充热修（273）**：修复仿真 3D 卷页在左手握持时必须从右半屏起手的问题。小说 `PageCurlReaderContainer` 由 `StartEndDragInteraction` 改为 `GestureDragInteraction`，并按文字阅读器物理补回短拖门槛；漫画 `ComicCurlView` 明确以水平拖动方向决定卷页边，不再回退到 `downX` 左右半屏。自定义触控分区的数据模型、profile key、编辑器和存储格式均未改变。273 为同版本名重新打包，`versionCode` 递增，可覆盖安装 272。
+
 本版基于 **1.6.10** 继续开发，包含 1.6.10 的全部更新；主线修复是 TXT 导入时的中文编码误判。
 
 ## TXT 编码识别
@@ -19,9 +21,11 @@
   - 《沈策》UTF-8 样本、《家教简历》UTF-8 全文导入正常；
   - UTF-8 / GBK / Big5 / Shift-JIS / EUC-KR 五种编码的 TXT 端到端导入均保留原文标记，无替换字符。
 - `CharsetSnifferTest` 6/6 通过（UTF-8、UTF-16 BOM、GBK、Big5、Shift-JIS、EUC-KR、Windows-1252）。
-- 正式包：`Ciallo-Reader-v1.6.11.apk`，31,516,874 B，arm64-v8a，`versionCode 272`；
+- 272 正式包（旧）：`Ciallo-Reader-v1.6.11-272.apk`，31,516,874 B，arm64-v8a，`versionCode 272`；
   SHA-256 `8c16664cf0489d9e7475e4d2aeaa9b732f98d53fecbd900b82b555d9cdee1832`。
-- 签名沿用固定证书 `CN=Ciallo Reader Release`（SHA-256 `3ee5fb40…0794`），与 1.6.10 同证书；`verify-apk-upgrade.py` 对 1.6.10 APK 的覆盖安装检查通过，可直接升级。
+- 273 热修包：`Ciallo-Reader-v1.6.11.apk`，31,515,854 B，arm64-v8a，`versionCode 273`；
+  SHA-256 `2d36f5da5515d62f9cca27eb2c867dbcd465c32afe68eabcfd5bec8966dc4f68`。
+- 签名沿用固定证书 `CN=Ciallo Reader Release`（SHA-256 `3ee5fb40…0794`）；`verify-apk-upgrade.py` 已用 272 APK 作为 previous 检查 273 覆盖安装，签名/包名/递增版本码通过。
 
 ## 注意
 

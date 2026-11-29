@@ -111,6 +111,44 @@ class TouchZoneInteractionDeviceTest {
         assertEquals(1, bars)
     }
 
+    @Test fun nativeCurlTurnsForwardWhenDragStartsInTheLeftHalf() {
+        var pages = 0
+        compose.setContent { MyApplicationTheme {
+            com.example.ui.pageturn.PageCurlReaderContainer(
+                touchBinding = ReaderTouchBinding(),
+                currentContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White)) },
+                nextContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Blue)) },
+                prevContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Green)) },
+                onNextPage = { pages++ }, onPrevPage = { pages-- }, onClickCenter = {},
+                menuVisible = false, modifier = Modifier.testTag("native-curl-left-start"))
+        } }
+        compose.onNodeWithTag("native-curl-left-start").performTouchInput {
+            swipe(Offset(width * .25f, center.y), Offset(width * .05f, center.y), 600)
+        }
+        compose.waitForIdle()
+        assertEquals("3D 卷页从左半屏起手向左拖也必须前进翻页", 1, pages)
+    }
+
+    @Test fun nativeCurlHonorsLeftPageZoneSwipe() {
+        var pages = 0
+        val zone = TouchZone(left = 0f, top = 0f, right = .4f, bottom = 1f,
+            swipe = SwipeAction.PAGE, distanceDp = 60f)
+        compose.setContent { MyApplicationTheme {
+            com.example.ui.pageturn.PageCurlReaderContainer(
+                touchBinding = ReaderTouchBinding(listOf(zone)),
+                currentContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White)) },
+                nextContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Blue)) },
+                prevContent = { Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Green)) },
+                onNextPage = { pages++ }, onPrevPage = { pages-- }, onClickCenter = {},
+                menuVisible = false, modifier = Modifier.testTag("native-curl-left-zone"))
+        } }
+        compose.onNodeWithTag("native-curl-left-zone").performTouchInput {
+            swipe(Offset(width * .3f, center.y), Offset(width * .1f, center.y), 500)
+        }
+        compose.waitForIdle()
+        assertEquals("左半屏 PAGE 自定义分区必须能驱动 3D 前进卷页", 1, pages)
+    }
+
     @Test fun scrollingReaderHasOneVerticalGestureOwnerAndNoHorizontalPageTurn() {
         var verticalTurns = 0; var outerTurns = 0; var taps = 0
         val zones = listOf(TouchZone(left = 0f, top = 0f, right = 1f, bottom = 1f, distanceDp = 60f))

@@ -1,1 +1,2 @@
-8c16664cf0489d9e7475e4d2aeaa9b732f98d53fecbd900b82b555d9cdee1832  Ciallo-Reader-v1.6.11.apk
+2d36f5da5515d62f9cca27eb2c867dbcd465c32afe68eabcfd5bec8966dc4f68  Ciallo-Reader-v1.6.11.apk
+8c16664cf0489d9e7475e4d2aeaa9b732f98d53fecbd900b82b555d9cdee1832  Ciallo-Reader-v1.6.11-272.apk

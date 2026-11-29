@@ -156,11 +156,22 @@ fun PageCurlReaderContainer(
         dragStartAllowed = { point, size ->
             touchBinding.zones.zoneAt(point, size).allowsNativeSwipe()
         },
-        dragRelease = { start, end, velocity, size, native ->
+        dragRelease = { start, end, velocity, size, _ ->
             val zone = touchBinding.zones.zoneAt(start, size)
-            com.example.ui.reader.fastPageCommit(zone?.distanceDp, end - start, velocity, touchDensity, native)
+            // GestureDragInteraction 只按拖动方向判定 isDragSucceed，没有距离概念；
+            // 不补这层物理，短距离慢拖也会被当成完成。这里沿用文字阅读器原阈值。
+            val physics = com.example.ui.wenku.WenkuReaderPhysics.commit(
+                viewportPx = size.width.toFloat(),
+                deltaPx = end - start,
+                velocityPx = velocity,
+                density = touchDensity
+            )
+            com.example.ui.reader.fastPageCommit(zone?.distanceDp, end - start, velocity, touchDensity, physics)
         },
-        dragInteraction = PageCurlConfig.StartEndDragInteraction(),
+        // 3D 卷页原先用 StartEndDragInteraction：forward 只接受右半屏起手，
+        // 左手握持时左半屏向左拖会被当成 backward 并回弹。改为按拖动方向选择
+        // forward/backward，起手位置不再受左右半屏限制。
+        dragInteraction = PageCurlConfig.GestureDragInteraction(),
         tapInteraction = PageCurlConfig.TargetTapInteraction(),
         onCustomTap = { sz, pos ->
             com.example.ui.components.recordPaperTouch(pos + containerOffsetInWindow, touchDensity)
