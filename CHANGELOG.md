@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.11 · 2026-11-29（272）
+
+- **TXT 编码识别修复**：GBK/GB18030 中文 TXT 不再被误判成 EUC-KR（韩文）而导致整本乱码。先按中文常用字与 CJK 比例确认 GB18030，再考虑 Big5、Shift-JIS、EUC-KR；对私用区异常字符加重惩罚。
+- 采样上限从 64 KiB 提升到 1 MiB，并完整读满 content provider 的数据流；长 ASCII 前言之后的 GBK 正文也能正确识别。
+- 补充 UTF-32 BOM、Windows-1252 兜底和样本末尾截断字符容忍；EPUB/Markdown/HTML 的编码嗅探同步受益。
+- 多本真实书与多语言样本回归通过：GBK《全职高手》、UTF-8《沈策》与《家教简历》，以及 Big5、Shift-JIS、EUC-KR、Windows-1252 的 TXT 导入。
+- 旧版本已经导入的书不会自动改变，需要删除后重新导入。
+
+[完整发布说明](docs/release-1.6.11-2026-11-29.md)
+
 ## 1.6.10 · 2026-11-28（271）
 
 - **爱丽丝书屋源重写**：站点改版为 Next.js 后原解析全部失效。新版改走 `/api/v1/…` 接口（搜索、详情、目录、正文、分类），页面 HTML 作为兜底；作品标识用内部 id、章节标识用 chapter_no。线路池换成 2026-11-28 实测可用的 alicesw1/2/4/5/6.homes 与 alicesw.tw；发布页（alicesw.net / alicesw.click / alicesw.quest / 爱丽丝.als1007.space）只用于发现域名，探活时会被明确排除，避免把发布页当阅读线路。

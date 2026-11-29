@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
-[1.6.10 发布说明](docs/release-1.6.10-2026-11-28.md)
+[1.6.11 发布说明](docs/release-1.6.11-2026-11-29.md)
 
 [找书与书架](#找书与书架) · [小说与电子书](#小说与电子书) · [听书查词与批注](#听书查词与批注) · [漫画](#漫画) · [统计与个性化](#统计与个性化) · [内置书源](#内置书源) · [备份与互传](#备份与设备互传) · [安装与上手](#安装与上手)
 
@@ -58,7 +58,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 | 可导入格式 | 阅读方式 |
 | --- | --- |
-| TXT | 自动识别常见编码与章节 |
+| TXT | 自动识别 UTF-8、GBK、Big5、Shift-JIS、EUC-KR 等常见编码与章节 |
 | EPUB | 图文、目录、常见 CSS 与横竖排 |
 | MOBI、AZW、AZW3、PRC | 导入可读的 Kindle/PDB/KF8 正文与支持的样式 |
 | DOCX、FB2 | 渲染文字格式并识别章节 |

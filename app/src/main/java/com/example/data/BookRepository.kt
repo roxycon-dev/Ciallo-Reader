@@ -37,13 +37,18 @@ class BookRepository(
     val allReadingSessions: Flow<List<ReadingSession>> = bookDao.getAllReadingSessionsFlow().distinctUntilChanged()
 
     private fun detectCharset(context: Context, uri: Uri): java.nio.charset.Charset {
-        // 采样更大范围（256KB），并做严格解码校验 + BOM 识别，
-        // 避免“文件前半段是 ASCII 后半段是 GBK”时被误判成 UTF-8 导致乱码。
-        val buffer = ByteArray(256 * 1024)
+        // 1 MiB catches chapter titles/body style even when the file starts with a long
+        // ASCII preface. Keep reading until the buffer is full or EOF: a single read()
+        // is not guaranteed to fill the array for content-provider streams.
+        val buffer = ByteArray(1 shl 20)
         var bytesRead = 0
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                bytesRead = input.read(buffer)
+                while (bytesRead < buffer.size) {
+                    val read = input.read(buffer, bytesRead, buffer.size - bytesRead)
+                    if (read <= 0) break
+                    bytesRead += read
+                }
             }
         } catch (e: Exception) {
             android.util.Log.e("BookImport", "Error reading bytes for encoding detection", e)
@@ -52,20 +57,7 @@ class BookRepository(
         if (bytesRead <= 0) return java.nio.charset.StandardCharsets.UTF_8
 
         val data = if (bytesRead < buffer.size) buffer.copyOf(bytesRead) else buffer
-
-        // BOM 优先
-        if (data.size >= 3 && data[0] == 0xEF.toByte() && data[1] == 0xBB.toByte() && data[2] == 0xBF.toByte()) {
-            return java.nio.charset.StandardCharsets.UTF_8
-        }
-        if (data.size >= 2 &&
-            ((data[0] == 0xFF.toByte() && data[1] == 0xFE.toByte()) ||
-                (data[0] == 0xFE.toByte() && data[1] == 0xFF.toByte()))
-        ) {
-            return java.nio.charset.Charset.forName(
-                if (data[0] == 0xFF.toByte()) "UTF-16LE" else "UTF-16BE"
-            )
-        }
-
+        // CharsetSniffer owns BOM, UTF-16/UTF-32, UTF-8 and legacy encoding decisions.
         return CharsetSniffer.detect(data, bytesRead < buffer.size)
     }
 

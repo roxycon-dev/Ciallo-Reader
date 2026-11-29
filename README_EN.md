@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.10 release notes](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.10)
+[1.6.11 release notes](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.11)
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 
@@ -58,7 +58,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 | Formats | Reading support |
 | --- | --- |
-| TXT | Common encodings and chapter recognition |
+| TXT | Automatic UTF-8, GBK, Big5, Shift-JIS, EUC-KR, and Windows-1252 detection with chapter recognition |
 | EPUB | Text and images, contents, common CSS, and horizontal or vertical text |
 | MOBI, AZW, AZW3, PRC | Readable Kindle, PDB, and KF8 files with supported styling |
 | DOCX, FB2 | Formatted text and chapter recognition |
