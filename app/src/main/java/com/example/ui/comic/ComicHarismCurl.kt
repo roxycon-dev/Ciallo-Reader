@@ -24,19 +24,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -45,10 +49,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -60,6 +62,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +71,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * harism/android-pagecurl 集成层（vendoring 自 fi.harism.curl，Apache-2.0，Copyright Harri Smatt）。
@@ -94,12 +98,28 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
     /** 长按（未拖拽且 ≥500ms，长按放大关闭时）回调，坐标为视图内像素 */
     var onLongPress: ((Float, Float) -> Unit)? = null
 
-    /** 翻页落定（harism 内部索引变化，仅在动画完成时发生） */
+    /** 外部落定通知；卷页会话由 onCurlEnd 统一提交逻辑页，避免迟到帧回写旧目标。 */
     var onSettledIndex: ((Int) -> Unit)? = null
 
     /**
+     * 三态交接（§3.1）：真实拖拽确认 / 自动翻页合成 DOWN 时进入 CURL 态；
+     * 动画落定（含回弹到原页）时退出并回报落定 harism 索引。
+     * 回调在 UI 线程执行（GL 线程内部 post）。
+     */
+    var onCurlBegin: ((Long) -> Unit)? = null
+    var onCurlEnd: ((Long, Int) -> Unit)? = null
+
+    /** 放大中单指拖拽=平移：为真时不投递合成 DOWN、不启动卷页（S6） */
+    var isZoomed: (() -> Boolean)? = null
+
+    private var curlSessionActive = false
+    private var curlSessionId = 0L
+    private var zoomPanMoved = false
+
+    /**
      * 缩放手势触发（第 17 条）：双击 / 长按放大 / 双指捏合命中时回调，
-     * 由 Compose 侧打开缩放覆盖层（本视图不再参与该手势余下事件）。
+     * Compose 侧据此原地驱动静态层变换（不再打开全屏覆盖层；本视图不再
+     * 参与该手势余下事件）。
      */
     var onZoomGesture: (() -> Unit)? = null
     var onZoomStart: ((String, Float, Float) -> Unit)? = null
@@ -191,13 +211,44 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         autoFlipping = false
         syntheticDrag = false
         syntheticDownTime = 0L
+        finishCurlSession()
     }
+
+    private fun beginCurlSession() {
+        if (curlSessionActive) return
+        curlSessionActive = true
+        curlSessionId++
+        onCurlBegin?.invoke(curlSessionId)
+    }
+
+    private fun finishCurlSession(session: Long = curlSessionId) {
+        if (!curlSessionActive || session != curlSessionId) return
+        curlSessionActive = false
+        onCurlEnd?.invoke(session, currentIndex)
+    }
+
+    override fun onCurlAborted() {
+        notifyCurlFinished()
+    }
+
+    private fun notifyCurlFinished() {
+        val session = curlSessionId
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            finishCurlSession(session)
+        } else {
+            post { finishCurlSession(session) }
+        }
+    }
+
     override fun onPause() {
         isTouchActive = false
         pendingQuickTap?.let { removeCallbacks(it) }
         pendingQuickTap = null
         removeCallbacks(longPressRunnable)
         cancelAutoFlip()
+        // surface 可能随 Activity 暂停销毁：结束未完成的卷页会话，让 Compose
+        // 侧恢复静态层（§3.1 的 surface 未就绪降级路径）。
+        finishCurlSession()
         super.onPause()
     }
     override fun onDetachedFromWindow() {
@@ -216,8 +267,27 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         }
     }
 
+    /**
+     * GL 帧纪元（§3.1 交接协议）：每个 GL 帧递增。integration 层在进入卷页时
+     * 记录当前值并等待它前进，确认 GL 已真的画出第一帧卷页后才撤静态层，
+     * 从而消除"平页→空窗→卷页"闪帧。回调只用于把变化桥接到 Compose 状态。
+     */
+    @Volatile
+    var glFrameEpoch: Long = 0L
+        private set
+
+    /** GL 线程逐帧回调（仅交接等待期间由 Compose 设置，读完即清）。 */
+    @Volatile
+    var frameEpochListener: ((Long) -> Unit)? = null
+
     override fun onDrawFrame() {
         super.onDrawFrame()
+    }
+
+    override fun onDrawFrameFinished() {
+        val epoch = glFrameEpoch + 1L
+        glFrameEpoch = epoch
+        frameEpochListener?.invoke(epoch)
         val idx = currentIndex
         if (idx != lastReportedIndex) {
             lastReportedIndex = idx
@@ -227,7 +297,6 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 }
             }
-            onSettledIndex?.invoke(idx)
         }
     }
 
@@ -242,6 +311,7 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
     override fun finishAnimation() {
         if (getSpreadStep() <= 1) {
             super.finishAnimation()
+            notifyCurlFinished()
             return
         }
         val renderer = getCurlRenderer()
@@ -279,11 +349,13 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
             }
             endAnimationState()
         }
+        notifyCurlFinished()
     }
 
     /**
      * View 层手势仲裁（第 17 条）：双指 / 双击 / 长按（按配置）在本视图内拦截并
-     * 转入缩放覆盖层；单指拖拽 / 快 tap 走 harism 卷页与点按区。
+     * 驱动 Compose 静态层原地放大（放大中单指拖拽=平移，不启动卷页）；
+     * 未放大时单指拖拽 / 快 tap 走 harism 卷页与点按区。
      * （不能在 GL 视图上叠 Compose 仲裁层：Compose pointerInput 会截获整条
      * 触摸流，interop 的 AndroidView 一个事件都收不到——拖拽翻页完全失效，
      * 故仲裁必须与卷页同层，全部在 View 的 onTouch 内完成。）
@@ -314,12 +386,6 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 com.example.ui.components.recordPaperTouch(Offset(me.x + location[0], me.y + location[1]), resources.displayMetrics.density)
                 isTouchActive = true
                 pendingQuickTap?.let { view.removeCallbacks(it) }
-                if (com.example.BuildConfig.DEBUG) {
-                    android.util.Log.d(
-                        "CURLDBG",
-                        "DOWN x=${me.x} y=${me.y} ptr=${me.pointerCount} multi=$multiTouch auto=$autoFlipping",
-                    )
-                }
                 downTime = me.downTime
                 downX = me.x
                 downY = me.y
@@ -327,6 +393,7 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(me) }
                 dragForwarded = false
+                zoomPanMoved = false
                 chapterEdgeActive = false
                 startedAtForwardEdge = !isAnimating() && isAtForwardEdge?.invoke() == true
                 startedAtBackwardEdge = !isAnimating() && isAtBackwardEdge?.invoke() == true
@@ -341,7 +408,6 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                     doubleTapActive = true
                     pendingQuickTap?.let { view.removeCallbacks(it) }
                     lastQuickTapAt = 0L
-                    if (com.example.BuildConfig.DEBUG) android.util.Log.d("CURLDBG", "double-tap -> zoom")
                     beginZoom("double", me.x, me.y)
                     return true
                 }
@@ -354,12 +420,6 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 // 第二根手指落下：接管为缩放手势；若卷页拖拽已在进行，
                 // 给 harism 补投 CANCEL 让其按当前卷曲位置落定回正
                 if (me.pointerCount >= 2) {
-                    if (com.example.BuildConfig.DEBUG) {
-                        android.util.Log.d(
-                            "CURLDBG",
-                            "POINTER_DOWN ptr=${me.pointerCount} x=${me.x} y=${me.y} dragFwd=$dragForwarded",
-                        )
-                    }
                     view.removeCallbacks(longPressRunnable)
                     if (dragForwarded) {
                         dispatchSynthetic(MotionEvent.ACTION_CANCEL, curlStartX + (me.x - downX), downY + (me.y - downY), downTime)
@@ -378,6 +438,16 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 touchTravel = max(touchTravel, hypot(me.x - downX, me.y - downY))
                 if (doubleTapActive || longPressFired && longPressZoomEnabled) {
                     onZoomMotion?.invoke(me)
+                    return true
+                }
+                // S6 仲裁：放大状态（含布局溢出可平移）下单指拖拽=平移，
+                // 不投递合成 DOWN、不启动卷页，也不触发边缘返回/章节边界。
+                if (!syntheticDrag && isZoomed?.invoke() == true) {
+                    if (touchTravel > slopPx) {
+                        view.removeCallbacks(longPressRunnable)
+                        zoomPanMoved = true
+                        onZoomMotion?.invoke(me)
+                    }
                     return true
                 }
                 val zone = touchZones?.let {
@@ -421,14 +491,15 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                         return true
                     }
                     // 禁用滑动翻页只拦真实手势；自动翻页的合成拖拽是显式用户选项，放行
-                    if (com.example.BuildConfig.DEBUG) {
-                        android.util.Log.d("CURLDBG", "drag start -> forward to harism (moved=$moved anim=${isAnimating()} idx=${currentIndex})")
-                    }
                     // Direction follows the swipe, regardless of which side was touched.
                     dragFromLeft = if (syntheticDrag && abs(dx) <= slopPx) downX < width / 2f else dx > 0f
                     curlStartX = bookX(if (dragFromLeft) 0.03f else 0.97f)
                     dragForwarded = dispatchSynthetic(MotionEvent.ACTION_DOWN, curlStartX, downY, downTime)
                     if (!dragForwarded) return true
+                    // §3.1 进入 CURL：先显示页面网格并请求首帧，Compose 侧等
+                    // glFrameEpoch 前进后才撤静态层（宁可多盖几帧，不露空窗）。
+                    setPageMeshesVisible(true)
+                    beginCurlSession()
                 }
                 dispatchSynthetic(MotionEvent.ACTION_MOVE, curlStartX + (me.x - downX),
                     downY + (me.y - downY), downTime)
@@ -444,6 +515,12 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 velocityTracker?.recycle()
                 velocityTracker = null
                 view.removeCallbacks(longPressRunnable)
+                if (!syntheticDrag && zoomPanMoved) {
+                    zoomPanMoved = false
+                    // 放大平移松手：交给 ComicZoomState 的惯性/回弹收尾（与其他模式一致）
+                    onZoomEnd?.invoke()
+                    return true
+                }
                 if (!syntheticDrag && !releaseZone.allowsNativeSwipe() && touchTravel > slopPx && !longPressFired && !doubleTapActive && !multiTouch) {
                     if (me.actionMasked == MotionEvent.ACTION_UP) {
                         val dx = me.x - downX; val dy = me.y - downY
@@ -476,9 +553,6 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                         if (target != 0) onChapterEdge?.invoke(target > 0)
                     }
                     return true
-                }
-                if (com.example.BuildConfig.DEBUG && me.actionMasked == MotionEvent.ACTION_UP) {
-                    android.util.Log.d("CURLDBG", "UP dragFwd=$dragForwarded ptr=${me.pointerCount}")
                 }
                 if (doubleTapActive) {
                     doubleTapActive = false
@@ -548,7 +622,14 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         val toX = bookX(if (fromLeft) 0.80f else 0.20f)
         val t0 = SystemClock.uptimeMillis()
         syntheticDownTime = t0
-        dispatchSynthetic(MotionEvent.ACTION_DOWN, fromX, y, t0)
+        if (!dispatchSynthetic(MotionEvent.ACTION_DOWN, fromX, y, t0)) {
+            autoFlipping = false
+            syntheticDrag = false
+            syntheticDownTime = 0L
+            return
+        }
+        setPageMeshesVisible(true)
+        beginCurlSession()
         // Schedule real frames. Dispatching all MOVE events in a loop skipped the lift animation.
         val animator = android.animation.ValueAnimator.ofFloat(fromX, toX).apply {
             duration = 260L
@@ -569,6 +650,10 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         animator.start()
     }
 }
+
+/** 页面矩形 → 纹理合成尺寸：始终使用实际像素，不降采样。 */
+internal fun curlTextureSize(w: Int, h: Int): Pair<Int, Int> =
+    if (w <= 0 || h <= 0) 8 to 8 else w to h
 
 /** 控制器：持有 view 与预加载缓存，桥接 Compose 侧状态与 GL 线程的 PageProvider */
 internal class ComicHarismController(private val loader: ComicPageLoader? = null) {
@@ -625,9 +710,49 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
     fun fillInt(cfg: ComicReaderConfig): Int = bgFillOverride ?: pageBgInt(cfg)
 
     /**
-     * 应用显式页面矩形（第 1 条：纸张=漫画本体矩形，背景是 GL 之后的静态层）。
-     * 矩形来自当前 spread 槽位的已缓存位图（与 Compose 侧排版同构）；
-     * 未加载（无内禀尺寸）时清除覆盖，回退整幅/半幅布局（纸面占位）。
+     * D3 / §3.4 页面内禀尺寸回退链（顺序固定，纯函数部分见文件末尾）：
+     * 处理后位图 → controller knownSize → 裁切输出尺寸缓存 → loader 原始内禀 → null。
+     * 关键收益：自动裁切尚未算完时不再返回 null（整屏纸张），回看页/冷缓存页
+     * 也能立即拿到接近真实的页面矩形。
+     */
+    private fun intrinsicSizeFor(
+        slot: ComicSlot,
+        config: ComicReaderConfig,
+        state: ComicBookState,
+    ): Size? {
+        resolveBitmap(slot, config, state)?.let { return Size(it.width.toFloat(), it.height.toFloat()) }
+        knownSize(slotCacheKey(slot, config, state))?.let { return it }
+        val geo = geometryFor(slot, config, state)
+        ComicImagePipeline.cropOutputSize(slot.ref.id, geo)?.let {
+            // 缓存是"裁切后、拆片/旋转前"的整页尺寸：先按槽位拆片再旋转
+            return rawSlotDisplaySize(it, slot.half, geo.splitPosition, geo.rotationDeg)
+        }
+        loader?.sizes?.value?.get(slot.ref.id)?.let { raw ->
+            return rawSlotDisplaySize(raw, slot.half, geo.splitPosition, geo.rotationDeg)
+        }
+        return null
+    }
+
+    private fun geometryFor(
+        slot: ComicSlot,
+        config: ComicReaderConfig,
+        state: ComicBookState,
+    ): ComicImagePipeline.Geometry {
+        val rotation = ((config.bookRotation + (state.pageRotations[slot.ref.id] ?: 0)) % 360 + 360) % 360
+        return ComicImagePipeline.Geometry(
+            half = slot.half,
+            splitPosition = effectiveSplitPosition(config, loader?.sizes?.value?.get(slot.ref.id)?.gutterPos),
+            rotationDeg = rotation,
+            cropMode = config.cropMode,
+            manualCrop = config.manualCrop,
+        )
+    }
+
+    /**
+     * 应用显式页面矩形（第 1 条：纸张=漫画本体矩形，背景由 GL 在场景内绘制）。
+     * 矩形来自当前 spread 槽位的已缓存位图（与 Compose 静态层排版同构）；
+     * 无内禀尺寸时保留上一次显式矩形（CurlRenderer 按视口比例沿用），
+     * 绝不再回退整屏纸张（D3）。
      */
     fun applyPageRects(spreadIdx: Int, config: ComicReaderConfig, state: ComicBookState, layout: ComicLayout) {
         val v = view ?: return
@@ -636,16 +761,20 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         val rects = curlPageRects(
             twoPage = twoPage, spread = spread, config = config,
             containerW = v.width.toFloat(), containerH = v.height.toFloat(), density = density,
-            intrinsicOf = { slot ->
-                resolveBitmap(slot, config, state)
-                    ?.let { Size(it.width.toFloat(), it.height.toFloat()) }
-                    ?: knownSize(slotCacheKey(slot, config, state))
-            },
+            intrinsicOf = { slot -> intrinsicSizeFor(slot, config, state) },
         )
         val last = lastAppliedRects
         if (rects != null) {
             if (v.isAnimating() || v.isDraggingPage || v.autoFlipping) return
-            if (last != null && last.first == rects.first && last.second == rects.second && v.pageGeometryValid) return
+            // §3.4 第 4 条：裁切完成后的矩形精修——与当前矩形差异小于 2dp
+            // （四边均在内）时跳过重纹理，避免亚像素抖动触发整页重建。
+            if (last != null && v.pageGeometryValid &&
+                pageRectsClose(last, rects, 2f * density)
+            ) {
+                // 保持 last=已推给渲染器的矩形：连续亚阈值变化会累计，
+                // 超过 2dp 后仍会触发一次精修（不能把候选值当作已应用值）。
+                return
+            }
             lastAppliedRects = rects
             v.setPageRect(rects.first, rects.second)
             v.setBookTouchBounds(if (twoPage) min(rects.first.left, rects.second.left) else rects.second.left,
@@ -667,14 +796,6 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         return changed
     }
 
-    /** Late preview notifications may arrive after final loading or cache eviction. */
-    @Synchronized
-    fun putPreviewCache(key: String, bmp: Bitmap): Boolean {
-        if (key in finalCacheKeys || slotCache[key] === bmp) return false
-        storeCache(key, bmp)
-        return true
-    }
-
     private fun storeCache(key: String, bmp: Bitmap) {
         val old = slotCache.put(key, bmp)
         knownSizes[key] = Size(bmp.width.toFloat(), bmp.height.toFloat())
@@ -686,12 +807,12 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
     @Synchronized
     fun getCache(key: String): Bitmap? = slotCache[key]
 
-    /** Texture creation must see loader results even before the Compose collector runs. */
+    /** Texture creation only accepts the loader's final processed original. */
     private fun exactBitmap(key: String): Bitmap? =
-        loader?.peekProcessed(key) ?: getCache(key) ?: loader?.peekReadingPreview(key)
+        loader?.peekProcessed(key) ?: getCache(key)
 
     fun resolveBitmap(slot: ComicSlot, cfg: ComicReaderConfig, state: ComicBookState): Bitmap? =
-        exactBitmap(slotCacheKey(slot, cfg, state)) ?: getCacheAnyVariant(slot.ref.id)
+        exactBitmap(slotCacheKey(slot, cfg, state))
 
     @Synchronized
     fun hasFinalBitmap(key: String): Boolean =
@@ -705,11 +826,7 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
             layout?.spreads?.getOrNull(index)?.slots?.forEach { slot ->
                 val key = slotCacheKey(slot, cfg, state)
                 val final = source.peekProcessed(key)
-                if (final != null) {
-                    if (putCache(key, final)) changed = true
-                } else source.peekReadingPreview(key)?.let {
-                    if (putPreviewCache(key, it)) changed = true
-                }
+                if (final != null && putCache(key, final)) changed = true
             }
         }
         return changed
@@ -733,20 +850,6 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         applyPageRects(spread, cfg, bookState, lay)
         v.setCurrentIndex(toHarism(spread))
         pendingRefresh = null
-    }
-
-    /**
-     * 同一原始页（refId）任意管线变体的最近缓存位图。
-     * 用途：目标页的精确指纹位图尚未解码完成时，避免返回纯色空白纹理
-     * （空白闪帧）——同页旧变体（滤镜/旋转略旧）视觉误差远小于空白。
-     * LinkedHashMap accessOrder=true：迭代序即 LRU 序，取最后一个命中。
-     */
-    @Synchronized
-    fun getCacheAnyVariant(refId: String): Bitmap? {
-        val prefix = "$refId|"
-        var best: Bitmap? = null
-        for ((k, v) in slotCache) if (k.startsWith(prefix)) best = v
-        return best
     }
 
     @Synchronized
@@ -804,28 +907,20 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         val lay = layout ?: return null
         val cfg = config ?: return null
         val spread = lay.spreads.getOrNull(toOur(hIdx)) ?: return null
-        // POT 纹理内存控制：短边 ≤1024、长边 ≤1800（RGB_565）
-        val scale = min(1f, min(1024f / w, 1800f / h))
-        val bw = max(8, (w * scale).toInt())
-        val bh = max(8, (h * scale).toInt())
+        // 始终按页面矩形实际像素合成（POT 扩容交给 CurlPage），不降采样。
+        // RGB_565 保留（漫画以线稿为主）。
+        val (bw, bh) = curlTextureSize(w, h)
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(0xFFFAFAF7.toInt())
         if (reversed && mirrorForRenderer) canvas.scale(-1f, 1f, bw / 2f, bh / 2f)
         val slots = spread.slots.take(2).let { if (cfg.direction == ComicDirection.RTL) it.reversed() else it }
         val st = bookState
-        // 精确键优先；未命中回退同页任意变体（防空白闪帧，页身份仍正确）
         var exactMiss = false
         val resolved = slots.mapIndexed { i, slot ->
             val exact = exactBitmap(slotCacheKey(slot, cfg, st))
-            if (exact == null) {
-                exactMiss = true
-                if (com.example.BuildConfig.DEBUG) {
-                    android.util.Log.d("CURLDBG", "composeSpread MISS exact idx=$hIdx our=${toOur(hIdx)} key=${slotCacheKey(slot, cfg, st)} anyVariant=${getCacheAnyVariant(slot.ref.id) != null} cacheSize=${cacheSize()}")
-                }
-            }
-            val bmpSrc = (exact ?: getCacheAnyVariant(slot.ref.id))?.let { softenForSoftware(it) }
-            i to bmpSrc
+            if (exact == null) exactMiss = true
+            i to exact?.let { softenForSoftware(it) }
         }
         val srcs = resolved.mapNotNull { it.second }
         // 第 4 条：当前 spread 纹理未就绪（慢网络）→ 标记待补纹理（占位→真实）
@@ -833,7 +928,6 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         // 未加载槽位画纯色纸面即可：加载指示统一由 Compose 层动画 ChasingDots
         // 承接（此处不再画 GL 静态圈，避免与动画圈叠加出现双圈）
         if (srcs.isEmpty()) {
-            if (com.example.BuildConfig.DEBUG) android.util.Log.d("CURLDBG", "composeSpread EMPTY srcs idx=$hIdx our=${toOur(hIdx)} spread=${toOur(hIdx)} cacheSize=${cacheSize()}")
             return bmp
         }
         val gap = if (srcs.size == 2) cfg.doubleGapDp * density else 0f
@@ -866,6 +960,7 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         if (flatCount == 0) return null
         val flat = flatUnitIndexFor(hIdx, flatCount, reversed)
         val backFlat = adjacentBackFlat(flat, flatCount) ?: return null
+        // 双页背面同样是即将揭示的真实页，始终按页面矩形实际像素合成。
         val bmp = composeUnit(backFlat, w, h) ?: return null
         // harism 折叠几何将背面纹理水平镜像显示（v.mPosX 取负）——预镜像一次，
         // 翻页过程中背面页码/内容正向可读（"清晰看到即将出现的那一页"）
@@ -884,13 +979,16 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
      * 双页书脊模式单页纹理（第 12 条）：一个 harism 页 = 一张漫画页，
      * 半屏画布信箱式适配（drawSpreadFit 单源路径）。
      */
-    fun composeUnit(hIdx: Int, w: Int, h: Int, mirrorForRenderer: Boolean = true): Bitmap? {
+    fun composeUnit(
+        hIdx: Int,
+        w: Int,
+        h: Int,
+        mirrorForRenderer: Boolean = true,
+    ): Bitmap? {
         val cfg = config ?: return null
         // Logical indices stay in reading order; geometry reflects the physical sides.
         val slot = flatUnits.getOrNull(flatUnitIndexFor(hIdx, flatUnits.size, reversed)) ?: return null
-        val scale = min(1f, min(1024f / w, 1800f / h))
-        val bw = max(8, (w * scale).toInt())
-        val bh = max(8, (h * scale).toInt())
+        val (bw, bh) = curlTextureSize(w, h)
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
         val canvas = Canvas(bmp)
         canvas.drawColor(0xFFFAFAF7.toInt())
@@ -902,8 +1000,7 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
                 pendingRetexture = true
             }
         }
-        val src = (exact ?: getCacheAnyVariant(slot.ref.id))
-            ?.let { softenForSoftware(it) }
+        val src = exact?.let { softenForSoftware(it) }
         if (src == null) {
             // 加载指示统一由 Compose 层动画 ChasingDots 承接（此处曾画 GL 静态圈，
             // 与动画圈叠加出现双圈，已删除）
@@ -928,6 +1025,7 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
     fun composeBackTexture(front: Bitmap?, w: Int, h: Int): Bitmap {
         val cfg = config
         val paper = 0xFFFAFAF7.toInt()
+        // 透纸背面维持原有 1/6 降采样观感，不跟随正面提升分辨率（§3.3）。
         val scale = min(1f, min(1024f / w, 1800f / h))
         val bw = max(8, (w * scale).toInt())
         val bh = max(8, (h * scale).toInt())
@@ -1105,6 +1203,47 @@ internal fun adjacentBackFlat(flat: Int, flatCount: Int): Int? {
     return if (back in 0 until flatCount) back else null
 }
 
+/** 两个页面矩形对四边差异均在 [tolerancePx] 内（§3.4 精修阈值）。 */
+internal fun rectsCloseEnough(a: RectF, b: RectF, tolerancePx: Float): Boolean =
+    abs(a.left - b.left) <= tolerancePx &&
+        abs(a.top - b.top) <= tolerancePx &&
+        abs(a.right - b.right) <= tolerancePx &&
+        abs(a.bottom - b.bottom) <= tolerancePx
+
+internal fun pageRectsClose(
+    a: Pair<RectF, RectF>,
+    b: Pair<RectF, RectF>,
+    tolerancePx: Float,
+): Boolean = rectsCloseEnough(a.first, b.first, tolerancePx) &&
+    rectsCloseEnough(a.second, b.second, tolerancePx)
+
+/** 页面尺寸按显示旋转换算（90/270° 宽高互换）。 */
+internal fun rotatedSize(size: Size, rotationDeg: Int): Size {
+    val rot = ((rotationDeg % 360) + 360) % 360
+    return if (rot % 180 == 0) size else Size(size.height, size.width)
+}
+
+/**
+ * loader 原始内禀尺寸 → 槽位显示尺寸（D3 回退链，纯函数可单测）：
+ * 拆页槽位按 splitPosition 取左/右半宽；旋转 90/270 时宽高互换。
+ * 未裁切比例与最终图略有差异，但远好于"无信息→整屏纸张"。
+ */
+internal fun rawSlotDisplaySize(
+    raw: SizeI,
+    half: ComicSplitHalf,
+    splitPosition: Float,
+    rotationDeg: Int,
+): Size {
+    val cut = splitPosition.coerceIn(0.3f, 0.7f)
+    val w = when (half) {
+        ComicSplitHalf.FULL -> raw.width.toFloat()
+        ComicSplitHalf.LEFT -> raw.width * cut
+        ComicSplitHalf.RIGHT -> raw.width * (1f - cut)
+    }.coerceAtLeast(1f)
+    val h = raw.height.toFloat().coerceAtLeast(1f)
+    return rotatedSize(Size(w, h), rotationDeg)
+}
+
 /**
  * CURL 页面矩形（第 1 条核心，纯函数可单测）：纸张不再是整幅屏幕，而是
  * 漫画本体在容器中的适配矩形——与 Compose 侧排版同构：
@@ -1185,6 +1324,106 @@ internal fun curlPageRects(
         val left = RectF(right).apply { offset(-fitted.width, 0f) }
         left to right
     }
+}
+
+/** 静态层缩放的实际内容边界；单页只取可见右页，双页取两页并集。 */
+internal fun curlZoomBounds(twoPage: Boolean, rects: Pair<RectF, RectF>?): RectF? {
+    if (rects == null) return null
+    if (!twoPage) return RectF(rects.second)
+    return RectF(
+        min(rects.first.left, rects.second.left),
+        min(rects.first.top, rects.second.top),
+        max(rects.first.right, rects.second.right),
+        max(rects.first.bottom, rects.second.bottom),
+    )
+}
+
+/** 静态层单页绘制位（槽位在 spread.slots 的下标 + 屏幕像素矩形）。 */
+internal data class CurlPagePlacement(val slotIndex: Int, val rect: RectF)
+
+/**
+ * 静态层绘制位（§3/§3.1，纯函数可单测）：与 GL 纹理合成/页面矩形同一套排版数学。
+ * - 双页：curlPageRects 的 left/right 就是每个槽位的实际显示矩形，RTL 交换展示位；
+ * - 单页（含临时合页 spread）：复刻 drawSpreadFit 的 fit/gap/align 算法，
+ *   把最多两页排进 curlPageRects 返回的整 spread 矩形内。
+ */
+internal fun curlStaticPlacements(
+    twoPage: Boolean,
+    spread: ComicSpread?,
+    config: ComicReaderConfig,
+    containerW: Float,
+    containerH: Float,
+    density: Float,
+    intrinsicOf: (ComicSlot) -> Size?,
+): List<CurlPagePlacement> {
+    if (spread == null || spread.slots.isEmpty()) return emptyList()
+    val rects = curlPageRects(
+        twoPage, spread, config, containerW, containerH, density, intrinsicOf,
+    ) ?: return emptyList()
+    val slots = spread.slots
+    if (twoPage) {
+        val rtl = config.direction == ComicDirection.RTL
+        if (slots.size == 1) {
+            // 单槽 spread（封面/封底/末页）：curlPageRects 的"实际页"落点随 RTL 换边
+            return listOf(CurlPagePlacement(0, RectF(if (rtl) rects.second else rects.first)))
+        }
+        return listOf(
+            CurlPagePlacement(if (rtl) 1 else 0, RectF(rects.first)),
+            CurlPagePlacement(if (rtl) 0 else 1, RectF(rects.second)),
+        )
+    }
+    val ordered = slots.take(2).let { if (config.direction == ComicDirection.RTL) it.reversed() else it }
+    val entries = ordered.mapNotNull { slot ->
+        // 按对象身份定位原槽位；data class 相等不等于同一槽位
+        val index = slots.indexOfFirst { it === slot }
+        intrinsicOf(slot)?.let { index to it }
+    }
+    if (entries.isEmpty()) return emptyList()
+    val area = rects.second
+    val bw = area.width()
+    val bh = area.height()
+    if (bw <= 0f || bh <= 0f) return emptyList()
+    val gap = if (entries.size == 2) config.doubleGapDp * density else 0f
+    val effFit = if (config.fit == ComicFit.CUSTOM) {
+        if (config.customFitBase == ComicFit.CUSTOM) ComicFit.FIT_PAGE else config.customFitBase
+    } else config.fit
+    val totalW = entries.sumOf { it.second.width.toDouble() }.toFloat().coerceAtLeast(1f)
+    val maxH = entries.maxOf { it.second.height.toDouble() }.toFloat().coerceAtLeast(1f)
+    val out = mutableListOf<CurlPagePlacement>()
+    if (effFit == ComicFit.STRETCH) {
+        val half = (bw - gap) / entries.size
+        var x = if (entries.size == 2) 0f else (bw - half) / 2f
+        entries.forEach { (index, _) ->
+            out += CurlPagePlacement(index, RectF(area.left + x, area.top, area.left + x + half, area.bottom))
+            x += half + gap
+        }
+        return out
+    }
+    val s = when (effFit) {
+        ComicFit.FIT_WIDTH -> (bw - gap) / totalW
+        ComicFit.FILL -> max((bw - gap) / totalW, bh / maxH)
+        else -> min((bw - gap) / totalW, bh / maxH)
+    }
+    val totalDrawW = totalW * s
+    val drawH = maxH * s
+    var x = (bw - totalDrawW) / 2f
+    val baseY = when (config.doubleAlign) {
+        ComicDoubleAlign.TOP -> 0f
+        ComicDoubleAlign.BOTTOM -> bh - drawH
+        else -> (bh - drawH) / 2f
+    }
+    entries.forEach { (index, size) ->
+        val rw = size.width * s
+        val rh = size.height * s
+        val ry = when (config.doubleAlign) {
+            ComicDoubleAlign.TOP -> baseY
+            ComicDoubleAlign.BOTTOM -> baseY + drawH - rh
+            else -> baseY + (drawH - rh) / 2f
+        }
+        out += CurlPagePlacement(index, RectF(area.left + x, area.top + ry, area.left + x + rw, area.top + ry + rh))
+        x += rw + gap
+    }
+    return out
 }
 
 @Suppress("UNUSED_PARAMETER")
@@ -1299,13 +1538,32 @@ internal fun ComicHarismCurlReader(
         if (twoPageMode) buildCurlFlatUnits(layout) else emptyList()
     }
     val controller = remember(loader) { ComicHarismController(loader) }
-    // 第 17 条：缩放覆盖层（双击/长按/双指触发）
-    var zoomOverlay by remember { mutableStateOf(false) }
     val curlZoom = remember { ComicZoomState() }
     val zoomScope = androidx.compose.runtime.rememberCoroutineScope()
     var zoomKind by remember { mutableStateOf("") }
-    val zoomTouch = remember { floatArrayOf(0f, 0f, 0f, 1f) }
-    androidx.activity.compose.BackHandler(enabled = zoomOverlay) { zoomOverlay = false }
+    val zoomTouch = remember { floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f) }
+    var zoomPointerCount = 0
+    var zoomMotionStarted = false
+    // S6：放大 = 静态层原地变换（不再有全屏覆盖层）。返回键退出放大。
+    val zoomed by remember { derivedStateOf { curlZoom.isZoomed } }
+    androidx.activity.compose.BackHandler(enabled = zoomed) {
+        curlZoom.releaseJob?.cancel()
+        curlZoom.releaseJob = zoomScope.launch { curlZoom.animateReset() }
+    }
+
+    /* ── 三态状态机（§3）：IDLE（静态层原图 + GL 背景）/ ZOOM（静态层变换）/
+          CURL（GL 卷页）。静态层与 GL 页面网格严格互斥，背景始终由 GL 绘制。 ── */
+    var curlActive by remember { mutableStateOf(false) }
+    var activeCurlSession by remember { mutableLongStateOf(0L) }
+    var staticVisible by remember { mutableStateOf(true) }
+    var staticSpread by remember { mutableIntStateOf(currentSpread) }
+    var glEpoch by remember { mutableLongStateOf(0L) }
+    var awaitingCurlFrame by remember { mutableStateOf(false) }
+    var pendingStaticShow by remember { mutableStateOf(false) }
+    var curlRequestedSpread by remember { mutableStateOf<Int?>(null) }
+    var staticDrawn by remember { mutableStateOf(false) }
+    var staticPageReady by remember { mutableStateOf(false) }
+    var staticRects by remember { mutableStateOf<Pair<RectF, RectF>?>(null) }
     // 当前 spread 纹理未就绪（慢网络）：GL 纸面只有静止点环（harism 无逐帧重绘通道），
     // Compose 层叠加与书库搜索同款的动画 ChasingDots —— 纹理就绪即刻撤下
     var curlPageLoading by remember { mutableStateOf(false) }
@@ -1322,6 +1580,44 @@ internal fun ComicHarismCurlReader(
     val latestLayout by rememberUpdatedState(layout)
     val latestBookState by rememberUpdatedState(bookState)
 
+    /* ── §3.1 交接协议 ──
+     * 进入 CURL：View 已 setPageMeshesVisible(true) 并投递合成 DOWN；
+     * 这里等 glFrameEpoch 前进（GL 已画出第一帧卷页）后才撤静态层。
+     * 100ms 超时兜底：宁可静态层多盖几帧，绝不露出背景空窗。
+     * 退出 CURL：先换回静态层（新页位图已在 loader 缓存），下一帧再撤页面网格。
+     */
+    LaunchedEffect(awaitingCurlFrame) {
+        if (!awaitingCurlFrame) return@LaunchedEffect
+        // 超时兜底：epoch 未前进时保持静态层可见并继续等——宁可多盖几帧，
+        // 绝不允许"背景空窗"（§3.1 第 3 条）。
+        while (awaitingCurlFrame && curlActive) {
+            val startEpoch = glEpoch
+            val advanced = withTimeoutOrNull(100L) {
+                snapshotFlow { glEpoch }.first { it > startEpoch }
+            } != null
+            if (advanced && awaitingCurlFrame && curlActive) {
+                staticVisible = false
+                staticDrawn = false
+                awaitingCurlFrame = false
+            }
+        }
+    }
+    LaunchedEffect(pendingStaticShow, staticSpread, staticPageReady) {
+        if (!pendingStaticShow || !staticPageReady) return@LaunchedEffect
+        // 先让新 spread 的静态层完成组合（alpha 仍为 0），再揭幕。
+        // 位图未就绪（冷页/失败）时不揭幕——GL 继续显示落定页，绝不留空窗。
+        withFrameNanos { }
+        staticVisible = true
+        pendingStaticShow = false
+    }
+    LaunchedEffect(staticDrawn, staticVisible, staticPageReady, curlActive, staticSpread) {
+        if (curlActive || !staticVisible || !staticDrawn || !staticPageReady) return@LaunchedEffect
+        // 先盖后撤：静态层已真实绘制出最终原图，下一帧才允许 GL 撤页面网格。
+        withFrameNanos { }
+        if (!curlActive && staticVisible && staticDrawn && staticPageReady) {
+            controller.view?.setPageMeshesVisible(false)
+        }
+    }
     /* ── 布局/配置变化：更新 controller 并标脏（重载由预加载 effect 完成后触发，
           避免用旧/空缓存立即重建纹理导致"配置变更后当前页空白直至翻页"） ── */
     LaunchedEffect(layout, pipelineFingerprint, layoutInputs, config.bgType, config.mode, config.direction) {
@@ -1332,7 +1628,7 @@ internal fun ComicHarismCurlReader(
         controller.twoPage = twoPageMode
         controller.flatUnits = flatUnits
         controller.displayGeneration++   // 旧代预加载/重建结果全部作废
-        if (com.example.BuildConfig.DEBUG) android.util.Log.d("CURLDBG", "ctrl-update reversed=$rtl twoPage=$twoPageMode viewIdx=${controller.view?.currentIndex}")
+        staticDrawn = false
         controller.view?.apply {
             // 先把索引拨到新映射再 setViewMode：否则 setViewMode 内部的 updatePages
             // 会用旧映射的镜像索引查询未加载页（~135ms 深色纸暗帧）。reversed 已更新，
@@ -1371,7 +1667,7 @@ internal fun ComicHarismCurlReader(
     }
 
     /* ── 外部页码变化（目录跳转/底栏按钮/滑条/章节切换）同步到视图：
-          用户拖拽落定时视图索引已等于目标（onSettledIndex 先行上报），此处为 no-op；
+          用户拖拽落定由 onCurlEnd 统一提交 logical/static 目标，此处为 no-op；
           仅外部直改 currentSpread 时触发 setCurrentIndex 直跳。
           · 相邻小步（连续快速翻页）：collectLatest + 120ms 防抖合并纹理重建；
           · 大跨度跳转（目录/进度条，|Δ|>2）：先同步解码目标页（等待 ≤ CURL_IMMEDIATE_WAIT_MS，
@@ -1381,18 +1677,38 @@ internal fun ComicHarismCurlReader(
     LaunchedEffect(Unit) {
         var lastSynced = -1
         snapshotFlow { latestCurrent }.collectLatest { sp ->
+            if (curlActive) curlRequestedSpread = sp
             val gen = controller.displayGeneration
             val target = controller.toHarism(sp)
             val v = controller.view
             val step = if (controller.twoPage) 2 else 1
             if (v != null && !v.autoFlipping && !v.isAnimating() && !v.isDraggingPage &&
                 abs(target - v.currentIndex) == step) {
+                // 相邻步进 = 交给 harism 完整卷页动画；静态层继续显示旧页
+                // （staticSpread 不变），直到 onCurlEnd 落定后再切新页。
                 val forward = target > v.currentIndex
                 v.startAutoFlip(fromLeft = if (forward) controller.reversed else !controller.reversed) {
                     controller.refreshDisplay(latestCurrent)
                 }
                 lastSynced = sp
                 return@collectLatest
+            }
+            // 非卷曲路径（目录/进度条大跳、外部直改）：静态层立即换页，
+            // 同时确保 GL 页面网格处于 background-only（避免旧页从静态层下透出）。
+            // curlActive 期间的 parent 更新由 onCurlEnd 负责，不能提前换。
+            if (!curlActive) {
+                if (staticSpread != sp) {
+                    curlZoom.releaseJob?.cancel()
+                    curlZoom.snapReset()
+                    staticSpread = sp
+                    staticPageReady = false
+                    staticVisible = true
+                    pendingStaticShow = true
+                    staticDrawn = false
+                }
+                if (staticVisible && staticDrawn && staticPageReady) {
+                    controller.view?.setPageMeshesVisible(false)
+                }
             }
             when (curlSyncPlan(sp, lastSynced, v?.currentIndex ?: target, target)) {
                 CurlSyncPlan.NOOP -> {
@@ -1436,9 +1752,10 @@ internal fun ComicHarismCurlReader(
             }
             if (gen == controller.displayGeneration) {
                 controller.view?.let { vv ->
-                    if (com.example.BuildConfig.DEBUG) android.util.Log.d("CURLDBG", "sync commit sp=$sp target=$target viewIdxBefore=${vv.currentIndex}")
                     if (vv.currentIndex != target) controller.refreshDisplay(sp)
                 }
+                // 大跨度/外部跳转：静态层已在上方直接换页（无卷曲）。相邻步进的
+                // 自动翻页在 return 前不会走到这里，静态层继续显示旧页直到 onCurlEnd。
                 lastSynced = sp
             }
         }
@@ -1550,7 +1867,7 @@ internal fun ComicHarismCurlReader(
     }
 
     /* ── 自动翻页（while 循环驱动：翻页成功不改 key 也能继续下一轮，避免冻结） ── */
-    if (autoRead && n > 0 && !zoomOverlay) {
+    if (autoRead && n > 0 && !zoomed) {
         LaunchedEffect(autoRead, autoIntervalSec, currentSpread, n) {
             while (isActive) {
                 delay((autoIntervalSec * 1000).toLong())
@@ -1577,6 +1894,7 @@ internal fun ComicHarismCurlReader(
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
+            controller.view?.frameEpochListener = null
             controller.view?.onPause()
             controller.clearCache()
         }
@@ -1605,6 +1923,10 @@ internal fun ComicHarismCurlReader(
                         idx == 0 || idx == count - 1
                     })
                     setMargins(0f, 0f, 0f, 0f)
+                    // S5：IDLE/ZOOM 由 Compose 静态层画页面，GL 只画背景。
+                    // 网格默认隐藏，进入卷页时由 View 层 setPageMeshesVisible(true)。
+                    setPageMeshesVisible(false)
+                    frameEpochListener = { epoch -> glEpoch = epoch }
                     // 第六轮第 2 条：背景在 GL 场景内部（背景 effect 推送，见上），
                     // clear color 不再透明——透明清屏在窗口打孔下露出的是纯黑
                     // 视口（尺寸/旋转）变化后重推页面矩形（px→view 坐标换算失效）
@@ -1652,52 +1974,149 @@ internal fun ComicHarismCurlReader(
                         latestCallbacks.onTapZone(Offset(x, y), Size(width.toFloat(), height.toFloat()))
                     }
                     onLongPress = { x, y -> latestCallbacks.onLongPress(Offset(x, y)) }
-                    onZoomStart = { kind, x, y ->
-                        curlZoom.releaseJob?.cancel()
-                        curlZoom.scale = 1f; curlZoom.offsetX = 0f; curlZoom.offsetY = 0f
+                    fun initZoomGeometry() {
                         curlZoom.containerSize = Size(width.toFloat(), height.toFloat())
-                        curlZoom.contentSize = curlZoom.containerSize
-                        zoomKind = kind
-                        zoomTouch[0] = x; zoomTouch[1] = y; zoomTouch[2] = 0f; zoomTouch[3] = 1f
-                        zoomOverlay = true
-                        if (kind != "pinch") curlZoom.snapZoomTo(2.5f, Offset(x, y))
+                        val bounds = curlZoomBounds(latestConfig.mode == ComicMode.DOUBLE, staticRects)
+                        curlZoom.contentSize = bounds?.let { Size(it.width(), it.height()) }
+                            ?: Size(width.toFloat(), height.toFloat())
+                        curlZoom.contentCenter = bounds?.let { Offset(it.centerX(), it.centerY()) }
                     }
-                    onZoomMotion = { event ->
+                    onZoomStart = zoomStart@{ kind, x, y ->
+                        curlZoom.releaseJob?.cancel()
+                        zoomKind = kind
+                        zoomMotionStarted = false
+                        zoomTouch[0] = x; zoomTouch[1] = y; zoomTouch[2] = 0f; zoomTouch[3] = 1f
+                        zoomTouch[4] = x; zoomTouch[5] = y
+                        zoomPointerCount = if (kind == "pinch") 2 else 1
+                        if (!curlActive) initZoomGeometry()
+                        when (kind) {
+                            "double" -> {
+                                val target = curlZoom.nextStepScale()
+                                zoomKind = if (target <= 1.02f) "reset" else "double"
+                                curlZoom.releaseJob = zoomScope.launch {
+                                    curlZoom.animateZoomTo(target, Offset(x, y))
+                                }
+                            }
+                            "pinch" -> Unit
+                            else -> {
+                                // 长按放大：与松手还原 animateReset 同一段 tween，渐进而非瞬跳。
+                                // 不先 snapReset——已放大时长按若先瞬跳回 1x 再放大，反而是两段突跳。
+                                val target = minOf(2.8f, curlZoom.mediumScale())
+                                curlZoom.releaseJob = zoomScope.launch {
+                                    curlZoom.animateHoldZoomIn(target, Offset(x, y))
+                                }
+                            }
+                        }
+                    }
+                    onZoomMotion = zoomMotion@{ event ->
                         val point = if (event.pointerCount >= 2)
                             Offset((event.getX(0) + event.getX(1)) / 2f, (event.getY(0) + event.getY(1)) / 2f)
                             else Offset(event.x, event.y)
                         val previous = Offset(zoomTouch[0], zoomTouch[1])
-                        if (zoomKind == "pinch" && event.pointerCount >= 2) {
+                        if (event.pointerCount != zoomPointerCount) {
+                            zoomPointerCount = event.pointerCount
+                            zoomTouch[0] = point.x; zoomTouch[1] = point.y; zoomTouch[2] = 0f
+                            return@zoomMotion
+                        }
+                        if (zoomKind == "reset") {
+                            // 双击回档动画由 onZoomStart 启动，后续移动不再叠加
+                        } else if (zoomKind == "pinch" && event.pointerCount >= 2) {
                             val distance = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
                             if (event.actionMasked == MotionEvent.ACTION_MOVE && zoomTouch[2] > 0f) {
                                 val ratio = distance / zoomTouch[2]
                                 zoomTouch[3] *= ratio
-                                curlZoom.updateTransform(ratio, point - previous, point)
-                                if (latestConfig.gesturePinchClose && zoomTouch[3] < 0.62f) {
-                                    zoomOverlay = false
-                                    latestCallbacks.onPinchClose()
-                                }
+                                if (!curlActive) curlZoom.updateTransform(ratio, point - previous, point)
                             }
                             zoomTouch[2] = distance
-                        } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                            if (zoomKind == "double")
-                                curlZoom.updateTransform((1f + (point.y - previous.y) * 0.004f).coerceAtLeast(0.5f), Offset.Zero, point)
-                            else curlZoom.panBy(point - previous)
+                        } else if (event.actionMasked == MotionEvent.ACTION_MOVE && !curlActive) {
+                            zoomMotionStarted = true
+                            val delta = point - previous
+                            if (zoomKind == "double") {
+                                curlZoom.releaseJob?.cancel()
+                                val verticalZoom = kotlin.math.exp(delta.y * 0.004f).coerceIn(0.5f, 2f)
+                                val pan = if (abs(delta.x) > abs(delta.y)) delta else Offset(delta.x, 0f)
+                                curlZoom.updateTransform(verticalZoom, pan, Offset(zoomTouch[4], zoomTouch[5]))
+                            } else if (zoomKind == "hold") {
+                                // 长按放大动画期间不打断：位移并入动画帧（与 Compose 手势路径同构），
+                                // 动画结束后 holdPanBy 自动回落为带橡胶带的普通平移
+                                curlZoom.holdPanBy(delta)
+                            } else {
+                                curlZoom.releaseJob?.cancel()
+                                curlZoom.panBy(delta)
+                            }
                         }
                         zoomTouch[0] = point.x; zoomTouch[1] = point.y
                     }
-                    onZoomEnd = {
-                        val temporary = zoomKind == "hold"
-                        curlZoom.releaseJob = zoomScope.launch {
-                            if (temporary) { curlZoom.animateReset(); zoomOverlay = false }
-                            else curlZoom.settle()
+                    onZoomEnd = zoomEnd@{
+                        if (curlActive) return@zoomEnd
+                        val endedKind = zoomKind
+                        zoomKind = ""
+                        zoomPointerCount = 0
+                        if (endedKind == "reset") {
+                            // 回档动画已在 onZoomStart 启动
+                        } else if (endedKind == "double" && !zoomMotionStarted && curlZoom.releaseJob?.isActive == true) {
+                            // 双击动画尚未结束时松手，不另起 settle 与动画并发写变换。
+                        } else {
+                            val temporary = endedKind == "hold"
+                            // 长按放大动画可能还没走完：先取消并等它退场，再起还原动画，
+                            // 否则两段动画同帧写 scale/offset 会抖一下（代次校验只兜底）
+                            val pending = curlZoom.releaseJob
+                            if (temporary) pending?.cancel()
+                            curlZoom.releaseJob = zoomScope.launch {
+                                if (temporary) pending?.join()
+                                if (temporary) curlZoom.animateReset() else curlZoom.settle()
+                            }
                         }
                     }
-                    onEdgeBack = { latestCallbacks.onEdgeBack() }
+                    onEdgeBack = {
+                        latestCallbacks.onEdgeBack()
+                    }
+                    // §3.1 进入 CURL：网格已可见，等 GL 首帧后再撤静态层
+                    onCurlBegin = { session ->
+                        curlZoom.releaseJob?.cancel()
+                        curlZoom.snapReset()
+                        activeCurlSession = session
+                        curlActive = true
+                        curlRequestedSpread = null
+                        awaitingCurlFrame = true
+                        pendingStaticShow = false
+                        staticDrawn = false
+                    }
+                    // §3.1 退出 CURL：先把静态层换到落定页（先盖），下一帧再撤网格。
+                    // 会话号防止上一次动画的延迟回调覆盖刚起步的新卷页。
+                    onCurlEnd = curlEnd@{ session, h ->
+                        if (session != activeCurlSession) return@curlEnd
+                        val settled = controller.toOur(h)
+                        curlActive = false
+                        awaitingCurlFrame = false
+                        val target = curlRequestedSpread?.takeIf { it in 0 until latestLayout.spreadCount } ?: settled
+                        curlRequestedSpread = null
+                        if (target in 0 until latestLayout.spreadCount) {
+                            val changed = target != staticSpread
+                            staticSpread = target
+                            if (settled != target) controller.refreshDisplay(target)
+                            // 同一 spread 的回弹：静态层位图本来就在，不能把 ready 清掉
+                            // （Compose 可能跳过重组，SideEffect 不会再回报）。
+                            if (changed) staticPageReady = false
+                            if (target != latestCurrent) latestOnSpread(target)
+                        }
+                        pendingStaticShow = true
+                        if (zoomKind == "pinch") {
+                            initZoomGeometry()
+                            curlZoom.snapZoomTo(
+                                zoomTouch[3],
+                                Offset(zoomTouch[0], zoomTouch[1]),
+                            )
+                            zoomTouch[3] = 1f
+                            zoomKind = ""
+                            curlZoom.releaseJob = zoomScope.launch { curlZoom.settle() }
+                        }
+                    }
                     onSettledIndex = { h ->
                         val our = controller.toOur(h)
-                        if (com.example.BuildConfig.DEBUG) android.util.Log.d("CURLDBG", "settled h=$h -> our=$our (twoPage=${controller.twoPage} reversed=${controller.reversed})")
-                        if (our in 0 until latestLayout.spreadCount && our != latestCurrent) latestOnSpread(our)
+                        if (!curlActive && our in 0 until latestLayout.spreadCount && our != latestCurrent) {
+                            latestOnSpread(our)
+                        }
                     }
                 }
             },
@@ -1714,17 +2133,41 @@ internal fun ComicHarismCurlReader(
                 v.isAtForwardEdge = { latestCurrent >= latestLayout.spreadCount - 1 }
                 v.isAtBackwardEdge = { latestCurrent == 0 }
                 v.onChapterEdge = { next -> if (next) latestGoNext() else latestGoPrev() }
+                // S6 仲裁：放大中单指拖拽走平移，不启动卷页
+                v.isZoomed = { curlZoom.isZoomed }
             },
         )
 
-        /* ── 第 17 条 手势仲裁在 ComicCurlView.onTouch（View 层）完成：
-              双指/双击/长按 → onZoomGesture 打开下方缩放覆盖层；
-              单指拖拽/快 tap 由 GL 卷页原生处理。
-              （不能在 GL 视图上叠 Compose 仲裁层：Compose pointerInput 会截获
-              整条触摸流，interop AndroidView 收不到任何事件，拖拽翻页失效） ── */
-        // 页面纹理加载中：动画加载圈（书库搜索同款 ChasingDots）盖在 GL 纸面之上。
-        // 纯展示层无 pointerInput —— 不参与命中测试，触摸穿透回 GL 卷页视图
-        if (curlPageLoading && !zoomOverlay) {
+        /* ── S5 三态静态层（IDLE / ZOOM）：
+              loader 处理后的原图位图，按 curlPageRects 同一矩形绘制；双页并排。
+              无 pointerInput/clickable（纯展示）——触摸穿透回 ComicCurlView.onTouch。
+              CURL 态隐藏（alpha=0），由 harism GL 卷页接管；背景始终留在 GL。 ── */
+        ComicCurlStaticLayer(
+            layout = layout,
+            config = config,
+            loader = loader,
+            bookState = bookState,
+            // staticSpread 是"当前静态层显示页"的单一事实源：外部大跨度跳转
+            // 由同步 effect 直接换页；相邻步进卷页期间保持旧页，onCurlEnd 落定后换新页。
+            spreadIndex = staticSpread,
+            currentSpread = currentSpread,
+            zoomState = curlZoom,
+            alpha = if (staticVisible) 1f else 0f,
+            retry = pageRetry,
+            onBitmapShown = {
+                if (!curlActive) onBitmapShown(it)
+            },
+            onRectsChanged = { staticRects = it },
+            onReadyChanged = {
+                staticPageReady = it
+            },
+            onStaticFrame = {
+                if (!staticDrawn) staticDrawn = true
+            },
+        )
+
+        /* ── 加载圈/精修反馈/失败重试：纯展示层，盖在静态层之上，无 pointerInput ── */
+        if (curlPageLoading) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -1734,11 +2177,9 @@ internal fun ComicHarismCurlReader(
                 ComicLoadingFeedback(layout.spreads.getOrNull(currentSpread)?.slots?.firstOrNull()?.ref) { pageRetry++ }
             }
         }
-        if (!zoomOverlay) {
-            ComicRefinementFeedback(curlPageRefining, curlEnhancementError,
-                Modifier.align(Alignment.BottomCenter)) { pageRetry++ }
-        }
-        if (curlPageFailed && !zoomOverlay) {
+        ComicRefinementFeedback(curlPageRefining, curlEnhancementError,
+            Modifier.align(Alignment.BottomCenter)) { pageRetry++ }
+        if (curlPageFailed) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(tr("本页加载失败"), color = Color(0xFFFF9A9A))
@@ -1746,75 +2187,152 @@ internal fun ComicHarismCurlReader(
                 }
             }
         }
-        if (zoomOverlay) {
-            layout.spreads.getOrNull(currentSpread)?.let { spread ->
-            ComicCurlZoomOverlay(
-                spread = spread,
-                loader = loader,
-                bookState = bookState,
-                config = config,
-                zoomState = curlZoom,
-                readerCallbacks = latestCallbacks,
-                dynamicBackground = dynamicBgColor,
-                onDismiss = { zoomOverlay = false },
-            )
-            }
-        }
     }
 }
 
+internal fun finalPageBitmap(state: PageBitmapState?): Bitmap? =
+    (state as? PageBitmapState.Ready)?.takeUnless { it.refining }?.bitmap
+
 /**
- * 缩放覆盖层（第 17 条）：仿真翻页模式下双击/长按/双指进入，
- * 复用 ComicZoomState 全套手势（双指缩放、平移、双击档位、惯性、回弹）。
- * 单击（未放大时）或捏合收拢退出，回到卷页模式。
+ * CURL 模式静态页面层（§3 三态架构的 IDLE/ZOOM 页面画者）。
+ *
+ * 与 GL 的 harism 卷页共用同一套排版数学（[curlStaticPlacements] / [curlPageRects]）
+ * 和同一份 loader 处理结果，所以：
+ * - 静态阅读=原图位图（与 SLIDE 同源同质量），不是 GL 纹理；
+ * - 进入/退出卷页时静态层与 GL 页面网格矩形完全同构，交接零跳变；
+ * - 放大用 graphicsLayer 原地变换（scale/offset 在 draw 阶段读取，零重组），
+ *   不再打开按全屏重新 fit 的覆盖层。
+ *
+ * 本组件刻意不挂任何 pointerInput/clickable：Compose 手势层叠在 GL AndroidView
+ * 上会截获整条触摸流（见 ComicCurlView.onTouch 注释），触摸必须穿透回 View 层仲裁。
  */
 @Composable
-internal fun ComicCurlZoomOverlay(
-    spread: ComicSpread,
+internal fun ComicCurlStaticLayer(
+    layout: ComicLayout,
+    config: ComicReaderConfig,
     loader: ComicPageLoader,
     bookState: ComicBookState,
-    config: ComicReaderConfig,
+    spreadIndex: Int,
+    currentSpread: Int,
     zoomState: ComicZoomState,
-    readerCallbacks: ComicGestureCallbacks,
-    dynamicBackground: Color?,
-    onDismiss: () -> Unit,
+    alpha: Float,
+    retry: Int = 0,
+    onBitmapShown: (Bitmap) -> Unit,
+    onRectsChanged: (Pair<RectF, RectF>?) -> Unit,
+    onReadyChanged: (Boolean) -> Unit = {},
+    onStaticFrame: () -> Unit = {},
 ) {
-    Box(
-        Modifier
-            .fillMaxSize()
-    ) {
-        ComicReaderBackground(config.bgType, config.paperIntensity, dynamicBackground)
-        val callbacks = ComicGestureCallbacks(
-            onTapZone = { position, size -> if (!zoomState.isZoomed) onDismiss() else readerCallbacks.onTapZone(position, size) },
-            onZoneAction = readerCallbacks.onZoneAction,
-            onLongPress = readerCallbacks.onLongPress,
-            onPinchClose = readerCallbacks.onPinchClose,
-            onEdgeBack = readerCallbacks.onEdgeBack,
-            onZoomedEdgeSwipe = { direction -> readerCallbacks.onZoomedEdgeSwipe?.invoke(direction); onDismiss() },
+    val spread = layout.spreads.getOrNull(spreadIndex)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val container = Size(
+            with(density) { maxWidth.toPx() },
+            with(density) { maxHeight.toPx() },
         )
+        val slot0 = spread?.slots?.getOrNull(0)
+        val slot1 = spread?.slots?.getOrNull(1)
+        val state0 by rememberPageBitmap(loader, slot0, config, bookState, retry = retry)
+        val state1 by rememberPageBitmap(loader, slot1, config, bookState, retry = retry)
+        var retained0 by remember(layout) { mutableStateOf<Bitmap?>(null) }
+        var retained1 by remember(layout) { mutableStateOf<Bitmap?>(null) }
+        val final0 = finalPageBitmap(state0)
+        val final1 = finalPageBitmap(state1)
+        val bmp0 = final0 ?: retained0
+        val bmp1 = final1 ?: retained1
+
+        fun currentBitmap(index: Int): Bitmap? = when (index) {
+            0 -> bmp0
+            1 -> bmp1
+            else -> null
+        }
+
+        fun intrinsicAt(slot: ComicSlot): Size? {
+            val index = spread?.slots?.indexOfFirst { it === slot } ?: -1
+            return currentBitmap(index)?.let { Size(it.width.toFloat(), it.height.toFloat()) }
+        }
+
+        val layoutKey = listOf(
+            container, spread, config.fit, config.customFitBase, config.customFitScale,
+            config.doubleGapDp, config.doubleShiftXDp, config.doubleShiftYDp,
+            config.doubleAlign, config.mode, config.direction, density.density,
+            bmp0?.width, bmp0?.height, bmp1?.width, bmp1?.height,
+        )
+        val rects = remember(layoutKey) {
+            if (spread == null) null else curlPageRects(
+                twoPage = config.mode == ComicMode.DOUBLE,
+                spread = spread,
+                config = config,
+                containerW = container.width,
+                containerH = container.height,
+                density = density.density,
+                intrinsicOf = { slot -> intrinsicAt(slot) },
+            )
+        }
+        val placements = remember(layoutKey) {
+            if (spread == null) emptyList() else curlStaticPlacements(
+                twoPage = config.mode == ComicMode.DOUBLE,
+                spread = spread,
+                config = config,
+                containerW = container.width,
+                containerH = container.height,
+                density = density.density,
+                intrinsicOf = { slot -> intrinsicAt(slot) },
+            )
+        }
+        val contentBounds = curlZoomBounds(config.mode == ComicMode.DOUBLE, rects)
+        val hasContent = placements.any { currentBitmap(it.slotIndex) != null }
+        androidx.compose.runtime.SideEffect {
+            if (final0 != null) retained0 = final0
+            if (final1 != null) retained1 = final1
+            onRectsChanged(rects)
+            // 当前 spread 的所有槽位都必须就绪才允许撤 GL 网格（否则缺页侧露背景）
+            val requiredSlots = spread?.slots?.indices?.toList().orEmpty()
+            onReadyChanged(requiredSlots.isNotEmpty() && requiredSlots.all { index ->
+                finalPageBitmap(when (index) {
+                    0 -> state0
+                    1 -> state1
+                    else -> null
+                }) != null
+            })
+        }
+
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { zoomState.containerSize = Size(it.width.toFloat(), it.height.toFloat()) }
-                .comicZoomable(state = zoomState, config = config, callbacks = callbacks)
+                .graphicsLayer {
+                    this.alpha = alpha
+                    val scale = zoomState.scale
+                    val originX = contentBounds?.centerX() ?: (container.width / 2f)
+                    val originY = contentBounds?.centerY() ?: (container.height / 2f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = (originX - container.width / 2f) * (1f - scale) + zoomState.offsetX
+                    translationY = (originY - container.height / 2f) * (1f - scale) + zoomState.offsetY
+                    if (alpha > 0f && hasContent) onStaticFrame()
+                },
         ) {
-            // Share the real loader and its terminal/retry states with every other mode.
-            // No cache polling, no screen-sized snapshot that discards enhanced detail.
-            if (spread.isDouble) {
-                DoubleSpreadContent(spread, config, loader, bookState, zoomState, {},
-                    rtl = config.direction == ComicDirection.RTL)
-            } else spread.slots.firstOrNull()?.let { slot ->
-                SinglePageContent(slot, config, loader, bookState, zoomState, {})
+            placements.forEach { placement ->
+                val bmp = currentBitmap(placement.slotIndex) ?: return@forEach
+                val r = placement.rect
+                val rawIndex = spread?.slots?.getOrNull(placement.slotIndex)?.rawIndex ?: 0
+                androidx.compose.foundation.Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = com.example.i18n.pageOf("${rawIndex + 1}"),
+                    modifier = Modifier
+                        .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+                        // requiredWidth/Height：FIT_WIDTH/FILL 等溢出档的页面矩形可大于
+                        // 容器，普通 width/height 会被父约束钳回容器导致压扁；窗口负责裁切。
+                        .requiredWidth(with(density) { r.width().toDp() })
+                        .requiredHeight(with(density) { r.height().toDp() }),
+                    contentScale = ContentScale.FillBounds,
+                )
             }
         }
-        Text(
-            "双指缩放 · 双击切换档位 · 缩回适配后点按返回",
-            color = Color(0xAAFFFFFF),
-            fontSize = 11.sp,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 8.dp),
-        )
+        // 主色喂入：仅当前 spread 且未在卷页（CURL 态由卷页 effect 自行喂色）
+        LaunchedEffect(bmp0, bmp1, spreadIndex, currentSpread) {
+            if (spreadIndex == currentSpread) {
+                (bmp0 ?: bmp1)?.let(onBitmapShown)
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
@@ -21,18 +22,33 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
+/**
+ * CURL 原地放大静态层（S5/S6）：与 SLIDE 共用 loader 的最终缓存与失败重试语义。
+ * 覆盖层已拆除，组件直接按 curlPageRects 绘制原图位图。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ComicEnhancementZoomTest {
     @get:Rule val rule = createComposeRule()
     private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val bookState = ComicBookState()
 
-    private fun show(loader: ComicPageLoader, spread: ComicSpread, config: ComicReaderConfig) {
+    private fun layout(spread: ComicSpread) = ComicLayout(listOf(spread), mapOf(0 to 0))
+
+    private fun show(
+        loader: ComicPageLoader,
+        spread: ComicSpread,
+        config: ComicReaderConfig,
+        retry: Int = 0,
+    ) {
         rule.setContent {
             Box(Modifier.requiredSize(400.dp, 700.dp)) {
-                ComicCurlZoomOverlay(spread, loader, ComicBookState(), config, ComicZoomState(),
-                    ComicGestureCallbacks(onTapZone = { _, _ -> }, onLongPress = {}, onPinchClose = {}, onEdgeBack = {}), null, {})
+                ComicCurlStaticLayer(
+                    layout = layout(spread), config = config, loader = loader, bookState = bookState,
+                    spreadIndex = 0, currentSpread = 0, zoomState = ComicZoomState(), alpha = 1f,
+                    retry = retry, onBitmapShown = {}, onRectsChanged = {},
+                )
             }
         }
     }
@@ -44,12 +60,16 @@ class ComicEnhancementZoomTest {
         val loader = ComicPageLoader(context)
         val bitmap = Bitmap.createBitmap(128, 189, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
         for (mode in ComicEnhanceMode.entries) loader.putProcessedForTest(
-            slotCacheKey(slot, ComicReaderConfig(enhanceMode = mode), ComicBookState()), bitmap)
+            slotCacheKey(slot, ComicReaderConfig(enhanceMode = mode), bookState), bitmap)
         try {
             rule.setContent {
                 Box(Modifier.requiredSize(400.dp, 700.dp)) {
-                    ComicCurlZoomOverlay(ComicSpread(0, listOf(slot)), loader, ComicBookState(), config.value, ComicZoomState(),
-                        ComicGestureCallbacks(onTapZone = { _, _ -> }, onLongPress = {}, onPinchClose = {}, onEdgeBack = {}), null, {})
+                    ComicCurlStaticLayer(
+                        layout = layout(ComicSpread(0, listOf(slot))), config = config.value,
+                        loader = loader, bookState = bookState, spreadIndex = 0, currentSpread = 0,
+                        zoomState = ComicZoomState(), alpha = 1f,
+                        onBitmapShown = {}, onRectsChanged = {},
+                    )
                 }
             }
             for (mode in ComicEnhanceMode.entries) {
@@ -60,19 +80,32 @@ class ComicEnhancementZoomTest {
         } finally { loader.shutdown() }
     }
 
-    @Test fun missingSourceEndsInRetryAndCanRecoverAfterTheFileAppears() {
+    @Test fun missingSourceRecoversAfterTheFileAppearsAndRetry() {
         val file = File(context.cacheDir, "enhance-zoom-retry.png").apply { delete() }
         val ref = ComicPageRef.Local("zoom-retry", file.absolutePath)
         val loader = ComicPageLoader(context)
         val config = ComicReaderConfig(enhanceMode = ComicEnhanceMode.SUPER_RES)
+        val retry = mutableIntStateOf(0)
         try {
-            show(loader, ComicSpread(0, listOf(ComicSlot(ref, 0))), config)
-            rule.waitUntil(8000) { rule.onAllNodesWithText("点击重试").fetchSemanticsNodes().isNotEmpty() }
+            rule.setContent {
+                Box(Modifier.requiredSize(400.dp, 700.dp)) {
+                    ComicCurlStaticLayer(
+                        layout = layout(ComicSpread(0, listOf(ComicSlot(ref, 0)))), config = config,
+                        loader = loader, bookState = bookState, spreadIndex = 0, currentSpread = 0,
+                        zoomState = ComicZoomState(), alpha = 1f, retry = retry.intValue,
+                        onBitmapShown = {}, onRectsChanged = {},
+                    )
+                }
+            }
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithContentDescription("第 1 页").fetchSemanticsNodes().isEmpty()
+            }
             val bitmap = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
             file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            rule.onNodeWithText("点击重试").performClick()
-            rule.waitUntil(8000) { rule.onAllNodesWithContentDescription("第 1 页").fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithText("图片加载失败").assertDoesNotExist()
+            rule.runOnIdle { retry.intValue++ }
+            rule.waitUntil(8000) {
+                rule.onAllNodesWithContentDescription("第 1 页").fetchSemanticsNodes().isNotEmpty()
+            }
         } finally { loader.shutdown(); file.delete() }
     }
 
@@ -81,7 +114,7 @@ class ComicEnhancementZoomTest {
         val slots = listOf(ComicSlot(ref, 0, ComicSplitHalf.RIGHT), ComicSlot(ref, 0, ComicSplitHalf.LEFT))
         val config = ComicReaderConfig(mode = ComicMode.DOUBLE, enhanceMode = ComicEnhanceMode.WAIFU2X)
         val loader = ComicPageLoader(context)
-        slots.forEachIndexed { i, slot -> loader.putProcessedForTest(slotCacheKey(slot, config, ComicBookState()),
+        slots.forEachIndexed { i, slot -> loader.putProcessedForTest(slotCacheKey(slot, config, bookState),
             Bitmap.createBitmap(128, 192, Bitmap.Config.ARGB_8888).apply { eraseColor(if (i == 0) Color.RED else Color.BLUE) }) }
         try {
             show(loader, ComicSpread(0, slots), config)

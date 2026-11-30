@@ -1,6 +1,7 @@
 package com.example.ui.comic
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import androidx.activity.compose.setContent
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Exercise the real reader composition, including offscreen Pager/LazyColumn producers. */
 @RunWith(AndroidJUnit4::class)
 class ReaderModeLoadingDeviceTest {
-    @Test fun everyModeYieldsNeighborDownloadsUntilTheVisibleImageFinishes() {
+    @Test fun everyModePrioritizesVisibleDownloadsAndResumesNeighborsAfterTheFinalImage() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = PreferencesManager(context)
@@ -94,25 +95,41 @@ class ReaderModeLoadingDeviceTest {
                     }
                     return light
                 }
-                while (imagePixels(preview) < 80 && SystemClock.uptimeMillis() < previewUntil) {
-                    SystemClock.sleep(100)
-                    preview = instrumentation.uiAutomation.takeScreenshot()
+                // CURL static reading intentionally waits for the loader's final original.
+                if (name != "curl") {
+                    while (imagePixels(preview) < 80 && SystemClock.uptimeMillis() < previewUntil) {
+                        SystemClock.sleep(100)
+                        preview.recycle()
+                        preview = instrumentation.uiAutomation.takeScreenshot()
+                    }
+                    assertTrue("$name readable partial image before tail", imagePixels(preview) >= 80)
                 }
-                assertTrue("$name readable partial image before tail", imagePixels(preview) >= 80)
-                assertEquals("$name speculative requests while current is incomplete", 0, neighbors.get())
+                if (name == "webtoon" || name == "continuous") {
+                    assertTrue("$name viewport pages load concurrently", neighbors.get() in 1..3)
+                } else {
+                    assertEquals("$name speculative requests while current is incomplete", 0, neighbors.get())
+                }
                 val file = File(context.filesDir, "reader-feedback/mode_${name}_preview.png").apply { parentFile?.mkdirs() }
-                file.outputStream().use { preview.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                file.outputStream().use { preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                preview.recycle()
                 release.countDown()
                 val until = SystemClock.uptimeMillis() + 8000
                 while (neighbors.get() == 0 && SystemClock.uptimeMillis() < until) SystemClock.sleep(50)
                 assertTrue("$name resumes neighbor preload", neighbors.get() > 0)
                 assertEquals("$name current downloaded once", 1, currentRequests.get())
-                SystemClock.sleep(350)
-                val finalImage = instrumentation.uiAutomation.takeScreenshot()
-                File(context.filesDir, "reader-feedback/mode_${name}_final.png").outputStream().use {
-                    finalImage.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                var finalImage = instrumentation.uiAutomation.takeScreenshot()
+                val finalUntil = SystemClock.uptimeMillis() + 6000
+                while (imagePixels(finalImage) < 80 && SystemClock.uptimeMillis() < finalUntil) {
+                    SystemClock.sleep(100)
+                    finalImage.recycle()
+                    finalImage = instrumentation.uiAutomation.takeScreenshot()
                 }
-                Log.i("ReaderStrategyAudit", "mode=$name priority=PASS readablePreview=PASS neighborResume=PASS currentDownloads=1")
+                assertTrue("$name final loader image is readable", imagePixels(finalImage) >= 80)
+                File(context.filesDir, "reader-feedback/mode_${name}_final.png").outputStream().use {
+                    finalImage.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                finalImage.recycle()
+                Log.i("ReaderStrategyAudit", "mode=$name priority=PASS finalOriginal=PASS neighborResume=PASS currentDownloads=1")
             } finally {
                 release.countDown(); scenario.close(); server.close(); serving.join(1000); loader.shutdown()
             }

@@ -10,7 +10,6 @@ import android.view.ViewGroup
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assert.*
@@ -78,13 +77,11 @@ class ComicFeatureDeviceTest {
         SystemClock.sleep(80)
         val second = SystemClock.uptimeMillis()
         touch(view, second, MotionEvent.ACTION_DOWN); SystemClock.sleep(40); touch(view, second, MotionEvent.ACTION_UP)
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("放大查看").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("放大查看").assertIsDisplayed()
+        compose.waitUntil(5_000) { view.isZoomed?.invoke() == true }
+        assertTrue(view.isZoomed?.invoke() == true)
         assertEquals(0, rawPage.get())
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("放大查看").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { view.isZoomed?.invoke() == false }
         assertTrue(view.pageGeometryValid)
     }
 
@@ -94,10 +91,29 @@ class ComicFeatureDeviceTest {
         val down = SystemClock.uptimeMillis()
         touch(view, down, MotionEvent.ACTION_DOWN)
         SystemClock.sleep(650)
-        compose.onNodeWithContentDescription("放大查看").assertIsDisplayed()
+        compose.waitUntil(2_000) { view.isZoomed?.invoke() == true }
+        assertTrue(view.isZoomed?.invoke() == true)
         touch(view, down, MotionEvent.ACTION_UP)
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("放大查看").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { view.isZoomed?.invoke() == false }
         assertEquals(0, rawPage.get())
+    }
+
+    @Test fun curlAutoReadingAdvancesAndSettingsPauseItUntilClosed() {
+        reader(ComicReaderConfig(fit = ComicFit.FIT_PAGE, pageAnim = ComicPageAnim.CURL,
+            direction = ComicDirection.LTR, autoPageIntervalSec = 1f))
+        nativeCurl()
+        compose.onNodeWithContentDescription("开始自动阅读").performClick()
+        compose.waitUntil(6_000) { rawPage.get() > 0 }
+        compose.onNodeWithContentDescription("阅读设置").performClick()
+        val pageAtOpen = rawPage.get()
+        SystemClock.sleep(1_400)
+        assertEquals(pageAtOpen, rawPage.get())
+        compose.onNodeWithContentDescription("关闭阅读设置").performClick()
+        compose.waitUntil(5_000) { rawPage.get() > pageAtOpen }
+        compose.onNodeWithContentDescription("暂停自动阅读").performClick()
+        val stopped = rawPage.get()
+        SystemClock.sleep(1_300)
+        assertEquals(stopped, rawPage.get())
     }
 
     @Test fun settingsPauseAutoReadingAndVolumeKeysUntilThePanelCloses() {

@@ -2,11 +2,8 @@ package com.example.ui.comic
 
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
@@ -15,8 +12,6 @@ import fi.harism.curl.CurlView
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** Exercises the production Compose -> native GL integration rather than only gesture math. */
 class Reader125CurlDeviceTest {
@@ -39,13 +34,16 @@ class Reader125CurlDeviceTest {
             assertTrue("Timed out waiting for native curl", predicate())
         }
         fun copy(): Bitmap {
-            val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-            val latch = CountDownLatch(1)
-            var status = -1
-            PixelCopy.request(view, image, { status = it; latch.countDown() }, Handler(Looper.getMainLooper()))
-            assertTrue(latch.await(4, TimeUnit.SECONDS))
-            assertEquals(PixelCopy.SUCCESS, status)
-            return image
+            val screen = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+            val location = IntArray(2)
+            view.getLocationInWindow(location)
+            val left = location[0].coerceIn(0, screen.width - 1)
+            val top = location[1].coerceIn(0, screen.height - 1)
+            val right = (left + view.width).coerceIn(left + 1, screen.width)
+            val bottom = (top + view.height).coerceIn(top + 1, screen.height)
+            return Bitmap.createBitmap(screen, left, top, right - left, bottom - top).also {
+                if (it !== screen) screen.recycle()
+            }
         }
         fun save(image: Bitmap, name: String) {
             val file = File(context.filesDir, "reader125/$name.png").apply { parentFile!!.mkdirs() }
@@ -79,7 +77,7 @@ class Reader125CurlDeviceTest {
             val pointer = CurlView::class.java.getDeclaredField("mPointerPos").apply { isAccessible = true }.get(view)
             val held = android.graphics.PointF(pointer.javaClass.getDeclaredField("mPos").apply { isAccessible = true }.get(pointer) as android.graphics.PointF)
             val fold = copy(); save(fold, "left-region-forward-fold")
-            assertEquals("Reading backdrop must remain static", before.getPixel(8, 8), fold.getPixel(8, 8))
+            assertEquals("Reading backdrop must remain static", before.getPixel(8, before.height / 2), fold.getPixel(8, fold.height / 2))
             send(t, t + 650, MotionEvent.ACTION_UP, start - distance)
             val source = CurlView::class.java.getDeclaredField("mAnimationSource").apply { isAccessible = true }.get(view) as android.graphics.PointF
             assertEquals("Release cannot teleport ahead of the finger", held.x, source.x, 0.001f)

@@ -220,6 +220,28 @@ class ComicCurlGestureArbitrationTest {
         assertEquals(0, opened)
     }
 
+    @Test fun zoomedSingleFingerDragPansInsteadOfStartingACurl() {
+        v.layout(0, 0, 1080, 1920)
+        v.setPageProvider(object : fi.harism.curl.CurlView.PageProvider {
+            override fun getPageCount() = 10
+            override fun updatePage(page: fi.harism.curl.CurlPage, w: Int, h: Int, index: Int) {
+                page.setColor(android.graphics.Color.WHITE, fi.harism.curl.CurlPage.SIDE_BOTH)
+            }
+        })
+        var zoomMotions = 0
+        var ended = 0
+        v.onZoomMotion = { zoomMotions++ }
+        v.onZoomEnd = { ended++ }
+        v.isZoomed = { true }
+        val t = SystemClock.uptimeMillis()
+        v.onTouch(v, MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 400f, 800f, 0))
+        v.onTouch(v, MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_MOVE, 500f, 820f, 0))
+        v.onTouch(v, MotionEvent.obtain(t, t + 120, MotionEvent.ACTION_UP, 520f, 830f, 0))
+        assertTrue("放大态拖拽必须交给平移", zoomMotions >= 1)
+        assertEquals(1, ended)
+        assertTrue("放大态不得启动卷页", !v.isDraggingPage)
+    }
+
     @Test fun curlMultitouchTakesOverEdgeDragWithoutNavigating() {
         var opened = 0
         v.onChapterEdge = { opened++ }

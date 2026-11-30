@@ -50,6 +50,7 @@ class TtsManager(context: Context) {
     private var seekFromEnd = false
     private var media: MediaPlayer? = null
     private var mediaReady = false
+    private var ducked = false
     private var nextMedia: PreparedClip? = null
     private var linkedPlayer: MediaPlayer? = null
     private var upcomingClip: SpeechClip? = null
@@ -120,12 +121,26 @@ class TtsManager(context: Context) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change < 0) handler.post { pause() }
+        handler.post {
+            when {
+                ttsFocusShouldPause(change) -> pause()
+                ttsFocusShouldDuck(change) -> if (_state.value.playing) setDucked(true)
+                change == AudioManager.AUDIOFOCUS_GAIN -> setDucked(false)
+            }
+        }
     }
     private val focusRequest by lazy {
         if (Build.VERSION.SDK_INT >= 26) AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
+            .setAudioAttributes(attributes).setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(focusListener, handler).build() else null
+    }
+
+    private fun setDucked(value: Boolean) {
+        if (ducked == value) return
+        ducked = value
+        val volume = if (value) 0.25f else 1f
+        runCatching { media?.setVolume(volume, volume) }
+        runCatching { nextMedia?.player?.setVolume(volume, volume) }
     }
 
     fun prepare() {
@@ -432,6 +447,8 @@ class TtsManager(context: Context) {
         val prepared = PreparedClip(clip, player)
         try {
             player.setAudioAttributes(attributes)
+            val volume = if (ducked) 0.25f else 1f
+            player.setVolume(volume, volume)
             player.setDataSource(file.path)
             player.setOnPreparedListener {
                 prepared.ready = true
@@ -768,6 +785,7 @@ class TtsManager(context: Context) {
         if (mediaReady) resumeTime = media?.currentPosition ?: resumeTime
         update { copy(playing = false, preparing = false, buffering = null) }
         cancelSpeech()
+        setDucked(false)
         abandonFocus()
         if (stopService) app.stopService(serviceIntent)
     }
@@ -854,6 +872,12 @@ class TtsManager(context: Context) {
         var nextSession = 0L
     }
 }
+
+internal fun ttsFocusShouldPause(change: Int): Boolean =
+    change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+
+internal fun ttsFocusShouldDuck(change: Int): Boolean =
+    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
 
 internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
     val hardEnd = (start + limit.coerceAtLeast(2)).coerceAtMost(text.length)

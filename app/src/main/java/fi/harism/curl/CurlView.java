@@ -439,10 +439,13 @@ public class CurlView extends GLSurfaceView implements View.OnTouchListener,
 		mAllowLastPageCurl = allowLastPageCurl;
 	}
 
+	protected void onCurlAborted() { }
+
 	/** Reading direction changes book geometry and pointer coordinates together. */
 	public void setRightToLeft(boolean rightToLeft) {
 		synchronized (mRenderer) {
 			if (mRenderer.isRightToLeft() == rightToLeft) return;
+			onCurlAborted();
 			mAnimate = false;
 			mCurlState = CURL_NONE;
 			mRenderer.setRightToLeft(rightToLeft);
@@ -726,6 +729,22 @@ public class CurlView extends GLSurfaceView implements View.OnTouchListener,
 	//
 	// bitmap ownership: the passed bitmap becomes owned by the CurlPage and is
 	// recycled on the next push - callers must pass a dedicated copy.
+
+	/**
+	 * Three-state integration hook: hide page meshes while the Compose static
+	 * layer renders the page (IDLE / ZOOM); show them for a curl. The switch is
+	 * atomic under the renderer monitor and requests a redraw.
+	 */
+	public void setPageMeshesVisible(boolean visible) {
+		synchronized (mRenderer) {
+			mRenderer.setPageMeshesVisible(visible);
+			requestRender();
+		}
+	}
+
+	public boolean isPageMeshesVisible() {
+		return mRenderer.isPageMeshesVisible();
+	}
 
 	/** Sets a textured background (paper texture tile); null clears it (clear color only). */
 	public void setBackgroundBitmap(Bitmap bitmap) {

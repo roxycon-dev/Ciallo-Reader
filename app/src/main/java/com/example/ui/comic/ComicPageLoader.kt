@@ -36,6 +36,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
  * 漫画页位图加载器：本地文件 / 在线 URL 统一处理。
@@ -271,6 +272,11 @@ class ComicPageLoader(
     /** 测试专用：直接预填处理结果缓存（验证组合期播种语义）。 */
     internal fun putProcessedForTest(cacheKey: String, bmp: Bitmap) {
         cache.put(cacheKey, bmp)
+    }
+
+    internal fun putReadingPreviewForTest(cacheKey: String, bmp: Bitmap) {
+        readingPreviews.put(cacheKey, bmp)
+        _previewEpoch.update { it + 1 }
     }
 
     /**
@@ -544,6 +550,7 @@ class ComicPageLoader(
                 }.also { readingPreviews.remove(cacheKey) }
             }
             recordPageBytes(ref, bitmap)
+            recordCropOutputSize(ref, geo, bitmap, tone)
             cacheDbg { "put key=$cacheKey bytes=${bitmap.byteCount} max=${cache.maxSize()}" }
             if (!failedFallback) pinIfWindowed(cacheKey, bitmap)
             finished = true
@@ -574,6 +581,33 @@ class ComicPageLoader(
     /** 记录页处理结果实际字节（取历史最大，覆盖半页/整页变体） */
     private fun recordPageBytes(ref: ComicPageRef, bitmap: Bitmap) {
         pageBytes.merge(ref.id, bitmap.byteCount.toLong()) { a, b -> maxOf(a, b) }
+    }
+
+    /**
+     * D3 / §3.4：把"裁切后、拆片/旋转前"的输出尺寸写入确定性缓存。
+     * 反向换算旋转与半页拆分；会改变输出尺寸的超分档不写入，避免增强尺寸
+     * 被误当成裁切尺寸。同一张图 + 同一裁切参数输出尺寸恒定。
+     */
+    private fun recordCropOutputSize(
+        ref: ComicPageRef,
+        geo: ComicImagePipeline.Geometry,
+        bitmap: Bitmap,
+        tone: ComicImagePipeline.Toning,
+    ) {
+        val mode = if (tone.enhanceStrength <= 0) ComicEnhanceMode.OFF else tone.enhanceMode
+        if (mode == ComicEnhanceMode.WAIFU2X || mode == ComicEnhanceMode.SUPER_RES ||
+            mode == ComicEnhanceMode.MANGAJANAI || mode == ComicEnhanceMode.MANGAJANAI_FULL
+        ) return
+        val rot = ((geo.rotationDeg % 360) + 360) % 360
+        val rotatedW = if (rot % 180 == 0) bitmap.width else bitmap.height
+        val h = if (rot % 180 == 0) bitmap.height else bitmap.width
+        val cut = geo.splitPosition.coerceIn(0.3f, 0.7f)
+        val fullW = when (geo.half) {
+            ComicSplitHalf.FULL -> rotatedW.toFloat()
+            ComicSplitHalf.LEFT -> rotatedW / cut
+            ComicSplitHalf.RIGHT -> rotatedW / (1f - cut)
+        }
+        ComicImagePipeline.rememberCropOutputSize(ref.id, geo, fullW.roundToInt(), h)
     }
 
     /** 加载完成的页若属于当前预载窗口，按窗口优先级序补入驻留表

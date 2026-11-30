@@ -122,27 +122,16 @@ class ComicHarismCurlTest {
     }
 
     @Test
-    fun `缓存同页任意变体回退 - 命中最新且不跨页`() {
+    fun `缓存只按精确键读取且不跨页`() {
         val c = ComicHarismController()
         val bmp1 = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.RGB_565)
         val bmp2 = android.graphics.Bitmap.createBitmap(6, 6, android.graphics.Bitmap.Config.RGB_565)
         c.putCache("pageA|FULL|f1|r0", bmp1)
         c.putCache("pageB|FULL|f1|r0", bmp2)
-        // pageA 命中自身（唯一变体）；pageB 不误取 pageA 的位图（页身份不串）
-        assertEquals(bmp1, c.getCacheAnyVariant("pageA"))
-        assertEquals(bmp2, c.getCacheAnyVariant("pageB"))
-        assertEquals(null, c.getCacheAnyVariant("pageC"))
-    }
-
-    @Test
-    fun `缓存同页任意变体回退 - 取最近写入的变体`() {
-        val c = ComicHarismController()
-        val old = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.RGB_565)
-        val new = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.RGB_565)
-        c.putCache("p|FULL|f1|r0", old)
-        c.putCache("p|FULL|f2|r0", new)
-        // LRU 迭代序取最后命中 = 最近写入的 f2 变体
-        assertEquals(new, c.getCacheAnyVariant("p"))
+        assertEquals(bmp1, c.getCache("pageA|FULL|f1|r0"))
+        assertEquals(bmp2, c.getCache("pageB|FULL|f1|r0"))
+        assertEquals(null, c.getCache("pageA|FULL|f2|r0"))
+        assertEquals(null, c.getCache("pageC|FULL|f1|r0"))
     }
 
     @Test

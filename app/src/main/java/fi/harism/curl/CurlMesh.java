@@ -609,10 +609,15 @@ public class CurlMesh {
 			for (int textureId : mTextureIds) {
 				// Set texture attributes.
 				gl.glBindTexture(GL10.GL_TEXTURE_2D, textureId);
+				// Comic integration (D1): linear sampling. GL_NEAREST on an
+				// upscaled/misaligned texture produces hard staircase edges on
+				// line art; both minification and magnification use bilinear
+				// filtering now. POT padding still happens in CurlPage, so
+				// GLES 1.1 texture-size requirements stay satisfied.
 				gl.glTexParameterf(GL10.GL_TEXTURE_2D,
-						GL10.GL_TEXTURE_MIN_FILTER, GL10.GL_NEAREST);
+						GL10.GL_TEXTURE_MIN_FILTER, GL10.GL_LINEAR);
 				gl.glTexParameterf(GL10.GL_TEXTURE_2D,
-						GL10.GL_TEXTURE_MAG_FILTER, GL10.GL_NEAREST);
+						GL10.GL_TEXTURE_MAG_FILTER, GL10.GL_LINEAR);
 				gl.glTexParameterf(GL10.GL_TEXTURE_2D, GL10.GL_TEXTURE_WRAP_S,
 						GL10.GL_CLAMP_TO_EDGE);
 				gl.glTexParameterf(GL10.GL_TEXTURE_2D, GL10.GL_TEXTURE_WRAP_T,

@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -1140,13 +1141,22 @@ internal fun fadeCancelOffset(pageOffset: Float, rtl: Boolean, ttb: Boolean, w: 
     }
 
 /**
- * FADE 真交叉淡化 alpha（第 5 条，纯函数可单测）：离场页（off≥0）保持
- * 不透明作底，进场页（off<0）alpha=1+off 自 0 淡入；进场页层序在上，
- * 合成恒为 (1-p)·旧页 + p·新页，中点不下陷发黑（旧版两页同衰减到 0.08，
- * 拖拽中段整屏发黑即此病）。
+ * FADE 真交叉淡化 alpha（纯函数可单测）：进场页在前半段淡入，离场页在后半段
+ * 淡出。进场页到达不透明后旧页才退场，信箱区不会因两页同时衰减而发黑，
+ * 也避免旧页在 off=1 时从 1 瞬间跳到 0。
  */
-internal fun fadeCrossAlpha(pageOffset: Float): Float =
-    if (pageOffset >= 0f) 1f else (1f + pageOffset).coerceIn(0f, 1f)
+internal fun fadeCrossAlpha(pageOffset: Float): Float = when {
+    pageOffset <= -1f -> 0f
+    pageOffset < -0.5f -> (2f * (1f + pageOffset)).coerceIn(0f, 1f)
+    pageOffset < 0.5f -> 1f
+    else -> (2f * (1f - pageOffset)).coerceIn(0f, 1f)
+}
+
+/**
+ * FADE 层序（第 5 条，纯函数可单测）：进场页（off<0）zIndex 恒为正、
+ * 离场页（off>0）恒为负——不再依赖 pager 索引顺序"碰巧正确"。
+ */
+internal fun fadeZIndex(pageOffset: Float): Float = -pageOffset
 
 @Composable
 private fun ComicPagedReader(
@@ -1239,14 +1249,16 @@ private fun ComicPagedReader(
                 // reverseLayout 水平轴镜像 = +off·w（旧页右移），TTB 纵向 = -off·h；
                 // 抵消平移必须逐引擎取反向号（统一 +off·w 在 RTL 下会加倍漂移——
                 // 第三轮逐帧复审实测旧页 +2/+14/+60px 递增漂移即此因）。
-                // alpha 走真交叉淡化：离场页（off≥0）保持不透明作底，进场页
-                // （off<0）alpha=1+off 自 0 淡入；层序上进场页叠于其上，合成
-                // 恒为 (1-p)·旧页 + p·新页，中点不下陷发黑（旧版两页同衰减到
-                // 0.08，逐帧实测拖拽中段暗像素 8k→140k 全黑即是此病）。
+                // alpha 走真交叉淡化：进场页前半段淡入，离场页后半段淡出；
+                // 进场页不透明后旧页才退场，既不发黑也不在落定时瞬间消失。
+                val fadeOffsetForOrder = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
+                    .coerceIn(-1.5f, 1.5f)
                 Box(
                     Modifier
                         .fillMaxSize()
                         .padding(horizontal = spacingHalf)
+                        // D4：进场页恒在上层，后退方向不再依赖索引顺序
+                        .zIndex(fadeZIndex(fadeOffsetForOrder))
                         .graphicsLayer {
                             val pageOffset = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
                                 .coerceIn(-1.5f, 1.5f)

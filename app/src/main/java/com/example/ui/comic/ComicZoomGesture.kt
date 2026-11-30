@@ -48,9 +48,12 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+/** 缩放动画时长（双击档位 / 长按放大 / 松手还原共用同一时长，进出一致） */
+internal const val COMIC_ZOOM_ANIM_MS = 220
+
 /**
  * 漫画缩放状态：单指拖动 / 双指缩放平移 / 双击放大 / 双击按住拖动(QuickZoom) / 长按放大共用。
- * 渲染模型：screen = center + (content - center) * scale + offset
+ * 渲染模型：screen = contentOrigin + (content - contentOrigin) * scale + offset
  *
  * 手感算法移植自成熟开源实现（详见 docs/WHEEL_EVALUATION.md）：
  * - 缩放阻尼回弹（rubber band）：panpf/zoomimage `limitScaleWithRubberBand`（Apache-2.0）
@@ -69,11 +72,29 @@ class ComicZoomState(
     var containerSize by mutableStateOf(Size.Zero)
     /** 内容适配后（scale=1 时）的显示尺寸（px） */
     var contentSize by mutableStateOf(Size.Zero)
+    /** 内容在容器中的实际中心；未设置时按容器中心变换 */
+    var contentCenter by mutableStateOf<Offset?>(null)
     /** 原始位图像素尺寸（双击 1:1 档位计算用；未设置时不提供该档） */
     var intrinsicSize by mutableStateOf(Size.Zero)
 
     /** 长按放大激活中（跟随手指平移，松手还原） */
     var holdZoomActive by mutableStateOf(false)
+
+    /**
+     * 长按放大动画进行中。期间手指位移不直接写 offset——动画下一帧会用
+     * 「插值 + 累计跟手量」覆盖，直接写会抖且落点漂移；改为累计到
+     * holdPanX/Y，由动画帧合成（见 [animateHoldZoomIn]）。
+     */
+    internal var holdZoomAnimating = false
+    private var holdPanX = 0f
+    private var holdPanY = 0f
+
+    /**
+     * 变换动画代次：任何接管变换写入的操作开始即换代。协程取消是异步的，
+     * 被取消的旧动画可能多跑一帧，帧内校验代次后自停，避免与接手的动画
+     * 同帧互写（典型：长按放大动画未走完就松手 → 还原动画）。
+     */
+    private var transformToken = 0
 
     /** 手势进行中（区域重解码等重活暂停的信号） */
     var gestureActive by mutableStateOf(false)
@@ -102,22 +123,52 @@ class ComicZoomState(
     val isZoomed: Boolean
         get() = scale > 1.02f || canPan
 
+    private fun origin(): Offset = contentCenter ?: Offset(containerSize.width / 2f, containerSize.height / 2f)
+
+    private fun panRangeX(scale: Float = this.scale): ClosedFloatingPointRange<Float> {
+        val scaledW = contentSize.width * scale
+        val origin = origin()
+        if (scaledW <= containerSize.width &&
+            (scale <= 1.02f || abs(origin.x - containerSize.width / 2f) < 0.5f)
+        ) return 0f..0f
+        val left = origin.x - scaledW / 2f
+        val near = -left
+        val far = containerSize.width - left - scaledW
+        return if (scaledW <= containerSize.width) near..far else far..near
+    }
+
+    private fun panRangeY(scale: Float = this.scale): ClosedFloatingPointRange<Float> {
+        val scaledH = contentSize.height * scale
+        val origin = origin()
+        if (scaledH <= containerSize.height &&
+            (scale <= 1.02f || abs(origin.y - containerSize.height / 2f) < 0.5f)
+        ) return 0f..0f
+        val top = origin.y - scaledH / 2f
+        val near = -top
+        val far = containerSize.height - top - scaledH
+        return if (scaledH <= containerSize.height) near..far else far..near
+    }
+
+    val canPanX: Boolean
+        get() = panLimitX() > 0.5f
+
+    val canPanY: Boolean
+        get() = panLimitY() > 0.5f
+
     /** 是否已到水平平移边界（direction >0 表示正方向边界） */
-    fun horizontalPanEdge(direction: Int): Boolean {
-        val limit = panLimitX()
-        if (limit <= 0f) return true
-        return if (direction > 0) offsetX >= limit - 1f else offsetX <= -limit + 1f
+    fun horizontalPanEdge(direction: Int): Boolean = panEdge(panRangeX(), offsetX, direction)
+
+    /** 是否已到垂直平移边界（direction >0 表示正方向边界） */
+    fun verticalPanEdge(direction: Int): Boolean = panEdge(panRangeY(), offsetY, direction)
+
+    private fun panEdge(range: ClosedFloatingPointRange<Float>, offset: Float, direction: Int): Boolean {
+        if (range.start == range.endInclusive) return true
+        return if (direction > 0) offset >= range.endInclusive - 1f else offset <= range.start + 1f
     }
 
-    fun panLimitX(): Float {
-        val w = contentSize.width * scale - containerSize.width
-        return max(0f, w / 2f)
-    }
+    fun panLimitX(): Float = max(abs(panRangeX().start), abs(panRangeX().endInclusive))
 
-    fun panLimitY(): Float {
-        val h = contentSize.height * scale - containerSize.height
-        return max(0f, h / 2f)
-    }
+    fun panLimitY(): Float = max(abs(panRangeY().start), abs(panRangeY().endInclusive))
 
     /* ── 动态双击档位（zoomimage DynamicScalesCalculator 思路） ── */
 
@@ -162,6 +213,8 @@ class ComicZoomState(
     /* ── 变换 ── */
 
     fun updateTransform(zoom: Float, pan: Offset, focal: Offset) {
+        // 手指直接接管：让尚未退场的动画（取消是异步的）在下一帧自停
+        transformToken++
         val raw = if (scale <= 0f) zoom else scale * zoom
         val newScale = limitScaleWithRubberBand(scale, raw, minScale, maxScale)
         if (scale <= 0f) {
@@ -170,24 +223,25 @@ class ComicZoomState(
             offsetY = pan.y
             return
         }
-        val cx = containerSize.width / 2f
-        val cy = containerSize.height / 2f
-        val pX = (focal.x - cx - offsetX) / scale
-        val pY = (focal.y - cy - offsetY) / scale
+        val origin = origin()
+        val pX = (focal.x - origin.x - offsetX) / scale
+        val pY = (focal.y - origin.y - offsetY) / scale
         scale = newScale
-        offsetX = focal.x - cx - pX * newScale + pan.x
-        offsetY = focal.y - cy - pY * newScale + pan.y
+        offsetX = focal.x - origin.x - pX * newScale + pan.x
+        offsetY = focal.y - origin.y - pY * newScale + pan.y
         clampOffsets()
     }
 
     fun panBy(delta: Offset) {
+        // 手指直接接管：让尚未退场的动画（取消是异步的）在下一帧自停
+        transformToken++
         // 橡胶带平移（zoomimage dragRubberBand 思路）：界内全额跟手，
         // 越界部分 0.35 衰减——拖到边界是渐进阻力而非硬撞墙，
         // 松手后由 settle() 的弹簧把越界量拉回（否则弹簧回弹永不可达）
-        val lx = panLimitX()
-        val ly = panLimitY()
-        offsetX = rubberPan(offsetX, delta.x, lx)
-        offsetY = rubberPan(offsetY, delta.y, ly)
+        val rx = panRangeX()
+        val ry = panRangeY()
+        offsetX = rubberPan(offsetX, delta.x, rx)
+        offsetY = rubberPan(offsetY, delta.y, ry)
     }
 
     /**
@@ -198,71 +252,139 @@ class ComicZoomState(
      *   速度相关的固定点（拖久顶死、减速反向回缩），属公式性错误
      * - 无余量轴：0.3 阻尼漂移 ±96（跟手感），松手回弹
      */
-    private fun rubberPan(cur: Float, d: Float, limit: Float): Float {
-        if (limit <= 0.5f) return (cur + d * 0.3f).coerceIn(-96f, 96f)
+    private fun rubberPan(cur: Float, d: Float, range: ClosedFloatingPointRange<Float>): Float {
+        if (range.start == range.endInclusive) return (cur + d * 0.3f).coerceIn(-96f, 96f)
         val target = cur + d
-        return if (target >= -limit && target <= limit) {
+        return if (target in range) {
             target
         } else {
-            (cur + d * 0.35f).coerceIn(-limit * 1.6f, limit * 1.6f)
+            val limit = max(abs(range.start), abs(range.endInclusive))
+            (cur + d * 0.35f).coerceIn(range.start - limit * 0.6f, range.endInclusive + limit * 0.6f)
         }
     }
 
     private fun clampOffsets() {
-        val lx = panLimitX()
-        val ly = panLimitY()
-        offsetX = offsetX.coerceIn(-lx, lx)
-        offsetY = offsetY.coerceIn(-ly, ly)
+        offsetX = offsetX.coerceIn(panRangeX())
+        offsetY = offsetY.coerceIn(panRangeY())
+    }
+
+    /**
+     * 以当前倍率/偏移为起点，算出把 focal 点钉在原处所需的落定偏移
+     * （按目标倍率的平移边界夹紧）。双击档位、长按放大、瞬时定位共用，
+     * 保证三条路径的落点数学完全一致。
+     */
+    private fun targetOffsets(tScale: Float, focal: Offset?): Offset {
+        val origin = origin()
+        val f = focal ?: origin
+        val pX = if (scale > 0f) (f.x - origin.x - offsetX) / scale else 0f
+        val pY = if (scale > 0f) (f.y - origin.y - offsetY) / scale else 0f
+        return Offset(
+            (f.x - origin.x - pX * tScale).coerceIn(panRangeX(tScale)),
+            (f.y - origin.y - pY * tScale).coerceIn(panRangeY(tScale)),
+        )
     }
 
     /** 双击/长按放大到指定倍数，保持 focal 点位置不动 */
     suspend fun animateZoomTo(targetScale: Float, focal: Offset? = null) {
+        val token = ++transformToken
         val startScale = scale
         val startOffX = offsetX
         val startOffY = offsetY
         val tScale = targetScale.coerceIn(minScale, maxScale)
-        val cx = containerSize.width / 2f
-        val cy = containerSize.height / 2f
-        val f = focal ?: Offset(cx, cy)
-        val pCX = if (startScale > 0f) (f.x - cx - startOffX) / startScale else 0f
-        val pCY = if (startScale > 0f) (f.y - cy - startOffY) / startScale else 0f
-        val targetLimitX = max(0f, (contentSize.width * tScale - containerSize.width) / 2f)
-        val targetLimitY = max(0f, (contentSize.height * tScale - containerSize.height) / 2f)
-        val tOffX = (f.x - cx - pCX * tScale).coerceIn(-targetLimitX, targetLimitX)
-        val tOffY = (f.y - cy - pCY * tScale).coerceIn(-targetLimitY, targetLimitY)
+        val target = targetOffsets(tScale, focal)
+        val targetOffX = target.x
+        val targetOffY = target.y
         val anim = Animatable(0f)
         // 只约束最终位置，和缩放倍率共用一个进度：逐帧按当时的边界夹紧，
         // 会让非中心焦点漂移，并把回弹途中被双击打断的偏移瞬间拉回边界。
-        anim.animateTo(1f, tween(220)) {
+        anim.animateTo(1f, tween(COMIC_ZOOM_ANIM_MS)) {
+            // 代次已过期（被新手势/新动画接管）：只跑完进度，不再写变换
+            if (token != transformToken) return@animateTo
             val v = this.value
             scale = startScale + (tScale - startScale) * v
-            offsetX = startOffX + (tOffX - startOffX) * v
-            offsetY = startOffY + (tOffY - startOffY) * v
+            offsetX = startOffX + (targetOffX - startOffX) * v
+            offsetY = startOffY + (targetOffY - startOffY) * v
         }
-        clampOffsets()
+        if (token == transformToken) clampOffsets()
+    }
+
+    /**
+     * 长按放大：与松手还原 [animateReset] 同一段 tween([COMIC_ZOOM_ANIM_MS])，
+     * 放大与缩回进出一致（此前的瞬时 snapZoomTo 是"啪"一下跳到位）。
+     *
+     * 动画期间手指仍可平移：位移累计到 holdPan，每帧按
+     * 「焦点插值 + 跟手位移」合成并夹到当前倍率的边界内。插值与边界都是
+     * 关于进度的仿射函数，起点/终点均在界内时逐帧夹紧不会造成焦点漂移；
+     * 只有跟手顶到边界时才会被裁掉超出的那部分（不累积、松手不跳变）。
+     */
+    suspend fun animateHoldZoomIn(targetScale: Float, focal: Offset? = null) {
+        val token = ++transformToken
+        val startScale = scale
+        val startOffX = offsetX
+        val startOffY = offsetY
+        val tScale = targetScale.coerceIn(minScale, maxScale)
+        val target = targetOffsets(tScale, focal)
+        val targetOffX = target.x
+        val targetOffY = target.y
+        holdPanX = 0f
+        holdPanY = 0f
+        holdZoomAnimating = true
+        try {
+            val anim = Animatable(0f)
+            anim.animateTo(1f, tween(COMIC_ZOOM_ANIM_MS)) {
+                // 代次已过期（松手还原 / 新手势接管）：只跑完进度，不再写变换
+                if (token != transformToken) return@animateTo
+                val v = this.value
+                scale = startScale + (tScale - startScale) * v
+                offsetX = (startOffX + (targetOffX - startOffX) * v + holdPanX)
+                    .coerceIn(panRangeX())
+                offsetY = (startOffY + (targetOffY - startOffY) * v + holdPanY)
+                    .coerceIn(panRangeY())
+            }
+            if (token == transformToken) {
+                // 落定：把动画结束后才累计进来的跟手量一并结算
+                offsetX = (targetOffX + holdPanX).coerceIn(panRangeX())
+                offsetY = (targetOffY + holdPanY).coerceIn(panRangeY())
+            }
+        } finally {
+            holdZoomAnimating = false
+            holdPanX = 0f
+            holdPanY = 0f
+        }
+    }
+
+    /** 长按放大期间的跟手平移：动画中并入动画帧，动画结束后直接平移（带橡胶带） */
+    fun holdPanBy(delta: Offset) {
+        if (holdZoomAnimating) {
+            holdPanX += delta.x
+            holdPanY += delta.y
+        } else {
+            panBy(delta)
+        }
     }
 
     suspend fun animateReset() = animateZoomTo(1f)
 
-    /** 瞬时缩放到目标（无动画，长按放大用——避免与跟手 panBy 并发互写） */
+    /** 瞬时缩放到目标（CURL 卷页模式与状态快照用；阅读器长按改走 [animateHoldZoomIn]） */
     fun snapZoomTo(targetScale: Float, focal: Offset? = null) {
+        transformToken++
         val tScale = targetScale.coerceIn(minScale, maxScale)
-        val cx = containerSize.width / 2f
-        val cy = containerSize.height / 2f
-        val f = focal ?: Offset(cx, cy)
-        val pX = if (scale > 0f) (f.x - cx - offsetX) / scale else 0f
-        val pY = if (scale > 0f) (f.y - cy - offsetY) / scale else 0f
+        val target = targetOffsets(tScale, focal)
         scale = tScale
-        offsetX = f.x - cx - pX * tScale
-        offsetY = f.y - cy - pY * tScale
+        offsetX = target.x
+        offsetY = target.y
         clampOffsets()
     }
 
     fun snapReset() {
+        transformToken++
         scale = 1f
         offsetX = 0f
         offsetY = 0f
         holdZoomActive = false
+        holdZoomAnimating = false
+        holdPanX = 0f
+        holdPanY = 0f
     }
 
     /* ── 松手行为：fling 惯性 / 越界回弹 ── */
@@ -288,11 +410,11 @@ class ComicZoomState(
         )
         try {
             state.animateDecay(splineBasedDecay(density)) {
-                val lx = panLimitX()
-                val ly = panLimitY()
-                if (value.x < -lx || value.x > lx || value.y < -ly || value.y > ly) {
-                    offsetX = value.x.coerceIn(-lx, lx)
-                    offsetY = value.y.coerceIn(-ly, ly)
+                val rx = panRangeX()
+                val ry = panRangeY()
+                if (value.x !in rx || value.y !in ry) {
+                    offsetX = value.x.coerceIn(rx)
+                    offsetY = value.y.coerceIn(ry)
                     hitWall = true
                     cancelAnimation()
                 } else {
@@ -324,14 +446,14 @@ class ComicZoomState(
     }
 
     private suspend fun settleOffsets() {
-        val lx = panLimitX()
-        val ly = panLimitY()
-        if (offsetX < -lx - 0.5f || offsetX > lx + 0.5f ||
-            offsetY < -ly - 0.5f || offsetY > ly + 0.5f
+        val rx = panRangeX()
+        val ry = panRangeY()
+        if (offsetX < rx.start - 0.5f || offsetX > rx.endInclusive + 0.5f ||
+            offsetY < ry.start - 0.5f || offsetY > ry.endInclusive + 0.5f
         ) {
             val anim = Animatable(Offset(offsetX, offsetY), Offset.VectorConverter)
             anim.animateTo(
-                Offset(offsetX.coerceIn(-lx, lx), offsetY.coerceIn(-ly, ly)),
+                Offset(offsetX.coerceIn(rx), offsetY.coerceIn(ry)),
                 spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMediumLow,
@@ -467,9 +589,9 @@ fun Modifier.comicZoomable(
                             holdZoomFired = true
                             holdZoomConsuming = true
                             state.holdZoomActive = true
-                            // 瞬时定位（不做 220ms 动画）：动画期间逐帧写 scale/offset 会与
-                            // 跟手 panBy 并发互写（前 220ms 手指位移被动画覆盖，抖动+落点漂移）
-                            state.snapZoomTo(minOf(2.8f, state.mediumScale()), down.position)
+                            // 与松手还原同一段 tween：[COMIC_ZOOM_ANIM_MS] 内放大到位；
+                            // 期间手指位移由 holdPanBy 并入动画帧（不再瞬跳）
+                            state.animateHoldZoomIn(minOf(2.8f, state.mediumScale()), down.position)
                         } else if (latestConfig.gestureLongPressPanel) {
                             panelLongPressed = true
                             holdZoomConsuming = true
@@ -536,7 +658,7 @@ fun Modifier.comicZoomable(
                             event.changes.forEach { c ->
                                 val d = c.positionChange()
                                 if (d != Offset.Zero) {
-                                    if (holdZoomFired) state.panBy(d)
+                                    if (holdZoomFired) state.holdPanBy(d)
                                     c.consume()
                                 }
                             }
@@ -622,23 +744,17 @@ fun Modifier.comicZoomable(
                             // rubberPan 阻尼漂移（无接管者时仍有到边橡皮手感，松手回弹）。
                             // 注意"该轴完全无余量"时翻页主轴也必须交还（FIT_WIDTH 竖向溢出时
                             // lx=0，继续消费会让水平翻页永久失效）
-                            val lx = state.panLimitX()
-                            val ly = state.panLimitY()
+                            val canPanX = state.canPanX
+                            val canPanY = state.canPanY
                             val realZoom = state.scale > 1.02f
                             val pageAxisIsX = latestConfig.direction != ComicDirection.TTB
-                            val atHEdge = lx > 0.5f && (
-                                (delta.x > 0 && state.offsetX >= lx - 0.5f) ||
-                                    (delta.x < 0 && state.offsetX <= -lx + 0.5f)
-                                )
-                            val atVEdge = ly > 0.5f && (
-                                (delta.y > 0 && state.offsetY >= ly - 0.5f) ||
-                                    (delta.y < 0 && state.offsetY <= -ly + 0.5f)
-                                )
+                            val atHEdge = canPanX && state.horizontalPanEdge(if (delta.x > 0) 1 else -1)
+                            val atVEdge = canPanY && state.verticalPanEdge(if (delta.y > 0) 1 else -1)
                             // 放大态到边是否交还翻页由 zoomWhileTurn 决定；
                             // 未放大(布局溢出)时到边/无余量必须交还
-                            val yieldH = (atHEdge || lx <= 0.5f) && (latestConfig.zoomWhileTurn || !realZoom)
-                            val yieldV = (atVEdge || ly <= 0.5f) && (latestConfig.zoomWhileTurn || !realZoom)
-                            if (lx > 0.5f || ly > 0.5f) {
+                            val yieldH = (atHEdge || !canPanX) && (latestConfig.zoomWhileTurn || !realZoom)
+                            val yieldV = (atVEdge || !canPanY) && (latestConfig.zoomWhileTurn || !realZoom)
+                            if (canPanX || canPanY) {
                                 // yield 的翻页主轴零位移（内容定住，页动）；非翻页主轴仍阻尼跟手
                                 val pX = if (yieldH && pageAxisIsX) 0f else delta.x
                                 val pY = if (yieldV && !pageAxisIsX) 0f else delta.y

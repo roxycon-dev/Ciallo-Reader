@@ -37,6 +37,31 @@ object ComicImagePipeline {
     /** 处理后位图长边上限（内存与性能护栏） */
     const val MAX_EDGE = 3200
 
+    /* ─────────────── 裁切输出尺寸缓存（D3 / §3.4） ───────────────
+     * 自动裁切是像素分析，输出尺寸在处理完成前不可知；但同一张图 + 同一裁切
+     * 参数是确定性的。缓存"裁切+拆片后、旋转前"的输出尺寸，让回看页在纹理
+     * 尚未重建时也能立即算出正确的页面矩形（远好于整屏纸张）。
+     * key = refId|cropMode|manualCrop|splitPosition（旋转由消费方换算）。
+     */
+    private const val CROP_SIZE_CACHE_ENTRIES = 1024
+    private val cropOutputSizes = object : android.util.LruCache<String, SizeI>(CROP_SIZE_CACHE_ENTRIES) {
+        override fun sizeOf(key: String, value: SizeI): Int = 1
+    }
+
+    fun cropSizeCacheKey(refId: String, geo: Geometry): String =
+        "$refId|${geo.cropMode.name}|${geo.manualCrop?.joinToString(",") ?: "-"}|${geo.splitPosition}"
+
+    fun rememberCropOutputSize(refId: String, geo: Geometry, width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        cropOutputSizes.put(cropSizeCacheKey(refId, geo), SizeI(width, height))
+    }
+
+    fun cropOutputSize(refId: String, geo: Geometry): SizeI? =
+        cropOutputSizes.get(cropSizeCacheKey(refId, geo))
+
+    /** 测试用：清空确定性尺寸缓存，避免跨用例污染。 */
+    internal fun clearCropOutputSizesForTest() = cropOutputSizes.evictAll()
+
     data class Geometry(
         val half: ComicSplitHalf = ComicSplitHalf.FULL,
         val splitPosition: Float = 0.5f,

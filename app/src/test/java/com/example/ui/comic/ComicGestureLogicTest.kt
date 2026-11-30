@@ -117,6 +117,54 @@ class ComicZoomStateTest {
     }
 
     @Test
+    fun `non centered content zooms around its actual origin`() {
+        val s = state(Size(1800f, 1600f), Size(900f, 1600f))
+        s.contentCenter = Offset(200f, 300f)
+        val focal = Offset(250f, 350f)
+        s.updateTransform(2f, Offset.Zero, focal)
+        assertEquals(2f, s.scale, 0.01f)
+        assertEquals(focal.x, 200f + (250f - 200f) * 2f + s.offsetX, 0.5f)
+        assertEquals(focal.y, 300f + (350f - 300f) * 2f + s.offsetY, 0.5f)
+    }
+
+    @Test
+    fun `top aligned oversized content uses asymmetric pan bounds`() {
+        val s = state(Size(900f, 2000f), Size(900f, 1600f))
+        s.contentCenter = Offset(450f, 1000f)
+        s.scale = 1f
+        s.panBy(Offset(0f, -5000f))
+        assertEquals(-640f, s.offsetY, 0.01f)
+        s.panBy(Offset(0f, 300f))
+        assertEquals(-340f, s.offsetY, 0.01f)
+        s.panBy(Offset(0f, 5000f))
+        assertEquals(240f, s.offsetY, 0.01f)
+    }
+
+    @Test
+    fun `positive asymmetric pan range rubber bands outward`() {
+        val s = state(Size(400f, 400f), Size(900f, 1600f))
+        s.contentCenter = Offset(200f, 300f)
+        s.scale = 2f
+        s.offsetX = 200f
+        s.panBy(Offset(5000f, 0f))
+        assertEquals(480f, s.offsetX, 0.01f)
+        s.panBy(Offset(-5000f, 0f))
+        assertEquals(20f, s.offsetX, 0.01f)
+    }
+
+    @Test
+    fun `asymmetric pan edges follow actual range endpoints`() {
+        val s = state(Size(900f, 2000f), Size(900f, 1600f))
+        s.contentCenter = Offset(450f, 1000f)
+        s.offsetY = -640f
+        assertTrue(s.verticalPanEdge(-1))
+        assertTrue(!s.verticalPanEdge(1))
+        s.offsetY = 240f
+        assertTrue(s.verticalPanEdge(1))
+        assertTrue(!s.verticalPanEdge(-1))
+    }
+
+    @Test
     fun `scale rubber bands beyond max instead of hard clamp`() {
         val s = state(Size(900f, 1600f), Size(900f, 1600f))
         // 界内正常放大到 max

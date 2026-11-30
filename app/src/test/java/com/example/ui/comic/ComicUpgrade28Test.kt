@@ -453,23 +453,20 @@ class ComicUpgrade28Test {
     }
 
     @Test
-    fun `FADE真交叉淡化 - 离场页恒1进场页自0淡入无黑场下陷`() {
-        // 离场页（off≥0）：保持不透明作底
+    fun `FADE真交叉淡化 - 新页先铺满旧页后段淡出无残页`() {
         assertEquals(1f, fadeCrossAlpha(0f))
         assertEquals(1f, fadeCrossAlpha(0.5f))
-        assertEquals(1f, fadeCrossAlpha(1f))
-        // 进场页（off<0）：自 0 线性淡入；两页叠加合成恒为 (1-p)旧 + p新
+        assertEquals(0.5f, fadeCrossAlpha(0.75f))
+        assertEquals(0f, fadeCrossAlpha(1f))
+        assertEquals(0f, fadeCrossAlpha(1.2f))
         assertEquals(0f, fadeCrossAlpha(-1f))
-        assertEquals(0.5f, fadeCrossAlpha(-0.5f))
-        assertEquals(0.9f, fadeCrossAlpha(-0.1f), 1e-6f)
-        // 越界钳制：远处页不可见
+        assertEquals(0.5f, fadeCrossAlpha(-0.75f))
+        assertEquals(1f, fadeCrossAlpha(-0.5f))
+        assertEquals(1f, fadeCrossAlpha(-0.1f), 1e-6f)
         assertEquals(0f, fadeCrossAlpha(-1.5f))
-        // 中点合成亮度检验（纸底 247）：离场页 alpha=1 在下、进场页 alpha=0.5
-        // 叠于其上 → 合成 = 0.5·247 + 0.5·247 = 247 恒定不变暗；
-        // 旧版两页同衰减到 0.08，中点合成仅 ~20（黑场下陷）——此断言钉死回归
-        val paper = 247f
-        val p = fadeCrossAlpha(-0.5f)          // 0.5
-        val composite = p * paper + (1f - p) * paper
+        val outgoing = fadeCrossAlpha(0.5f)
+        val incoming = fadeCrossAlpha(-0.5f)
+        val composite = incoming * 247f + outgoing * (1f - incoming) * 247f
         assertTrue("中点合成 $composite 不得下陷", composite > 200f)
     }
 

@@ -499,13 +499,13 @@ python novel-reader/.workbuddy/stale_check.py
 | `ComicImagePipeline.kt`（1207 行） | **图像处理管线** | 见下方算法 |
 | `ComicPageLoader.kt`（1116 行） | 页面加载器 | 解码限幅、processed/preview/thumb/region 多级 LRU、`pinIfWindowed` 窗口钉住、`preloadWindow`（仅 Wi-Fi 开关）、`ComicProcessedDiskCache` 落盘、`exifOrientationOf`（EXIF 方向）、**`decodeRemote` 必须 `.allowHardware(false)`**（Coil 默认产出 HARDWARE 位图，喂 CURL 软件画布 `drawBitmap` 抛 IAE，曾导致"翻页不推进 + 整屏白"） |
 | `ComicPageLayout.kt`（255 行） | 布局引擎 | `ComicSpread` / `ComicSlot` / `ComicSplitHalf`；`ComicScrollStrategy`（条漫 = 用户间距 + 可关磁吸；无缝 = 0 间距 + 自由滚动；两者均跟随像素进度）；`verticalPreloadIndices`（两种列表均提前 4 页） |
-| `ComicZoomGesture.kt`（848 行） | 缩放手势 | `ComicZoomState`（三档双击、`stepScales`、橡皮筋 `rubberPan`、`fling` + `settle`）、`ComicGestureCallbacks`（点击分区/长按/捏合/边缘返回/缩放态边缘滑） |
+| `ComicZoomGesture.kt`（973 行） | 缩放手势 | `ComicZoomState`（三档双击、`stepScales`、橡皮筋 `rubberPan`、`fling` + `settle`）、`animateHoldZoomIn`（长按放大与松手还原共用 `COMIC_ZOOM_ANIM_MS` 一条 tween，动画期跟手位移由 `holdPanBy` 并入动画帧，`transformToken` 代次校验防旧动画同帧互写）、`ComicGestureCallbacks`（点击分区/长按/捏合/边缘返回/缩放态边缘滑） |
 | `ComicReaderChrome.kt`（846 行） | 阅读 UI 框架 | `ComicTopBar` / `ComicBottomBar` / `ChapterNavButton` / `ComicThumbPreview`；纵向滑条、百分比与像素定位共用滚动指标，含阅读进度语义；缩略图气泡跟随实际滑条落点；阅读玻璃由采样背景与 ReadingGlassStyle 提供；所有模式直接以当前页像素提供玻璃背景，不保留活动阅读 RenderNode 引用（见 4.20） |
 | `ComicReaderSheets.kt`（2081 行） | 设置面板 | 七 Tab（翻页/显示/图像/翻译/主题/自动/手势）+ 目录页 + 预设页 + **手动裁边编辑器**（`CropCanvas`，`rememberUpdatedState` 修四边互覆） |
 | `ComicReaderBackground.kt`（164 行） | 背景 | 纯色 / `paperTexture` 程序化纸纹 / 沉浸动态主色（挂钟驱动逐帧插值，模拟器假 vsync 会让时间基准 tween 跳终值） |
 | `ComicSceneEngine.kt`（274 行） | 氛围音 | `ComicAmbientAudio`：CC0 分层 MediaPlayer 循环 + 等功率交叉淡化；无素材时 `Synth` 合成兜底（Rain/Ocean/Campfire/Night/Breeze） |
 | `ComicSceneFx.kt`（629 行） | 氛围粒子特效 | `ComicSceneFxEngine`：粒子 Euler 积分 + `stepRain` / `stepSnow` / `stepSakura`（三运动叠加）/ `stepFirefly` / `stepCampfire` / `stepDrift` + 涟漪 |
-| `ComicHarismCurl.kt`（1818 行） | harism 卷页整合层 | 见下方；1.3.0 相邻跨页预览 / 最终图同时通知，纹理直接查询共享精确缓存；翻页期间延后刷新，先校验当前跨页再撤销旧待刷新回调 |
+| `ComicHarismCurl.kt`（2338 行） | harism 卷页整合层 | 见下方；1.3.0 相邻跨页预览 / 最终图同时通知，纹理直接查询共享精确缓存；翻页期间延后刷新，先校验当前跨页再撤销旧待刷新回调 |
 | `ComicProcessedDiskCache.kt`（118 行） | 处理后页落盘缓存 | 键化文件 + `trimLocked` 容量治理 |
 | `ComicPanelDesign.kt`（301 行） | 面板设计令牌 | `PanelSectionCard` / `PanelTabRow` / `PanelSlider`（带 snap 与 reverse，手势读取最新回调，避免重组后旧定位闭包）/ `PanelSwitch` / `PanelBgSwatch` / `PanelDecorativeIcon`（装饰标记共享语义策略） |
 | `Anime4KCnn.kt`（257 行）+ `Anime4KCnnWeights.kt`（257 行） | **Anime4K CNN CPU 引擎** | 固定权重网络（脚本机器提取自上游 GLSL）：`RESTORE_S`（轻量线条重建）+ `UPSCALE_S`（2x 超分）；列主序 mat4 求值 / `go_0·go_1` 正负半波激活 / **残差语义**（`restore` 末层输出是卷积增量，合成必须 `plane + out*d`，写成 `plane+(out-plane)*d` 会把整页压暗近黑）/ depth-to-space |
@@ -1531,6 +1531,7 @@ python novel-reader/.workbuddy/stale_check.py
 | 原文件批量分享与收藏详情链接 | `BookShareHelper.kt` / `FavoriteShareHelper.kt` / `DetailLink.kt` / `ComicParser.kt` | 源文件优先、全附件授权与 MIME 聚合；收藏按来源身份解析，公开链接持久化；漫画原归档归属解压目录 |
 | 漫画配置正常化与书级隔离 | `ComicReaderConfig.kt` / `ComicSettingsStore.kt` / `ComicReaderCore.kt` | 54 字段统一修复非有限数与边界；关本书覆盖读取全局；仅未完成持久化任务退出时 flush，避免盖掉新默认预设 |
 | 原生 CURL 首次缩放交接 | `ComicHarismCurl.kt` / `ComicZoomGesture.kt` | 双击 / 按住 / 双指从原生首帧连续交给共享缩放；单页 / 双页复用共享高清加载内容，按实际 fit / RTL / 间隙布局，背景独立 |
+| 长按放大动效一致性 | `ComicZoomGesture.kt` / `ComicHarismCurl.kt` | 长按放大与松手还原共用同一条 220ms tween（进出一致）；动画期间手指平移并入动画帧而非直写 offset，中途松手/加指从当前倍数连续回缩，`transformToken` 代次校验让被接管的旧动画当帧停写 |
 | 漫画自动阅读仲裁 | `ComicReaderCore.kt` / `ComicHarismCurl.kt` | 面板与 RESUMED 生命周期门控，缩放暂停；垂直 dt 钳制并避让触摸，canScrollForward 判断真实底部 |
 | 临时合页统一规则 | `ComicReaderConfig.kt` / `ComicPageLayout.kt` | 两入口统一移除相邻锚点，末页不合；双方免拆分，垂直忽略合页，换章清旧锚点 |
 

@@ -53,7 +53,7 @@ class ComicCurlEnhancementPagingTest {
         assertEquals(expected, texture.getPixel(texture.width / 2, texture.height / 2))
     }
 
-    @Test fun nextPageUsesAReadablePreviewWhileEveryEnhancementModeIsStillProcessing() = runBlocking {
+    @Test fun nextPageWaitsForTheFinalOriginalWhileEveryEnhancementModeIsStillProcessing() = runBlocking {
         val file = File(context.cacheDir, "curl-next-preview.png")
         file.outputStream().use { bitmap(Color.BLUE).compress(Bitmap.CompressFormat.PNG, 100, it) }
         try {
@@ -72,10 +72,10 @@ class ComicCurlEnhancementPagingTest {
                     withTimeout(8000) { loader.previewEpoch.first { loader.peekReadingPreview(key) != null } }
                     assertFalse("Enhancement is deliberately blocked", load.isCompleted)
                     assertNull("The collector has not staged the neighbor yet", ctrl.getCache(key))
-                    // PageProvider can run before Compose receives the notification.
-                    assertInk(Color.BLUE, ctrl.composeSpread(1, 96, 144, mirrorForRenderer = false))
-                    assertTrue(ctrl.syncReadingWindow(listOf(0, 1), cfg, state))
-                    assertNotNull("The neighbor preview is staged before the turn", ctrl.getCache(key))
+                    // A preview is never used as a CURL page texture; show neutral paper until final.
+                    assertInk(0xFFF7FBF7.toInt(), ctrl.composeSpread(1, 96, 144, mirrorForRenderer = false))
+                    ctrl.syncReadingWindow(listOf(0, 1), cfg, state)
+                    assertNull("The neighbor preview must not be staged", ctrl.getCache(key))
                     assertFalse(ctrl.hasFinalBitmap(key))
                     // Real MangaJaNai weights are downloaded separately and verified by
                     // the desktop graph smoke test; JVM UI tests exercise its preview.
@@ -91,8 +91,6 @@ class ComicCurlEnhancementPagingTest {
                     assertTrue(ctrl.hasFinalBitmap(key))
                     assertFalse("Repeated notifications do not keep rebuilding textures",
                         ctrl.syncReadingWindow(listOf(0, 1), cfg, state))
-                    assertFalse("Late previews cannot replace the final page",
-                        ctrl.putPreviewCache(key, bitmap(Color.GREEN)))
                 } finally {
                     load.cancel()
                     loader.shutdown()
@@ -108,7 +106,7 @@ class ComicCurlEnhancementPagingTest {
         val ctrl = controller(loader, cfg, listOf(slot))
         val key = slotCacheKey(slot, cfg, state)
         try {
-            ctrl.putPreviewCache(key, bitmap(Color.BLUE))
+            loader.putReadingPreviewForTest(key, bitmap(Color.BLUE))
             val final = bitmap(Color.RED)
             loader.putProcessedForTest(key, final)
             assertInk(Color.RED, ctrl.composeSpread(0, 96, 144, mirrorForRenderer = false))
@@ -147,11 +145,18 @@ class ComicCurlEnhancementPagingTest {
                 slots.all { loader.peekReadingPreview(slotCacheKey(it, cfg, state)) != null }
             } }
             assertTrue(loads.none { it.isCompleted })
-            assertTrue(ctrl.syncReadingWindow(listOf(0, 1), cfg, state))
+            assertFalse(ctrl.syncReadingWindow(listOf(0, 1), cfg, state))
             val h = ctrl.toHarism(1)
+            assertInk(0xFFF7FBF7.toInt(), ctrl.composeUnit(h - 1, 144, 96, mirrorForRenderer = false))
+            assertInk(0xFFF7FBF7.toInt(), ctrl.composeUnit(h, 144, 96, mirrorForRenderer = false))
+            slots.forEach { assertFalse(ctrl.hasFinalBitmap(slotCacheKey(it, cfg, state))) }
+            gate.release()
+            val results = withTimeout(8_000) { loads.map { it.await() } }
+            results.forEach { assertNull(it.error) }
+            assertTrue(ctrl.syncReadingWindow(listOf(0, 1), cfg, state))
             assertInk(Color.BLUE, ctrl.composeUnit(h - 1, 144, 96, mirrorForRenderer = false))
             assertInk(Color.RED, ctrl.composeUnit(h, 144, 96, mirrorForRenderer = false))
-            slots.forEach { assertFalse(ctrl.hasFinalBitmap(slotCacheKey(it, cfg, state))) }
+            slots.forEach { assertTrue(ctrl.hasFinalBitmap(slotCacheKey(it, cfg, state))) }
         } finally {
             loads.forEach { it.cancel() }
             loader.shutdown()

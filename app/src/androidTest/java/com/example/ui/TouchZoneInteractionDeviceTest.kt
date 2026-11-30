@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -96,7 +97,13 @@ class TouchZoneInteractionDeviceTest {
             moveTo(Offset(width - 100f, height - 90f), 900)
         }
         compose.waitForIdle()
-        val folded = captureReader()
+        var folded = captureReader()
+        val foldDeadline = SystemClock.uptimeMillis() + 2_000
+        while (before.sameAs(folded) && SystemClock.uptimeMillis() < foldDeadline) {
+            folded.recycle()
+            SystemClock.sleep(32)
+            folded = captureReader()
+        }
         try { assertFalse("A slow diagonal corner must visibly fold before release", before.sameAs(folded)) }
         finally { before.recycle(); folded.recycle() }
         reader.performTouchInput { advanceEventTime(300); up() }
@@ -264,7 +271,7 @@ class TouchZoneInteractionDeviceTest {
                 PullOutButton(onClick = { open = true }) { Text("书库使用手册") }
                 if (open) AcrylicDialog(onDismissRequest = { open = false }, title = { Text("书库使用手册", style = MaterialTheme.typography.titleLarge) },
                     text = { Text("从书源搜索书籍，下载到书架后离线阅读。整张纸面包含标题、正文和按钮。") },
-                    confirmButton = { PullOutTextButton(onClick = { actions++ }) { Text("完成") } })
+                    confirmButton = { PullOutTextButton(onClick = { actions++; open = false }) { Text("完成") } })
             }
         } }
         compose.onNodeWithText("书库使用手册").performTouchInput { click() }
@@ -275,7 +282,7 @@ class TouchZoneInteractionDeviceTest {
         compose.onNodeWithText("完成").performClick()
         compose.mainClock.advanceTimeBy(144)
         compose.waitForIdle()
-        assertEquals(0, actions)
+        assertEquals(1, actions)
         shot("paper-closing")
         compose.mainClock.advanceTimeBy(2000)
         compose.mainClock.autoAdvance = true

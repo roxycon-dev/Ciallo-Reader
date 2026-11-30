@@ -186,11 +186,13 @@ class ComicEnhancementV2Test {
         }
     }
 
-    @Test fun aLateReadingPreviewCannotReplaceTheFinalCurlBitmap() {
+    @Test fun aReadingPreviewNeverEntersTheCurlFinalCache() {
+        val app = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val loader = ComicPageLoader(app)
         val ref = ComicPageRef.Remote("preview-final-order", "https://example.invalid/page.jpg")
         val slot = ComicSlot(ref, 0)
         val config = ComicReaderConfig(enhanceMode = ComicEnhanceMode.SUPER_RES)
-        val controller = ComicHarismController().apply {
+        val controller = ComicHarismController(loader).apply {
             this.config = config
             this.layout = ComicLayout(listOf(ComicSpread(0, listOf(slot))), emptyMap())
             currentSpreadHint = 0
@@ -198,12 +200,14 @@ class ComicEnhancementV2Test {
         val key = slotCacheKey(slot, config, ComicBookState())
         val preview = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) }
         val final = Bitmap.createBitmap(128, 192, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
-        assertTrue(controller.putPreviewCache(key, preview))
-        controller.putCache(key, final)
-        assertFalse("Late progressive/neighbor events cannot downgrade the final page", controller.putPreviewCache(key, preview))
-        assertSame(final, controller.getCache(key))
-        controller.clearCache()
-        assertTrue("A new load can publish its own preview after reset", controller.putPreviewCache(key, preview))
+        try {
+            loader.putReadingPreviewForTest(key, preview)
+            assertNull(controller.getCache(key))
+            assertFalse(controller.syncReadingWindow(listOf(0), config, ComicBookState()))
+            loader.putProcessedForTest(key, final)
+            assertTrue(controller.syncReadingWindow(listOf(0), config, ComicBookState()))
+            assertSame(final, controller.getCache(key))
+        } finally { loader.shutdown() }
     }
 
     @Test fun edgeReconstructionImprovesDegradedDiagonalAgainstKnownReferenceAndExportsEvidence() {

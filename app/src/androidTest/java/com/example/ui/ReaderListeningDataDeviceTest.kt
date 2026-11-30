@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.data.ListeningChapter
@@ -105,6 +109,37 @@ class ReaderListeningDataDeviceTest {
             awaitPlaying(manager)
             assertEquals(2, manager.state.value.paragraph)
         } finally {
+            activity.scenario.onActivity { manager.release() }
+        }
+    }
+
+    @Test fun notificationDuckDoesNotInterruptSpeech() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = TtsManager(app)
+        val audio = app.getSystemService(AudioManager::class.java)
+        val chapter = ListeningChapter("device-focus", "first", "Ciallo", "Focus test",
+            spokenParagraphs("A quiet evening in the library. ".repeat(20)))
+        var focusRequest: AudioFocusRequest? = null
+        try {
+            activity.scenario.onActivity { manager.play(chapter, 0, 1f, 1f) }
+            awaitPlaying(manager)
+            if (Build.VERSION.SDK_INT >= 26) {
+                focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .build()
+                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(focusRequest!!))
+            } else {
+                @Suppress("DEPRECATION")
+                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED,
+                    audio.requestAudioFocus(null, AudioManager.STREAM_NOTIFICATION, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK))
+            }
+            android.os.SystemClock.sleep(500)
+            assertNull(manager.state.value.error)
+            assertTrue("Notification ducking must not pause speech", manager.state.value.playing)
+        } finally {
+            if (Build.VERSION.SDK_INT >= 26) focusRequest?.let { audio.abandonAudioFocusRequest(it) }
             activity.scenario.onActivity { manager.release() }
         }
     }

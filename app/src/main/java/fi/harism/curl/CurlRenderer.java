@@ -50,6 +50,9 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 	// Project adaptation (round 6): never-curled background mesh (paper
 	// texture etc.), drawn before every page mesh.
 	private CurlMesh mBackgroundMesh;
+	// Three-state integration hook: page meshes are hidden while the Compose
+	// static layer owns the page pixels (IDLE/ZOOM), and shown during a curl.
+	private boolean mPageMeshesVisible = true;
 	private RectF mMargins = new RectF();
 	private CurlRenderer.Observer mObserver;
 	// Page rectangles.
@@ -59,6 +62,13 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 	private int mViewMode = SHOW_ONE_PAGE;
 	// Project adaptation: explicit pixel-rect override active.
 	private boolean mExplicitPageRect = false;
+	// Last explicit rects in display (pre-mirror) pixel coordinates, plus the
+	// viewport they were measured in. A viewport change rescales these instead
+	// of dropping to the full-screen fallback (D3: full-screen paper flash).
+	private RectF mExplicitLeftPx;
+	private RectF mExplicitRightPx;
+	private int mExplicitViewportWidth;
+	private int mExplicitViewportHeight;
 	private boolean mRightToLeft = false;
 
 	/** Mirror the book geometry, while the provider keeps page artwork upright. */
@@ -132,12 +142,15 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 			mBackgroundMesh.onDrawFrame(gl);
 		}
 
-		gl.glPushMatrix();
-		if (mRightToLeft) gl.glScalef(-1f, 1f, 1f);
-		for (int i = 0; i < mCurlMeshes.size(); ++i) {
-			mCurlMeshes.get(i).onDrawFrame(gl);
+		if (mPageMeshesVisible) {
+			gl.glPushMatrix();
+			if (mRightToLeft) gl.glScalef(-1f, 1f, 1f);
+			for (int i = 0; i < mCurlMeshes.size(); ++i) {
+				mCurlMeshes.get(i).onDrawFrame(gl);
+			}
+			gl.glPopMatrix();
 		}
-		gl.glPopMatrix();
+		mObserver.onDrawFrameFinished();
 	}
 
 	/**
@@ -147,6 +160,19 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 	 */
 	public synchronized void setBackgroundMesh(CurlMesh mesh) {
 		mBackgroundMesh = mesh;
+	}
+
+	/**
+	 * Three-state integration hook: when false only the background mesh/clear
+	 * color is rendered; page meshes stay allocated but are skipped. The GL
+	 * thread reads this flag under the same monitor as every scene mutation.
+	 */
+	public synchronized void setPageMeshesVisible(boolean visible) {
+		mPageMeshesVisible = visible;
+	}
+
+	public synchronized boolean isPageMeshesVisible() {
+		return mPageMeshesVisible;
 	}
 
 	/** Full viewport rect in view coordinates (background mesh target). */
@@ -248,13 +274,38 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 	 * left == null disables the override and restores margin-based layout.
 	 */
 	public void setPageRectPixels(RectF leftPx, RectF rightPx) {
-		if (leftPx == null || rightPx == null || mViewportWidth <= 0
-				|| mViewportHeight <= 0) {
+		if (leftPx == null || rightPx == null) {
 			mExplicitPageRect = false;
+			mExplicitLeftPx = null;
+			mExplicitRightPx = null;
 			updatePageRects();
 			return;
 		}
+		// Store display-space rects (pre RTL mirror) so a later viewport or
+		// direction change can re-derive the view rects without losing them.
+		mExplicitLeftPx = new RectF(leftPx);
+		mExplicitRightPx = new RectF(rightPx);
 		mExplicitPageRect = true;
+		if (mViewportWidth <= 0 || mViewportHeight <= 0) {
+			// No valid viewport yet; onSurfaceChanged will apply the stored rects.
+			mExplicitViewportWidth = mViewportWidth;
+			mExplicitViewportHeight = mViewportHeight;
+			return;
+		}
+		mExplicitViewportWidth = mViewportWidth;
+		mExplicitViewportHeight = mViewportHeight;
+		applyExplicitPageRects(1f, 1f);
+	}
+
+	/** Applies the stored display rects scaled into the current viewport. */
+	private void applyExplicitPageRects(float scaleX, float scaleY) {
+		if (mExplicitLeftPx == null || mExplicitRightPx == null) return;
+		RectF leftPx = new RectF(
+				mExplicitLeftPx.left * scaleX, mExplicitLeftPx.top * scaleY,
+				mExplicitLeftPx.right * scaleX, mExplicitLeftPx.bottom * scaleY);
+		RectF rightPx = new RectF(
+				mExplicitRightPx.left * scaleX, mExplicitRightPx.top * scaleY,
+				mExplicitRightPx.right * scaleX, mExplicitRightPx.bottom * scaleY);
 		if (mRightToLeft) {
 			RectF physicalRight = rightPx;
 			if (mViewMode == SHOW_TWO_PAGES) {
@@ -309,11 +360,16 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 		if (mViewRect.width() == 0 || mViewRect.height() == 0) {
 			return;
 		}
-		if (mExplicitPageRect) {
-			// Explicit rects were pushed in pixels for the current viewport;
-			// a viewport (size) change invalidates the conversion, so drop the
-			// override - the integration layer re-pushes rects after onSizeChanged.
-			mExplicitPageRect = false;
+		if (mExplicitPageRect && mExplicitLeftPx != null && mExplicitRightPx != null) {
+			// D3: never fall back to the full-screen paper once explicit rects
+			// exist. Rescale the last rects by the viewport ratio until the
+			// integration layer pushes fresh ones (setPageRectPixels).
+			float sx = mExplicitViewportWidth > 0
+					? (float) mViewportWidth / mExplicitViewportWidth : 1f;
+			float sy = mExplicitViewportHeight > 0
+					? (float) mViewportHeight / mExplicitViewportHeight : 1f;
+			applyExplicitPageRects(sx, sy);
+			return;
 		}
 		if (mViewMode == SHOW_ONE_PAGE) {
 			mPageRectRight.set(mViewRect);
@@ -358,6 +414,9 @@ public class CurlRenderer implements GLSurfaceView.Renderer {
 		 * intended to be used for animation purposes.
 		 */
 		public void onDrawFrame();
+
+		/** Called after the background and page meshes have been submitted for drawing. */
+		public default void onDrawFrameFinished() { }
 
 		/**
 		 * Called once page size is changed. Width and height tell the page size

@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -25,6 +26,10 @@ import kotlin.random.Random
  *         anim(NONE/SLIDE/FADE/CURL) fit page(spacing 值) scene snap(0/1) shiftX shiftY
  */
 class ComicVisualProbeActivity : ComponentActivity() {
+
+    companion object {
+        @Volatile var currentPage = AtomicInteger(-1)
+    }
 
     /**
      * 与 MainActivity 相同的音量键拦截（第 28 条）：探针 Activity 独立于主 Activity，
@@ -44,6 +49,7 @@ class ComicVisualProbeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentPage.set(-1)
         // v2：纸底带可区分色调（暖米/冷蓝/青绿，亮度均落在 dominantBackground
         // 的 [24,238] 统计区间内）——第 25 条验收要求"色调差异明显的相邻两页"，
         // 旧版近白纸底被近白过滤排除，主色提取退化为小圆点噪声，渐变不可测。
@@ -125,6 +131,7 @@ class ComicVisualProbeActivity : ComponentActivity() {
                 chapterTitle = "$mode · $direction · $anim" + (remoteUrlBase?.let { " · REMOTE" } ?: ""),
                 bookKey = null,
                 initialPage = 0,
+                onPageChanged = { page, _ -> currentPage.set(page) },
                 modifier = Modifier.fillMaxSize(),
                 onExit = { finish() },
             )
