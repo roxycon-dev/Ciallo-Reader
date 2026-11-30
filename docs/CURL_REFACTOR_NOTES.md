@@ -73,9 +73,9 @@
   -PincludeX86 --offline --no-daemon --no-watch-fs --no-build-cache --max-workers=1
 ```
 
-结果：121 tests，0 failures，0 errors，0 skipped。
+结果（1.6.12 最终包）：定向 96 tests，0 failures，0 errors，0 skipped（含新增的长按放大动效 4 项）。
 
-漫画广泛回归：382 tests，11 failed。失败为既有且未触及的用例：`ComicFeaturePolishTest` 1 项、`ComicReaderScreenshotTest` 4 项、`Release132Test` 4 项、`Release133Test` 2 项；本次定向 CURL/FADE/缩放用例全部通过。
+漫画包全量：375 tests，11 failed。失败为既有且本次未触及的用例：`ComicFeaturePolishTest` 1 项、`ComicReaderScreenshotTest` 4 项、`Release132Test` 4 项、`Release133Test` 2 项；本次定向 CURL/FADE/缩放/长按用例全部通过。
 
 ## 四、Android 模拟器验证
 
@@ -92,10 +92,10 @@
 
 - APK：`dist/Ciallo-Reader-v1.6.12.apk`
 - 包名：`com.aistudio.novelreader.kxmpzq`；`versionCode=274`；`versionName=1.6.12`
-- 大小：31,518,318 bytes；ABI：`arm64-v8a`；`minSdk=24`；`targetSdk=35`
-- SHA-256：`90c670d866268bc8d61710943a9e7770ec00e219ff48e1420ed622c8b3eb8f07`
+- 大小：31,521,166 bytes；ABI：`arm64-v8a`；`minSdk=24`；`targetSdk=35`
+- SHA-256：`30b634d29abacdf33c22adfbb01445070e61283d61806611a1ad314bd7ae5158`
 - 签名：APK Signature Scheme v2/v3 均通过；证书 SHA-256：`3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`
-- 构建：`tools/build-secure-release.ps1`，JBR 21，离线 release 构建；未使用退役 `.signing` 密钥。
+- 构建：`./gradlew :app:assembleRelease`（JBR 21）；未使用退役 `.signing` 密钥。Release 变体首次构建若报 `zoneAt / touchZoneGestures / comicTurnTravel` 未解析，删 `app/build/tmp/kotlin-classes/release` 后重编即可（陈旧增量产物，与源码无关）。
 
 ## 六、原图使用口径
 

@@ -2,8 +2,8 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准**：2026-11-29 · 1.6.11 / 273；本轮 3D 卷页左手修复见第 102 章，1.6.11 编码修复见第 101 章。
-> `app` 模块：**443 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **212 文件 / 1257 项定义**；设备测试 **74 文件 / 249 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
+> **校准基准**：2026-11-30 · 1.6.12 / 274；本轮 3D 卷页重构与长按放大渐变见第 103 章，3D 卷页左手修复见第 102 章，1.6.11 编码修复见第 101 章。
+> `app` 模块：**507 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **234 文件 / 1380 项定义**；设备测试 **87 文件 / 292 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
 >
 > **覆盖度声明**：第 4 章逐包逐文件覆盖了 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose`
 > 四个模块源码目录共 **800 个 Kotlin / Java 文件**（含测试与 4 个 vendored `.java`）；现有文件名已全部补录，完整清单与新增记录见 4.8–4.35。反向检查保留六条明确标注已删除的历史文件；覆盖统计为 2026-11-05 工作区快照。
@@ -57,13 +57,13 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.6.6 / 267**；本轮发布记录见第 98 章 |
+| 当前版本 | **1.6.12 / 274**；本轮发布记录见第 103 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen |
 | 架构 | MVVM + StateFlow + Repository；单 Activity + Navigation Compose |
 | 构建 | Gradle Kotlin DSL，4 模块工程 |
-| APK | 当前 1.5.16 / 258；签名、升级与发布回执见第 95 章 |
+| APK | 当前 1.6.12 / 274（`dist/Ciallo-Reader-v1.6.12.apk`）；签名、升级与发布回执见第 95 章 |
 | 测试 | 212 个 JVM 文件 / 1257 项定义；74 个设备文件 / 249 项定义；本轮新增 3 项插图回归，data/components 共 189 项中 187 项通过、2 项既有失败与改动前一致，见第 95 章 |
 
 **已移除的依赖**（历史文档里还写着，注意别再用）：`moshi-kotlin`（连 `kotlin-reflect`，序列化点改 `org.json` 手写）、`flexible-bottomsheet-material3`（从未使用）、ML Kit（国内设备无 GMS，在线兜底改自定义 AI 接口 / 在线翻译）。
@@ -204,7 +204,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `PreferencesManager.kt`（332 行） | SharedPreferences 封装 | 主题/护眼/方向/字体/滑条/每日目标/阅读时长与连续打卡（`calculateStreak`）、`migrateCardTweaksDefaultsV2` |
 | `PrivacyManager.kt`（122 行） | 隐私模式 | PBKDF2 120000 次、随机盐、旧 SHA-256 验证后升级，失败冷却；CPU 工作由 suspend 回调移出主线程。 |
 | `BackupManager.kt`（149 行） | 本地备份 | 完整 ZIP 导入导出、旧 JSON 兼容；设置页 SAF 入口、暂停后台下载后恢复。 |
-| `TtsManager.kt`（114 行） | TTS 朗读 | 段落级 `startReading/pause/next/previous/stop`，`isPlaying` / `currentParagraphIndex` StateFlow |
+| `TtsManager.kt`（901 行） | TTS 朗读 | 段落级 `startReading/pause/next/previous/stop`，`isPlaying` / `currentParagraphIndex` StateFlow；通知类音频焦点丢失（duck）时降音量不打断，电话/永久丢失才暂停 |
 | `BackupArchive.kt`（204 行） | 流式 ZIP 备份 | 12 张用户数据表、带类型设置、私有书籍与图片；文件路径重定位，恢复事务校验；不含凭据/模型/活跃下载。 |
 | `CharsetSniffer.kt`（44 行） | 文本编码嗅探 | BOM / UTF-8 合法性及多字节采样边界，旧中文编码兜底。 |
 | `ContentMutationGate.kt`（9 行） | 内容变更互斥 | 统一导入/删除/备份/恢复锁顺序，epoch 拒绝恢复前排队的进度和统计写入。 |
@@ -493,11 +493,11 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
-| `ComicReaderCore.kt`（2415 行） | 阅读核心状态机 | 五模式 × 三方向编排；`ComicPagedReader`（Pager）/ `ComicVerticalList`（条漫/无缝）；纵向列表按项内像素偏移同步滑条与百分比，滑条支持长图内定位；`ComicMagneticPager`（磁吸）、`dampEdgeDrag` 越界阻尼、`fadeCancelOffset` / `fadeCrossAlpha`（FADE 引擎纯函数，按引擎镜像分轴抵消 LTR/RTL/TTB 位移）；`engineFadeAlpha` 引擎切换 240ms 淡入（GL 引擎豁免）；`ComicVolumeKeyBridge` 音量键翻页；翻译调度 `scheduleTranslationWindow`；`rememberPageBitmap`（所有渲染器共享当前页优先、渐进预览、高清失败保留预览与重试）；Pager 的长期 collector 与等长章节复用的磁吸 `pointerInput` 经 `rememberUpdatedState` 调用当前章节回调，防止预加载跨章后页码状态失联 |
+| `ComicReaderCore.kt`（2457 行） | 阅读核心状态机 | 五模式 × 三方向编排；`ComicPagedReader`（Pager）/ `ComicVerticalList`（条漫/无缝）；纵向列表按项内像素偏移同步滑条与百分比，滑条支持长图内定位；`ComicMagneticPager`（磁吸）、`dampEdgeDrag` 越界阻尼、`fadeCancelOffset` / `fadeCrossAlpha`（FADE 引擎纯函数，按引擎镜像分轴抵消 LTR/RTL/TTB 位移）；`engineFadeAlpha` 引擎切换 240ms 淡入（GL 引擎豁免）；`ComicVolumeKeyBridge` 音量键翻页；翻译调度 `scheduleTranslationWindow`；`rememberPageBitmap`（所有渲染器共享当前页优先、渐进预览、高清失败保留预览与重试）；Pager 的长期 collector 与等长章节复用的磁吸 `pointerInput` 经 `rememberUpdatedState` 调用当前章节回调，防止预加载跨章后页码状态失联 |
 | `ComicReaderConfig.kt`（410 行） | 配置模型 | 全部可调参数 + 枚举（`ComicMode` / `ComicDirection` / `ComicFit` / `ComicEnhanceMode` / `ComicScene` / `ComicPageAnim` / `ComicGestureAction`）；`imagePipelineFingerprint`（决定处理后缓存键）；`ComicBookState`（含 `pageRotations` / `mergeAnchors`） |
 | `ComicSettingsStore.kt`（345 行） | 设置持久化 | 全局配置 + **每本独立配置** + 预设（内置/自建/收藏/默认）+ 自定义缩放预设；内置模板迁移保留用户配置，缺失模板直接补齐，避免递归 |
-| `ComicImagePipeline.kt`（1207 行） | **图像处理管线** | 见下方算法 |
-| `ComicPageLoader.kt`（1116 行） | 页面加载器 | 解码限幅、processed/preview/thumb/region 多级 LRU、`pinIfWindowed` 窗口钉住、`preloadWindow`（仅 Wi-Fi 开关）、`ComicProcessedDiskCache` 落盘、`exifOrientationOf`（EXIF 方向）、**`decodeRemote` 必须 `.allowHardware(false)`**（Coil 默认产出 HARDWARE 位图，喂 CURL 软件画布 `drawBitmap` 抛 IAE，曾导致"翻页不推进 + 整屏白"） |
+| `ComicImagePipeline.kt`（1232 行） | **图像处理管线** | 见下方算法 |
+| `ComicPageLoader.kt`（1152 行） | 页面加载器 | 解码限幅、processed/preview/thumb/region 多级 LRU、`pinIfWindowed` 窗口钉住、`preloadWindow`（仅 Wi-Fi 开关）、`ComicProcessedDiskCache` 落盘、`exifOrientationOf`（EXIF 方向）、**`decodeRemote` 必须 `.allowHardware(false)`**（Coil 默认产出 HARDWARE 位图，喂 CURL 软件画布 `drawBitmap` 抛 IAE，曾导致"翻页不推进 + 整屏白"）；裁切输出尺寸缓存区分阅读预览与最终处理位图 |
 | `ComicPageLayout.kt`（255 行） | 布局引擎 | `ComicSpread` / `ComicSlot` / `ComicSplitHalf`；`ComicScrollStrategy`（条漫 = 用户间距 + 可关磁吸；无缝 = 0 间距 + 自由滚动；两者均跟随像素进度）；`verticalPreloadIndices`（两种列表均提前 4 页） |
 | `ComicZoomGesture.kt`（973 行） | 缩放手势 | `ComicZoomState`（三档双击、`stepScales`、橡皮筋 `rubberPan`、`fling` + `settle`）、`animateHoldZoomIn`（长按放大与松手还原共用 `COMIC_ZOOM_ANIM_MS` 一条 tween，动画期跟手位移由 `holdPanBy` 并入动画帧，`transformToken` 代次校验防旧动画同帧互写）、`ComicGestureCallbacks`（点击分区/长按/捏合/边缘返回/缩放态边缘滑） |
 | `ComicReaderChrome.kt`（846 行） | 阅读 UI 框架 | `ComicTopBar` / `ComicBottomBar` / `ChapterNavButton` / `ComicThumbPreview`；纵向滑条、百分比与像素定位共用滚动指标，含阅读进度语义；缩略图气泡跟随实际滑条落点；阅读玻璃由采样背景与 ReadingGlassStyle 提供；所有模式直接以当前页像素提供玻璃背景，不保留活动阅读 RenderNode 引用（见 4.20） |
@@ -5387,3 +5387,34 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 文件
 
 `ui/pageturn/PageCurlReaderContainer.kt`、`ui/comic/ComicHarismCurl.kt`、`app/src/androidTest/java/com/example/ui/TouchZoneInteractionDeviceTest.kt`、`app/build.gradle.kts`、`CHANGELOG.md`、`docs/release-1.6.11-2026-11-29.md`。
+## 103. 第一百零九轮执行（2026-11-30：3D 卷页重构与长按放大渐变，1.6.12 / 274）
+
+### 问题与根因
+
+- 用户反馈：漫画阅读器里长按放大是"瞬间放大"，和松开长按缩回原图的 220ms 动画不对称，手感割裂。
+- 根因：`ComicZoomState.snapZoomTo` 瞬时写 `scale/offset`，而松手走 `animateReset()` → `animateZoomTo(1f)`。当初用瞬时是为了回避"动画逐帧写变换与跟手 `panBy` 互写"（前 220ms 手指位移被动画覆盖、抖动、落点漂移），并非不能做动画。
+- 同轮修复 3D 卷页的起手/落定闪帧、放大后平移与双击瞬移、捏合缩小后页面不可见、FADE 快速翻页残页，以及微信通知打断听书。
+
+### 已落地
+
+- `ComicZoomState`：新增 `COMIC_ZOOM_ANIM_MS = 220`（双击档位/长按放大/松手还原共用）、`animateHoldZoomIn()`（与 `animateReset` 同曲线、焦点钉住）、`holdPanBy()`（动画期把跟手位移累计进 `holdPanX/Y`，帧内合成"插值+跟手"并按当前倍率边界夹紧，落定后回落普通 rubber-band 平移）、`transformToken` 代次校验（协程取消是异步的，被接管的旧动画帧内自停，防同帧互写）；焦点换算收口为 `targetOffsets()`，三条路径落点数学同源。
+- `comicZoomable` 长按改走 `animateHoldZoomIn`；`ComicHarismCurl` 的 `"hold"` 分支同样改为动画，按住拖动走 `holdPanBy`，松手先 `cancel + join` 放大动画再 `animateReset`。
+- CURL：静态阅读改由 Compose 静态层绘制 loader 最终原图，GL 只管背景与翻页网格；新增 GL 首帧交接、落定页先绘制后撤网格；正面/双页相邻页强制最终原图并改线性滤波；原地缩放、请求目标跟踪、方向切换结束会话、卷页被捏合打断先取消再按完整比例初始化。
+- FADE：离场页后半段随偏移淡出到 0，按偏移设置 `zIndex`，消除残页与落定瞬间消失。
+- `TtsManager`：`AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` 不暂停，音量降到 25%，恢复后还原；电话与永久丢失仍暂停。
+
+### 验证
+
+- 定向 JVM 96 项 0 失败（CURL/FADE/缩放/长按动效，含新增 `ComicHoldZoomMotionTest` 4 项）。
+- 漫画包全量 375 项中 11 项失败，均为既有且未触及用例（`ComicFeaturePolishTest` 1、`ComicReaderScreenshotTest` 4、`Release132Test` 4、`Release133Test` 2）。
+- 模拟器回归见 `docs/CURL_REFACTOR_NOTES.md` §四：`ComicCurlFixDeviceTest` 16/16、耦合回归 29/29、听书 5/5，176 张逐帧截图人工复审。
+- `:app:assembleRelease` 通过；`dist/Ciallo-Reader-v1.6.12.apk`，31,521,166 B，arm64-v8a，`versionCode 274`，SHA-256 `30b634d2…5158`，证书 `3ee5fb40…0794`。
+
+### 未做
+
+- 长按放大改为动画后未在实体机重跑手感回归（仅帧时钟单测覆盖）；全量设备套件未重跑。
+- 既有 11 项失败未在本轮处理（配置键列表、设置页关闭按钮、Release132/133 组件不 idle），属工作区历史遗留。
+
+### 文件
+
+`ui/comic/ComicZoomGesture.kt`、`ui/comic/ComicHarismCurl.kt`、`ui/comic/ComicReaderCore.kt`、`ui/comic/ComicPageLoader.kt`、`ui/comic/ComicImagePipeline.kt`、`data/TtsManager.kt`、`fi/harism/curl/{CurlMesh,CurlRenderer,CurlView}.java`、`app/build.gradle.kts`、`CHANGELOG.md`、`README.md`、`README_EN.md`、`docs/release-1.6.12-2026-11-30.md`、`docs/CURL_REFACTOR_NOTES.md`、测试 `ComicHoldZoomMotionTest` 等 7 个新增文件。
