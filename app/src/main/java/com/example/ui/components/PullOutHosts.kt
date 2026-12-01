@@ -146,7 +146,26 @@ fun NavController.replacePaperPage(route: String) {
  */
 private val paperPageOrigins = java.util.WeakHashMap<androidx.navigation.NavBackStackEntry, PullOutSource>()
 private val paperPageClosers = java.util.WeakHashMap<androidx.navigation.NavBackStackEntry, () -> Unit>()
+/** 整页退场动画时长：连点去抖窗口与它对齐。 */
+private const val PAPER_POP_MS = 320L
+/** 每个 NavController 上一次「关闭整页」的时刻，用来把连点折叠成一次。 */
+private val paperPopAt = java.util.WeakHashMap<NavController, Long>()
+
+/**
+ * Close the top paper page.
+ *
+ * issue #14（灰屏）根因：整页退场动画期间页面依然可点击，快速点两下返回箭头会调用两次
+ * `popBackStack()`。第一次关掉互传页，第二次把栈底的书库页也弹掉 —— 返回栈清空后
+ * `currentDestination` 为 null，NavHost 不再组合任何目的地，整屏只剩窗口背景。
+ * 因此这里加两条约束：栈底页面永远不弹；退场窗口内的重复调用折叠成一次。
+ */
 fun NavController.dismissPaperPage() {
+    // 栈底页面（书库/引导等根页面）不参与「关闭整页」，否则会把返回栈弹空。
+    if (previousBackStackEntry == null) return
+    val now = android.os.SystemClock.uptimeMillis()
+    val last = paperPopAt[this]
+    if (last != null && now - last < PAPER_POP_MS) return
+    paperPopAt[this] = now
     popBackStack()
 }
 /** Cupertino push/pop timing from app_ui.dart; the covered page moves one third. */
@@ -203,6 +222,10 @@ fun NavGraphBuilder.paperComposable(
 ) {
     composable(route = route, arguments = arguments) { entry ->
         PaperPageSurface(showWallpaper = revealContent) {
+            // 整页导航页统一消费系统返回：页面自己的 BackHandler（如阅读器、互传页）在更内层，
+            // 会先拿到事件；没有自备处理器的页面（缓存管理、统计、书源管理…）以前会把返回键
+            // 漏给 Activity 直接退出应用 —— issue #14 里灰屏后按返回被弹回桌面就是这条路径。
+            BackHandler { navController.dismissPaperPage() }
             if (revealContent) com.example.ui.wenku.WenkuPageEntrance(transition) { content(entry) }
             else content(entry)
         }

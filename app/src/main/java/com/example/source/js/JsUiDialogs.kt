@@ -101,7 +101,19 @@ suspend fun awaitJsInputDialog(
             .create()
         cont.invokeOnCancellation { runCatching { dialog.dismiss() } }
         dialog.show()
+        // 书源验证码键盘弹不出来的根因：AlertDialog 里只调 requestFocus() 并不会拉起软键盘，
+        // 系统不会替程序化取得焦点的 EditText 自动 show IME，于是用户看得到输入框却打不了字。
+        // 这里把窗口 IME 模式显式设为「弹出 + 随键盘调整高度」，并在控件挂载后主动 showSoftInput。
+        dialog.window?.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
         input.requestFocus()
+        input.post {
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE)
+                as? android.view.inputmethod.InputMethodManager
+            imm?.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 }
 

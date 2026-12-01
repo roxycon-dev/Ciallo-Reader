@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.13 · 2026-12-01（275）
+
+- **修复下载中心多选闪退（#13）**：多选底栏的 `expandVertically/shrinkVertically` 高度动画会在 measure 阶段直接 place 子节点，与下载列表视口逐帧重排交错，在根部 lookahead 作用域下抛 `IllegalStateException: Placement happened before lookahead.` 闪退（任务越多越容易命中）。改为「底栏覆盖层滑入 + 列表视口同步收缩」，保留原来的升起/顶上去动效。
+- **修复整页返回灰屏（#14）**：退场动画期间页面仍可点击，快速连点两下返回会 `popBackStack()` 两次，把栈底书库页也弹掉导致返回栈清空、NavHost 无目的地而整屏只剩背景色。`dismissPaperPage()` 现在不弹栈底页面、并把退场窗口内的重复调用折叠成一次；整页导航页统一接管系统返回；入场时钟增加兜底。
+- **修复书源验证码键盘弹不出**：JS 书源验证码输入框只调用 `requestFocus()`，系统不会自动弹出软键盘。改为显式设置对话框窗口 IME 模式并在挂载后主动 `showSoftInput`。
+- 新增设备端回归测试 `JsVerificationInputImeTest`（有修复通过、撤掉修复失败）；`NovelDownloadPanelTest` 保持 5/5 通过。
+
 ## 1.6.12 · 2026-11-30（274）
 
 - **CURL（仿真 3D）翻页重构**：静态阅读改由 Compose 原图静态层绘制（与 SLIDE 同源），GL 只负责背景与翻页动画；新增 GL 首帧交接协议，消除起手/落定的整屏纸张与空窗闪帧。

@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
@@ -192,6 +193,14 @@ internal fun NovelDownloadPanel(
     BackHandler(selecting && deletion.isEmpty()) { exitSelection() }
     LaunchedEffect(rows.isEmpty()) { if (rows.isEmpty()) exitSelection() }
 
+    // issue #13：多选底栏原实现用 AnimatedVisibility 的 expandVertically/shrinkVertically 做高度动画，
+    // 那条 ExpandShrink 路径会在 measure 阶段直接 place 子节点；配合网格视口逐帧重排，在 App 根部
+    // 的 lookahead 作用域下会抛 IllegalStateException: Placement happened before lookahead.
+    // （1.7.5 / 1.7.6 均复现，任务越多越容易命中）。
+    // 这里保留「底栏升起 + 列表被顶上去」的原动画，只换成不触发该缺陷的实现：
+    //   · 列表视口用普通 Modifier.padding(bottom) 随动画收缩（普通约束变化，不走 ExpandShrink）；
+    //   · 底栏改成浮在网格之上的覆盖层，用 slideInVertically/fadeIn 从下方升入原位。
+    // 观感与原来的展开动画一致：底栏从底部升起，列表内容同步上移、底部被裁掉。
     Column(modifier.fillMaxWidth()) {
         if (showHeader) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -201,9 +210,18 @@ internal fun NovelDownloadPanel(
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+            var barHeightPx by remember { mutableIntStateOf(0) }
+            val selectionBarPush by animateIntAsState(
+                targetValue = if (selecting) barHeightPx else 0,
+                animationSpec = if (reduceMotion) snap() else tween(220),
+                label = "selectionBarPush",
+            )
+            val barPushDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                selectionBarPush.toDp()
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                modifier = Modifier.fillMaxSize().testTag("download_task_panel"),
+                modifier = Modifier.fillMaxSize().padding(bottom = barPushDp).testTag("download_task_panel"),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -246,23 +264,17 @@ internal fun NovelDownloadPanel(
                     }
                 }
             }
-        }
-        AnimatedVisibility(selecting, enter = if (reduceMotion) EnterTransition.None else fadeIn() + expandVertically(),
-            exit = if (reduceMotion) ExitTransition.None else fadeOut() + shrinkVertically()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                WenkuTextButton(
-                    if (allSelected) tr("取消全选") else tr("全选"),
-                    { selection.value = if (allSelected) emptyList() else keys },
-                    selected = allSelected,
-                    wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.CheckCircle,
-                )
-                WenkuTextButton(tr("删除所选"), { deletion = rows.filter { it.key in selected } },
-                    enabled = selected.isNotEmpty(), color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
-            }
+            // 底栏作为覆盖层从下方升入原位；同时列表视口的 padding 同步收缩，形成原来的「顶上去」效果。
+            SelectionActionBar(
+                visible = selecting,
+                reduceMotion = reduceMotion,
+                allSelected = allSelected,
+                onToggleAll = { selection.value = if (allSelected) emptyList() else keys },
+                onDelete = { deletion = rows.filter { it.key in selected } },
+                deleteEnabled = selected.isNotEmpty(),
+                onHeightChange = { barHeightPx = it },
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            )
         }
     }
     if (deletion.isNotEmpty()) {
@@ -290,6 +302,49 @@ internal fun NovelDownloadPanel(
             )
             WenkuTextButton(tr("保留"), onClick = { closingDeletion = true }, modifier = Modifier.fillMaxWidth(),
                 wenkuSymbol = WenkuSymbol.Close, enabled = !closingDeletion)
+        }
+    }
+}
+
+/**
+ * 多选底栏：从底部升入/退出，浮在下载列表之上。
+ *
+ * 抽成独立 Composable 一是为了避开 ColumnScope 的布局 DSL 标记（底栏现在挂在 BoxWithConstraints
+ * 的覆盖层里，不能再隐式使用外层 Column 的接收者），二是把「底栏高度」回报给列表用于视口收缩。
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SelectionActionBar(
+    visible: Boolean,
+    reduceMotion: Boolean,
+    allSelected: Boolean,
+    onToggleAll: () -> Unit,
+    onDelete: () -> Unit,
+    deleteEnabled: Boolean,
+    onHeightChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) EnterTransition.None
+        else fadeIn(tween(120)) + slideInVertically(tween(220)) { it },
+        exit = if (reduceMotion) ExitTransition.None
+        else fadeOut(tween(90)) + slideOutVertically(tween(180)) { it },
+        modifier = modifier.onSizeChanged { onHeightChange(it.height) },
+    ) {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            WenkuTextButton(
+                if (allSelected) tr("取消全选") else tr("全选"),
+                onToggleAll,
+                selected = allSelected,
+                wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.CheckCircle,
+            )
+            WenkuTextButton(tr("删除所选"), onDelete,
+                enabled = deleteEnabled, color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
         }
     }
 }
