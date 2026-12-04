@@ -179,7 +179,8 @@ fun ArchiveShelf(
     modifier: Modifier = Modifier,
     initialIndex: Int? = null,
     showChrome: Boolean = true,
-    scopeKey: String = "shelf"
+    scopeKey: String = "shelf",
+    downloadedComicIds: Set<Int> = emptySet(),
 ) {
     if (books.isEmpty()) return
     val shelfBooks = remember(books) { books.take(60) }
@@ -581,6 +582,7 @@ fun ArchiveShelf(
             if (showChrome) {
                 ArchiveShelfCaption(
                     book = shelfBooks[activeIndex],
+                    isDownloadedComic = shelfBooks[activeIndex].id in downloadedComicIds,
                     index = activeIndex,
                     count = shelfBooks.size,
                     onPrevious = if (shelfBooks.size > 1) {
@@ -603,6 +605,7 @@ private fun hapticsPerform(haptics: androidx.compose.ui.hapticfeedback.HapticFee
 @Composable
 private fun ArchiveShelfCaption(
     book: Book,
+    isDownloadedComic: Boolean,
     index: Int,
     count: Int,
     onPrevious: (() -> Unit)?,
@@ -640,7 +643,9 @@ private fun ArchiveShelfCaption(
                 Text(
                     text = buildString {
                         append(book.author.ifBlank { str.t("未知作者") })
-                        if (book.totalChapters > 0) {
+                        if (isDownloadedComic) {
+                            append(" · " + str.downloadedChapterCount(book.totalChapters))
+                        } else if (book.totalChapters > 0) {
                             append(" · " + str.chapters((book.currentChapterIndex + 1).coerceAtMost(book.totalChapters), book.totalChapters))
                         }
                     },

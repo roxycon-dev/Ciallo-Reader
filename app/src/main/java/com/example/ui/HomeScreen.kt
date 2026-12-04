@@ -18,6 +18,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -107,6 +109,7 @@ import com.example.ui.components.rememberIridescentColors
 import com.example.ui.theme.MintGold
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.MintSecondary
+import com.example.ui.theme.clickableRowFeedback
 import com.example.ui.theme.clickableWithFeedback
 import com.example.ui.theme.glassTitleColor
 import com.example.ui.theme.LocalAppBottomInset
@@ -134,6 +137,8 @@ import com.example.ui.wenku.WenkuLoadedContentSequence
 import com.example.ui.shelf.ShelfSearchField
 import com.example.ui.shelf.ShelfSearchPlane
 import com.example.ui.shelf.ShelfSearchState
+import com.example.ui.shelf.downloadedComicShelfEntries
+import com.example.ui.shelf.sortShelfBooksByTitle
 import com.example.ui.shelf.rememberShelfSearchState
 import com.example.ui.wenku.WenkuExpandableSearch
 import com.example.ui.wenku.WenkuMotion
@@ -194,7 +199,7 @@ fun HomeScreen(
      */
     onFavoriteSelectedBooksToCategory: ((List<Book>, String) -> Pair<Int, Int>)? = null,
     /** 删除下载（软删除 + 撤销窗口） */
-    onDeleteDownloads: ((List<Book>) -> Unit)? = null,
+    onDeleteDownloads: ((List<Book>, Int) -> Unit)? = null,
     /** 撤销 Snackbar：message + 撤销动作 */
     onShowUndo: ((String, () -> Unit) -> Unit)? = null,
     /** 新建分类后把收藏放进去 */
@@ -344,9 +349,57 @@ fun HomeScreen(
     val selectedCategoryLocked = selectedCategory in inaccessibleCategories
     SideEffect { shelfMotion.hideBooks = selectedCategoryLocked; shelfMotion.hideFavorites = favoritesLocked }
 
-    val filteredBooks = remember(books, selectedCategory, selectedCategoryLocked) {
-        if (selectedCategoryLocked) emptyList()
-        else books.filter { it.category == selectedCategory }
+    val downloadedComics = remember(books) { downloadedComicShelfEntries(books).associateBy { it.card.id } }
+    val shelfCards = remember(books, downloadedComics) {
+        val cardsByChapterId = buildMap {
+            downloadedComics.values.forEach { entry ->
+                entry.chapters.forEach { chapter -> put(chapter.id, entry.card) }
+            }
+        }
+        books.map { cardsByChapterId[it.id] ?: it }.distinctBy { it.id }
+    }
+    val filteredBooks = remember(shelfCards, selectedCategory, selectedCategoryLocked) {
+        if (selectedCategoryLocked) emptyList() else shelfCards.filter { it.category == selectedCategory }
+    }
+    fun bookIdsForCards(keys: Collection<String>): List<String> = keys.flatMap { key ->
+        downloadedComics[key.toIntOrNull()]?.chapters?.map { it.id.toString() } ?: listOf(key)
+    }
+    fun booksForCards(keys: Collection<String>): List<Book> {
+        val ids = bookIdsForCards(keys).toHashSet()
+        return books.filter { it.id.toString() in ids }
+    }
+    var chapterPickerId by remember { mutableStateOf<Int?>(null) }
+    fun openShelfCard(book: Book) {
+        if (book.id in downloadedComics) chapterPickerId = book.id else onBookClick(book)
+    }
+    downloadedComics[chapterPickerId]?.takeUnless { it.card.category in inaccessibleCategories }?.let { entry ->
+        val chapters = remember(entry) { entry.orderedChapters() }
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { chapterPickerId = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth().wenkuPagePart(0), verticalAlignment = Alignment.CenterVertically) {
+                    Text(entry.card.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    AppIconButton(
+                        Icons.Filled.Close,
+                        str.t("关闭面板"),
+                        onClick = paperDismiss {},
+                        wenkuSymbol = WenkuSymbol.Close,
+                    )
+                }
+                LazyColumn(
+                    Modifier.fillMaxWidth().wenkuPagePart(1)
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp),
+                ) {
+                    items(chapters, key = { it.id }) { book ->
+                        ListItem(
+                            headlineContent = { Text(entry.chapterTitle(book)) },
+                            supportingContent = if (book.isFinished) ({ Text(str.t("已读完")) }) else null,
+                            modifier = Modifier.clickableRowFeedback(onClick = paperDismiss { onBookClick(book) }),
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // 书架排序：0=默认导入顺序 1=按标题 A-Z 2=最近阅读优先
@@ -360,7 +413,7 @@ fun HomeScreen(
     var categoryToDelete by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
     val sortedBooks = remember(filteredBooks, sortBy) {
         when (sortBy) {
-            1 -> filteredBooks.sortedBy { it.title.lowercase() }
+            1 -> sortShelfBooksByTitle(filteredBooks)
             2 -> filteredBooks.sortedByDescending { it.lastReadTime }
             else -> filteredBooks
         }
@@ -469,9 +522,9 @@ fun HomeScreen(
                         old.forEach { (k, c) -> onMoveFavoritesToCategory(listOf(k), c) }
                     }
                 } else {
-                    val list = books.filter { it.id.toString() in pickedKeys }
+                    val list = booksForCards(pickedKeys)
                     list.forEach { onMoveBook(it, name) }
-                    onShowUndo?.invoke("已移动 ${list.size} 本到『$name』") {
+                    onShowUndo?.invoke("已移动 ${pickedKeys.size} 本到『$name』") {
                         list.forEach { onMoveBook(it, it.category) }
                     }
                 }
@@ -480,7 +533,7 @@ fun HomeScreen(
             },
             onDismiss = { bulkCategoryTarget = -1 },
             onCreate = { name ->
-                pendingCategoryMove = PendingCategoryMove(name, pickedKeys, forFavorites)
+                pendingCategoryMove = PendingCategoryMove(name, if (forFavorites) pickedKeys else bookIdsForCards(pickedKeys), forFavorites)
                 if (forFavorites) onAddFavoriteCategory(name) else onAddCategory(name)
                 shelfSelection.exitSelection()
             },
@@ -495,8 +548,7 @@ fun HomeScreen(
             onPick = { label ->
                 when (label) {
                     str.t("标记为已读完") -> {
-                        sortedBooks.filter { it.id.toString() in shelfSelection.selected }
-                            .forEach { onMarkFinished(it) }
+                        booksForCards(shelfSelection.selected).forEach(onMarkFinished)
                         shelfSelection.exitSelection()
                     }
                     str.t("取消全选") -> shelfSelection.exitSelection()
@@ -519,7 +571,7 @@ fun HomeScreen(
                 newShelfCategoryDropKeys = emptyList()
             },
             onConfirm = { name ->
-                if (dropKeys.isNotEmpty()) pendingCategoryMove = PendingCategoryMove(name, dropKeys, forFavorites = false)
+                if (dropKeys.isNotEmpty()) pendingCategoryMove = PendingCategoryMove(name, bookIdsForCards(dropKeys), forFavorites = false)
                 onAddCategory(name)
                 AppToast.makeText(context, com.example.i18n.categoryCreated(name), android.widget.Toast.LENGTH_SHORT).show()
                 newCategoryText = ""
@@ -689,7 +741,7 @@ fun HomeScreen(
                     .filter { com.example.ui.shelf.isFavShelfKey(it) }
                     .map { it.removePrefix(com.example.ui.shelf.SHELF_KEY_FAV_PREFIX) }
 
-                val list = books.filter { it.id.toString() in bookKeys }
+                val list = booksForCards(bookKeys)
                 list.forEach { onMoveBook(it, name) }
                 // 收藏落到书架分类胶囊 → 归到「我喜欢的」的**同名**分类。
                 // 两套分类表是分开的（categories / favorite_categories），但用户眼里
@@ -703,7 +755,7 @@ fun HomeScreen(
                     prev
                 } else emptyList()
 
-                val total = list.size + favKeys.size
+                val total = shelfCards.count { it.id.toString() in bookKeys } + favKeys.size
                 if (total > 0) {
                     onShowUndo?.invoke("已移动 $total 本到『$name』") {
                         list.forEach { onMoveBook(it, selectedCategory) }
@@ -712,7 +764,7 @@ fun HomeScreen(
                 }
             },
             onDropToFavorite = { keys ->
-                val list = sortedBooks.filter { it.id.toString() in keys }
+                val list = shelfCards.filter { it.id.toString() in keys }
                 val (ok, skipped) = onFavoriteSelectedBooks?.invoke(list) ?: (0 to 0)
                 val msg = if (skipped > 0) com.example.i18n.favouritesAddedPartial(ok, skipped) else com.example.i18n.favouritesAdded(ok)
                 onShowUndo?.invoke(msg) { }
@@ -726,7 +778,7 @@ fun HomeScreen(
                     .filter { com.example.ui.shelf.isFavShelfKey(it) }
                     .map { it.removePrefix(com.example.ui.shelf.SHELF_KEY_FAV_PREFIX) }
 
-                val list = books.filter { it.id.toString() in bookKeys }
+                val list = shelfCards.filter { it.id.toString() in bookKeys }
                 val (ok, skipped) = if (list.isNotEmpty()) {
                     onFavoriteSelectedBooksToCategory?.invoke(list, name) ?: (0 to 0)
                 } else (0 to 0)
@@ -792,7 +844,7 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                            onBookClick(tapped)
+                            openShelfCard(tapped)
                         }
                         // 长按刚自动选中这本，紧随其后的抬手不算一次点击（否则会立刻取消选中）
                         shelfSelection.isRecentAutoSelect() -> Unit
@@ -801,7 +853,7 @@ fun HomeScreen(
                 }
             },
             scrollBy = { homeGridState.scrollBy(it) },
-            coverOf = { key -> ShelfDragCover(books = books, key = key, favorites = favSorted) },
+            coverOf = { key -> ShelfDragCover(books = shelfCards, key = key, favorites = favSorted) },
             modifier = Modifier.fillMaxSize(),
         ) { itemBounds ->
                     // 整页内容 + 多选浮层同处一个 Box：浮层用 align 叠上去，
@@ -866,11 +918,12 @@ fun HomeScreen(
 
                         ShelfSearchPlane(
                             state = search,
-                            books = books,
+                            books = shelfCards,
+                            downloadedComics = downloadedComics,
                             favorites = favoriteItems,
                             inaccessibleCategories = inaccessibleCategories,
                             favoritesLocked = favoritesLocked,
-                            onBookClick = { book -> dismissSearchKeyboard(); onBookClick(book) },
+                            onBookClick = { book -> dismissSearchKeyboard(); openShelfCard(book) },
                             onFavoriteClick = { item -> dismissSearchKeyboard(); onOpenFavorite(item) },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -1291,9 +1344,10 @@ fun HomeScreen(
                                     item(span = { GridItemSpan(maxLineSpan) }, key = "bookshelf_3d") {
                                         ArchiveShelf(
                                             books = sortedBooks,
-                                            onBookClick = onBookClick,
+                                            onBookClick = ::openShelfCard,
                                             modifier = Modifier.fillMaxWidth().wenkuReveal(0),
-                                            scopeKey = "shelf:$selectedCategory"
+                                            scopeKey = "shelf:$selectedCategory",
+                                            downloadedComicIds = downloadedComics.keys,
                                         )
                                     }
                                 }
@@ -1707,8 +1761,12 @@ fun HomeScreen(
                                                     color = MintPrimary.copy(alpha = 0.85f),
                                                     trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
                                                 )
+                                            }
+                                            val isDownloadedComic = book.id in downloadedComics
+                                            if (isDownloadedComic || (book.totalChapters > 0 && book.currentChapterIndex > 0 && !book.isFinished)) {
                                                 Text(
-                                                    text = "${book.currentChapterIndex}/${book.totalChapters} 章",
+                                                    text = if (isDownloadedComic) str.downloadedChapterCount(book.totalChapters)
+                                                        else "${book.currentChapterIndex}/${book.totalChapters} 章",
                                                     fontSize = 9.sp,
                                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                                     textAlign = TextAlign.Center,
@@ -1988,7 +2046,7 @@ fun HomeScreen(
                                 // 名单现在只可能属于一个板块（ShelfSelectionScope 在进入多选时定死），
                                 // 所以这两个列表必然一个为空、一个可能非空 —— 不再有"混选"。
                                 val selectedBooks = if (selectionVisible && !favScope) {
-                                    sortedBooks.filter { it.id.toString() in shelfSelection.selected }
+                                    booksForCards(shelfSelection.selected)
                                 } else emptyList()
                                 // 选中的「我喜欢的」条目（key 带 fav:: 前缀）——
                                 // 它们不是本地书籍，"移动/删除下载"这些操作对它们没有意义。
@@ -2070,7 +2128,10 @@ fun HomeScreen(
                                             destructive = true,
                                             onClick = {
                                                 onDeleteDownloads?.let { remove ->
-                                                    shelfMotion.remove(selectedBooks.map { it.id.toString() }, refreshScope, reduceMotion) { remove(selectedBooks) }
+                                                    val selectedKeys = shelfSelection.selected.toList()
+                                                    shelfMotion.remove(selectedKeys, refreshScope, reduceMotion) {
+                                                        remove(selectedBooks, selectedKeys.size)
+                                                    }
                                                 }
                                                 shelfSelection.exitSelection()
                                             },

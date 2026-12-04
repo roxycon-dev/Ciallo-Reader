@@ -8,6 +8,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.text.InputType
 import android.view.ViewGroup
+import android.view.WindowManager.LayoutParams
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -22,6 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+
+private fun AlertDialog.dismissAfterCancellation() {
+    // Activity teardown may already have removed the dialog's window.
+    Handler(Looper.getMainLooper()).post { runCatching { dismiss() } }
+}
 
 /**
  * 追踪当前前台 Activity，供 JS 源的 UI 对话框使用。
@@ -99,14 +105,13 @@ suspend fun awaitJsInputDialog(
             .setNegativeButton("取消") { _, _ -> cont.resume("") }
             .setOnCancelListener { cont.resume("") }
             .create()
-        cont.invokeOnCancellation { runCatching { dialog.dismiss() } }
+        cont.invokeOnCancellation { dialog.dismissAfterCancellation() }
         dialog.show()
         // 书源验证码键盘弹不出来的根因：AlertDialog 里只调 requestFocus() 并不会拉起软键盘，
         // 系统不会替程序化取得焦点的 EditText 自动 show IME，于是用户看得到输入框却打不了字。
         // 这里把窗口 IME 模式显式设为「弹出 + 随键盘调整高度」，并在控件挂载后主动 showSoftInput。
         dialog.window?.setSoftInputMode(
-            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
         input.requestFocus()
         input.post {
@@ -117,6 +122,28 @@ suspend fun awaitJsInputDialog(
     }
 }
 
+internal fun createWebsiteVerificationDialog(activity: Activity, browser: WebView): AlertDialog {
+    browser.isFocusableInTouchMode = true
+    return AlertDialog.Builder(activity)
+        .setTitle(tr("站点验证"))
+        .setView(browser)
+        .setNegativeButton(tr("取消"), null)
+        .create().apply {
+            setOnShowListener {
+                window?.apply {
+                    // AlertDialog checks for a text editor before the WebView has a focused HTML field.
+                    clearFlags(LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                    setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                    setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.85).toInt())
+                }
+                browser.layoutParams = browser.layoutParams.apply {
+                    width = ViewGroup.LayoutParams.MATCH_PARENT
+                    height = ViewGroup.LayoutParams.MATCH_PARENT
+                }
+            }
+        }
+}
+
 /** A user-operated site verification, with cookies kept in the app's browser jar. */
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = withContext(Dispatchers.Main) {
@@ -124,7 +151,6 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
     val activity = JsActivityTracker.currentActivity()
         ?: throw IllegalStateException(tr("请回到应用后打开站点验证"))
     suspendCancellableCoroutine { continuation ->
-        val main = Handler(Looper.getMainLooper())
         val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
         val browser = WebView(activity).apply {
             settings.javaScriptEnabled = true
@@ -135,11 +161,7 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
             settings.userAgentString = userAgent
         }
         var mainPageOk = false
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("站点验证")
-            .setView(browser)
-            .setNegativeButton("取消") { _, _ -> }
-            .create()
+        val dialog = createWebsiteVerificationDialog(activity, browser)
         fun complete(success: Boolean) {
             if (!continuation.isActive) return
             if (success) {
@@ -180,14 +202,8 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
             browser.destroy()
             if (continuation.isActive) continuation.resume(false)
         }
-        continuation.invokeOnCancellation { main.post { dialog.dismiss() } }
+        continuation.invokeOnCancellation { dialog.dismissAfterCancellation() }
         dialog.show()
-        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.85).toInt())
-        browser.layoutParams?.let { params ->
-            params.width = ViewGroup.LayoutParams.MATCH_PARENT
-            params.height = ViewGroup.LayoutParams.MATCH_PARENT
-            browser.layoutParams = params
-        }
         browser.loadUrl(url)
     }
 }

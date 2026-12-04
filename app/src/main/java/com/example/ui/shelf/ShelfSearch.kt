@@ -126,6 +126,7 @@ internal fun ShelfSearchBackHandler(state: ShelfSearchState, active: Boolean) {
 internal fun ShelfSearchPlane(
     state: ShelfSearchState,
     books: List<Book>,
+    downloadedComics: Map<Int, DownloadedComicShelfEntry> = emptyMap(),
     favorites: List<FavoriteItem>,
     inaccessibleCategories: Set<String>,
     favoritesLocked: Boolean,
@@ -167,6 +168,7 @@ internal fun ShelfSearchPlane(
                     field = state.field,
                     onFieldChange = { state.field = it },
                     books = books,
+                    downloadedComics = downloadedComics,
                     favorites = favorites,
                     inaccessibleCategories = inaccessibleCategories,
                     favoritesLocked = favoritesLocked,
@@ -209,6 +211,7 @@ private fun ShelfSearchResults(
     field: ShelfSearchField,
     onFieldChange: (ShelfSearchField) -> Unit,
     books: List<Book>,
+    downloadedComics: Map<Int, DownloadedComicShelfEntry>,
     favorites: List<FavoriteItem>,
     inaccessibleCategories: Set<String>,
     favoritesLocked: Boolean,
@@ -221,8 +224,13 @@ private fun ShelfSearchResults(
         if (query.isNotBlank()) delay(250)
         searchTerm = query.trim()
     }
-    val localResults = remember(books, inaccessibleCategories, field, searchTerm) {
-        books.filter { it.category !in inaccessibleCategories && field.matches(searchTerm, it.title, it.author) }
+    val localResults = remember(books, downloadedComics, inaccessibleCategories, field, searchTerm) {
+        books.filter { book ->
+            book.category !in inaccessibleCategories && (
+                field.matches(searchTerm, book.title, book.author) ||
+                    downloadedComics[book.id]?.chapters.orEmpty().any { field.matches(searchTerm, it.title, it.author) }
+                )
+        }
     }
     val favoriteResults = remember(favorites, favoritesLocked, field, searchTerm) {
         if (favoritesLocked) emptyList()

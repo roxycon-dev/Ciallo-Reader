@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准**：2026-11-30 · 1.6.12 / 274；本轮 3D 卷页重构与长按放大渐变见第 103 章，3D 卷页左手修复见第 102 章，1.6.11 编码修复见第 101 章。
+> **校准基准**：2026-12-04 · 1.6.14 / 276。书架下载章节归并、自然排序和书源验证窗口输入法见第 104 章，3D 卷页重构与长按放大渐变见第 103 章。
 > `app` 模块：**507 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **234 文件 / 1380 项定义**；设备测试 **87 文件 / 292 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
 >
 > **覆盖度声明**：第 4 章逐包逐文件覆盖了 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose`
@@ -57,7 +57,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.6.12 / 274**；本轮发布记录见第 103 章 |
+| 当前版本 | **1.6.14 / 276**，发布变更见第 104 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen |
@@ -381,7 +381,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `WebViewPageLoader.kt`（168 行） | **通用 WebView 取页兜底** | `loadHtml`：隐藏 WebView 加载目标 URL，等页面非拦截后取 `outerHTML`，并把 Cookie 同步进 `JsCookieJar`；适配非 CF 的 TLS 指纹/Cookie 门（如爱下 Tengine WAF）；`looksBlocked` 判拦截页、`lastFailAt` 每 host 5 分钟冷却 |
 | `JsHtmlStore.kt`（185 行） | JS HTML DOM 存储 | Jsoup DOM；按所属文档释放元素与节点句柄，最多 8 文档 / 4MiB 估算驻留，身份映射避免线性查找 |
 | `QuickJsAsyncLifecycle.kt`（39 行） | 固定 alpha13 的异步任务收尾 | 同源互斥锁内等待 native 桥任务完成，删除已完成 Job、恢复取消的内部 scope、清理异常并 GC；现有 ProGuard 保留 QuickJs 字段 |
-| `JsUiDialogs.kt`（176 行） | JS 侧弹输入 | `JsActivityTracker` 拿当前 Activity，`awaitJsInputDialog` 挂起等待用户输入 |
+| `JsUiDialogs.kt`（209 行） | JS 输入及站点验证弹窗 | `JsActivityTracker` 获取当前 Activity，`awaitJsInputDialog` 等待用户输入。站点 WebView 弹窗显示后清除窗口的 IME 排除标记，网页表单可接收软键盘输入。 |
 | `SourceDns.kt`（66 行） | JS 源 DNS | `pinnedCandidates` 固定候选 + 解析缓存 |
 | `JsSourceProxy.kt`（227 行） | JS 源代理 | `PICACG_DOMAINS` 独占域名路由、`cachedSystemProxy`、`failoverClient` |
 | `JsCookieJar.kt`（114 行） | JS 源 Cookie | Cookie header 拼装 |
@@ -587,6 +587,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `ShelfChips.kt`（305 行） | 分类胶囊 | `CategoryPill`（按压缩放 + 触觉）、`AddCategoryPill`（虚线） |
 | `ShelfMultiSelect.kt`（677 行） | 多选与拖拽状态机 | `ShelfPhase` / `ShelfSelectionScope`；几何表 `itemRects` / `coverRects` / `targetRects` + **`pruneGeometry(aliveKeys, aliveTargets)`**（`onGloballyPositioned` 没有 dispose 回调 → 条目消失后矩形残留会变幽灵热区）；`pickTarget`（含 `HYSTERESIS` 滞回）；**`ShelfGestureSink` / `DropSink` 回调水槽**（`Modifier.pointerInput` 的 lambda 会被冻结，捕获的是首次组合的闭包 → 必须用 sink 传最新回调）；`endDrag()` 只把 phase 收回 SELECTING，落点分支必须再调 `exitSelection()` |
 | `ShelfSelectionHost.kt`（1484 行） | 拖拽宿主 | `DragFlight`（带 `origins: Map<key, Rect>`，多本各自归位）、`DragStack` / `DragFlightLayer`（倾斜 + 抛物线）、`MultiSelectTopBar` / `MultiSelectActionBar` / `MoreActionSheet` / `CategoryPickerSheet`、`PlaceholderBox`（原位虚线占位）、`HeartBurst`（拖到 ♡ 落点反馈）、`favShelfKey` / `isFavShelfKey` 分流 |
+| `DownloadedComicShelf.kt`（52 行） | 下载作品的书架展示和排序 | 按分类、书源、作品 ID 归并卡片，目录按卷、章、分篇排序。书架标题排序用 NFKC 和数字段比较。 |
 
 #### 4.7.8 `ui/feedback/` 动效与触觉令牌（1 文件 / 231 行）
 
@@ -1061,7 +1062,7 @@ python novel-reader/.workbuddy/stale_check.py
 | --- | --- | --- |
 | `app/src/main/java/com/example/library/SharedWorkLink.kt` | 30 | 无公开网页来源的 ciallo://detail 编码和参数校验；来源 + 作品 ID 独立，无账号数据 |
 | `app/src/test/java/com/example/data/favorite/FavoriteSourceHealthTest.kt` | 72 | 4 个来源健康回归：瞬时失败、来源移除、分类 / 删除隔离、取消不误报 |
-| `app/src/androidTest/java/com/example/ui/shelf/Reader127InteractionDeviceTest.kt` | 133 | 10 个真实指针 / Android 链接解析回归；两种抬指、连续缩放、普通惯性、双板块底栏、留白 / 禁用、长按 |
+| `app/src/androidTest/java/com/example/ui/shelf/Reader127InteractionDeviceTest.kt` | 218 | 真实指针 / Android 链接解析回归，含下载漫画卡片点开后按章号浏览并选择离线章节 |
 
 ### 4.17 2026-10-08 漫画增强重构新增文件
 
@@ -1281,7 +1282,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/main/java/com/example/download/GuestNovelEpub.kt` | 115 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
 | `app/src/main/java/com/example/download/GuestNovelIntegrity.kt` | 125 | 严格 UTF-8、NUL、CRC、目录、图片与缺译检查；有界容忍源站长章节孤立缺字，保留原文 |
 | `app/src/main/java/com/example/library/NovelDownloadPanel.kt` | 147 | 持久下载任务与准备/失败任务列表；进度、字节量、文件明细、暂停/继续/重试/取消；未知总长不伪报百分比 |
-| `app/src/main/java/com/example/source/ComicChapterTitle.kt` | 46 | 工作区已有的书源/界面源码或测试；本轮仅补录清单，未复验 |
+| `app/src/main/java/com/example/source/ComicChapterTitle.kt` | 93 | 话数身份解析及离线目录排序键，后者识别连写卷章、小数、全角和分篇 |
 | `app/src/main/java/com/example/source/NovelContentChecks.kt` | 8 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
 | `app/src/main/java/com/example/source/impl/GuestNovelTransport.kt` | 21 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
 | `app/src/main/java/com/example/source/impl/PublicNovelSource.kt` | 418 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
@@ -1491,6 +1492,13 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/androidTest/java/com/example/ui/DownloadIndicatorDeviceTest.kt` | 112 | 回归与实际渲染验证 |
 | `app/src/androidTest/java/com/example/ui/SharedStateMotionDeviceTest.kt` | 94 | 回归与实际渲染验证 |
 
+### 4.36 2026-12-04 下载漫画书架及书源验证回归
+
+| 文件 | 行数 | 用途 |
+| --- | --- | --- |
+| `app/src/test/java/com/example/ui/shelf/DownloadedComicShelfTest.kt` | 81 | 归并键隔离、数字和全角标题排序、卷章及分篇顺序 |
+| `app/src/androidTest/java/com/example/source/js/JsVerificationInputImeTest.kt` | 153 | 真正弹出原生和 WebView 键盘，并验证网页输入框收到了字符 |
+
 ## 5. 关键算法清单汇总
 
 - 1.4.12：HardwarePaperSurface 按行计算昂贵函数、复用顶点与颜色数组，原生硬件 drawBitmapMesh 直接提交缓存纹理；弹簧按实际帧时推进，单一生命周期驱动绘制、遮罩与关闭动作。fastPageCommit 仅在速度模长 ≥850dp/s 且配置了距离时按二维位移覆写完成判定，慢速保持原生。
@@ -1544,6 +1552,8 @@ python novel-reader/.workbuddy/stale_check.py
 | 仿真书页边界与点击动画 | `ComicHarismCurl.kt` | 校验 GL 矩形有效性、保留独立尺寸，动画期间延后纹理重建；真实帧 260ms 揭页再原引擎收尾，阅读背景静态 |
 | 腾讯漫画翻译批量缓存 | `TextTranslator.kt` / `MangaTranslationCore.kt` / `BubblePipeline.kt` | 24 段 / 6000 字、2 并发、16 秒整批预算、512 句缓存；失败不逐句重试、不永久缓存半页；实际字号排版裁切 |
 | 在线漫画前后章顺序 | `ComicReadingLogic.kt` / `MainActivity.kt` | 从 order 归一化序列统一取得前后章、目录、预取与进度下标，倒序书源不再颠倒跨章；0 序章不替换为原下标 |
+| 下载漫画目录 | `DownloadedComicShelf.kt` / `ComicChapterTitle.kt` | 书架按作品归并，离线目录从保存的章名解析卷、章、分篇，未编号条目走自然标题排序 |
+| 站点验证窗口软键盘 | `JsUiDialogs.kt` | WebView 接入 AlertDialog 后允许窗口成为输入法目标，用户点网页表单时可拉起键盘 |
 | 纵向漫画进度与定位 | `ComicScrollMetrics.kt` / `ComicReaderCore.kt` / `ComicReaderChrome.kt` | 按列表高度减视口高度得到滚动范围，项内偏移实时更新滑条与百分比；未实测页高按已实测均值估算，加载后校准；顶部 0%、真实底部 100%，滑条反算像素落点 |
 | 同源连续搜索协调 | `SourceSearchCoordinator.kt` | 跨站保留 8 路；同站完成后短间隔；重复成功结果 60 秒复用，错误/空结果不缓存；旧单源搜索也取消 |
 | 小说源分类隔离 | `SourceCapabilities.kt` / `SourceRegistration.kt` / `LibraryViewModel.kt` | 按 source capability 分小说与漫画；切换类别或源时取消旧请求，失败源不阻断其他结果 |
@@ -1935,6 +1945,8 @@ adb logcat -b crash
 87. **并行源码快照不能写成发布验收**：版本号、历史 APK 和当前未提交文件须分别记录；本次用户明确要求不编译打包，文档校准只跑源码 / 覆盖检查，不启动 Gradle，也不把测试定义数或现有截图当作全套验收。
 
 88. **CURL 的独立位图采样层不等于采样真实 GL Surface**：并行 ComicFrozenGlassBackdrop 复用处理位图绘制独立隐藏 Compose 背景，只在面板打开期间存在；禁止给实际 GLSurfaceView 外层添加 haze / graphicsLayer 的规则仍有效。独立方案的显示合成、内存与降级需实测，不能因源码存在就宣布解决 GL 玻璃问题。
+89. **下载漫画卡片要回到实际章节记录执行操作**：作品归并只涉及书架展示。选中作品后批量移动、分享、标为已读或删除的目标是对应分类里的所有章节。跨分类合并会破坏受保护分类边界。
+90. **WebView 表单编辑能力可能晚于 AlertDialog 的窗口检查**：显示弹窗之后要确保窗口允许输入法交互，单独设置 resize 或 View focus 无法覆盖窗口的 IME 排除标记。
 
 发现兼容补充（2026-10-13）：Venera mixed 文档与运行页码不一致；宿主自动生成的 search.load 只是首页包装，推荐分类分页需保留 loadNext 游标；作者/角色/IP 字段不能当题材，未映射分类和加载数量 0 都不能证明该源不支持。见第 58 章与 DiscoverProtocolDeviceTest。
 
@@ -5418,3 +5430,25 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 文件
 
 `ui/comic/ComicZoomGesture.kt`、`ui/comic/ComicHarismCurl.kt`、`ui/comic/ComicReaderCore.kt`、`ui/comic/ComicPageLoader.kt`、`ui/comic/ComicImagePipeline.kt`、`data/TtsManager.kt`、`fi/harism/curl/{CurlMesh,CurlRenderer,CurlView}.java`、`app/build.gradle.kts`、`CHANGELOG.md`、`README.md`、`README_EN.md`、`docs/release-1.6.12-2026-11-30.md`、`docs/CURL_REFACTOR_NOTES.md`、测试 `ComicHoldZoomMotionTest` 等 7 个新增文件。
+
+## 104. 第一百一十轮执行（2026-12-04：下载漫画排序与书源验证软键盘）
+
+### 已落地
+
+- Issue #15 的下载章节使用已有的来源及作品 ID 归并为一张书架卡，点开可以选择任一已下载章节。列表和 3D 书架展示实际下载章数，书架搜索仍可按章名命中作品。目录使用 Wenku 玻璃面板、进退场动效和章节行按压反馈。
+- 离线目录识别整数、小数、全角、中文数字、卷号及上下篇。卷内按章号排，独立番外和公告放在正文后，其余标题按自然顺序稳定排序。“按字母”也按标题中的数字段比较。
+- 选择作品后，移动、分享、标记已读和删除下载使用对应分类内的实际章节记录，各章节原有文件与阅读进度继续使用。
+- 站点验证 WebView 装入原生弹窗后，允许弹窗获得输入法连接，并在键盘出现时调整窗口。
+
+### 验证
+
+- Debug APK 构建通过。44 项定向 JVM 测试通过，涵盖书架排序、搜索和在线章节顺序。Android 11 模拟器通过 3 项设备测试，涵盖 3D 书架打开已启用动效的离线目录、点选章节、WebView 键盘输入及原生验证码键盘。正式包 1.6.14 / 276 已通过 ARM64、版本、签名与 SHA-256 校验。
+
+### 未做
+
+- 旧记录没有来源和作品 ID 时仍使用原来的独立条目。线上目录仍使用书源提供的顺序。书源键盘在模拟器以本地 HTML 和原生验证码输入框验收，实际站点由用户完成验证。
+
+### 踩到的坑
+
+- 同一作品的章节可能处于不同的隐私分类，归并键要包含分类。书架显示用的作品卡不可用于实际进度写入或文件操作。
+- WebView 初次布局时 HTML 输入框可能尚未取得焦点。此时 AlertDialog 生成的窗口会排除输入法，需在显示后清除该标记。

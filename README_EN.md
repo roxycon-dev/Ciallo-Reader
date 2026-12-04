@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.13 release notes](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.13)
+[1.6.14 release notes](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.14)
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 
@@ -39,7 +39,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 - Search novels and manga across sources, filter by provider, and use Chinese, Japanese, or English title aliases. Reuse search history. Browse recommendations, updates, rankings, shared categories, and source categories.
 - Favorite online titles and resume from your saved position. Organize the shelf with categories, search, sorting, a list, and a 3D view with book-opening transitions. Import in batches, organize local and downloaded books, and mark them as finished.
-- Download whole novels or selected manga chapters and volumes where the source supports it. Pause, resume, or retry downloads in the download center. Finished titles open offline from the shelf. Long-press a task to select individual or all download records for removal. Files already on the shelf remain available.
+- Download whole novels or selected manga chapters and volumes where the source supports it. Pause, resume, or retry downloads in the download center. Downloaded manga chapters appear under one title on the shelf. Open the title to pick a chapter and read offline. Long-press a task to select individual or all download records for removal. Files already on the shelf remain available.
 
 ## Novels and ebooks
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -15,7 +16,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import com.example.data.Book
+import com.example.data.CategoryEntity
+import com.example.data.DEFAULT_CATEGORY
+import com.example.data.PreferencesManager
+import com.example.ui.HomeScreen
 import com.example.ui.comic.*
+import com.example.ui.components.LocalRenderQuality
+import com.example.ui.components.RenderQuality
+import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import net.engawapg.lib.zoomable.ZoomState
 import net.engawapg.lib.zoomable.zoomable
 import org.junit.Assert.*
@@ -25,6 +35,52 @@ import org.junit.Test
 /** Real pointer dispatch through production modifiers, including their parent/child arbitration. */
 class Reader127InteractionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+
+    @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
+    @Test fun downloadedComicCardOpensTheSortedOfflineChapterPicker() {
+        val title = "离线漫画排序测试"
+        val books = listOf(119, 11, 2).map { number ->
+            Book(id = number, title = "$title · 第${number}章", filePath = "comics_$number", contentType = "COMIC",
+                sourceId = "fixture", comicId = "series")
+        }
+        val readTime = MutableStateFlow(0L)
+        val streak = MutableStateFlow(0)
+        val preferences = PreferencesManager(compose.activity)
+        val previousShelfMode = preferences.shelfUses3dView
+        val opened = mutableStateOf<Book?>(null)
+        try {
+            preferences.shelfUses3dView = true
+            compose.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MID) {
+                        HomeScreen(
+                            books = books,
+                            categories = listOf(CategoryEntity(name = DEFAULT_CATEGORY)),
+                            onBookClick = { opened.value = it },
+                            onImportClick = {},
+                            onAddCategory = {},
+                            onSettingsClick = {},
+                            onNavigateToShelf = {},
+                            onNavigateToStats = {},
+                            todayReadSecondsFlow = readTime,
+                            streakDaysFlow = streak,
+                            onDeleteBook = {},
+                            onMoveBook = { _, _ -> },
+                        )
+                    }
+                }
+            }
+            compose.onNodeWithText(title).performClick()
+            val nodes = listOf("第2章", "第11章", "第119章").map { compose.onNodeWithText(it) }
+            compose.waitUntil(5_000) { nodes.all { it.isDisplayed() } }
+            val heights = nodes.map { it.assertIsDisplayed().getUnclippedBoundsInRoot().top }
+            assertTrue(heights[0] < heights[1] && heights[1] < heights[2])
+            nodes[1].performTouchInput { click() }
+            compose.waitUntil(5_000) { opened.value == books[1] }
+        } finally {
+            preferences.shelfUses3dView = previousShelfMode
+        }
+    }
 
     @Test fun androidResolvesAppDetailLinksToTheReaderActivity() {
         val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext

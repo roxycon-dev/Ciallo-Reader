@@ -70,6 +70,9 @@ class StringTable(private val language: AppLanguage) {
     fun chapters(index: Int, total: Int): String =
         if (!isEnglish) "第 $index / $total 章" else "Ch. $index / $total"
 
+    fun downloadedChapterCount(count: Int): String =
+        if (!isEnglish) "已下载 $count 章" else if (count == 1) "1 chapter downloaded" else "$count chapters downloaded"
+
     fun readPercent(percent: Int): String =
         if (!isEnglish) "已读 $percent%" else "Read $percent%"
 
@@ -2254,6 +2257,7 @@ private val EN: Map<String, String> = mapOf(
     "书源接口未找到 (404)，该书源可能已失效" to "Source endpoint returned 404 — the source may be dead",
     "书源文件解析失败：JSON 格式非法" to "Could not parse the source file: invalid JSON",
     "打开站点验证" to "Open site verification",
+    "站点验证" to "Site verification",
     "等待站点验证" to "Waiting for site verification",
     "需验证（无法自动搜索）" to "Needs verification (search unavailable)",
     "可用（站点可达）" to "Usable (site reachable)",

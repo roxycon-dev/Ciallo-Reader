@@ -1044,7 +1044,7 @@ class MainActivity : ComponentActivity() {
                                                      }
                                                      withSource.size to (selected.size - withSource.size)
                                                  },
-                                                onDeleteDownloads = { list ->
+                                                onDeleteDownloads = { list, cardCount ->
                                                     val token = java.util.UUID.randomUUID().toString()
                                                     // 多批次并存：每批独立撤销/提交，后一批不能覆盖前一批
                                                     pendingDeleteBooks = pendingDeleteBooks + list
@@ -1056,7 +1056,7 @@ class MainActivity : ComponentActivity() {
                                                     homeScope.launch {
                                                         val bytes = viewModel.booksDiskBytes(list)
                                                         showUndo(
-                                                            "已删除 ${list.size} 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）"
+                                                            "已删除 $cardCount 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）"
                                                         ) {
                                                             viewModel.cancelBooksDeletion(token)
                                                             pendingDeleteBooks = pendingDeleteBooks.filter { b ->
