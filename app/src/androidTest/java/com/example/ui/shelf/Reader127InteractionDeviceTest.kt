@@ -11,12 +11,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.room.Room
+import com.example.data.AppDatabase
 import com.example.data.Book
+import com.example.data.BookRepository
+import com.example.data.Chapter
 import com.example.data.CategoryEntity
 import com.example.data.DEFAULT_CATEGORY
 import com.example.data.PreferencesManager
@@ -26,18 +33,21 @@ import com.example.ui.components.LocalRenderQuality
 import com.example.ui.components.RenderQuality
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import net.engawapg.lib.zoomable.ZoomState
 import net.engawapg.lib.zoomable.zoomable
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Real pointer dispatch through production modifiers, including their parent/child arbitration. */
 class Reader127InteractionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
 
     @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-    @Test fun downloadedComicCardOpensTheSortedOfflineChapterPicker() {
+    @Test fun offlineChapterPickerDeletesOnlyTheConfirmedChapterAndStaysOpen() {
         val title = "离线漫画排序测试"
         val books = listOf(119, 11, 2).map { number ->
             Book(id = number, title = "$title · 第${number}章", filePath = "comics_$number", contentType = "COMIC",
@@ -48,13 +58,23 @@ class Reader127InteractionDeviceTest {
         val preferences = PreferencesManager(compose.activity)
         val previousShelfMode = preferences.shelfUses3dView
         val opened = mutableStateOf<Book?>(null)
+        val availableBooks = mutableStateOf(books)
+        val hapticCount = AtomicInteger()
+        val haptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                hapticCount.incrementAndGet()
+            }
+        }
         try {
             preferences.shelfUses3dView = true
             compose.setContent {
                 MyApplicationTheme {
-                    CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MID) {
+                    CompositionLocalProvider(
+                        LocalRenderQuality provides RenderQuality.MID,
+                        LocalHapticFeedback provides haptics,
+                    ) {
                         HomeScreen(
-                            books = books,
+                            books = availableBooks.value,
                             categories = listOf(CategoryEntity(name = DEFAULT_CATEGORY)),
                             onBookClick = { opened.value = it },
                             onImportClick = {},
@@ -64,7 +84,9 @@ class Reader127InteractionDeviceTest {
                             onNavigateToStats = {},
                             todayReadSecondsFlow = readTime,
                             streakDaysFlow = streak,
-                            onDeleteBook = {},
+                            onDeleteBook = { chapter ->
+                                availableBooks.value = availableBooks.value.filterNot { it.id == chapter.id }
+                            },
                             onMoveBook = { _, _ -> },
                         )
                     }
@@ -75,10 +97,79 @@ class Reader127InteractionDeviceTest {
             compose.waitUntil(5_000) { nodes.all { it.isDisplayed() } }
             val heights = nodes.map { it.assertIsDisplayed().getUnclippedBoundsInRoot().top }
             assertTrue(heights[0] < heights[1] && heights[1] < heights[2])
+            val removeFirst = compose.onNodeWithContentDescription("删除「第2章」的下载")
+            val confirm = compose.onNodeWithText("删除下载")
+            val hapticsBeforeTap = hapticCount.get()
+            removeFirst.performTouchInput { click() }
+            compose.waitUntil(5_000) { confirm.isDisplayed() }
+            assertTrue("The chapter delete control should request haptic feedback", hapticCount.get() > hapticsBeforeTap)
+            compose.onNodeWithText("取消").performClick()
+            compose.waitUntil(5_000) { !confirm.isDisplayed() }
+            compose.runOnIdle { assertEquals(books, availableBooks.value) }
+
+            removeFirst.performTouchInput { click() }
+            compose.waitUntil(5_000) { confirm.isDisplayed() }
+            compose.mainClock.autoAdvance = false
+            try {
+                confirm.performClick()
+                compose.mainClock.advanceTimeBy(100)
+                compose.runOnIdle { assertEquals(books, availableBooks.value) }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            compose.waitUntil(5_000) { availableBooks.value == books.filterNot { it.id == 2 } }
+            nodes[0].assertDoesNotExist()
+            nodes[1].assertIsDisplayed()
+            nodes[2].assertIsDisplayed()
             nodes[1].performTouchInput { click() }
             compose.waitUntil(5_000) { opened.value == books[1] }
         } finally {
             preferences.shelfUses3dView = previousShelfMode
+        }
+    }
+
+    @Test fun deletingDownloadedComicChapterLeavesOtherChaptersAndTheirFiles() = runBlocking {
+        val context = compose.activity.applicationContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        val workDirectory = File(context.filesDir, "comic-chapter-delete-${java.util.UUID.randomUUID()}").apply { mkdir() }
+        try {
+            val dao = db.bookDao()
+            fun chapterDirectory(id: Int) = File(workDirectory, id.toString()).apply { mkdir() }
+            suspend fun saveChapter(number: Int): Book {
+                val directory = chapterDirectory(number)
+                val image = File(directory, "page.jpg").apply { writeText("test image") }
+                return dao.insertBookWithChapters(
+                    Book(
+                        title = "漫画 · 第${number}章",
+                        filePath = directory.absolutePath,
+                        contentType = "COMIC",
+                        sourceId = "source",
+                        comicId = "comic",
+                    ),
+                    listOf(Chapter(bookId = 0, chapterOrder = 0, title = "第 1 页", content = image.absolutePath)),
+                )
+            }
+            val removed = saveChapter(1)
+            val kept = saveChapter(2)
+            val keptFile = File(workDirectory, "2/page.jpg")
+            // A work-level ID match can describe another file. A comic chapter owns its own directory.
+            val otherDownload = com.example.download.DownloadTaskEntity(
+                com.example.download.DownloadManager.taskId("source", "comic"), "source", kept.title,
+                "", null, "url", "comic", com.example.download.DownloadStatus.COMPLETED,
+                0, 0, keptFile.absolutePath,
+            )
+            db.downloadTaskDao().insertOrUpdate(otherDownload)
+
+            BookRepository(context, dao, db).deleteBook(removed)
+
+            assertNull(dao.getBookByFilePath(removed.filePath))
+            assertFalse(File(workDirectory, "1").exists())
+            assertEquals(kept, dao.getBookByFilePath(kept.filePath))
+            assertEquals(listOf(keptFile.absolutePath), dao.getChaptersListForBook(kept.id).map { it.content })
+            assertTrue(keptFile.isFile)
+        } finally {
+            db.close()
+            workDirectory.deleteRecursively()
         }
     }
 

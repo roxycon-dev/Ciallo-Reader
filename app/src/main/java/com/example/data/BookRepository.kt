@@ -618,10 +618,8 @@ class BookRepository(
     suspend fun deleteBook(book: Book) = withContext(Dispatchers.IO) {
         com.example.download.DownloadManager.withControlLock {
         com.example.library.ComicDownloadManager.withControlLock {
-        val tasks=(database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync().filter { task ->
-            task.filePath.removePrefix("file://")==book.filePath.removePrefix("file://") ||
-                (book.sourceId==task.sourceId && book.comicId==com.example.download.DownloadManager.originalBookId(task.id,task.sourceId))
-        }
+        val tasks = (database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync()
+            .filter { matchesBookDownload(book, it) }
         for(task in tasks) {
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("download_${task.id}").result.get()
             com.example.download.DownloadWorker.withTaskLock(task.id) { }
@@ -655,6 +653,12 @@ class BookRepository(
         }
     }
 
+    private fun matchesBookDownload(book: Book, task: com.example.download.DownloadTaskEntity): Boolean =
+        task.filePath.removePrefix("file://") == book.filePath.removePrefix("file://") ||
+            // 漫画章节共用作品 ID，下载任务只能按各自的目录匹配。
+            (!book.isComic && book.sourceId == task.sourceId &&
+                book.comicId == com.example.download.DownloadManager.originalBookId(task.id, task.sourceId))
+
     /**
      * 删除前预估这些书实际占用的磁盘字节（书体、封面、匹配的下载任务文件）。
      * 漫画的 filePath 是整章目录，需递归统计；同一路径只计一次。
@@ -677,10 +681,7 @@ class BookRepository(
                 addFile(File(book.filePath.removePrefix("file://")))
                 book.coverUri?.let { addFile(File(it.removePrefix("file://"))) }
                 val safeTitle = com.example.download.DownloadManager.sanitizeFileName(book.title)
-                val matching = tasks.filter { task ->
-                    task.filePath.removePrefix("file://") == book.filePath.removePrefix("file://") ||
-                        (book.sourceId == task.sourceId && book.comicId == com.example.download.DownloadManager.originalBookId(task.id, task.sourceId))
-                }
+                val matching = tasks.filter { matchesBookDownload(book, it) }
                 matching.forEach { task ->
                     addFile(File(task.filePath))
                     addFile(File(downloadsDir, "${File(task.filePath).nameWithoutExtension}.tmp"))

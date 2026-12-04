@@ -73,6 +73,9 @@ class StringTable(private val language: AppLanguage) {
     fun downloadedChapterCount(count: Int): String =
         if (!isEnglish) "已下载 $count 章" else if (count == 1) "1 chapter downloaded" else "$count chapters downloaded"
 
+    fun removeDownloadedChapter(title: String): String =
+        if (!isEnglish) "删除「$title」的下载" else "Remove download for $title"
+
     fun readPercent(percent: Int): String =
         if (!isEnglish) "已读 $percent%" else "Read $percent%"
 
@@ -473,6 +476,7 @@ private val EN: Map<String, String> = mapOf(
     "更多" to "More",
     "准备中…" to "Preparing…",
     "删除下载" to "Remove download",
+    "删除本章下载" to "Remove chapter download",
     "取消喜欢" to "Unfavorite",
     "移动到分类" to "Move to category",
     "标记为已读完" to "Mark finished",

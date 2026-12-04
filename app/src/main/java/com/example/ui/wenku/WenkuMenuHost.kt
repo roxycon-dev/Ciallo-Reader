@@ -1045,6 +1045,8 @@ fun WenkuSheetDialog(
     wideMaxWidth: Dp = 560.dp,
     content: @Composable () -> Unit
 ) {
+    // Dialogs supply their own platform feedback. Keep the application's feedback setting.
+    val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
     var dismissRequested by remember { mutableStateOf(false) }
     androidx.compose.ui.window.Dialog(
         onDismissRequest = { if (dismissGesturesEnabled) dismissRequested = true },
@@ -1091,7 +1093,7 @@ fun WenkuSheetDialog(
             wideMaxWidth = wideMaxWidth,
             modifier = Modifier.fillMaxSize()
         ) {
-            content()
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalHapticFeedback provides hapticFeedback, content = content)
         }
     }
 }

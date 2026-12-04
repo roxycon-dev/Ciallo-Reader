@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准**：2026-12-04 · 1.6.14 / 276。书架下载章节归并、自然排序和书源验证窗口输入法见第 104 章，3D 卷页重构与长按放大渐变见第 103 章。
+> **校准基准**：2026-12-04 · 1.6.14 / 277 热修。离线目录单章删除见第 105 章，书架下载章节归并、自然排序和书源验证窗口输入法见第 104 章，3D 卷页重构与长按放大渐变见第 103 章。
 > `app` 模块：**507 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **234 文件 / 1380 项定义**；设备测试 **87 文件 / 292 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
 >
 > **覆盖度声明**：第 4 章逐包逐文件覆盖了 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose`
@@ -57,7 +57,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.6.14 / 276**，发布变更见第 104 章 |
+| 当前版本 | **1.6.14 / 277**，单话删除热修见第 105 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen |
@@ -587,7 +587,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `ShelfChips.kt`（305 行） | 分类胶囊 | `CategoryPill`（按压缩放 + 触觉）、`AddCategoryPill`（虚线） |
 | `ShelfMultiSelect.kt`（677 行） | 多选与拖拽状态机 | `ShelfPhase` / `ShelfSelectionScope`；几何表 `itemRects` / `coverRects` / `targetRects` + **`pruneGeometry(aliveKeys, aliveTargets)`**（`onGloballyPositioned` 没有 dispose 回调 → 条目消失后矩形残留会变幽灵热区）；`pickTarget`（含 `HYSTERESIS` 滞回）；**`ShelfGestureSink` / `DropSink` 回调水槽**（`Modifier.pointerInput` 的 lambda 会被冻结，捕获的是首次组合的闭包 → 必须用 sink 传最新回调）；`endDrag()` 只把 phase 收回 SELECTING，落点分支必须再调 `exitSelection()` |
 | `ShelfSelectionHost.kt`（1484 行） | 拖拽宿主 | `DragFlight`（带 `origins: Map<key, Rect>`，多本各自归位）、`DragStack` / `DragFlightLayer`（倾斜 + 抛物线）、`MultiSelectTopBar` / `MultiSelectActionBar` / `MoreActionSheet` / `CategoryPickerSheet`、`PlaceholderBox`（原位虚线占位）、`HeartBurst`（拖到 ♡ 落点反馈）、`favShelfKey` / `isFavShelfKey` 分流 |
-| `DownloadedComicShelf.kt`（52 行） | 下载作品的书架展示和排序 | 按分类、书源、作品 ID 归并卡片，目录按卷、章、分篇排序。书架标题排序用 NFKC 和数字段比较。 |
+| `DownloadedComicShelf.kt`（64 行） | 下载作品的书架展示和排序 | 按分类、书源、作品 ID 归并卡片，目录按卷、章、分篇排序。目录使用作品键保持打开，删除当前代表章节时也能继续浏览。书架标题排序用 NFKC 和数字段比较。 |
 
 #### 4.7.8 `ui/feedback/` 动效与触觉令牌（1 文件 / 231 行）
 
@@ -1062,7 +1062,7 @@ python novel-reader/.workbuddy/stale_check.py
 | --- | --- | --- |
 | `app/src/main/java/com/example/library/SharedWorkLink.kt` | 30 | 无公开网页来源的 ciallo://detail 编码和参数校验；来源 + 作品 ID 独立，无账号数据 |
 | `app/src/test/java/com/example/data/favorite/FavoriteSourceHealthTest.kt` | 72 | 4 个来源健康回归：瞬时失败、来源移除、分类 / 删除隔离、取消不误报 |
-| `app/src/androidTest/java/com/example/ui/shelf/Reader127InteractionDeviceTest.kt` | 218 | 真实指针 / Android 链接解析回归，含下载漫画卡片点开后按章号浏览并选择离线章节 |
+| `app/src/androidTest/java/com/example/ui/shelf/Reader127InteractionDeviceTest.kt` | 309 | 真实指针 / Android 链接解析回归，含下载漫画离线目录的真实点选、单章删除确认及章节目录隔离 |
 
 ### 4.17 2026-10-08 漫画增强重构新增文件
 
@@ -5452,3 +5452,23 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 - 同一作品的章节可能处于不同的隐私分类，归并键要包含分类。书架显示用的作品卡不可用于实际进度写入或文件操作。
 - WebView 初次布局时 HTML 输入框可能尚未取得焦点。此时 AlertDialog 生成的窗口会排除输入法，需在显示后清除该标记。
+
+## 105. 第一百一十一轮执行（2026-12-04：从离线目录删除单章下载）
+
+### 已落地
+
+- 点作品进入离线目录后，每章右侧可打开该章的删除确认。确认后通过本地书籍删除入口清理选中的章节和文件。Wenku 弹窗继承应用的触觉设置，确认面板退场后才执行删除。
+- 目录按分类、书源和作品 ID 定位。删除作为封面代表的章节后，剩余章节仍可在当前目录浏览。删除最后一章时，书架移除该作品卡。
+- 漫画下载任务按章节目录匹配。多个章节共用作品 ID，不能据此清理其他目录。
+
+### 验证
+
+- 45 项定向 JVM 测试和 4 项 Android 模拟器测试通过。验证了垃圾桶触觉回调、取消保留章节、确认面板退场、只清理选中目录、保留其他章节，以及原生和网页验证码输入。
+
+### 发布
+
+- 保持 `versionName=1.6.14`，升级 `versionCode` 至 277。使用原正式签名，原 Release 的 APK、SHA-256 和发布说明随热修更新。
+
+### 踩到的坑
+
+- 目录如果用作品卡当前的 Book ID 定位，删除该 ID 对应的章节会让面板提前关闭。分类和来源键能跨章节删除保留面板身份。

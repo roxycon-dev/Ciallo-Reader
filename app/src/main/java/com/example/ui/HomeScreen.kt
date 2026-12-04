@@ -137,6 +137,7 @@ import com.example.ui.wenku.WenkuLoadedContentSequence
 import com.example.ui.shelf.ShelfSearchField
 import com.example.ui.shelf.ShelfSearchPlane
 import com.example.ui.shelf.ShelfSearchState
+import com.example.ui.shelf.DownloadedComicShelfKey
 import com.example.ui.shelf.downloadedComicShelfEntries
 import com.example.ui.shelf.sortShelfBooksByTitle
 import com.example.ui.shelf.rememberShelfSearchState
@@ -368,13 +369,21 @@ fun HomeScreen(
         val ids = bookIdsForCards(keys).toHashSet()
         return books.filter { it.id.toString() in ids }
     }
-    var chapterPickerId by remember { mutableStateOf<Int?>(null) }
+    var chapterPickerKey by remember { mutableStateOf<DownloadedComicShelfKey?>(null) }
     fun openShelfCard(book: Book) {
-        if (book.id in downloadedComics) chapterPickerId = book.id else onBookClick(book)
+        val key = downloadedComics[book.id]?.key
+        if (key != null) chapterPickerKey = key else onBookClick(book)
     }
-    downloadedComics[chapterPickerId]?.takeUnless { it.card.category in inaccessibleCategories }?.let { entry ->
+    val chapterEntry = chapterPickerKey?.let { key ->
+        downloadedComics.values.firstOrNull { it.key == key && it.key.category !in inaccessibleCategories }
+    }
+    LaunchedEffect(chapterPickerKey, chapterEntry == null) {
+        if (chapterEntry == null) chapterPickerKey = null
+    }
+    chapterEntry?.let { entry ->
         val chapters = remember(entry) { entry.orderedChapters() }
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { chapterPickerId = null }) {
+        var deleteChapterId by remember(entry.key) { mutableStateOf<Int?>(null) }
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { chapterPickerKey = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().wenkuPagePart(0), verticalAlignment = Alignment.CenterVertically) {
                     Text(entry.card.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -390,14 +399,38 @@ fun HomeScreen(
                         .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp),
                 ) {
                     items(chapters, key = { it.id }) { book ->
+                        val title = entry.chapterTitle(book)
                         ListItem(
-                            headlineContent = { Text(entry.chapterTitle(book)) },
+                            headlineContent = { Text(title) },
                             supportingContent = if (book.isFinished) ({ Text(str.t("已读完")) }) else null,
+                            trailingContent = {
+                                AppIconButton(
+                                    Icons.Filled.Delete,
+                                    str.removeDownloadedChapter(title),
+                                    onClick = { deleteChapterId = book.id },
+                                    wenkuSymbol = WenkuSymbol.Delete,
+                                )
+                            },
                             modifier = Modifier.clickableRowFeedback(onClick = paperDismiss { onBookClick(book) }),
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
                 }
+            }
+        }
+        chapters.firstOrNull { it.id == deleteChapterId }?.let { chapter ->
+            WenkuActionSheet(str.t("删除本章下载"), onDismiss = { deleteChapterId = null }) {
+                Text(entry.chapterTitle(chapter))
+                WenkuTextButton(
+                    str.t("删除下载"),
+                    onClick = paperDismiss { onDeleteBook(chapter) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.error,
+                    wenkuSymbol = WenkuSymbol.Delete,
+                )
+                WenkuTextButton(
+                    str.t("取消"), onClick = paperDismiss {}, modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

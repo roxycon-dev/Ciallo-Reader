@@ -14,7 +14,13 @@ internal fun sortShelfBooksByTitle(books: List<Book>): List<Book> =
         }
         .map { it.first }
 
-internal data class DownloadedComicShelfEntry(val card: Book, val chapters: List<Book>) {
+internal data class DownloadedComicShelfKey(val category: String, val sourceId: String, val comicId: String)
+
+internal data class DownloadedComicShelfEntry(
+    val key: DownloadedComicShelfKey,
+    val card: Book,
+    val chapters: List<Book>,
+) {
     fun chapterTitle(book: Book): String =
         book.title.removePrefix("${card.title} · ").takeIf { it != book.title }
             ?: book.title.substringAfter(" · ")
@@ -35,9 +41,15 @@ internal data class DownloadedComicShelfEntry(val card: Book, val chapters: List
 /** Keep a work within its shelf category, including when the same work spans locked categories. */
 internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComicShelfEntry> =
     books.asSequence()
-        .filter { it.isComic && !it.sourceId.isNullOrBlank() && !it.comicId.isNullOrBlank() }
-        .groupBy { Triple(it.category, it.sourceId, it.comicId) }
-        .values.map { chapters ->
+        .mapNotNull { book ->
+            val sourceId = book.sourceId
+            val comicId = book.comicId
+            if (book.isComic && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank()) {
+                DownloadedComicShelfKey(book.category, sourceId, comicId) to book
+            } else null
+        }
+        .groupBy({ it.first }, { it.second })
+        .map { (key, chapters) ->
             val representative = chapters.minBy { it.id }
             val cover = chapters.filter { it.isCoverValid }.minByOrNull { it.id } ?: representative
             val card = representative.copy(
@@ -48,5 +60,5 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
                 isFinished = chapters.all { it.isFinished },
                 lastReadTime = chapters.maxOf { it.lastReadTime },
             ).apply { isCoverValid = cover.isCoverValid }
-            DownloadedComicShelfEntry(card, chapters)
+            DownloadedComicShelfEntry(key, card, chapters)
         }
