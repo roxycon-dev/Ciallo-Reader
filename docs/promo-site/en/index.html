@@ -28,70 +28,76 @@
   <script defer src="../site.js"></script>
 </head>
 <body>
+  <canvas class="stage-gl" aria-hidden="true"></canvas>
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="masthead">
-    <a class="brand" href="#top">
-      <span class="seal" aria-hidden="true" data-display>阅</span>
+    <a class="brand" href="#top" data-cursor="TOP">
+      <img class="brand-icon" src="../media/icon.webp" width="32" height="32" alt="">
       <span class="wordmark">Ciallo Reader</span>
     </a>
     <div class="header-actions">
-      <button class="toc-btn" type="button" popovertarget="toc">Contents</button>
-      <a class="lang-link" href="../" lang="zh-Hans">中文</a>
-      <button class="theme" type="button" aria-label="Switch between light and dark theme" aria-pressed="false" hidden><span aria-hidden="true"></span></button>
-      <a class="pill-cta" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">Download</a>
+      <button class="toc-btn" type="button" popovertarget="toc" data-cursor="INDEX">Contents</button>
+      <a class="lang-link" href="../" lang="zh-Hans" data-cursor="中文">中文</a>
+      <button class="theme" type="button" aria-label="Switch between light and dark theme" aria-pressed="false" hidden data-cursor="INK"><span aria-hidden="true"></span></button>
+      <a class="pill-cta magnetic" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest" data-cursor="GET">Download</a>
     </div>
   </header>
 
   <nav id="toc" popover aria-label="Table of contents">
     <div class="toc-sheet">
       <div class="toc-head">
-        <span class="mono">CONTENTS</span>
+        <span class="mono">COLOPHON &amp; INDEX</span>
         <button class="toc-close" type="button" popovertarget="toc" popovertargetaction="hide" aria-label="Close contents">Close ×</button>
       </div>
-      <p class="toc-title" data-display>A reader built like a book.</p>
+      <p class="toc-title" data-display>A living codex, shot like cinema.</p>
       <ol class="toc-list">
         <li><a href="#top"><span class="toc-num mono" data-display>00</span><span class="toc-name" data-display>The next page, your way</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">PROLOGUE</span></a></li>
-        <li><a href="#experience"><span class="toc-num mono" data-display>01</span><span class="toc-name" data-display>Find</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">DISCOVER</span></a></li>
-        <li><a href="#panel-shelf"><span class="toc-num mono" data-display>02</span><span class="toc-name" data-display>Shelf &amp; Offline</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">SHELF</span></a></li>
-        <li><a href="#panel-novel"><span class="toc-num mono" data-display>03</span><span class="toc-name" data-display>Novels</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">NOVEL</span></a></li>
-        <li><a href="#panel-comic"><span class="toc-num mono" data-display>04</span><span class="toc-name" data-display>Comics</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">COMICS</span></a></li>
-        <li><a href="#features"><span class="toc-num mono" data-display>05</span><span class="toc-name" data-display>Reading History</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CHRONICLE</span></a></li>
-        <li><a href="#carry"><span class="toc-num mono" data-display>06</span><span class="toc-name" data-display>Carry Your Shelf</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CARRY</span></a></li>
+        <li><a href="#experience"><span class="toc-num mono" data-display>01</span><span class="toc-name" data-display>Find · Horizontal Cinema Reel</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">DISCOVER</span></a></li>
+        <li><a href="#panel-shelf"><span class="toc-num mono" data-display>02</span><span class="toc-name" data-display>Shelf &amp; Offline · 3D Coverflow</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">SHELF</span></a></li>
+        <li><a href="#panel-novel"><span class="toc-num mono" data-display>03</span><span class="toc-name" data-display>Novels · Living Book Lab</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">NOVEL</span></a></li>
+        <li><a href="#panel-comic"><span class="toc-num mono" data-display>04</span><span class="toc-name" data-display>Comics · Optical Loupe &amp; Panels</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">COMICS</span></a></li>
+        <li><a href="#features"><span class="toc-num mono" data-display>05</span><span class="toc-name" data-display>History · Kinetic Chronicle</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CHRONICLE</span></a></li>
+        <li><a href="#carry"><span class="toc-num mono" data-display>06</span><span class="toc-name" data-display>Carry · Synced Beam Transfer</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CARRY</span></a></li>
         <li><a href="#sources"><span class="toc-num mono" data-display>SRC</span><span class="toc-name" data-display>Built-in Sources</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">SOURCES</span></a></li>
-        <li><a href="#formats"><span class="toc-num mono" data-display>FMT</span><span class="toc-name" data-display>Local Formats</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">FORMATS</span></a></li>
+        <li><a href="#formats"><span class="toc-num mono" data-display>FMT</span><span class="toc-name" data-display>3D Spine Format Shelf</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">FORMATS</span></a></li>
         <li><a href="#faq"><span class="toc-num mono" data-display>FAQ</span><span class="toc-name" data-display>Frequently Asked Questions</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">FAQ</span></a></li>
       </ol>
     </div>
   </nav>
 
   <main id="main">
-    <div class="hero-stage" id="top" data-chapter="Prologue · Cover">
+    <!-- ACT I: HARDCOVER MONOLITH & SPLIT-LAYER KINETIC HERO -->
+    <div class="hero-stage" id="top" data-chapter="Prologue · Cover" data-mood="ink">
       <section class="hero-sticky band-ink">
         <div class="hero-page">
-          <div class="hero-grid wrap">
-            <div class="hero-copy">
-              <p class="mono eyebrow">CIALLO READER · ANDROID 7.0+ · ARM64</p>
-              <h1 class="hero-title"><span class="ph">The next page,</span><br><span class="ph">your way.</span></h1>
+          <div class="hero-frame wrap">
+            <div class="hero-headline-stage">
+              <p class="mono eyebrow">ACT 00 · CIALLO READER · ANDROID 7.0+ · ARM64</p>
+              <div class="hero-display-wrap">
+                <h1 class="hero-title hero-title-solid"><span class="ph">The next page,</span><br><span class="ph">your way.</span></h1>
+                <div class="hero-title hero-title-outline" aria-hidden="true" data-display><span class="ph">The next page,</span><br><span class="ph">your way.</span></div>
+              </div>
               <p class="hero-lede">Novels, manga, and ebooks on one shelf. Find stories online and download them for later. Keep your own books and favorites together, then pick up on the same page.</p>
               <div class="actions">
-                <a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">Download APK</a>
-                <a class="film-cta" href="../media/film/ciallo-reader-film-720.mp4" data-film>Watch film <span class="mono">1:32</span></a>
-                <a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader">View on GitHub</a>
+                <a class="button magnetic" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest" data-cursor="GET">Download APK</a>
+                <a class="film-cta magnetic" href="../media/film/ciallo-reader-film-720.mp4" data-film data-cursor="PLAY">Watch film <span class="mono">1:32</span></a>
+                <a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader" data-cursor="CODE">View on GitHub</a>
               </div>
             </div>
-            <div class="hero-visual">
-              <div class="ghost-phone ghost-a" aria-hidden="true">
-                <div class="phone-screen">
-                  <img src="../media/film/import.webp" width="640" height="1138" alt="" decoding="async">
-                </div>
+
+            <div class="hero-monolith-zone" data-tilt-stage>
+              <div class="shard shard-a" aria-hidden="true">
+                <img src="../media/film/import.webp" width="640" height="1138" alt="" decoding="async">
               </div>
-              <div class="ghost-phone ghost-b" aria-hidden="true">
-                <div class="phone-screen">
-                  <img src="../media/film/translate-after.webp" width="900" height="1304" alt="" decoding="async">
-                </div>
+              <div class="shard shard-b" aria-hidden="true">
+                <img src="../media/film/translate-after.webp" width="900" height="1304" alt="" decoding="async">
               </div>
-              <figure class="phone hero-phone">
+              <div class="shard shard-c" aria-hidden="true">
+                <img src="../media/film/stats-calendar.webp" width="640" height="1138" alt="" decoding="async">
+              </div>
+              <figure class="phone hero-phone" data-tilt data-cursor="3D">
+                <div class="monolith-sheen" aria-hidden="true"></div>
                 <div class="phone-screen">
                   <img class="hero-poster" src="../media/film/hero-shelf.webp" width="640" height="1138" alt="Local import, 3D bookshelf, and favorites" decoding="async" fetchpriority="high">
                   <video data-ambient src="../media/film/hero-shelf.mp4" poster="../media/film/hero-shelf.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Ciallo Reader shelf preview"></video>
@@ -99,132 +105,160 @@
               </figure>
             </div>
           </div>
-          <div class="hero-cue mono" aria-hidden="true">SCROLL TO TURN PAGE ↓</div>
+          <div class="hero-cue mono" aria-hidden="true">SCROLL TO TURN THE COVER ↓</div>
         </div>
       </section>
     </div>
 
-    <section class="chapter band-paper" id="experience" data-chapter="Chapter 1 / 6 · Find">
+    <!-- ACT II: PINNED HORIZONTAL CINEMA RAIL -->
+    <section class="chapter band-paper" id="experience" data-chapter="Chapter 1 / 6 · Find" data-mood="paper">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">01 / BROWSE / CATALOGUE</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">01 / DISCOVER</p>
+          <p class="mono">ACT 01 · DISCOVER</p>
           <span class="chapter-num" aria-hidden="true" data-display>01</span>
           <h2><span class="ph">Find it,</span><br><span class="ph">right at the source.</span></h2>
-          <p class="plate-summary">Search across sources by title, author, or multilingual aliases, then browse rankings and categories.</p>
+          <p class="plate-summary">Search by title, author, or multilingual aliases across sources. Browse novels and manga separately by source categories, recommendations, updates, or rankings.</p>
         </div>
       </header>
 
-      <div class="wrap scrolly" data-scrolly>
-        <div class="scrolly-steps">
-          <article class="step-card is-active" data-step="search">
-            <span class="mono">01.1 · SEARCH</span>
-            <h3>Search by title, author, or aliases</h3>
-            <p>Search by title, author, or multilingual aliases across enabled sources without hopping between websites.</p>
-            <figure class="phone step-phone">
-              <div class="phone-screen">
-                <video data-ambient src="../media/film/find-search.mp4" poster="../media/film/find-search.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Cross-source search with multilingual aliases"></video>
+      <div class="cinema-rail-wrap" data-cinema-rail>
+        <div class="cinema-sticky">
+          <div class="cinema-hud wrap">
+            <span class="mono">HORIZONTAL REEL · DISCOVER</span>
+            <span class="mono" data-rail-meter>01 / 03</span>
+          </div>
+          <div class="cinema-track" data-cinema-track>
+            <article class="cinema-slide" data-slide-index="0">
+              <div class="slide-copy">
+                <span class="mono">01.1 · POLYGLOT SEARCH</span>
+                <h3>Search by title, author, or aliases</h3>
+                <p>Search by title, author, or multilingual aliases across enabled sources without hopping between websites.</p>
+                <div class="pill-cloud" aria-hidden="true">
+                  <span class="mono">TITLE</span><span class="mono">AUTHOR</span><span class="mono">ALIAS</span>
+                </div>
               </div>
-            </figure>
-          </article>
+              <figure class="phone slide-phone" data-cursor="PLAY">
+                <div class="phone-screen">
+                  <video data-ambient src="../media/film/find-search.mp4" poster="../media/film/find-search.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Cross-source search with multilingual aliases"></video>
+                </div>
+              </figure>
+            </article>
 
-          <article class="step-card" data-step="discover">
-            <span class="mono">01.2 · RANKING &amp; UPDATES</span>
-            <h3>Browse novels and manga separately</h3>
-            <p>Browse novels and manga separately in Discover by recommendations, updates, or rankings.</p>
-            <figure class="phone step-phone">
-              <div class="phone-screen">
-                <video data-ambient src="../media/film/find-discover.mp4" poster="../media/film/find-discover.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Discover recommendations and rankings"></video>
+            <article class="cinema-slide" data-slide-index="1">
+              <div class="slide-copy">
+                <span class="mono">01.2 · RANKING &amp; UPDATES</span>
+                <h3>Browse novels and manga separately</h3>
+                <p>Browse novels and manga separately in Discover by recommendations, updates, or rankings.</p>
+                <div class="pill-cloud" aria-hidden="true">
+                  <span class="mono">NOVEL</span><span class="mono">MANGA</span><span class="mono">RANKING</span>
+                </div>
               </div>
-            </figure>
-          </article>
+              <figure class="phone slide-phone" data-cursor="PLAY">
+                <div class="phone-screen">
+                  <video data-ambient src="../media/film/find-discover.mp4" poster="../media/film/find-discover.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Discover recommendations and rankings"></video>
+                </div>
+              </figure>
+            </article>
 
-          <article class="step-card" data-step="filter">
-            <span class="mono">01.3 · TAG FILTER</span>
-            <h3>Filter by source categories</h3>
-            <p>Combine source-native genres and status tags to narrow down exactly what you want to read.</p>
-            <p><a class="text-link" href="#sources">Explore built-in sources</a></p>
-            <figure class="phone step-phone">
-              <div class="phone-screen">
-                <video data-ambient src="../media/film/find-filter.mp4" poster="../media/film/find-filter.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Source category filter demo"></video>
+            <article class="cinema-slide" data-slide-index="2">
+              <div class="slide-copy">
+                <span class="mono">01.3 · TAXONOMY FILTER</span>
+                <h3>Filter by source categories</h3>
+                <p>Combine source-native genres and status tags to narrow down exactly what you want to read.</p>
+                <p><a class="text-link" href="#sources">Explore built-in sources</a></p>
+                <div class="pill-cloud" aria-hidden="true">
+                  <span class="mono">TAGS</span><span class="mono">STATUS</span><span class="mono">SOURCE</span>
+                </div>
               </div>
-            </figure>
-          </article>
-        </div>
-
-        <div class="scrolly-stage" aria-hidden="true">
-          <figure class="phone sticky-phone">
-            <div class="phone-screen">
-              <video class="is-active" data-step-media="search" data-ambient src="../media/film/find-search.mp4" poster="../media/film/find-search.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
-              <video data-step-media="discover" data-ambient src="../media/film/find-discover.mp4" poster="../media/film/find-discover.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
-              <video data-step-media="filter" data-ambient src="../media/film/find-filter.mp4" poster="../media/film/find-filter.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
-            </div>
-          </figure>
+              <figure class="phone slide-phone" data-cursor="PLAY">
+                <div class="phone-screen">
+                  <video data-ambient src="../media/film/find-filter.mp4" poster="../media/film/find-filter.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Source category filter demo"></video>
+                </div>
+              </figure>
+            </article>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="chapter band-ink" id="panel-shelf" data-chapter="Chapter 2 / 6 · Shelf &amp; Offline">
+    <!-- ACT III: INTERACTIVE 3D COVERFLOW BOOKSHELF FAN -->
+    <section class="chapter band-ink" id="panel-shelf" data-chapter="Chapter 2 / 6 · Shelf &amp; Offline" data-mood="jade">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">02 / SHELF / OFFLINE</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">02 / SHELF &amp; OFFLINE</p>
+          <p class="mono">ACT 02 · SHELF &amp; OFFLINE</p>
           <span class="chapter-num" aria-hidden="true" data-display>02</span>
           <h2><span class="ph">Find it, download it,</span><br><span class="ph">keep reading offline.</span></h2>
-          <p class="plate-summary">Sort and categorize books, import in batches, switch between a list and the 3D shelf, and manage offline downloads.</p>
+          <p class="plate-summary">Sort and categorize books, import in batches, and switch between a list and the 3D shelf. Pause, resume, or retry downloads, then open completed titles from the shelf.</p>
         </div>
       </header>
 
-      <div class="shelf-trio wrap">
-        <article class="shelf-card">
-          <figure class="phone">
-            <div class="phone-screen">
-              <img src="../media/film/import.webp" width="640" height="1138" alt="Batch import local ebooks" loading="lazy" decoding="async">
-            </div>
-          </figure>
-          <div class="shelf-caption">
-            <span class="mono">BATCH IMPORT</span>
-            <h3>List and 3D bookshelf</h3>
-            <p>Sort and categorize books, import in batches, and switch between a list and the 3D shelf.</p>
+      <div class="wrap coverflow-wrap" data-coverflow data-cf-active="1">
+        <div class="coverflow-bar">
+          <span class="mono">INTERACTIVE 3D FAN · CLICK, DRAG OR USE ARROWS</span>
+          <div class="cf-controls" hidden>
+            <button type="button" class="cf-btn" data-cf-prev aria-label="Previous card">←</button>
+            <span class="mono" data-cf-index>02 / 03</span>
+            <button type="button" class="cf-btn" data-cf-next aria-label="Next card">→</button>
           </div>
-        </article>
+        </div>
 
-        <article class="shelf-card shelf-card-lift">
-          <figure class="phone">
-            <div class="phone-screen">
-              <video data-ambient src="../media/film/offline.mp4" poster="../media/film/offline.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Reading downloaded manga in airplane mode"></video>
-            </div>
-          </figure>
-          <div class="shelf-caption">
-            <span class="mono">AIRPLANE MODE</span>
-            <h3>Open completed titles offline</h3>
-            <p>Open downloaded novels and manga straight from your shelf without a network connection.</p>
-          </div>
-        </article>
+        <div class="coverflow-stage" data-cursor="DRAG">
+          <div class="cf-prop cf-prop-left" aria-hidden="true"><span class="mono">ARCHIVE</span></div>
+          <div class="cf-prop cf-prop-right" aria-hidden="true"><span class="mono">OFFLINE</span></div>
 
-        <article class="shelf-card">
-          <figure class="phone">
-            <div class="phone-screen">
-              <img src="../media/film/downloads.webp" width="640" height="1138" alt="Download manager queue" loading="lazy" decoding="async">
+          <article class="cf-card" data-cf-card="0" data-pos="left">
+            <figure class="phone">
+              <div class="phone-screen">
+                <img src="../media/film/import.webp" width="640" height="1138" alt="Batch import local ebooks" loading="lazy" decoding="async">
+              </div>
+            </figure>
+            <div class="cf-meta">
+              <span class="mono">02.1 · BATCH IMPORT</span>
+              <h3>List and 3D bookshelf</h3>
+              <p>Sort and categorize books, import in batches, and switch between a list and the 3D shelf.</p>
             </div>
-          </figure>
-          <div class="shelf-caption">
-            <span class="mono">DOWNLOAD CENTER</span>
-            <h3>Volume downloads with control</h3>
-            <p>Pause, resume, or retry downloads, then open completed titles straight from the shelf.</p>
-          </div>
-        </article>
+          </article>
+
+          <article class="cf-card is-center" data-cf-card="1" data-pos="center">
+            <figure class="phone">
+              <div class="phone-screen">
+                <video data-ambient src="../media/film/offline.mp4" poster="../media/film/offline.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Reading downloaded manga in airplane mode"></video>
+              </div>
+            </figure>
+            <div class="cf-meta">
+              <span class="mono">02.2 · AIRPLANE MODE</span>
+              <h3>Open completed titles offline</h3>
+              <p>Open downloaded novels and manga straight from your shelf without a network connection.</p>
+            </div>
+          </article>
+
+          <article class="cf-card" data-cf-card="2" data-pos="right">
+            <figure class="phone">
+              <div class="phone-screen">
+                <img src="../media/film/downloads.webp" width="640" height="1138" alt="Download manager queue" loading="lazy" decoding="async">
+              </div>
+            </figure>
+            <div class="cf-meta">
+              <span class="mono">02.3 · DOWNLOAD CENTER</span>
+              <h3>Volume downloads with control</h3>
+              <p>Pause, resume, or retry downloads, then open completed titles straight from the shelf.</p>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
-    <section class="chapter band-paper" id="panel-novel" data-chapter="Chapter 3 / 6 · Novels">
+    <!-- ACT IV: THE LIVING BOOK LABORATORY -->
+    <section class="chapter band-paper" id="panel-novel" data-chapter="Chapter 3 / 6 · Novels" data-mood="paper">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">03 / NOVEL / TYPOGRAPHY</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">03 / NOVEL</p>
+          <p class="mono">ACT 03 · LIVING CODEX</p>
           <span class="chapter-num" aria-hidden="true" data-display>03</span>
           <h2><span class="ph">Make the page</span><br><span class="ph">yours.</span></h2>
-          <p class="plate-summary">Adjust type, margins, themes, and touch zones; switch seamlessly from reading to listening.</p>
+          <p class="plate-summary">Adjust type, margins, themes, and touch zones. Choose page curl, cover, slide, fade, or scroll; switch from reading to listening.</p>
         </div>
       </header>
 
@@ -233,7 +267,7 @@
           <div>
             <span class="mono">03.1 · PAGE-TURN ENGINE</span>
             <h3>Five page-turn transitions</h3>
-            <p>Choose page curl, cover, slide, fade, or scroll, alongside chapters, bookmarks, and text search.</p>
+            <p>Chapters, bookmarks, and text search alongside supported weights, headings, underlines, and illustrations.</p>
           </div>
           <div class="mode-tabs" role="tablist" aria-label="Novel page-turn modes">
             <button role="tab" type="button" id="tab-sim3d" aria-selected="true" aria-controls="panel-sim3d">Curl</button>
@@ -289,11 +323,11 @@
       </div>
 
       <div class="wrap subsection specimen-grid">
-        <div class="specimen-panel" data-specimen data-paper="cream">
+        <div class="specimen-panel" data-specimen data-paper="cream" data-leaf="0">
           <div class="specimen-head">
-            <span class="mono">03.2 · LIVE SPECIMEN</span>
-            <h3>Tune the page in real time</h3>
-            <p>Follow an EPUB’s writing direction or set horizontal or vertical text, preserving supported weights, headings, underlines, and illustrations.</p>
+            <span class="mono">03.2 · OPEN BOOK LABORATORY</span>
+            <h3>Tune the living spread in real time</h3>
+            <p>Follow an EPUB’s writing direction or set horizontal or vertical text, adjust variable weight and spacing, and flip the leaf across the spine.</p>
           </div>
 
           <div class="specimen-controls" hidden>
@@ -305,17 +339,33 @@
               <span class="mono">Line <output data-out="lh">1.85</output></span>
               <input type="range" min="1.5" max="2.2" step="0.05" value="1.85" data-spec="lh">
             </label>
+            <label class="range-field">
+              <span class="mono">Weight <output data-out="wght">450</output></span>
+              <input type="range" min="300" max="700" step="50" value="450" data-spec="wght">
+            </label>
             <div class="paper-chips" role="radiogroup" aria-label="Paper tint">
               <button type="button" role="radio" aria-checked="true" data-paper-pick="cream">Cream</button>
               <button type="button" role="radio" aria-checked="false" data-paper-pick="sage">Sage</button>
               <button type="button" role="radio" aria-checked="false" data-paper-pick="night">Night</button>
             </div>
             <button type="button" class="vert-toggle" aria-pressed="false" data-spec-vert>Vertical</button>
+            <button type="button" class="leaf-toggle" aria-pressed="false" data-turn-leaf data-cursor="TURN">Turn page ↻</button>
           </div>
 
-          <div class="specimen-page" tabindex="0">
-            <p>Late at night, lamplight settles along the corner of the page and only the quiet rustle of turning sheets remains. Give the lines room to breathe so your eyes never feel rushed through a long chapter.</p>
-            <p>Whether set horizontally or vertically, once brightness and paper tone feel effortless, the story carries the rest of the hour.</p>
+          <div class="book-codex">
+            <div class="book-spine-shadow" aria-hidden="true"></div>
+            <div class="specimen-page" tabindex="0">
+              <div class="book-leaf book-leaf-front">
+                <span class="mono page-folio">FOLIO 01 · OPENING</span>
+                <p>Late at night, lamplight settles along the corner of the page and only the quiet rustle of turning sheets remains. Give the lines room to breathe so your eyes never feel rushed through a long chapter.</p>
+                <p>Whether set horizontally or vertically, once brightness and paper tone feel effortless, the story carries the rest of the hour.</p>
+              </div>
+              <div class="book-leaf book-leaf-back">
+                <span class="mono page-folio">FOLIO 02 · NEXT SHEET</span>
+                <p>Fold the long scroll into your palm and every chapter, annotation, and bookmark stays quietly in place. When you reopen the cover, your place waits beside the exact line you left.</p>
+                <p>Great reading software disappears into paper, ink, and steady cadence.</p>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -340,7 +390,10 @@
             <div class="phone"><div class="phone-screen">
               <video data-ambient src="../media/film/novel-tts.mp4" poster="../media/film/novel-tts.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Listening panel play and pause"></video>
             </div></div>
-            <figcaption><strong>TTS Listening</strong><span>System / Edge / Custom endpoint</span></figcaption>
+            <figcaption>
+              <span class="wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+              <strong>TTS Listening</strong><span>System / Edge / Custom endpoint</span>
+            </figcaption>
           </figure>
           <figure class="phone-tile">
             <div class="phone"><div class="phone-screen">
@@ -348,11 +401,16 @@
             </div></div>
             <figcaption><strong>Offline Dictionary</strong><span>StarDict · MDX · MOBI</span></figcaption>
           </figure>
-          <figure class="phone-tile">
+          <figure class="phone-tile tile-touch">
             <div class="phone"><div class="phone-screen">
               <video data-ambient src="../media/film/novel-touch.mp4" poster="../media/film/novel-touch.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Custom touch zones configuration"></video>
+              <div class="touch-grid-overlay" aria-hidden="true">
+                <span>Prev</span><span>Menu</span><span>Next</span>
+                <span>Prev</span><span>TOC</span><span>Next</span>
+                <span>TTS</span><span>Font</span><span>Next</span>
+              </div>
             </div></div>
-            <figcaption><strong>Touch Zones</strong><span>Map taps to how you hold</span></figcaption>
+            <figcaption><strong>Touch Zones</strong><span>Hover to preview tap grid</span></figcaption>
           </figure>
           <figure class="phone-tile">
             <div class="phone"><div class="phone-screen">
@@ -364,11 +422,12 @@
       </div>
     </section>
 
-    <section class="chapter band-ink" id="panel-comic" data-chapter="Chapter 4 / 6 · Comics">
+    <!-- ACT V: COMICS + OPTICAL MAGNIFIER LOUPE -->
+    <section class="chapter band-ink" id="panel-comic" data-chapter="Chapter 4 / 6 · Comics" data-mood="cinnabar">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">04 / COMICS / PANELS</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">04 / COMICS</p>
+          <p class="mono">ACT 04 · OPTICAL PANELS</p>
           <span class="chapter-num" aria-hidden="true" data-display>04</span>
           <h2><span class="ph">A layout</span><br><span class="ph">for every panel.</span></h2>
           <p class="plate-summary">Single pages, landscape spreads, webtoons, continuous scroll, on-device bubble translation, and MangaJaNai enhancement.</p>
@@ -453,15 +512,15 @@
       <div class="wrap subsection">
         <div class="subhead">
           <div>
-            <span class="mono">04.3 · ON-DEVICE OCR &amp; ENHANCEMENT</span>
+            <span class="mono">04.3 · OPTICAL LOUPE &amp; ON-DEVICE OCR</span>
             <h3>Enhancement and translation</h3>
-            <p>Use fast JaNai or download full MangaJaNai. Speech bubbles and text are detected on the device. Your selected online service or custom AI endpoint provides the translation.</p>
+            <p>Use fast JaNai or download full MangaJaNai. Speech bubbles and text are detected on the device. Your selected online service or custom AI endpoint provides the translation. Move across the upscaling frame on desktop for a 2.4× optical loupe.</p>
           </div>
         </div>
 
         <div class="compare-grid">
           <div class="compare-block">
-            <div class="compare compare-tall" data-compare style="--pos: 52%;">
+            <div class="compare compare-tall" data-compare style="--pos: 52%;" data-cursor="DRAG">
               <figure class="compare-before">
                 <img src="../media/film/translate-before.webp" width="900" height="1304" alt="Original manga speech bubbles before translation" loading="lazy" decoding="async">
                 <figcaption class="mono">Original</figcaption>
@@ -477,7 +536,7 @@
           </div>
 
           <div class="compare-block">
-            <div class="compare compare-wide" data-compare style="--pos: 52%;">
+            <div class="compare compare-wide" data-compare data-loupe style="--pos: 52%;" data-cursor="ZOOM">
               <figure class="compare-before">
                 <img src="../media/film/quality-before.webp" width="1216" height="768" alt="Low-resolution manga panel before enhancement" loading="lazy" decoding="async">
                 <figcaption class="mono">Original</figcaption>
@@ -486,6 +545,7 @@
                 <img src="../media/film/quality-after.webp" width="1216" height="768" alt="Manga panel enhanced with MangaJaNai" loading="lazy" decoding="async">
                 <figcaption class="mono">MangaJaNai</figcaption>
               </figure>
+              <div class="loupe" aria-hidden="true"><span class="mono">2.4×</span></div>
               <div class="compare-divider" aria-hidden="true"><span>↔</span></div>
               <input class="compare-range" type="range" min="0" max="100" value="52" aria-label="Compare manga before and after MangaJaNai enhancement" hidden>
             </div>
@@ -495,24 +555,26 @@
       </div>
     </section>
 
-    <section class="chapter band-paper" id="features" data-chapter="Chapter 5 / 6 · History">
+    <!-- ACT VI: CHRONICLE & CARRY -->
+    <section class="chapter band-paper" id="features" data-chapter="Chapter 5 / 6 · History" data-mood="paper">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">05 / CHRONICLE / RANKING</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">05 / CHRONICLE</p>
+          <p class="mono">ACT 05 · CHRONICLE</p>
           <span class="chapter-num" aria-hidden="true" data-display>05</span>
           <h2><span class="ph">Keep your</span><br><span class="ph">reading history.</span></h2>
           <p class="plate-summary">See reading time, trends, streaks, and history. Rate your favorite chapters and collect them in a ranking.</p>
         </div>
       </header>
 
-      <div class="chronicle-wall" aria-hidden="true">
-        <p data-display>Calendar · Trends · Streaks · Chapter Rankings</p>
+      <div class="chronicle-ribbons" aria-hidden="true">
+        <p class="ribbon-a" data-display>Calendar · Reading Time · Trends · Streaks ·</p>
+        <p class="ribbon-b" data-display>Chapter Rankings · Peak Hours · History ·</p>
       </div>
 
-      <div class="wrap shelf-trio">
+      <div class="wrap triptych">
         <article class="shelf-card">
-          <figure class="phone">
+          <figure class="phone" data-tilt>
             <div class="phone-screen">
               <video data-ambient src="../media/film/stats.mp4" poster="../media/film/stats.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Reading time and trends"></video>
             </div>
@@ -525,7 +587,7 @@
         </article>
 
         <article class="shelf-card shelf-card-lift">
-          <figure class="phone">
+          <figure class="phone" data-tilt>
             <div class="phone-screen">
               <img src="../media/film/stats-calendar.webp" width="640" height="1138" alt="Reading calendar view" loading="lazy" decoding="async">
             </div>
@@ -538,7 +600,7 @@
         </article>
 
         <article class="shelf-card">
-          <figure class="phone">
+          <figure class="phone" data-tilt>
             <div class="phone-screen">
               <video data-ambient src="../media/film/god.mp4" poster="../media/film/god.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Chapter ratings and ranking"></video>
             </div>
@@ -552,20 +614,20 @@
       </div>
     </section>
 
-    <section class="chapter band-ink" id="carry" data-chapter="Chapter 6 / 6 · Carry">
+    <section class="chapter band-ink" id="carry" data-chapter="Chapter 6 / 6 · Carry" data-mood="ink">
       <header class="chapter-plate">
         <span class="chapter-side mono" aria-hidden="true">06 / APPEARANCE / TRANSFER</span>
         <div class="chapter-plate-inner wrap">
-          <p class="mono">06 / CARRY</p>
+          <p class="mono">ACT 06 · CARRY</p>
           <span class="chapter-num" aria-hidden="true" data-display>06</span>
           <h2><span class="ph">Take your shelf</span><br><span class="ph">with you.</span></h2>
           <p class="plate-summary">Customize themes, accents, backgrounds, and rendering quality; export .ciallo backups or transfer over Wi-Fi and Wi-Fi Direct.</p>
         </div>
       </header>
 
-      <div class="wrap carry-appearance">
+      <div class="wrap triptych">
         <figure class="shelf-card">
-          <div class="phone"><div class="phone-screen">
+          <div class="phone" data-tilt><div class="phone-screen">
             <video data-ambient src="../media/film/theme.mp4" poster="../media/film/theme.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Theme and accent settings"></video>
           </div></div>
           <figcaption class="shelf-caption">
@@ -575,7 +637,7 @@
           </figcaption>
         </figure>
         <figure class="shelf-card">
-          <div class="phone"><div class="phone-screen">
+          <div class="phone" data-tilt><div class="phone-screen">
             <video data-ambient src="../media/film/render-bg.mp4" poster="../media/film/render-bg.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Background and rendering quality settings"></video>
           </div></div>
           <figcaption class="shelf-caption">
@@ -585,7 +647,7 @@
           </figcaption>
         </figure>
         <figure class="shelf-card">
-          <div class="phone"><div class="phone-screen">
+          <div class="phone" data-tilt><div class="phone-screen">
             <video data-ambient src="../media/film/backup.mp4" poster="../media/film/backup.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Backup export and import preview"></video>
           </div></div>
           <figcaption class="shelf-caption">
@@ -598,7 +660,7 @@
 
       <div class="wrap transfer-stage" data-transfer-pair>
         <div class="transfer-copy">
-          <span class="mono">WI-FI / WI-FI DIRECT</span>
+          <span class="mono">WI-FI / WI-FI DIRECT · SYNC</span>
           <h3>Device-to-device shelf transfer</h3>
           <p>Transfer over Wi-Fi on the same network or direct Wi-Fi Direct between devices. Preview imports before you merge or migrate.</p>
         </div>
@@ -610,7 +672,12 @@
             <figcaption class="mono">SEND</figcaption>
           </figure>
           <div class="transfer-arc" aria-hidden="true">
-            <svg viewBox="0 0 120 60" fill="none"><path d="M8 46 Q60 4 112 46" stroke="currentColor" stroke-width="2" stroke-dasharray="5 6"/></svg>
+            <svg viewBox="0 0 140 70" fill="none">
+              <path d="M10 52 Q70 6 130 52" stroke="currentColor" stroke-width="2" stroke-dasharray="5 6"/>
+              <circle r="4" fill="#a9d5b8">
+                <animateMotion dur="1.6s" repeatCount="indefinite" path="M10 52 Q70 6 130 52"/>
+              </circle>
+            </svg>
           </div>
           <figure class="phone">
             <div class="phone-screen">
@@ -622,7 +689,8 @@
       </div>
     </section>
 
-    <section class="chapter band-paper" id="sources" data-chapter="Reference · Sources">
+    <!-- ACT VII: SOURCES · 3D FORMAT SPINES · FAQ · FINALE -->
+    <section class="chapter band-paper" id="sources" data-chapter="Reference · Sources" data-mood="paper">
       <div class="marquee-wrap" aria-hidden="true">
         <div class="marquee-row marquee-left">
           <div class="marquee-track" data-display>Z-Library · Alice’s Library · Fanqie · Novelia · Wenku8 Library · Aixia Ebooks · Quanben · Huaben · SF Light Novels · Shuge ·</div>
@@ -647,7 +715,7 @@
             <dd>MangaDex · 19 Manga · Xipi · Bili Manga · Aiman · Pufei · vomic</dd>
           </dl>
         </div>
-        <figure class="phone source-phone">
+        <figure class="phone source-phone" data-tilt>
           <div class="phone-screen">
             <video data-ambient src="../media/film/sources.mp4" poster="../media/film/sources.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Source management and script repository sync"></video>
           </div>
@@ -655,55 +723,55 @@
       </div>
     </section>
 
-    <section class="chapter band-ink" id="formats" data-chapter="Reference · Formats">
+    <section class="chapter band-ink" id="formats" data-chapter="Reference · Formats" data-mood="jade">
       <div class="wrap format-wrap">
         <div class="format-head">
-          <span class="mono">LOCAL FORMATS</span>
+          <span class="mono">LOCAL FORMATS · 3D SPINES</span>
           <h2><span class="ph">Supported local formats</span></h2>
           <p>Import plain text, styled ebooks, Kindle files, Markdown, HTML, or XHTML. PDFs open as original pages.</p>
         </div>
         <ul class="spine-shelf" aria-label="Supported local file format spines">
-          <li class="spine spine-paper" style="--h: 13.5rem;"><span class="spine-label" data-display>TXT</span><span class="mono">TEXT</span></li>
-          <li class="spine spine-jade" style="--h: 15.8rem;"><span class="spine-label" data-display>EPUB</span><span class="mono">EBOOK</span></li>
-          <li class="spine spine-sage" style="--h: 14.4rem;"><span class="spine-label" data-display>MOBI</span><span class="mono">KINDLE</span></li>
-          <li class="spine spine-dark" style="--h: 13.8rem;"><span class="spine-label" data-display>AZW</span><span class="mono">KINDLE</span></li>
-          <li class="spine spine-paper" style="--h: 15.2rem;"><span class="spine-label" data-display>AZW3</span><span class="mono">KINDLE</span></li>
-          <li class="spine spine-sage" style="--h: 13.1rem;"><span class="spine-label" data-display>PRC</span><span class="mono">EBOOK</span></li>
-          <li class="spine spine-dark" style="--h: 14.9rem;"><span class="spine-label" data-display>DOCX</span><span class="mono">DOC</span></li>
-          <li class="spine spine-paper" style="--h: 13.9rem;"><span class="spine-label" data-display>FB2</span><span class="mono">EBOOK</span></li>
-          <li class="spine spine-jade" style="--h: 15.5rem;"><span class="spine-label" data-display>Markdown</span><span class="mono">TEXT</span></li>
-          <li class="spine spine-dark" style="--h: 14.1rem;"><span class="spine-label" data-display>HTML</span><span class="mono">WEB</span></li>
-          <li class="spine spine-sage" style="--h: 14.7rem;"><span class="spine-label" data-display>XHTML</span><span class="mono">WEB</span></li>
+          <li class="spine spine-paper" tabindex="0" style="--h: 13.5rem;"><span class="spine-label" data-display>TXT</span><span class="mono">TEXT</span></li>
+          <li class="spine spine-jade" tabindex="0" style="--h: 16rem;"><span class="spine-label" data-display>EPUB</span><span class="mono">EBOOK</span></li>
+          <li class="spine spine-sage" tabindex="0" style="--h: 14.4rem;"><span class="spine-label" data-display>MOBI</span><span class="mono">KINDLE</span></li>
+          <li class="spine spine-dark" tabindex="0" style="--h: 13.8rem;"><span class="spine-label" data-display>AZW</span><span class="mono">KINDLE</span></li>
+          <li class="spine spine-paper" tabindex="0" style="--h: 15.2rem;"><span class="spine-label" data-display>AZW3</span><span class="mono">KINDLE</span></li>
+          <li class="spine spine-sage" tabindex="0" style="--h: 13.1rem;"><span class="spine-label" data-display>PRC</span><span class="mono">EBOOK</span></li>
+          <li class="spine spine-dark" tabindex="0" style="--h: 14.9rem;"><span class="spine-label" data-display>DOCX</span><span class="mono">DOC</span></li>
+          <li class="spine spine-paper" tabindex="0" style="--h: 13.9rem;"><span class="spine-label" data-display>FB2</span><span class="mono">EBOOK</span></li>
+          <li class="spine spine-jade" tabindex="0" style="--h: 15.5rem;"><span class="spine-label" data-display>Markdown</span><span class="mono">TEXT</span></li>
+          <li class="spine spine-dark" tabindex="0" style="--h: 14.1rem;"><span class="spine-label" data-display>HTML</span><span class="mono">WEB</span></li>
+          <li class="spine spine-sage" tabindex="0" style="--h: 14.7rem;"><span class="spine-label" data-display>XHTML</span><span class="mono">WEB</span></li>
           <li class="spine spine-gap" aria-hidden="true"></li>
-          <li class="spine spine-jade" style="--h: 15.9rem;"><span class="spine-label" data-display>CBZ</span><span class="mono">COMIC</span></li>
-          <li class="spine spine-paper" style="--h: 14.5rem;"><span class="spine-label" data-display>ZIP</span><span class="mono">COMIC</span></li>
-          <li class="spine spine-seal" style="--h: 15.1rem;"><span class="spine-label" data-display>PDF</span><span class="mono">PAGES</span></li>
+          <li class="spine spine-jade" tabindex="0" style="--h: 16rem;"><span class="spine-label" data-display>CBZ</span><span class="mono">COMIC</span></li>
+          <li class="spine spine-paper" tabindex="0" style="--h: 14.5rem;"><span class="spine-label" data-display>ZIP</span><span class="mono">COMIC</span></li>
+          <li class="spine spine-seal" tabindex="0" style="--h: 15.1rem;"><span class="spine-label" data-display>PDF</span><span class="mono">PAGES</span></li>
         </ul>
       </div>
     </section>
 
-    <section class="chapter band-paper faq-section" id="faq" data-chapter="Reference · FAQ">
+    <section class="chapter band-paper faq-section" id="faq" data-chapter="Reference · FAQ" data-mood="paper">
       <div class="wrap faq-grid">
         <div>
           <span class="mono">QUESTIONS</span>
           <h2><span class="ph">Frequently asked questions</span></h2>
         </div>
         <div class="faq-list">
-          <details><summary>Can I read offline?</summary><p>Local books and completed downloads can be read offline. Search, some voices, online reading, and network translation need their respective services.</p></details>
-          <details><summary>Where can I select a mirror for updates?</summary><p>Open About → Check for updates in Settings. The shared update panel offers GitHub and a regional HTTPS mirror. Mirror downloads require a verifiable official SHA-256.</p></details>
-          <details><summary>Do I need to sign in?</summary><p>Local reading requires no account. Sign-in, verification, and download access depend on the third-party source.</p></details>
-          <details><summary>Does manga translation or enhancement need a network?</summary><p>OCR and bubble detection run on-device. The selected online service produces translations. The full MangaJaNai model runs offline after its first download.</p></details>
+          <details><summary><span class="mono faq-idx">01</span><span>Can I read offline?</span></summary><p>Local books and completed downloads can be read offline. Search, some voices, online reading, and network translation need their respective services.</p></details>
+          <details><summary><span class="mono faq-idx">02</span><span>Where can I select a mirror for updates?</span></summary><p>Open About → Check for updates in Settings. The shared update panel offers GitHub and a regional HTTPS mirror. Mirror downloads require a verifiable official SHA-256.</p></details>
+          <details><summary><span class="mono faq-idx">03</span><span>Do I need to sign in?</span></summary><p>Local reading requires no account. Sign-in, verification, and download access depend on the third-party source.</p></details>
+          <details><summary><span class="mono faq-idx">04</span><span>Does manga translation or enhancement need a network?</span></summary><p>OCR and bubble detection run on-device. The selected online service produces translations. The full MangaJaNai model runs offline after its first download.</p></details>
         </div>
       </div>
     </section>
 
-    <section class="closing band-ink" data-chapter="Closing · Start Reading">
+    <section class="closing band-ink" data-chapter="Closing · Start Reading" data-mood="ink">
       <div class="wrap closing-inner">
-        <span class="mono">NEXT PAGE</span>
+        <span class="mono">FINALE · NEXT PAGE</span>
         <h2><span class="ph">Start on the next page.</span></h2>
         <div class="actions">
-          <a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">Download Ciallo Reader</a>
-          <a class="film-cta" href="../media/film/ciallo-reader-film-720.mp4" data-film>Watch film <span class="mono">1:32</span></a>
+          <a class="button magnetic" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest" data-cursor="GET">Download Ciallo Reader</a>
+          <a class="film-cta magnetic" href="../media/film/ciallo-reader-film-720.mp4" data-film data-cursor="PLAY">Watch film <span class="mono">1:32</span></a>
         </div>
       </div>
     </section>
@@ -737,5 +805,11 @@
     </div>
     <video controls preload="none" poster="../media/film/film-poster.webp" playsinline width="1280" height="720" src="../media/film/ciallo-reader-film-720.mp4"></video>
   </dialog>
+
+  <div class="cursor-fx" aria-hidden="true">
+    <span class="cursor-ring"></span>
+    <span class="cursor-dot"></span>
+    <span class="cursor-label mono"></span>
+  </div>
 </body>
 </html>

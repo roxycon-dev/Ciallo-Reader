@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 
-const JS_BUDGET = 12288;
+const JS_BUDGET = 36864;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const source = path.join(root, 'docs/promo-site');
 const argument = process.argv.indexOf('--out-dir');

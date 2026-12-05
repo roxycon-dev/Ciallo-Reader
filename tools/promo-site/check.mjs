@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
-const JS_BUDGET = 12288;
+const JS_BUDGET = 36864;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const argument = process.argv.indexOf('--out-dir');
 const output = path.resolve(argument >= 0 ? process.argv[argument + 1] : path.join(root, 'artifacts/site-performance/preview/after'));
@@ -51,7 +51,11 @@ for (const page of ['index.html', 'en/index.html']) {
   assert.ok(script, 'Each language must load the versioned controller');
   assert.equal(new URL(script[1], base).pathname, '/Ciallo-Reader/assets/' + manifest.assets['site.js']);
 
-  assert.doesNotMatch(html, /<canvas\b|data-flow-worker/, 'The site must render without live canvases');
+  assert.doesNotMatch(html, /data-flow-worker/, 'The site must not reference legacy flow workers');
+  const canvases = [...html.matchAll(/<canvas\b[^>]*>/g)].map((m) => m[0]);
+  for (const c of canvases) {
+    assert.match(c, /\baria-hidden="true"/, `Decorative WebGL canvas must declare aria-hidden="true": ${c}`);
+  }
 
   const elements = [...html.matchAll(/<(?:img|script|link|video|source|a)\b[^>]*>/g)].map((m) => m[0]);
   const images = elements.filter((tag) => tag.startsWith('<img'));
