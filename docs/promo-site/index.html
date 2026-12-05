@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#142d36">
+  <meta name="theme-color" content="#0b1d22">
   <meta name="robots" content="index,follow,max-image-preview:large">
   <title>Ciallo Reader｜Android 小说、漫画与电子书阅读器</title>
   <meta name="description" content="在 Android 上用内置或自定义书源找小说和漫画，下载离线阅读。支持 EPUB 竖排、Edge 听书、离线词典、漫画翻译、阅读统计和设备互传。">
@@ -13,6 +13,7 @@
   <link rel="alternate" hreflang="en" href="https://roxycon-dev.github.io/Ciallo-Reader/en/">
   <link rel="alternate" hreflang="x-default" href="https://roxycon-dev.github.io/Ciallo-Reader/en/">
   <link rel="icon" href="./media/icon.webp" type="image/webp">
+  <link rel="preload" href="./fonts/ciallo-display.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./site.css">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciallo Reader">
@@ -28,114 +29,713 @@
 </head>
 <body>
   <a class="skip" href="#main">跳到正文</a>
-  <header class="masthead wrap">
-    <a class="brand" href="#top"><img src="./media/icon.webp" width="34" height="34" alt=""><span>Ciallo Reader</span></a>
-    <nav aria-label="主导航">
-      <a href="#experience">阅读体验</a>
-      <a href="#sources">书源</a>
-      <a href="#formats">格式</a>
-      <a href="#faq">常见问题</a>
-    </nav>
+
+  <header class="masthead">
+    <a class="brand" href="#top">
+      <span class="seal" aria-hidden="true" data-display>阅</span>
+      <span class="wordmark">Ciallo Reader</span>
+    </a>
     <div class="header-actions">
-      <a href="./en/" lang="en">English</a>
+      <button class="toc-btn" type="button" popovertarget="toc">目录</button>
+      <a class="lang-link" href="./en/" lang="en">EN</a>
       <button class="theme" type="button" aria-label="切换深浅色主题" aria-pressed="false" hidden><span aria-hidden="true"></span></button>
+      <a class="pill-cta" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载</a>
     </div>
   </header>
+
+  <nav id="toc" popover aria-label="全书目录">
+    <div class="toc-sheet">
+      <div class="toc-head">
+        <span class="mono">CONTENTS · 目录</span>
+        <button class="toc-close" type="button" popovertarget="toc" popovertargetaction="hide" aria-label="关闭目录">关闭 ×</button>
+      </div>
+      <p class="toc-title" data-display>阅读器即书页。</p>
+      <ol class="toc-list">
+        <li><a href="#top"><span class="toc-num mono" data-display>序</span><span class="toc-name" data-display>下一页，按你的方式</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">PROLOGUE</span></a></li>
+        <li><a href="#experience"><span class="toc-num mono" data-display>01</span><span class="toc-name" data-display>找书</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">DISCOVER</span></a></li>
+        <li><a href="#panel-shelf"><span class="toc-num mono" data-display>02</span><span class="toc-name" data-display>书架与离线</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">SHELF</span></a></li>
+        <li><a href="#panel-novel"><span class="toc-num mono" data-display>03</span><span class="toc-name" data-display>小说</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">NOVEL</span></a></li>
+        <li><a href="#panel-comic"><span class="toc-num mono" data-display>04</span><span class="toc-name" data-display>漫画</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">COMICS</span></a></li>
+        <li><a href="#features"><span class="toc-num mono" data-display>05</span><span class="toc-name" data-display>记录</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CHRONICLE</span></a></li>
+        <li><a href="#carry"><span class="toc-num mono" data-display>06</span><span class="toc-name" data-display>随身</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">CARRY</span></a></li>
+        <li><a href="#sources"><span class="toc-num mono" data-display>书源</span><span class="toc-name" data-display>内置书源与规则</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">SOURCES</span></a></li>
+        <li><a href="#formats"><span class="toc-num mono" data-display>格式</span><span class="toc-name" data-display>支持的本地格式</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">FORMATS</span></a></li>
+        <li><a href="#faq"><span class="toc-num mono" data-display>问答</span><span class="toc-name" data-display>常见问题</span><span class="toc-dots" aria-hidden="true"></span><span class="mono">FAQ</span></a></li>
+      </ol>
+    </div>
+  </nav>
+
   <main id="main">
-    <section class="hero wrap" id="top">
-      <div class="hero-copy">
-        <h1>小说、漫画与电子书，<br>放进同一个书架。</h1>
-        <p>在线找书，下载离线续读。把自己的书和收藏一起收好，每次打开都从上次那一页继续。</p>
-        <div class="actions"><a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载 APK</a><a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader">查看 GitHub</a></div>
-        <p class="meta">Android 7.0+ · ARM64</p>
+    <div class="hero-stage" id="top" data-chapter="序 · 封面">
+      <section class="hero-sticky band-ink">
+        <div class="hero-page">
+          <div class="hero-grid wrap">
+            <div class="hero-copy">
+              <p class="mono eyebrow">CIALLO READER · ANDROID 7.0+ · ARM64</p>
+              <h1 class="hero-title"><span class="ph">下一页，</span><br><span class="ph">按你的方式。</span></h1>
+              <p class="hero-lede">小说、漫画与电子书，放进同一个书架。在线找书，下载离线续读，把自己的书和收藏一起收好，每次打开都从上次那一页继续。</p>
+              <div class="actions">
+                <a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载 APK</a>
+                <a class="film-cta" href="./media/film/ciallo-reader-film-720.mp4" data-film>观看宣传片 <span class="mono">1:32</span></a>
+                <a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader">查看 GitHub</a>
+              </div>
+            </div>
+            <div class="hero-visual">
+              <div class="ghost-phone ghost-a" aria-hidden="true">
+                <div class="phone-screen">
+                  <img src="./media/film/import.webp" width="640" height="1138" alt="" decoding="async">
+                </div>
+              </div>
+              <div class="ghost-phone ghost-b" aria-hidden="true">
+                <div class="phone-screen">
+                  <img src="./media/film/translate-after.webp" width="900" height="1304" alt="" decoding="async">
+                </div>
+              </div>
+              <figure class="phone hero-phone">
+                <div class="phone-screen">
+                  <img class="hero-poster" src="./media/film/hero-shelf.webp" width="640" height="1138" alt="Ciallo Reader 3D 书架与正在阅读界面" decoding="async" fetchpriority="high">
+                  <video data-ambient src="./media/film/hero-shelf.mp4" poster="./media/film/hero-shelf.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="Ciallo Reader 书架演示"></video>
+                </div>
+              </figure>
+            </div>
+          </div>
+          <div class="hero-cue mono" aria-hidden="true">SCROLL TO TURN PAGE ↓</div>
+        </div>
+      </section>
+    </div>
+
+    <section class="chapter band-paper" id="experience" data-chapter="第 1 / 6 章 · 找书">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">01 / BROWSE / CATALOGUE</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">01 / DISCOVER</p>
+          <span class="chapter-num" aria-hidden="true" data-display>01</span>
+          <h2><span class="ph">找书，</span><br><span class="ph">从源头出发。</span></h2>
+          <p class="plate-summary">聚合搜索、发现榜单与原站分类筛选，在同一个书库里直达你想看的那一本。</p>
+        </div>
+      </header>
+
+      <div class="wrap scrolly" data-scrolly>
+        <div class="scrolly-steps">
+          <article class="step-card is-active" data-step="search">
+            <span class="mono">01.1 · SEARCH</span>
+            <h3>按书名、作者或别名聚合搜索</h3>
+            <p>从书库按书名、作者或多语言别名聚合搜索，一次检索多个已启用来源，不再逐个网站来回切换。</p>
+            <figure class="phone step-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/find-search.mp4" poster="./media/film/find-search.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="多语言别名聚合搜索演示"></video>
+              </div>
+            </figure>
+          </article>
+
+          <article class="step-card" data-step="discover">
+            <span class="mono">01.2 · RANKING &amp; UPDATES</span>
+            <h3>小说与漫画分开逛发现页</h3>
+            <p>在发现页分别浏览小说与漫画，按推荐、更新或榜单筛选，快速定位近期连载与完结佳作。</p>
+            <figure class="phone step-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/find-discover.mp4" poster="./media/film/find-discover.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="发现页推荐与榜单浏览"></video>
+              </div>
+            </figure>
+          </article>
+
+          <article class="step-card" data-step="filter">
+            <span class="mono">01.3 · TAG FILTER</span>
+            <h3>按原站分类精确筛选</h3>
+            <p>支持按原站题材、状态与标签组合过滤结果，找到即读即存。</p>
+            <p><a class="text-link" href="#sources">查看内置书源</a></p>
+            <figure class="phone step-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/find-filter.mp4" poster="./media/film/find-filter.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="原站分类筛选演示"></video>
+              </div>
+            </figure>
+          </article>
+        </div>
+
+        <div class="scrolly-stage" aria-hidden="true">
+          <figure class="phone sticky-phone">
+            <div class="phone-screen">
+              <video class="is-active" data-step-media="search" data-ambient src="./media/film/find-search.mp4" poster="./media/film/find-search.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
+              <video data-step-media="discover" data-ambient src="./media/film/find-discover.mp4" poster="./media/film/find-discover.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
+              <video data-step-media="filter" data-ambient src="./media/film/find-filter.mp4" poster="./media/film/find-filter.webp" width="640" height="1138" muted playsinline loop preload="none" controls></video>
+            </div>
+          </figure>
+        </div>
       </div>
-      <figure class="hero-image"><img src="./media/showcase-shelf-640.webp" srcset="./media/showcase-shelf-640.webp 640w, ./media/showcase-shelf-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 680px" width="1280" height="720" alt="导入本地书、3D 书架与收藏" decoding="async" fetchpriority="high"></figure>
     </section>
 
-    <section class="band pale" id="experience">
-      <div class="wrap section" id="panel-shelf">
-        <div class="section-intro">
-          <h2>找书，下载，<br>离线接着读。</h2>
-          <div><p>从书库按书名、作者或多语言别名聚合搜索。在发现页分别浏览小说与漫画，按原站分类、推荐、更新或榜单筛选。</p><p>书架可排序、分类、批量导入，并在列表和 3D 展示间切换。下载中心可暂停、恢复或重试，从书架打开离线作品。</p><a class="text-link" href="#sources">查看内置书源</a></div>
+    <section class="chapter band-ink" id="panel-shelf" data-chapter="第 2 / 6 章 · 书架与离线">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">02 / SHELF / OFFLINE</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">02 / SHELF &amp; OFFLINE</p>
+          <span class="chapter-num" aria-hidden="true" data-display>02</span>
+          <h2><span class="ph">找书，下载，</span><br><span class="ph">离线接着读。</span></h2>
+          <p class="plate-summary">书架可排序、分类、批量导入，并在列表和 3D 展示间切换。下载中心可暂停、恢复或重试。</p>
         </div>
-        <div class="image-pair">
-          <figure><img src="./media/showcase-discover-640.webp" srcset="./media/showcase-discover-640.webp 640w, ./media/showcase-discover-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="聚合搜索与分类" decoding="async" loading="lazy"><figcaption>聚合搜索与分类</figcaption></figure>
-          <figure><img src="./media/showcase-offline-640.webp" srcset="./media/showcase-offline-640.webp 640w, ./media/showcase-offline-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="分卷下载与离线阅读" decoding="async" loading="lazy"><figcaption>分卷下载与离线阅读</figcaption></figure>
+      </header>
+
+      <div class="shelf-trio wrap">
+        <article class="shelf-card">
+          <figure class="phone">
+            <div class="phone-screen">
+              <img src="./media/film/import.webp" width="640" height="1138" alt="批量导入本地书籍" loading="lazy" decoding="async">
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">BATCH IMPORT</span>
+            <h3>列表与 3D 书架自由切换</h3>
+            <p>把自己的书和在线收藏归进分类，批量导入本地文件，按习惯排序整理。</p>
+          </div>
+        </article>
+
+        <article class="shelf-card shelf-card-lift">
+          <figure class="phone">
+            <div class="phone-screen">
+              <video data-ambient src="./media/film/offline.mp4" poster="./media/film/offline.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="飞行模式下离线打开已下载作品"></video>
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">AIRPLANE MODE</span>
+            <h3>从书架打开离线作品</h3>
+            <p>已下载的小说与漫画不依赖网络，飞行模式下照样流畅翻页，回到上次进度。</p>
+          </div>
+        </article>
+
+        <article class="shelf-card">
+          <figure class="phone">
+            <div class="phone-screen">
+              <img src="./media/film/downloads.webp" width="640" height="1138" alt="下载中心管理分卷下载任务" loading="lazy" decoding="async">
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">DOWNLOAD CENTER</span>
+            <h3>分卷下载，可控队列</h3>
+            <p>下载中心支持暂停、恢复或重试，分卷完成即自动存入书架。</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="chapter band-paper" id="panel-novel" data-chapter="第 3 / 6 章 · 小说">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">03 / NOVEL / TYPOGRAPHY</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">03 / NOVEL</p>
+          <span class="chapter-num" aria-hidden="true" data-display>03</span>
+          <h2><span class="ph">每一页，</span><br><span class="ph">都按你的习惯。</span></h2>
+          <p class="plate-summary">自由调整字体、留白、主题和触控分区；从读到听，随时切换。</p>
+        </div>
+      </header>
+
+      <div class="wrap subsection" data-tabs-root>
+        <div class="subhead">
+          <div>
+            <span class="mono">03.1 · PAGE-TURN ENGINE</span>
+            <h3>五种翻页手势，随手选择</h3>
+            <p>选择仿真卷页、覆盖、平移、渐变或滚动，配合章节目录、书签与正文搜索。</p>
+          </div>
+          <div class="mode-tabs" role="tablist" aria-label="小说翻页模式">
+            <button role="tab" type="button" id="tab-sim3d" aria-selected="true" aria-controls="panel-sim3d">仿真</button>
+            <button role="tab" type="button" id="tab-cover" aria-selected="false" aria-controls="panel-cover" tabindex="-1">覆盖</button>
+            <button role="tab" type="button" id="tab-slide" aria-selected="false" aria-controls="panel-slide" tabindex="-1">平移</button>
+            <button role="tab" type="button" id="tab-fade" aria-selected="false" aria-controls="panel-fade" tabindex="-1">渐变</button>
+            <button role="tab" type="button" id="tab-scroll" aria-selected="false" aria-controls="panel-scroll" tabindex="-1">滚动</button>
+          </div>
+        </div>
+
+        <div class="mode-stage">
+          <div role="tabpanel" id="panel-sim3d" aria-labelledby="tab-sim3d">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/novel-sim3d.mp4" poster="./media/film/novel-sim3d.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="仿真卷页模式"></video>
+              </div>
+              <figcaption class="mono">CURL · 仿真卷页</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-cover" aria-labelledby="tab-cover">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/novel-cover.mp4" poster="./media/film/novel-cover.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="覆盖翻页模式"></video>
+              </div>
+              <figcaption class="mono">COVER · 覆盖翻页</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-slide" aria-labelledby="tab-slide">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/novel-slide.mp4" poster="./media/film/novel-slide.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="平移翻页模式"></video>
+              </div>
+              <figcaption class="mono">SLIDE · 平移翻页</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-fade" aria-labelledby="tab-fade">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/novel-fade.mp4" poster="./media/film/novel-fade.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="渐变翻页模式"></video>
+              </div>
+              <figcaption class="mono">FADE · 渐变过渡</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-scroll" aria-labelledby="tab-scroll">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/novel-scroll.mp4" poster="./media/film/novel-scroll.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="连续滚动模式"></video>
+              </div>
+              <figcaption class="mono">SCROLL · 连续滚动</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+
+      <div class="wrap subsection specimen-grid">
+        <div class="specimen-panel" data-specimen data-paper="cream">
+          <div class="specimen-head">
+            <span class="mono">03.2 · LIVE SPECIMEN</span>
+            <h3>版式由你微调</h3>
+            <p>导入 EPUB 后可随原书横排或竖排，保留常见字重、标题、下划线与插图。</p>
+          </div>
+
+          <div class="specimen-controls" hidden>
+            <label class="range-field">
+              <span class="mono">字号 <output data-out="size">19</output>px</span>
+              <input type="range" min="16" max="24" step="1" value="19" data-spec="size">
+            </label>
+            <label class="range-field">
+              <span class="mono">行距 <output data-out="lh">1.85</output></span>
+              <input type="range" min="1.5" max="2.2" step="0.05" value="1.85" data-spec="lh">
+            </label>
+            <div class="paper-chips" role="radiogroup" aria-label="阅读纸色">
+              <button type="button" role="radio" aria-checked="true" data-paper-pick="cream">米白</button>
+              <button type="button" role="radio" aria-checked="false" data-paper-pick="sage">护眼绿</button>
+              <button type="button" role="radio" aria-checked="false" data-paper-pick="night">夜间</button>
+            </div>
+            <button type="button" class="vert-toggle" aria-pressed="false" data-spec-vert>竖排</button>
+          </div>
+
+          <div class="specimen-page" tabindex="0">
+            <p>夜深之后，灯影落在纸角，周围只剩下翻过一页的沙沙声。字距不必太挤，行间留一点呼吸，眼睛才不会在长段落里赶路。</p>
+            <p>无论是横排还是竖排，停在恰好顺眼的亮度和纸色上，故事自然会接住你剩下的清醒时间。</p>
+          </div>
+        </div>
+
+        <figure class="phone specimen-phone">
+          <div class="phone-screen">
+            <video data-ambient src="./media/film/novel-type.mp4" poster="./media/film/novel-type.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="阅读排版参数设置"></video>
+          </div>
+          <figcaption class="mono">APP TYPOGRAPHY PANEL</figcaption>
+        </figure>
+      </div>
+
+      <div class="wrap subsection">
+        <div class="subhead">
+          <div>
+            <span class="mono">03.3 · VOICE · DICTIONARY · TOUCH</span>
+            <h3>从读到听，随时切换。</h3>
+            <p>用系统语音、Edge 或自定义语音接口从当前段落起播，支持跟读、睡眠定时、后台跨章，以及快退或快进 15 秒。长按正文查词、批注或分享阅读时刻，导入 StarDict、兼容的 MDX 或 MOBI 词典后可离线查词。</p>
+          </div>
+        </div>
+        <div class="quad-phones">
+          <figure class="phone-tile">
+            <div class="phone"><div class="phone-screen">
+              <video data-ambient src="./media/film/novel-tts.mp4" poster="./media/film/novel-tts.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="听书起播与暂停"></video>
+            </div></div>
+            <figcaption><strong>语音听书</strong><span>系统 / Edge / 自定义接口</span></figcaption>
+          </figure>
+          <figure class="phone-tile">
+            <div class="phone"><div class="phone-screen">
+              <img src="./media/showcase-dictionary.webp" width="380" height="844" alt="正文选词离线查词" loading="lazy" decoding="async">
+            </div></div>
+            <figcaption><strong>离线词典</strong><span>StarDict · MDX · MOBI</span></figcaption>
+          </figure>
+          <figure class="phone-tile">
+            <div class="phone"><div class="phone-screen">
+              <video data-ambient src="./media/film/novel-touch.mp4" poster="./media/film/novel-touch.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="自定义触控功能分区"></video>
+            </div></div>
+            <figcaption><strong>触控分区</strong><span>按握持习惯分配点击动作</span></figcaption>
+          </figure>
+          <figure class="phone-tile">
+            <div class="phone"><div class="phone-screen">
+              <video data-ambient src="./media/film/novel-bookmark.mp4" poster="./media/film/novel-bookmark.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="章节目录、书签与正文搜索"></video>
+            </div></div>
+            <figcaption><strong>目录与书签</strong><span>书签笔记与正文搜索</span></figcaption>
+          </figure>
         </div>
       </div>
     </section>
 
-    <section class="band ink" id="panel-novel">
-      <div class="wrap section">
-        <div class="section-intro">
-          <h2>每一页，都按你的习惯。</h2>
-          <div><p>自由调整字体、留白、主题和触控分区，选择仿真卷页、覆盖、平移、渐变或滚动。导入 EPUB 后可随原书横排或竖排。</p><ul class="short-list"><li>章节目录、书签与正文搜索</li><li>保留常见字重、标题、下划线与插图</li></ul></div>
+    <section class="chapter band-ink" id="panel-comic" data-chapter="第 4 / 6 章 · 漫画">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">04 / COMICS / PANELS</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">04 / COMICS</p>
+          <span class="chapter-num" aria-hidden="true" data-display>04</span>
+          <h2><span class="ph">漫画，</span><br><span class="ph">有自己的读法。</span></h2>
+          <p class="plate-summary">支持单页、横屏双页、条漫、无缝滚动和横向磁吸，配合设备端气泡翻译与画质增强。</p>
         </div>
-        <div class="image-pair">
-          <figure><img src="./media/showcase-novel-640.webp" srcset="./media/showcase-novel-640.webp 640w, ./media/showcase-novel-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="小说排版设置、书签和目录" decoding="async" loading="lazy"><figcaption>小说排版设置、书签和目录</figcaption></figure>
-          <figure><img src="./media/showcase-flip-640.webp" srcset="./media/showcase-flip-640.webp 640w, ./media/showcase-flip-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="仿真翻页、覆盖与滚动" decoding="async" loading="lazy"><figcaption>仿真翻页、覆盖与滚动</figcaption></figure>
+      </header>
+
+      <div class="wrap subsection" data-tabs-root>
+        <div class="subhead">
+          <div>
+            <span class="mono">04.1 · READING MODES</span>
+            <h3>贴合分镜的阅读方向</h3>
+            <p>可配置阅读方向、双击缩放、裁边、跨页拆分和预加载。</p>
+          </div>
+          <div class="mode-tabs" role="tablist" aria-label="漫画阅读模式">
+            <button role="tab" type="button" id="tab-webtoon" aria-selected="true" aria-controls="panel-webtoon">条漫</button>
+            <button role="tab" type="button" id="tab-seamless" aria-selected="false" aria-controls="panel-seamless" tabindex="-1">无缝滚动</button>
+            <button role="tab" type="button" id="tab-single" aria-selected="false" aria-controls="panel-single" tabindex="-1">单页</button>
+            <button role="tab" type="button" id="tab-magnet" aria-selected="false" aria-controls="panel-magnet" tabindex="-1">横向磁吸</button>
+          </div>
         </div>
-        <div class="listening">
-          <div><h3>从读到听，随时切换。</h3><p>用系统语音、Edge 或自定义语音接口从当前段落起播。支持跟读、睡眠定时与后台跨章。支持秒级进度的音色可快退或快进 15 秒。</p><p>长按正文查词、批注或分享阅读时刻。导入 StarDict、兼容的 MDX 或 MOBI 词典后可离线查词。</p></div>
-          <div class="phones">
-            <figure><img src="./media/showcase-listening.webp" width="380" height="844" alt="听书面板" loading="lazy" decoding="async"><figcaption>听书面板</figcaption></figure>
-            <figure><img src="./media/showcase-vertical.webp" width="380" height="844" alt="EPUB 竖排" loading="lazy" decoding="async"><figcaption>EPUB 竖排</figcaption></figure>
-            <figure><img src="./media/showcase-dictionary.webp" width="380" height="844" alt="正文选词查词" loading="lazy" decoding="async"><figcaption>正文选词查词</figcaption></figure>
+
+        <div class="mode-stage">
+          <div role="tabpanel" id="panel-webtoon" aria-labelledby="tab-webtoon">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/comic-webtoon.mp4" poster="./media/film/comic-webtoon.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="条漫阅读模式"></video>
+              </div>
+              <figcaption class="mono">WEBTOON · 条漫模式</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-seamless" aria-labelledby="tab-seamless">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/comic-seamless.mp4" poster="./media/film/comic-seamless.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="无缝滚动模式"></video>
+              </div>
+              <figcaption class="mono">SEAMLESS · 无缝滚动</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-single" aria-labelledby="tab-single">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/comic-single.mp4" poster="./media/film/comic-single.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="单页翻阅模式"></video>
+              </div>
+              <figcaption class="mono">SINGLE PAGE · 单页翻阅</figcaption>
+            </figure>
+          </div>
+          <div role="tabpanel" id="panel-magnet" aria-labelledby="tab-magnet">
+            <figure class="phone mode-phone">
+              <div class="phone-screen">
+                <video data-ambient src="./media/film/comic-magnet.mp4" poster="./media/film/comic-magnet.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="横向磁吸停靠模式"></video>
+              </div>
+              <figcaption class="mono">MAGNET SNAP · 横向磁吸</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+
+      <div class="wrap subsection landscape-block">
+        <div class="subhead">
+          <div>
+            <span class="mono">04.2 · LANDSCAPE SPREAD &amp; ZOOM</span>
+            <h3>横屏双页，跨页不割裂</h3>
+            <p>旋转至横屏即可展开双页对开视图，并支持双击放大局部格线与对白。</p>
+          </div>
+        </div>
+        <div class="landscape-grid">
+          <figure class="landscape-frame rotate-target">
+            <div class="phone-screen phone-screen-wide">
+              <video data-ambient src="./media/film/comic-spread.mp4" poster="./media/film/comic-spread.webp" width="1136" height="640" muted playsinline loop preload="none" controls aria-label="横屏双页漫画阅读"></video>
+            </div>
+            <figcaption class="mono">LANDSCAPE SPREAD · 横屏双页</figcaption>
+          </figure>
+          <figure class="landscape-frame">
+            <div class="phone-screen phone-screen-wide">
+              <video data-ambient src="./media/film/comic-zoom.mp4" poster="./media/film/comic-zoom.webp" width="1136" height="640" muted playsinline loop preload="none" controls aria-label="横屏局部放大阅读"></video>
+            </div>
+            <figcaption class="mono">DOUBLE-TAP ZOOM · 局部放大</figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <div class="wrap subsection">
+        <div class="subhead">
+          <div>
+            <span class="mono">04.3 · ON-DEVICE OCR &amp; ENHANCEMENT</span>
+            <h3>画质增强与气泡翻译</h3>
+            <p>JaNai 极速版和按需下载的 MangaJaNai 完整版帮助处理画面。设备端识别气泡与文字，所选在线服务或自定义 AI 接口生成译文。</p>
+          </div>
+        </div>
+
+        <div class="compare-grid">
+          <div class="compare-block">
+            <div class="compare compare-tall" data-compare style="--pos: 52%;">
+              <figure class="compare-before">
+                <img src="./media/film/translate-before.webp" width="900" height="1304" alt="气泡翻译前的漫画原文" loading="lazy" decoding="async">
+                <figcaption class="mono">原图</figcaption>
+              </figure>
+              <figure class="compare-after">
+                <img src="./media/film/translate-after.webp" width="900" height="1304" alt="气泡内的中文译文效果" loading="lazy" decoding="async">
+                <figcaption class="mono">译后</figcaption>
+              </figure>
+              <div class="compare-divider" aria-hidden="true"><span>↔</span></div>
+              <input class="compare-range" type="range" min="0" max="100" value="52" aria-label="拖动对比漫画翻译前与翻译后" hidden>
+            </div>
+            <p class="credit-note">漫画翻译图例取自 David Revoy 的《Pepper&amp;Carrot》第 1 话，按 CC BY 4.0 使用。<a href="https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html">Pepper&amp;Carrot</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+          </div>
+
+          <div class="compare-block">
+            <div class="compare compare-wide" data-compare style="--pos: 52%;">
+              <figure class="compare-before">
+                <img src="./media/film/quality-before.webp" width="1216" height="768" alt="画质增强前的低分辨率漫画画面" loading="lazy" decoding="async">
+                <figcaption class="mono">原图</figcaption>
+              </figure>
+              <figure class="compare-after">
+                <img src="./media/film/quality-after.webp" width="1216" height="768" alt="MangaJaNai 增强后的漫画线条与网点" loading="lazy" decoding="async">
+                <figcaption class="mono">MangaJaNai 增强</figcaption>
+              </figure>
+              <div class="compare-divider" aria-hidden="true"><span>↔</span></div>
+              <input class="compare-range" type="range" min="0" max="100" value="52" aria-label="拖动对比画质增强前与增强后" hidden>
+            </div>
+            <p class="credit-note">本地保留锐利网点与细线；MangaJaNai 完整模型首次下载后可离线运行。</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="wrap section" id="panel-comic">
-      <div class="section-intro"><h2>漫画有自己的读法。</h2><p>支持单页、横屏双页、条漫、无缝滚动和横向磁吸。可配置阅读方向、双击缩放、裁边、跨页拆分和预加载。</p></div>
-      <div class="image-pair">
-        <figure><img src="./media/showcase-manga-640.webp" srcset="./media/showcase-manga-640.webp 640w, ./media/showcase-manga-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="漫画阅读模式与磁吸停靠" decoding="async" loading="lazy"><figcaption>漫画阅读模式与磁吸停靠</figcaption></figure>
-        <figure><img src="./media/showcase-translation-640.webp" srcset="./media/showcase-translation-640.webp 640w, ./media/showcase-translation-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="漫画气泡中的实际翻译效果" decoding="async" loading="lazy"><figcaption>漫画气泡中的实际翻译效果</figcaption></figure>
+    <section class="chapter band-paper" id="features" data-chapter="第 5 / 6 章 · 记录">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">05 / CHRONICLE / RANKING</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">05 / CHRONICLE</p>
+          <span class="chapter-num" aria-hidden="true" data-display>05</span>
+          <h2><span class="ph">记录读过的，</span><br><span class="ph">记住最好的。</span></h2>
+          <p class="plate-summary">查看阅读时长、趋势、连续阅读和历史，为喜欢的章节打分，整理神回榜。</p>
+        </div>
+      </header>
+
+      <div class="chronicle-wall" aria-hidden="true">
+        <p data-display>阅读日历 · 趋势 · 连续阅读 · 神回榜</p>
       </div>
-      <details class="feature-detail"><summary>画质增强与气泡翻译</summary><p>JaNai 极速版和按需下载的 MangaJaNai 完整版帮助处理画面。设备端识别气泡与文字，所选在线服务或自定义 AI 接口生成译文。</p></details>
+
+      <div class="wrap shelf-trio">
+        <article class="shelf-card">
+          <figure class="phone">
+            <div class="phone-screen">
+              <video data-ambient src="./media/film/stats.mp4" poster="./media/film/stats.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="阅读时长与趋势统计"></video>
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">TRENDS &amp; STREAK</span>
+            <h3>阅读时长与趋势</h3>
+            <p>按周、月、年回看投入时间、高峰时段与连续阅读天数。</p>
+          </div>
+        </article>
+
+        <article class="shelf-card shelf-card-lift">
+          <figure class="phone">
+            <div class="phone-screen">
+              <img src="./media/film/stats-calendar.webp" width="640" height="1138" alt="阅读日历视图" loading="lazy" decoding="async">
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">READING CALENDAR</span>
+            <h3>阅读日历</h3>
+            <p>每一天的阅读足迹都落在格子里，随时回溯。</p>
+          </div>
+        </article>
+
+        <article class="shelf-card">
+          <figure class="phone">
+            <div class="phone-screen">
+              <video data-ambient src="./media/film/god.mp4" poster="./media/film/god.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="神回排行榜演示"></video>
+            </div>
+          </figure>
+          <div class="shelf-caption">
+            <span class="mono">CHAPTER RANKING</span>
+            <h3>章节评分与神回榜</h3>
+            <p>为触动你的单话或章节打分，汇聚成专属神回榜。</p>
+          </div>
+        </article>
+      </div>
     </section>
 
-    <section class="band pale" id="features">
-      <div class="wrap section">
-        <h2>记录读过的，带走收藏的。</h2>
-        <div class="feature-grid">
-          <article><img src="./media/showcase-statistics-640.webp" srcset="./media/showcase-statistics-640.webp 640w, ./media/showcase-statistics-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="阅读统计与神回榜" decoding="async" loading="lazy"><h3>阅读日历与神回榜</h3><p>查看阅读时长、趋势、连续阅读和历史，为喜欢的章节打分，整理神回榜。</p></article>
-          <article><img src="./media/showcase-display-640.webp" srcset="./media/showcase-display-640.webp 640w, ./media/showcase-display-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="横屏和主题设置" decoding="async" loading="lazy"><h3>主题与宽屏</h3><p>选择主题、强调色、背景与画质，适配手机、平板和横屏。</p></article>
-          <article><img src="./media/showcase-backup-640.webp" srcset="./media/showcase-backup-640.webp 640w, ./media/showcase-backup-1280.webp 1280w" sizes="(max-width: 880px) 94vw, 580px" width="1280" height="720" alt="书源管理和备份恢复" decoding="async" loading="lazy"><h3>备份与设备互传</h3><p>导出 .ciallo 文件或使用 Wi-Fi / Wi-Fi Direct 互传。导入前查看预览，按需合并或迁移。</p></article>
+    <section class="chapter band-ink" id="carry" data-chapter="第 6 / 6 章 · 随身">
+      <header class="chapter-plate">
+        <span class="chapter-side mono" aria-hidden="true">06 / APPEARANCE / TRANSFER</span>
+        <div class="chapter-plate-inner wrap">
+          <p class="mono">06 / CARRY</p>
+          <span class="chapter-num" aria-hidden="true" data-display>06</span>
+          <h2><span class="ph">带走收藏，</span><br><span class="ph">换台设备继续。</span></h2>
+          <p class="plate-summary">选择主题、强调色、背景与画质；导出 .ciallo 文件或使用 Wi-Fi / Wi-Fi Direct 互传。</p>
+        </div>
+      </header>
+
+      <div class="wrap carry-appearance">
+        <figure class="shelf-card">
+          <div class="phone"><div class="phone-screen">
+            <video data-ambient src="./media/film/theme.mp4" poster="./media/film/theme.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="主题与强调色切换"></video>
+          </div></div>
+          <figcaption class="shelf-caption">
+            <span class="mono">THEME &amp; ACCENT</span>
+            <h3>主题与强调色</h3>
+            <p>自由切换深浅色主题与强调色，适配手机、平板和横屏。</p>
+          </figcaption>
+        </figure>
+        <figure class="shelf-card">
+          <div class="phone"><div class="phone-screen">
+            <video data-ambient src="./media/film/render-bg.mp4" poster="./media/film/render-bg.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="渲染画质与背景设置"></video>
+          </div></div>
+          <figcaption class="shelf-caption">
+            <span class="mono">DISPLAY &amp; QUALITY</span>
+            <h3>背景与画质</h3>
+            <p>独立调节界面背景与渲染精度，兼顾质感与续航。</p>
+          </figcaption>
+        </figure>
+        <figure class="shelf-card">
+          <div class="phone"><div class="phone-screen">
+            <video data-ambient src="./media/film/backup.mp4" poster="./media/film/backup.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="备份导出与导入前预览"></video>
+          </div></div>
+          <figcaption class="shelf-caption">
+            <span class="mono">.CIALLO BACKUP</span>
+            <h3>备份与导入预览</h3>
+            <p>导出 .ciallo 文件，导入前查看内容预览，按需合并或迁移。</p>
+          </figcaption>
+        </figure>
+      </div>
+
+      <div class="wrap transfer-stage" data-transfer-pair>
+        <div class="transfer-copy">
+          <span class="mono">WI-FI / WI-FI DIRECT</span>
+          <h3>双机同步，面对面迁移书架</h3>
+          <p>同一局域网下使用 Wi-Fi 互传，或直接开启 Wi-Fi Direct 点对点传输。发送与接收两端进度实时校验，导入前仍可逐项确认。</p>
+        </div>
+        <div class="transfer-phones">
+          <figure class="phone">
+            <div class="phone-screen">
+              <video data-ambient data-transfer-video src="./media/film/transfer-send.mp4" poster="./media/film/transfer-send.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="发送端设备互传"></video>
+            </div>
+            <figcaption class="mono">SEND · 发送</figcaption>
+          </figure>
+          <div class="transfer-arc" aria-hidden="true">
+            <svg viewBox="0 0 120 60" fill="none"><path d="M8 46 Q60 4 112 46" stroke="currentColor" stroke-width="2" stroke-dasharray="5 6"/></svg>
+          </div>
+          <figure class="phone">
+            <div class="phone-screen">
+              <video data-ambient data-transfer-video src="./media/film/transfer-receive.mp4" poster="./media/film/transfer-receive.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="接收端设备导入"></video>
+            </div>
+            <figcaption class="mono">RECEIVE · 接收</figcaption>
+          </figure>
         </div>
       </div>
     </section>
 
-    <section class="wrap section source-section" id="sources">
-      <div><h2>内置书源，按自己的方式找。</h2><p>在设置中启用来源，按需导入 Legado JSON，或从脚本仓库同步 Venera 兼容漫画源。来源能力、登录和访问条件因站点而异。</p><a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader#内置书源">查看完整书源功能表</a></div>
-      <dl class="source-list"><dt>电子书与小说</dt><dd>Z-Library · 爱丽丝书屋 · 番茄小说（公开聚合） · Novelia · Wenku8 Library · 爱下电子书 · 全本小说网 · 话本小说 · SF轻小说 · 书阁</dd><dt>漫画</dt><dd>MangaDex · 19漫画 · 嬉皮漫画 · 嗶哩漫畫 · 爱漫画 · 扑飞漫画 · vomic漫画</dd></dl>
-    </section>
+    <section class="chapter band-paper" id="sources" data-chapter="参考 · 内置书源">
+      <div class="marquee-wrap" aria-hidden="true">
+        <div class="marquee-row marquee-left">
+          <div class="marquee-track" data-display>Z-Library · 爱丽丝书屋 · 番茄小说 · Novelia · Wenku8 Library · 爱下电子书 · 全本小说网 · 话本小说 · SF轻小说 · 书阁 ·</div>
+          <div class="marquee-track" data-display>Z-Library · 爱丽丝书屋 · 番茄小说 · Novelia · Wenku8 Library · 爱下电子书 · 全本小说网 · 话本小说 · SF轻小说 · 书阁 ·</div>
+        </div>
+        <div class="marquee-row marquee-right">
+          <div class="marquee-track" data-display>MangaDex · 19漫画 · 嬉皮漫画 · 嗶哩漫畫 · 爱漫画 · 扑飞漫画 · vomic漫画 · Legado JSON · Venera ·</div>
+          <div class="marquee-track" data-display>MangaDex · 19漫画 · 嬉皮漫画 · 嗶哩漫畫 · 爱漫画 · 扑飞漫画 · vomic漫画 · Legado JSON · Venera ·</div>
+        </div>
+      </div>
 
-    <section class="band ink" id="formats">
-      <div class="wrap section format-section">
-        <div><h2>支持的本地格式</h2><p>普通文本、带样式的电子书、Kindle 文件以及 Markdown、HTML 和 XHTML 均可导入。PDF 按页显示。</p></div>
-        <dl><dt>小说与电子书</dt><dd>TXT · EPUB · MOBI · AZW · AZW3 · PRC · DOCX · FB2 · Markdown · HTML · XHTML</dd><dt>漫画与文档</dt><dd>CBZ · ZIP · PDF</dd></dl>
+      <div class="wrap source-grid">
+        <div class="source-copy">
+          <span class="mono">SOURCES &amp; RULES</span>
+          <h2><span class="ph">内置书源，</span><br><span class="ph">按自己的方式找。</span></h2>
+          <p>在设置中启用来源，按需导入 Legado JSON，或从脚本仓库同步 Venera 兼容漫画源。来源能力、登录和访问条件因站点而异。</p>
+          <p><a class="text-link" href="https://github.com/roxycon-dev/Ciallo-Reader#内置书源">查看完整书源功能表</a></p>
+          <dl class="source-list">
+            <dt>电子书与小说</dt>
+            <dd>Z-Library · 爱丽丝书屋 · 番茄小说（公开聚合） · Novelia · Wenku8 Library · 爱下电子书 · 全本小说网 · 话本小说 · SF轻小说 · 书阁</dd>
+            <dt>漫画</dt>
+            <dd>MangaDex · 19漫画 · 嬉皮漫画 · 嗶哩漫畫 · 爱漫画 · 扑飞漫画 · vomic漫画</dd>
+          </dl>
+        </div>
+        <figure class="phone source-phone">
+          <div class="phone-screen">
+            <video data-ambient src="./media/film/sources.mp4" poster="./media/film/sources.webp" width="640" height="1138" muted playsinline loop preload="none" controls aria-label="书源管理开关与脚本同步"></video>
+          </div>
+        </figure>
       </div>
     </section>
 
-    <section class="wrap section faq" id="faq">
-      <h2>常见问题</h2>
-      <div>
-      <details><summary>支持离线阅读吗？</summary><p>本地导入文件和已下载作品可离线阅读。在线搜索、部分语音、在线阅读和网络翻译需要连接相应服务。</p></details>
-      <details><summary>在哪里选择国内下载镜像？</summary><p>打开设置中的「关于 → 检查更新」。同一更新面板提供 GitHub 和国内 HTTPS 镜像选项，镜像需要可验证的官方 SHA-256。</p></details>
-      <details><summary>需要登录才能使用吗？</summary><p>本地阅读无需登录。部分第三方源的账号、验证和下载权限按提供方规则处理。</p></details>
-      <details><summary>漫画翻译和增强要联网吗？</summary><p>OCR 和气泡检测在设备上执行。译文由所选在线服务生成。MangaJaNai 完整模型首次下载后可离线使用。</p></details>
+    <section class="chapter band-ink" id="formats" data-chapter="参考 · 本地格式">
+      <div class="wrap format-wrap">
+        <div class="format-head">
+          <span class="mono">LOCAL FORMATS</span>
+          <h2><span class="ph">支持的本地格式</span></h2>
+          <p>普通文本、带样式的电子书、Kindle 文件以及 Markdown、HTML 和 XHTML 均可导入。PDF 按页显示。</p>
+        </div>
+        <ul class="spine-shelf" aria-label="支持的本地格式书脊">
+          <li class="spine spine-paper" style="--h: 13.5rem;"><span class="spine-label" data-display>TXT</span><span class="mono">小说</span></li>
+          <li class="spine spine-jade" style="--h: 15.8rem;"><span class="spine-label" data-display>EPUB</span><span class="mono">电子书</span></li>
+          <li class="spine spine-sage" style="--h: 14.4rem;"><span class="spine-label" data-display>MOBI</span><span class="mono">Kindle</span></li>
+          <li class="spine spine-dark" style="--h: 13.8rem;"><span class="spine-label" data-display>AZW</span><span class="mono">Kindle</span></li>
+          <li class="spine spine-paper" style="--h: 15.2rem;"><span class="spine-label" data-display>AZW3</span><span class="mono">Kindle</span></li>
+          <li class="spine spine-sage" style="--h: 13.1rem;"><span class="spine-label" data-display>PRC</span><span class="mono">电子书</span></li>
+          <li class="spine spine-dark" style="--h: 14.9rem;"><span class="spine-label" data-display>DOCX</span><span class="mono">文档</span></li>
+          <li class="spine spine-paper" style="--h: 13.9rem;"><span class="spine-label" data-display>FB2</span><span class="mono">电子书</span></li>
+          <li class="spine spine-jade" style="--h: 15.5rem;"><span class="spine-label" data-display>Markdown</span><span class="mono">文本</span></li>
+          <li class="spine spine-dark" style="--h: 14.1rem;"><span class="spine-label" data-display>HTML</span><span class="mono">网页</span></li>
+          <li class="spine spine-sage" style="--h: 14.7rem;"><span class="spine-label" data-display>XHTML</span><span class="mono">网页</span></li>
+          <li class="spine spine-gap" aria-hidden="true"></li>
+          <li class="spine spine-jade" style="--h: 15.9rem;"><span class="spine-label" data-display>CBZ</span><span class="mono">漫画</span></li>
+          <li class="spine spine-paper" style="--h: 14.5rem;"><span class="spine-label" data-display>ZIP</span><span class="mono">漫画</span></li>
+          <li class="spine spine-seal" style="--h: 15.1rem;"><span class="spine-label" data-display>PDF</span><span class="mono">原页</span></li>
+        </ul>
       </div>
     </section>
 
-    <section class="closing band pale">
-      <div class="wrap"><h2>从下一页开始。</h2><a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载 Ciallo Reader</a></div>
+    <section class="chapter band-paper faq-section" id="faq" data-chapter="问答 · 常见问题">
+      <div class="wrap faq-grid">
+        <div>
+          <span class="mono">QUESTIONS</span>
+          <h2><span class="ph">常见问题</span></h2>
+        </div>
+        <div class="faq-list">
+          <details><summary>支持离线阅读吗？</summary><p>本地导入文件和已下载作品可离线阅读。在线搜索、部分语音、在线阅读和网络翻译需要连接相应服务。</p></details>
+          <details><summary>在哪里选择国内下载镜像？</summary><p>打开设置中的「关于 → 检查更新」。同一更新面板提供 GitHub 和国内 HTTPS 镜像选项，镜像需要可验证的官方 SHA-256。</p></details>
+          <details><summary>需要登录才能使用吗？</summary><p>本地阅读无需登录。部分第三方源的账号、验证和下载权限按提供方规则处理。</p></details>
+          <details><summary>漫画翻译和增强要联网吗？</summary><p>OCR 和气泡检测在设备上执行。译文由所选在线服务生成。MangaJaNai 完整模型首次下载后可离线使用。</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing band-ink" data-chapter="终章 · 开始阅读">
+      <div class="wrap closing-inner">
+        <span class="mono">NEXT PAGE</span>
+        <h2><span class="ph">从下一页开始。</span></h2>
+        <div class="actions">
+          <a class="button" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载 Ciallo Reader</a>
+          <a class="film-cta" href="./media/film/ciallo-reader-film-720.mp4" data-film>观看宣传片 <span class="mono">1:32</span></a>
+        </div>
+      </div>
     </section>
   </main>
-  <footer class="wrap footer">
-    <p>Ciallo Reader · Android 7.0+ · ARM64</p>
-    <nav aria-label="页脚链接"><a href="https://github.com/roxycon-dev/Ciallo-Reader">源代码</a><a href="https://github.com/roxycon-dev/Ciallo-Reader/issues">问题反馈</a><a href="https://github.com/roxycon-dev/Ciallo-Reader/blob/main/docs/vendor-licenses/README.md">第三方许可</a></nav>
-    <p class="credit">漫画翻译图例取自 David Revoy 的《Pepper&Carrot》第 1 话，按 CC BY 4.0 使用。 <a href="https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html">Pepper&amp;Carrot</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+
+  <footer class="band-ink footer-band">
+    <div class="wrap footer">
+      <p>Ciallo Reader · Android 7.0+ · ARM64</p>
+      <nav aria-label="页脚链接">
+        <a href="https://github.com/roxycon-dev/Ciallo-Reader">源代码</a>
+        <a href="https://github.com/roxycon-dev/Ciallo-Reader/issues">问题反馈</a>
+        <a href="https://github.com/roxycon-dev/Ciallo-Reader/blob/main/docs/vendor-licenses/README.md">第三方许可</a>
+      </nav>
+      <p class="credit">漫画翻译图例取自 David Revoy 的《Pepper&amp;Carrot》第 1 话，按 CC BY 4.0 使用。 <a href="https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html">Pepper&amp;Carrot</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
+    </div>
   </footer>
+
+  <aside class="reader-bar" aria-label="阅读进度">
+    <span class="mono" data-status-chapter>序 · 封面</span>
+    <div class="reader-bar-right">
+      <span class="reader-progress" aria-hidden="true"><span></span></span>
+      <span class="mono" data-status-pct>0%</span>
+      <a class="bar-dl" href="https://github.com/roxycon-dev/Ciallo-Reader/releases/latest">下载</a>
+    </div>
+  </aside>
+
+  <dialog class="film-dialog" id="film-dialog" aria-label="Ciallo Reader 1.6.4 宣传片">
+    <div class="film-dialog-head">
+      <span class="mono">CIALLO READER 1.6.4 · FILM (1:32)</span>
+      <button type="button" class="film-close" data-film-close aria-label="关闭视频">关闭 ×</button>
+    </div>
+    <video controls preload="none" poster="./media/film/film-poster.webp" playsinline width="1280" height="720" src="./media/film/ciallo-reader-film-720.mp4"></video>
+  </dialog>
 </body>
 </html>

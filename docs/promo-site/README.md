@@ -1,10 +1,18 @@
 # Ciallo Reader 宣传官网
 
-中文首页为 index.html，英文首页为 en/index.html。两者共用 site.css 和只负责主题偏好的 site.js。保留既有 GitHub Pages 域名和部署；旧主题偏好继续生效。不开启 JavaScript 时，阅读区、目录、FAQ 和下载均可使用。
+中文首页为 `index.html`，英文首页为 `en/index.html`。两者共用 `site.css`、`site.js`、子集化显示字体 `fonts/ciallo-display.woff2` 以及 `media/film/` 中的实机录屏与静帧。保留既有 GitHub Pages 域名、SEO 元数据、原有锚点 ID 与 `ciallo-theme` 主题偏好存储。
+
+## 设计与渐进增强
+
+页面以「拍成电影的书」为主轴：
+- **导航与目录**：顶栏提供全书目录弹层（原生 Popover API），底部固定阅读状态栏显示当前章节与进度。
+- **开场翻页与章节扉页**：首屏采用 170svh 粘性书页，滚动时通过 CSS Scroll-Driven Animations（`animation-timeline: view()`）执行书页翻折（≤720px 切换为向上裁切揭幕）；不支持该特性或开启「减少动态效果」时保持完整静态展示。
+- **六大章节与交互实验**：找书三步滚动叙事、书架与离线三屏、小说五种翻页手势标签页、实时排版试读板（字号/行距/纸色/竖排）、漫画阅读模式与横屏双页、气泡翻译与 MangaJaNai 画质增强前后对比滑块、阅读统计、设备互传同步以及本地格式书脊架。
+- **无脚本可用性**：关闭 JavaScript 时，目录、FAQ、下载链接、所有模式面板（以网格展开）、对比双图（并排显示）以及带原生 `controls` 的视频均完整可读可用。
 
 ## 本地预览与发布检查
 
-在仓库根目录运行以下命令。
+在仓库根目录运行以下命令：
 
 ```shell
 npm ci --prefix tools/promo-site
@@ -12,24 +20,20 @@ node tools/promo-site/build.mjs
 node tools/promo-site/check.mjs
 ```
 
-构建将 CSS 和 JS 输出为内容指纹文件，写入 artifacts/site-performance/preview/after。检查中英页面的图片、srcset、脚本和样式引用。脚本总量上限为 4 KiB。页面在 main 更新时通过 GitHub Pages 工作流部署。
+`build.mjs` 使用 `esbuild` 压缩并内容指纹化 `site.css` 与 `site.js` 到 `artifacts/site-performance/preview/after/assets/`，同时将 CSS 中的 `./fonts/` 与 `./media/` 相对路径改写为 `../fonts/` 与 `../media/`，并递归将 `media/` 与 `fonts/` 纳入内容哈希版本。推送到 `main` 分支后由 `.github/workflows/pages.yml` 自动部署到 GitHub Pages。
 
-## 视觉与素材
+## 素材管线与字体子集
 
-纸色、深青与衬线标题参考产品影片的版式。showcase-* 里的横版静态图来自原片的书架、找书、离线阅读、小说排版、翻页、漫画、统计、外观和备份画面。640 和 1280 像素 WebP 用于不同视口，showcase-cover.jpg 用于社交分享。听书、词典和竖排图来自 docs/readme-media 的原始模拟器截图。中英文 README 继续使用模拟器原素材。
+- **实机视频与静帧**：素材来源于 1.6.4 宣传片采集（`Ciallo-1.6.4-media-paths.txt` 所列原始录屏、静帧与 4K60 成片）。竖屏片段转码为 640px 宽 H.264（30fps、CRF 30、无音轨、`+faststart`）并抽取约 40% 关键帧生成 WebP 封面；横屏片段为 1136px 宽；完整宣传片 `ciallo-reader-film-720.mp4` 为 1280px 宽 720p30（CRF 26、AAC 128k），仅在用户点击播放后由 `<dialog>` 加载。
+- **字体子集化**：从 Noto Serif SC 可变字体提取中英文展示标题与 `data-display` 元素所含字符及常用标点，保留 `wght` 可变轴并输出为 WOFF2（许可见 `fonts/OFL.txt`）：
 
-首屏只优先加载一张主图，其余图片声明尺寸并延迟解码或加载。页面无实时画布、视频、Worker、视口级滤镜或滚动监听。FAQ 与详情采用浏览器原生控件，不需要逐帧脚本。
+```shell
+python tools/promo-site/subset-font.py <path/to/NotoSerifSC[wght].ttf>
+```
 
-## 性能对比
+## 校验约束
 
-2026-11-19 在同一台 Windows 机器的 Chromium headless 模式对比两版构建。每个版本用独立空配置，桌面视口 1440×900、DPR 1，移动视口 390×844、DPR 2。工作集是 Chromium 进程树合计，包含浏览器本身。
-
-| 指标 | 桌面改版前 → 后 | 移动视口改版前 → 后 |
-| --- | --- | --- |
-| 首屏观察窗口内请求字节 | 661 → 152 KiB | 661 → 220 KiB |
-| JS 堆使用量 | 1.29 → 0.75 MiB | 1.17 → 0.79 MiB |
-| Chromium 工作集 | 684 → 673 MiB | 746 → 664 MiB |
-| 约 1.4 秒闲置主线程任务耗时 | 144 → 1 ms | 145 → 1 ms |
-| 受控滚动帧间隔 P95 | 7.1 → 7.3 ms | 7.4 → 7.4 ms |
-
-公开脚本从 25,601 字节降到 688 字节左右。单次 headless 测量用于比较改动前后的渲染开销，实际手机的帧率、工作集和加载时延仍取决于设备与网络。
+为了引入实机演示视频、ARIA 标签页、实时排版试读与对比滑块交互，`check.mjs` 与 `build.mjs` 已做如下刻意调整：
+- JavaScript 压缩后体积上限由 4 KiB 放宽至 **12 KiB（12288 字节）**；
+- 允许使用 `<video>`（仍严禁 `<canvas>`），但强制每段视频声明 `preload="none"`、`poster`、`playsinline`、`width`/`height`，且环境展示视频必须声明 `muted`；
+- 每种语言页面仍严格保留唯一一张 `fetchpriority="high"` 首屏主图，并校验所有 HTML 与 CSS 本地资源引用可达。
