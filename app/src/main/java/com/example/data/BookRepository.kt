@@ -850,21 +850,22 @@ class BookRepository(
      * 第七轮第 6.1/6.2 条：删除分类。
      * - "默认"分类不可删除（书架必须始终存在至少一个分类）；
      * - 删除用户分类时，其书籍迁回"默认"（不再产生只在聚合视图可见的孤儿书）。
-     * @return true = 已删除；false = 被拒绝（默认分类）
+     * 隐私模式开启时，受保护分类不能直接删除或迁回默认分类。
      */
-    suspend fun deleteCategory(category: com.example.data.CategoryEntity): Boolean {
-        if (category.name == DEFAULT_CATEGORY) return false
+    suspend fun deleteCategory(category: CategoryEntity, requireUnprotected: Boolean = true): Boolean =
         (database ?: AppDatabase.getDatabase(context)).withTransaction {
-            bookDao.migrateBooksCategory(category.name, DEFAULT_CATEGORY)
-            bookDao.deleteCategory(category)
+            val current = bookDao.getCategoryById(category.id) ?: return@withTransaction false
+            if (current.name == DEFAULT_CATEGORY || (requireUnprotected && current.isProtected)) {
+                return@withTransaction false
+            }
+            bookDao.migrateBooksCategory(current.name, DEFAULT_CATEGORY)
+            bookDao.deleteCategory(current)
+            true
         }
-        return true
-    }
 
     /** 第七轮第 6.3 条：设置分类的密码保护标记 */
-    suspend fun setCategoryProtected(categoryId: Int, isProtected: Boolean) {
-        bookDao.setCategoryProtected(categoryId, isProtected)
-    }
+    suspend fun setCategoryProtected(categoryId: Int, isProtected: Boolean): Boolean =
+        bookDao.setCategoryProtected(categoryId, isProtected) > 0
 
     suspend fun checkAndSeedDefaultBooks() = withContext(Dispatchers.IO) {
         // 1. Remove legacy test / placeholder books

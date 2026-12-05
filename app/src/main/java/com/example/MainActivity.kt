@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -827,6 +828,11 @@ class MainActivity : ComponentActivity() {
                             val rail = widthClass == com.example.ui.adaptive.WindowWidthClass.EXPANDED
                             val homeBottomInset = if (rail) com.example.ui.theme.LocalAppBottomInsetNoTabBar.current
                                 else LocalAppBottomInset.current
+                            val dockDensity = LocalDensity.current
+                            var dockHeightPx by remember { mutableIntStateOf(0) }
+                            val settingsBottomInset = if (rail) navBarBottom
+                                else if (dockHeightPx > 0) with(dockDensity) { dockHeightPx.toDp() }
+                                else navBarBottom + 76.dp // Expanded dock: 56dp surface + 20dp outer padding.
                             CompositionLocalProvider(LocalAppBottomInset provides homeBottomInset) {
                             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                             Box(Modifier.fillMaxSize().padding(start = if (rail) com.example.ui.components.AppRailWidth else 0.dp)) {
@@ -983,9 +989,8 @@ class MainActivity : ComponentActivity() {
                                                 protectedCategoryNames = viewModel.protectedCategoryNames.collectAsStateWithLifecycle().value,
                                                 unlockedCategoryIds = viewModel.unlockedCategoryIds.collectAsStateWithLifecycle().value,
                                                 onUnlockCategory = { cat, pin -> viewModel.unlockCategory(cat.id, pin) },
-                                                onToggleCategoryProtected = { cat, protected ->
-                                                    viewModel.setCategoryProtected(cat.id, protected)
-                                                },
+                                                onProtectCategory = viewModel::protectCategory,
+                                                onRemoveCategoryProtection = viewModel::removeCategoryProtection,
                                                 /* ── 「我喜欢的」栏 ── */
                                                 favoriteItems = favoriteItems,
                                                 favoriteKeys = favoriteKeys,
@@ -1171,7 +1176,7 @@ class MainActivity : ComponentActivity() {
                                                     prefs = viewModel.prefs,
                                                     backupManager = viewModel.backupManager,
                                                     categories = categories,
-                                                    extraBottomPadding = LocalAppBottomInset.current,
+                                                    extraBottomPadding = settingsBottomInset,
                                                     onAdultSourcesChange = { sourceViewModel.setAdultSourcesEnabled(it) },
                                                     onAddCategory = { name ->
                                                         viewModel.addCategory(name)
@@ -1204,9 +1209,8 @@ class MainActivity : ComponentActivity() {
                                                 onDisablePrivacyMode = { pin -> viewModel.disablePrivacyMode(pin) },
                                                 onVerifyPrivacyPin = { pin -> viewModel.verifyPrivacyPin(pin) },
                                                 onChangePrivacyPin = { old, new -> viewModel.changePrivacyPin(old, new) },
-                                                onToggleCategoryProtected = { cat, protected ->
-                                                    viewModel.setCategoryProtected(cat.id, protected)
-                                                },
+                                                onProtectCategory = viewModel::protectCategory,
+                                                onRemoveCategoryProtection = viewModel::removeCategoryProtection,
                                                 incognitoBrowsingEnabled = viewModel.incognitoBrowsingEnabled.collectAsStateWithLifecycle().value,
 
                                                 onSetIncognitoBrowsing = { viewModel.setIncognitoBrowsing(it) },
@@ -1254,7 +1258,8 @@ class MainActivity : ComponentActivity() {
                                         items = tabItems,
                                         selectedIndex = selectedTab,
                                         onTabSelected = selectTab,
-                                        modifier = Modifier.widthIn(max = 560.dp),
+                                        modifier = Modifier.widthIn(max = 560.dp)
+                                            .onSizeChanged { dockHeightPx = it.height },
                                         collapseState = tabBarCollapseState,
                                     )
                                 }
@@ -1309,9 +1314,8 @@ class MainActivity : ComponentActivity() {
                                 onDisablePrivacyMode = { pin -> viewModel.disablePrivacyMode(pin) },
                                 onVerifyPrivacyPin = { pin -> viewModel.verifyPrivacyPin(pin) },
                                 onChangePrivacyPin = { old, new -> viewModel.changePrivacyPin(old, new) },
-                                onToggleCategoryProtected = { cat, protected ->
-                                    viewModel.setCategoryProtected(cat.id, protected)
-                                },
+                                onProtectCategory = viewModel::protectCategory,
+                                onRemoveCategoryProtection = viewModel::removeCategoryProtection,
                                 incognitoBrowsingEnabled = viewModel.incognitoBrowsingEnabled.collectAsStateWithLifecycle().value,
 
                                 onSetIncognitoBrowsing = { viewModel.setIncognitoBrowsing(it) },

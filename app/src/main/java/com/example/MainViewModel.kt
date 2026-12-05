@@ -1044,7 +1044,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun deleteCategory(category: com.example.data.CategoryEntity, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            val ok = repository.deleteCategory(category)
+            val ok = repository.deleteCategory(category, requireUnprotected = _privacyModeEnabled.value)
             onResult(ok)
         }
     }
@@ -1073,16 +1073,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 修改 PIN（先验证旧 PIN） */
     suspend fun changePrivacyPin(oldPin: String, newPin: String): Boolean = withContext(Dispatchers.Default) { privacy.changePin(oldPin, newPin) }
 
-    /** 切换某分类的密码保护标记（仅在隐私模式开启时允许——6.4 总开关约束） */
-    fun setCategoryProtected(categoryId: Int, isProtected: Boolean) {
+    fun protectCategory(categoryId: Int) {
         if (!_privacyModeEnabled.value) return
-        viewModelScope.launch {
-            repository.setCategoryProtected(categoryId, isProtected)
-            if (!isProtected) {
-                // 取消保护时一并收起解锁态
-                _unlockedCategoryIds.value = _unlockedCategoryIds.value - categoryId
-            }
-        }
+        viewModelScope.launch { repository.setCategoryProtected(categoryId, true) }
+    }
+
+    /** 取消持久保护必须重新验证 PIN；临时解锁不是取消保护的授权。 */
+    suspend fun removeCategoryProtection(categoryId: Int, pin: String): Boolean {
+        if (!_privacyModeEnabled.value || !verifyPrivacyPin(pin)) return false
+        // PIN verification suspends; the privacy mode may have changed in the meantime.
+        if (!_privacyModeEnabled.value) return false
+        if (!repository.setCategoryProtected(categoryId, false)) return false
+        _unlockedCategoryIds.value = _unlockedCategoryIds.value - categoryId
+        return true
     }
 
     /** 进入受保护分类：验证 PIN，成功则本次进程内解锁该分类 */

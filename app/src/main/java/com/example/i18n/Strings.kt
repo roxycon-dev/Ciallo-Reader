@@ -2995,6 +2995,8 @@ private val EN: Map<String, String> = mapOf(
     "橙" to "Orange",
     "密码保存失败，请重试" to "Could not save the password — try again",
     "密码错误，请重试" to "Wrong password — try again",
+    "输入隐私密码以取消保护" to "Enter your privacy PIN to remove protection",
+    "请先取消密码保护" to "Remove password protection first",
     "无痕浏览" to "Private browsing",
     "所有阅读不计入统计，阅读进度继续保存" to
         "Reading is not counted in stats, but progress is still saved",

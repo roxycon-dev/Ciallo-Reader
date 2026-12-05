@@ -1,6 +1,10 @@
 package com.example.ui.privacy
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -99,6 +103,24 @@ class PrivacyPinOverlayTest {
         keypadPin("135790")
         rule.waitUntil(5000) { dismissed }
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun dismissingCategoryProtectionPromptDoesNotRemoveProtection() {
+        var attempts = 0
+        var shown by mutableStateOf(true)
+        rule.setContent {
+            if (shown) {
+                CategoryProtectionRemovalOverlay(
+                    verifyAndRemove = { attempts++; true },
+                    onDismiss = { shown = false },
+                )
+            }
+        }
+        rule.onNodeWithText("输入隐私密码以取消保护").assertExists()
+        rule.onNodeWithContentDescription("关闭面板").performClick()
+        rule.waitUntil(5000) { !shown }
+        assertEquals(0, attempts)
     }
 
     @Test

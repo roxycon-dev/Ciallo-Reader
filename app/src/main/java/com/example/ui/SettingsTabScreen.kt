@@ -100,7 +100,7 @@ fun SettingsTabScreen(
     onAddCategory: (String) -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenSourceManager: (() -> Unit)? = null,
-    extraBottomPadding: Dp = 0.dp,
+    extraBottomPadding: Dp? = null,
     autoNightModeVal: Boolean = prefs.autoNightMode,
     onAutoNightModeChange: (Boolean) -> Unit = { prefs.autoNightMode = it },
     blueLightFilterVal: Boolean = prefs.blueLightFilter,
@@ -129,7 +129,8 @@ fun SettingsTabScreen(
     onDisablePrivacyMode: suspend (String) -> Boolean = { false },
     onVerifyPrivacyPin: suspend (String) -> Boolean = { false },
     onChangePrivacyPin: suspend (String, String) -> Boolean = { _, _ -> false },
-    onToggleCategoryProtected: (CategoryEntity, Boolean) -> Unit = { _, _ -> },
+    onProtectCategory: (Int) -> Unit = {},
+    onRemoveCategoryProtection: suspend (Int, String) -> Boolean = { _, _ -> false },
     /* ── 第九轮：全局无痕浏览开关（在线/不受保护分类的阅读也可不计统计） ── */
     incognitoBrowsingEnabled: Boolean = false,
     onSetIncognitoBrowsing: (Boolean) -> Unit = {},
@@ -170,6 +171,7 @@ fun SettingsTabScreen(
     var showPinSetup by remember { mutableStateOf(false) }
     var showManageVerify by remember { mutableStateOf(false) }
     var showManageWindow by remember { mutableStateOf(false) }
+    var protectionRemovalId by remember { mutableStateOf<Int?>(null) }
     var showChangePin by remember { mutableStateOf(false) }
     var showDisableVerify by remember { mutableStateOf(false) }
     var closePrivacyManagement by remember { mutableStateOf(false) }
@@ -278,7 +280,11 @@ fun SettingsTabScreen(
                 )
             }
         } else null
+    // The supplied dock clearance already includes the system navigation inset.
+    val bottomClearance = extraBottomPadding
+        ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
             containerColor = Color.Transparent,
             topBar = {
                 TabScreenHeader(
@@ -299,8 +305,9 @@ fun SettingsTabScreen(
                 modifier = Modifier
                 .widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth)
                     .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + extraBottomPadding),
+                    .padding(padding)
+                    .testTag("settings_content"),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp + bottomClearance),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -1064,7 +1071,7 @@ fun SettingsTabScreen(
                 }
                 item(key = "language_card", span = { GridItemSpan(maxLineSpan) }) {
                     GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_language_card"),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Column(
@@ -1206,7 +1213,9 @@ fun SettingsTabScreen(
         com.example.ui.privacy.PrivacyManageOverlay(
             categories = categories,
             privacyModeEnabled = privacyModeEnabled,
-            onToggleProtected = { cat, protected -> onToggleCategoryProtected(cat, protected) },
+            onToggleProtected = { cat, protected ->
+                if (protected) onProtectCategory(cat.id) else protectionRemovalId = cat.id
+            },
             onToggleIncognito = { enabled -> onSetIncognitoBrowsing(enabled) },
             incognitoBrowsingEnabled = incognitoBrowsingEnabled,
             favoritesProtected = favoritesProtected,
@@ -1225,6 +1234,13 @@ fun SettingsTabScreen(
     }
 
     // 关闭隐私模式的 PIN 验证
+    protectionRemovalId?.let { categoryId ->
+        com.example.ui.privacy.CategoryProtectionRemovalOverlay(
+            verifyAndRemove = { pin -> onRemoveCategoryProtection(categoryId, pin) },
+            onDismiss = { protectionRemovalId = null },
+        )
+    }
+
     if (showDisableVerify) {
         com.example.ui.privacy.PrivacyPinOverlay(
             mode = com.example.ui.privacy.PinEntryMode.VERIFY,

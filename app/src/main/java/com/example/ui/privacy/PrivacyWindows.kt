@@ -54,6 +54,19 @@ import kotlinx.coroutines.launch
 enum class PinEntryMode { SETUP, CONFIRM, VERIFY, CHANGE_OLD, CHANGE_NEW }
 
 @Composable
+internal fun CategoryProtectionRemovalOverlay(
+    verifyAndRemove: suspend (String) -> Boolean,
+    onDismiss: () -> Unit,
+) {
+    PrivacyPinOverlay(
+        mode = PinEntryMode.VERIFY,
+        onPinVerified = verifyAndRemove,
+        onDismiss = onDismiss,
+        verifyTitle = tr("输入隐私密码以取消保护"),
+    )
+}
+
+@Composable
 fun PrivacyPinOverlay(
     mode: PinEntryMode,
     onPinSet: suspend (String) -> Boolean = { false },
@@ -61,6 +74,7 @@ fun PrivacyPinOverlay(
     onPinChanged: suspend (String, String) -> Boolean = { _, _ -> false },
     onAccepted: () -> Unit = {},
     onDismiss: () -> Unit,
+    verifyTitle: String? = null,
 ) {
     var stage by remember(mode) { mutableStateOf(mode) }
     var entered by remember(mode) { mutableStateOf("") }
@@ -166,7 +180,7 @@ fun PrivacyPinOverlay(
                                 val title = when (current) {
                                     PinEntryMode.SETUP -> tr("设置隐私密码")
                                     PinEntryMode.CONFIRM -> tr("再次输入以确认")
-                                    PinEntryMode.VERIFY -> tr("输入隐私密码")
+                                    PinEntryMode.VERIFY -> verifyTitle ?: tr("输入隐私密码")
                                     PinEntryMode.CHANGE_OLD -> tr("输入当前密码")
                                     PinEntryMode.CHANGE_NEW -> tr("输入新密码")
                                 }

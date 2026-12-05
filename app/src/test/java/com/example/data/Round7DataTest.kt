@@ -200,16 +200,15 @@ class Round7DataTest {
         )
         assertEquals("无职转生", variants.first())
         assertTrue(variants.contains("Mushoku Tensei"))
-        // 第十一轮（繁简折叠）：短名"無職転生"折叠后与关键词"无职转生"同形，按去重规则
-        // 不再重复发送；完整原名因带副标题仍保留为独立变体
-        assertFalse(variants.contains("無職転生"))
+        // 搜索请求保留不同文字写法，只有查询键相同的变体才去重。
+        assertTrue(variants.contains("無職転生"))
         assertTrue(variants.contains("無職転生 ～異世界行ったら本気だす～"))
         // 归一化后过短的噪音词被过滤
         assertFalse(variants.contains("x"))
         // 上限
         val many = SearchVariantBuilder.build("kw", (1..20).map { "variant$it" })
         assertTrue(many.size <= SearchVariantBuilder.MAX_VARIANTS)
-        // 去重（compact 相同视为同一变体，原始关键词始终保留）
+        // 去重（忽略大小写和首尾空格，原始关键词始终保留）
         val allDup = SearchVariantBuilder.build("Alpha", listOf("alpha", "ALPHA ", "αlpha".replace("α", "a")))
         assertEquals(listOf("Alpha"), allDup)
         val mixed = SearchVariantBuilder.build("无职转生", listOf("Mushoku Tensei", "mushoku tensei "))
@@ -284,6 +283,21 @@ class Round7DataTest {
     }
 
     /* ── 第 6.1 条：默认分类常量与守卫 ── */
+
+    @Test
+    fun repository_protectedCategoryCannotBeDeletedUsingStaleMetadata() = runBlocking {
+        val repo = BookRepository(ctx, db.bookDao(), db)
+        val dao = db.bookDao()
+        repo.ensureDefaultCategory()
+        repo.addCategory("Private test category")
+        val category = checkNotNull(dao.getCategoryByName("Private test category"))
+        dao.insertBook(Book(title = "Private test book", filePath = "private-test", category = category.name))
+        assertTrue(repo.setCategoryProtected(category.id, true))
+
+        assertFalse(repo.deleteCategory(category, requireUnprotected = true))
+        assertTrue(checkNotNull(dao.getCategoryById(category.id)).isProtected)
+        assertEquals(category.name, dao.getAllBooksSync().first { it.title == "Private test book" }.category)
+    }
 
     @Test
     fun repository_defaultCategoryGuard() = runBlocking {

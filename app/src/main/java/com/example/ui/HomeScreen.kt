@@ -178,7 +178,8 @@ fun HomeScreen(
     protectedCategoryNames: Set<String> = emptySet(),
     unlockedCategoryIds: Set<Int> = emptySet(),
     onUnlockCategory: (suspend (com.example.data.CategoryEntity, String) -> Boolean)? = null,
-    onToggleCategoryProtected: ((com.example.data.CategoryEntity, Boolean) -> Unit)? = null,
+    onProtectCategory: (Int) -> Unit = {},
+    onRemoveCategoryProtection: suspend (Int, String) -> Boolean = { _, _ -> false },
     /* ══════════════ 「我喜欢的」板块：与「我的书架」平行 ══════════════ */
     /** 收藏聚合列表（收藏 + 进度 + 已下载话数） */
     favoriteItems: List<com.example.data.favorite.FavoriteItem> = emptyList(),
@@ -282,6 +283,7 @@ fun HomeScreen(
     // 隐私交互状态（第七轮第 6.3 条）：长按分类 → 分类操作面板；受保护分类进入 → PIN 验证
     var categorySheetFor by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
     var pinVerifyFor by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
+    var protectionRemovalId by remember { mutableStateOf<Int?>(null) }
 
     /* ── 「我喜欢的」板块：与「我的书架」平行，同一页往下滚即是 ── */
     var favoriteCategory by remember { mutableStateOf(com.example.ui.favorite.ALL_FAV_CATEGORY) }
@@ -2249,7 +2251,8 @@ fun HomeScreen(
                 category = latestSheetCat,
                 privacyModeEnabled = privacyModeEnabled,
                 onToggleProtected = { protected ->
-                    onToggleCategoryProtected?.invoke(latestSheetCat, protected)
+                    if (protected) onProtectCategory(latestSheetCat.id)
+                    else protectionRemovalId = latestSheetCat.id
                 },
                 onDeleteRequest = {
                     categorySheetFor = null
@@ -2257,6 +2260,13 @@ fun HomeScreen(
                 },
                 onGoToSettings = onSettingsClick,
                 onDismiss = { categorySheetFor = null },
+            )
+        }
+
+        protectionRemovalId?.let { categoryId ->
+            com.example.ui.privacy.CategoryProtectionRemovalOverlay(
+                verifyAndRemove = { pin -> onRemoveCategoryProtection(categoryId, pin) },
+                onDismiss = { protectionRemovalId = null },
             )
         }
 
@@ -2556,9 +2566,14 @@ private fun CategoryActionSheet(
                 modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Shield)
         }
         WenkuTextButton(
-            if (isDefault) str.t("默认分类不可删除") else str.t("删除分类"),
+            when {
+                isDefault -> str.t("默认分类不可删除")
+                privacyModeEnabled && category.isProtected -> str.t("请先取消密码保护")
+                else -> str.t("删除分类")
+            },
             onClick = paperDismiss(onDeleteRequest),
-            modifier = Modifier.fillMaxWidth(), enabled = !isDefault,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isDefault && !(privacyModeEnabled && category.isProtected),
             color = colors.error, wenkuSymbol = WenkuSymbol.Delete,
         )
     }

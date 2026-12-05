@@ -123,9 +123,12 @@ interface BookDao {
     @Query("SELECT * FROM categories WHERE name = :name LIMIT 1")
     suspend fun getCategoryByName(name: String): CategoryEntity?
 
+    @Query("SELECT * FROM categories WHERE id = :id LIMIT 1")
+    suspend fun getCategoryById(id: Int): CategoryEntity?
+
     /** 第七轮第 6.3 条：切换分类密码保护标记（参数名避开 Java 保留字 protected） */
     @Query("UPDATE categories SET isProtected = :isProtected WHERE id = :id")
-    suspend fun setCategoryProtected(id: Int, isProtected: Boolean)
+    suspend fun setCategoryProtected(id: Int, isProtected: Boolean): Int
 
     /** 第七轮第 6.2 条：删除分类时将其书籍迁回默认分类（防孤儿 category 字符串） */
     @Query("UPDATE books SET category = :to WHERE category = :from")
