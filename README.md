@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
-[1.6.15 更新说明（278）](docs/release-1.6.15-2026-12-05.md) · 修复设置页底部留白和书架分类 PIN 保护。
+[1.6.16 更新说明（279）](docs/release-1.6.16-2026-12-05.md) · 修复公开书源 EPUB 下载和入库误判。
 
 [找书与书架](#找书与书架) · [小说与电子书](#小说与电子书) · [听书查词与批注](#听书查词与批注) · [漫画](#漫画) · [统计与个性化](#统计与个性化) · [内置书源](#内置书源) · [备份与互传](#备份与设备互传) · [安装与上手](#安装与上手)
 

@@ -3,6 +3,7 @@ package com.example.download
 import com.example.i18n.tr
 
 import android.graphics.BitmapFactory
+import com.example.data.EpubParser
 import com.example.data.readImportBytes
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
@@ -39,7 +40,7 @@ internal object GuestNovelIntegrity {
         fun resolve(base: String, href: String): String {
             val relative = URI(href.replace(" ", "%20"))
             require(!relative.isAbsolute && relative.authority == null) { tr("EPUB 使用远程正文或插图，离线内容不完整") }
-            val path = URI("/" + base).resolve(relative).normalize().path.removePrefix("/")
+            val path = URI(null, null, "/$base", null).resolve(relative).normalize().path.removePrefix("/")
             require(!path.startsWith("../") && path.isNotEmpty() && zip.getEntry(path) != null) { "EPUB 正文或插图缺失：$path" }
             return path
         }
@@ -63,22 +64,25 @@ internal object GuestNovelIntegrity {
             val body = doc.body()
             val text = body.text()
             require(!text.contains('\u0000')) { tr("EPUB 正文包含乱码") }
-            // utf8() already rejects malformed encoded bytes. A literal U+FFFD may
-            // instead be an isolated missing character in an otherwise valid source
-            // translation. Keep that text verbatim; do not reject a whole long novel
-            // or invent a replacement. Still reject short/broken chapters and bursts.
+            // Strict UTF-8 decoding already rejects malformed bytes. Allow sparse,
+            // isolated replacement characters in the source text based on chapter
+            // length, without accumulating a rejection threshold across the book.
             val missing = text.count { it == '\uFFFD' }
-            replacementCharacters += missing
-            require(missing == 0 || (missing == 1 && text.length >= 1_000 && replacementCharacters <= 3)) {
+            require(missing <= text.length / 1_000 && "\uFFFD\uFFFD" !in text) {
                 "EPUB 正文包含大量缺字或乱码"
             }
+            replacementCharacters += missing
             require(!com.example.source.hasMissingNovelContent(text)) { tr("源站 EPUB 含缺失正文或缺译章节") }
             chinese += text.count { it in '\u4e00'..'\u9fff' }
             val images = body.select("img[src],image[href],image[xlink:href]")
             require(text.isNotBlank() || images.isNotEmpty()) { tr("EPUB 含空白章节") }
             for (img in images) {
                 val href = img.attr("src").ifBlank { img.attr("href") }.ifBlank { img.attr("xlink:href") }
-                val data = bytes(resolve(path, href))
+                val data = if (href.startsWith("data:")) {
+                    requireNotNull(EpubParser.decodeInlineImage(href)) { tr("EPUB 插图损坏") }
+                } else {
+                    bytes(resolve(path, href))
+                }
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(data, 0, data.size, options)
                 require(options.outWidth > 0 && options.outHeight > 0) { tr("EPUB 插图损坏") }

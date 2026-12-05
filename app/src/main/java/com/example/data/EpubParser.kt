@@ -761,8 +761,7 @@ object EpubParser {
         val epzipEntry: String?
 
         if (src.startsWith("data:")) {
-            if (!src.contains("base64,")) { Log.d(TAG, "[IMG] null: data uri w/o base64"); return null }
-            bytes = android.util.Base64.decode(src.substringAfter("base64,", ""), android.util.Base64.DEFAULT)
+            bytes = decodeInlineImage(src) ?: return null
             epzipEntry = null
         } else {
             val root = epubRootDir.canonicalFile
@@ -901,6 +900,11 @@ object EpubParser {
         }
 
         return text
+    }
+
+    internal fun decodeInlineImage(src: String): ByteArray? {
+        val payload = src.substringAfter(";base64,", "").takeIf(String::isNotBlank) ?: return null
+        return android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
     }
 
     private fun decodeUrl(path: String): String {
