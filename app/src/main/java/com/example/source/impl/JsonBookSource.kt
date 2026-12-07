@@ -295,16 +295,7 @@ class JsonBookSource(
             try {
                 val url = resolveUrl(rule.url.replace("{chapterUrl}", chapterId))
                 val raw = fetchHtml(url)
-                val paragraphs = if (LegadoRule.isJsonRule(rule.imageSelector)) {
-                    JsonPathResolver.resolveStringArray(raw, LegadoRule.cleanJsonPath(rule.imageSelector))
-                } else {
-                    val doc = Jsoup.parse(raw)
-                    LegadoRule.evalValues(doc, rule.imageSelector)
-                }
-                val text = paragraphs
-                    .map { it.replace("\u00A0", " ").trim() }
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n\n")
+                val text = chapterParagraphs(raw, rule.imageSelector).joinToString("\n\n")
                 if (text.isBlank()) {
                     SourceLog.log(name, "正文无文字 ← $chapterId（规则可能失效）")
                     SourceResult.Error(SourceException.ParseError(tr("本章内容为空（正文规则可能失效）")))
@@ -322,6 +313,19 @@ class JsonBookSource(
                 SourceResult.Error(SourceException.Unknown("未知错误: ${e.message}"))
             }
         }
+    }
+
+    internal fun chapterParagraphs(raw: String, selector: String): List<String> {
+        val values = if (LegadoRule.isJsonRule(selector)) {
+            JsonPathResolver.resolveStringArray(raw, LegadoRule.cleanJsonPath(selector))
+        } else {
+            LegadoRule.evalValues(Jsoup.parse(raw), selector)
+        }
+        val kind = selector.substringBefore("##").substringBefore("||").trim().substringAfterLast('@').lowercase()
+        val plainText = !LegadoRule.isJsonRule(selector) && kind in setOf("text", "owntext", "textnodes")
+        return values.map { value ->
+            if (plainText) SourceBodyNormalizer.decodeText(value) else SourceBodyNormalizer.normalizeBlock(value)
+        }.map { it.trim() }.filter { it.isNotBlank() }
     }
 
     private suspend fun searchHtml(keyword: String, overrideRule: HtmlSearchRule? = null, page: Int = 1): SourceResult<List<SearchBook>> {

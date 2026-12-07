@@ -6,6 +6,10 @@ import com.example.source.SearchBook
 import com.example.source.SourceException
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.parser.Parser
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,6 +36,12 @@ internal object AliceSwParser {
     private val META_WORD = Regex("""([0-9]+(?:\.[0-9]+)?)万""")
     private val META_STATUS = Regex("""(已完结|连载中|完本)""")
     private val API_DATE = Regex("""(\d{4}-\d{2}-\d{2})""")
+    private val CHAPTER_BLOCK_TAGS = setOf(
+        "address", "article", "aside", "blockquote", "dd", "details", "dialog", "div", "dl", "dt",
+        "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+        "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody",
+        "td", "tfoot", "th", "thead", "tr", "ul"
+    )
 
     /** 详情/搜索解析出来的 book_no 缓存（id → 页面地址里的公开书号），供分享链接使用。 */
     private val bookNos = ConcurrentHashMap<String, String>()
@@ -129,10 +139,7 @@ internal object AliceSwParser {
         if (!data.optBoolean("can_read", true)) {
             throw SourceException.ParseError("该章节未解锁或需要登录后阅读")
         }
-        val content = data.optString("content")
-        val paragraphs = content.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        if (paragraphs.isEmpty()) throw SourceException.ParseError("本章正文为空，可能已下架或需要登录")
-        return paragraphs.joinToString("\n\n")
+        return chapterText(data.optString("content"))
     }
 
     /** /api/v1/categories 的 data → (id, 名称) 列表。 */
@@ -252,11 +259,51 @@ internal object AliceSwParser {
         val body = doc.selectFirst("div[class*=ChapterContent_content]")
             ?: doc.selectFirst("article[class*=page_article]")
             ?: throw SourceException.BookNotFound
-        val paragraphs = body.select("div[data-indent-line]").map { it.text().trim() }
+        return chapterText(body.html())
+    }
+
+    private fun chapterText(content: String): String {
+        val decoded = decodeEntities(content)
+        val doc = Jsoup.parseBodyFragment(decoded.replace("&", "&amp;"))
+        doc.select("script, style, noscript, template").remove()
+        val text = StringBuilder()
+        appendChapterNode(doc.body(), text)
+        val paragraphs = text.toString()
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .split('\n')
+            .map { it.replace(Regex("""[\t\f ]+"""), " ").trim() }
             .filter { it.isNotEmpty() }
-            .ifEmpty { body.select("p").map { it.text().trim() }.filter { it.isNotEmpty() } }
         if (paragraphs.isEmpty()) throw SourceException.ParseError("本章正文为空，可能已下架或需要登录")
         return paragraphs.joinToString("\n\n")
+    }
+
+    private fun decodeEntities(value: String): String {
+        var decoded = value
+        repeat(2) {
+            val next = Parser.unescapeEntities(decoded, false)
+            if (next == decoded) return decoded
+            decoded = next
+        }
+        return decoded
+    }
+
+    private fun appendChapterNode(node: Node, out: StringBuilder) {
+        when (node) {
+            is Element -> {
+                val tag = node.tagName()
+                if (tag == "br") {
+                    out.append('\n')
+                } else {
+                    val block = tag in CHAPTER_BLOCK_TAGS
+                    if (block) out.append('\n')
+                    for (child in node.childNodes()) appendChapterNode(child, out)
+                    if (block) out.append('\n')
+                }
+            }
+            is TextNode -> out.append(node.wholeText)
+            else -> Unit
+        }
     }
 
     // ---------- 字段辅助 ----------

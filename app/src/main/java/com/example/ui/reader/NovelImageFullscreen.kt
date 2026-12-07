@@ -98,23 +98,30 @@ internal fun NavGraphBuilder.coverGalleryDestination(navController: NavControlle
 }
 
 @Composable
-fun NovelImageFullscreenViewer(path: String, onDismiss: () -> Unit) {
+fun NovelImageFullscreenViewer(path: String, onDismiss: () -> Unit, request: ImageRequest? = null) {
     val context = LocalContext.current
-    var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
-    var loading by remember(path) { mutableStateOf(true) }
-    LaunchedEffect(path) {
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                if (path.startsWith("epzip:")) {
-                    NovelInlineImages.NovelImageCache.decodeEpubImage(path, 2048)
-                } else {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(path, bounds)
-                    var sample = 1
-                    while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2048) sample *= 2
-                    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-                }
-            }.getOrNull()
+    val imageLoader = LocalContext.current.imageLoader
+    var bitmap by remember(path, request) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(path, request) { mutableStateOf(true) }
+    var retry by remember(path, request) { mutableIntStateOf(0) }
+    LaunchedEffect(path, request, retry) {
+        if (request != null) {
+            val result = imageLoader.execute(request.newBuilder().size(2048).allowHardware(false).build())
+            bitmap = (result as? SuccessResult)?.drawable?.toBitmap()
+        } else {
+            bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (path.startsWith("epzip:")) {
+                        NovelInlineImages.NovelImageCache.decodeEpubImage(path, 2048)
+                    } else {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(path, bounds)
+                        var sample = 1
+                        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2048) sample *= 2
+                        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                    }
+                }.getOrNull()
+            }
         }
         loading = false
     }
@@ -125,15 +132,25 @@ fun NovelImageFullscreenViewer(path: String, onDismiss: () -> Unit) {
             bitmap = bitmap,
             loading = loading,
             onBack = close,
+            onRetry = { retry++ },
             onSave = {
-                val bytes = if (path.startsWith("epzip:")) {
-                    NovelInlineImages.NovelImageCache.readEpubImageBytes(path)
+                if (request != null) {
+                    val image = (imageLoader.execute(
+                        request.newBuilder().size(coil.size.Size.ORIGINAL).allowHardware(false).build()
+                    ) as? SuccessResult)?.drawable?.toBitmap()
+                    image != null && writeGalleryImage(context, "novel_img", "image/png") {
+                        image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
                 } else {
-                    File(path).readBytes()
-                }
-                bytes != null && writeGalleryImage(context, "novel_img", "image/jpeg") {
-                    it.write(bytes)
-                    true
+                    val bytes = if (path.startsWith("epzip:")) {
+                        NovelInlineImages.NovelImageCache.readEpubImageBytes(path)
+                    } else {
+                        File(path).readBytes()
+                    }
+                    bytes != null && writeGalleryImage(context, "novel_img", "image/jpeg") {
+                        it.write(bytes)
+                        true
+                    }
                 }
             },
         )

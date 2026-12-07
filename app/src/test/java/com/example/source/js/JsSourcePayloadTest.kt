@@ -34,6 +34,33 @@ class JsSourcePayloadTest {
         assertEquals(2, Regex("void 0").findAll(result).count())
         assertEquals(result, patch.invoke(JsSourceRepo, result))
     }
+    @Test fun `copy manga network2 patch uses five live nodes and excludes dead tv host`() {
+        val patch = JsSourceRepo::class.java.getDeclaredMethod("patchScript", String::class.java, String::class.java)
+            .apply { isAccessible = true }
+        val source = """
+            class CopyManga extends ComicSource {
+                get apiUrl() {
+                    return "https://" + (this.loadSetting('base_url') || CopyManga.defaultApiUrl);
+                }
+                async refreshAppApi() {
+                    const res = await fetch('old');
+                    if (res.status === 200) {
+                        this.settings.base_url = data.results.api[0][0];
+                    }
+                }
+            }
+        """.trimIndent()
+        val result = patch.invoke(JsSourceRepo, "copy_manga", source) as String
+        listOf(
+            "api.copy202601.com",
+            "api.copy2000.online",
+            "api.2026copy.com",
+            "api.mangacopy.com",
+            "api.copy-manga.com",
+        ).forEach { assertTrue(result.contains(it)) }
+        assertFalse(result.contains("api.copymanga.tv"))
+        assertEquals(result, patch.invoke(JsSourceRepo, "copy_manga", result))
+    }
     @Test fun `JM upgrades old patched caches without depending on method indentation`() {
         val patch = JsSourceRepo::class.java.getDeclaredMethod("patchScript", String::class.java, String::class.java).apply { isAccessible = true }
         val source = """

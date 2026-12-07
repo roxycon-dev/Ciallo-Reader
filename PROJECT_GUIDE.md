@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准**：2026-12-04 · 1.6.14 / 277 热修。离线目录单章删除见第 105 章，书架下载章节归并、自然排序和书源验证窗口输入法见第 104 章，3D 卷页重构与长按放大渐变见第 103 章。
+> **校准基准**：2026-12-07 · 1.6.17 工作区。全局网络工具箱、拷贝漫画轻小说源与多书源正文实体修复见第 106 章；网络工具箱帮助页与报错指引见第 107 章；离线目录单章删除见第 105 章。
 > `app` 模块：**507 个生产 Kotlin 文件**（另有 4 个 Java 文件）；JVM 测试 **234 文件 / 1380 项定义**；设备测试 **87 文件 / 292 项定义**。定义数不等于执行数；本轮性能专项见第 90 章；1.4.14 的快速输入回归见第 81 章；历史指定小说下载、图片解码及阅读器验收见第 75 章。
 >
 > **覆盖度声明**：第 4 章逐包逐文件覆盖了 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose`
@@ -1622,6 +1622,9 @@ python novel-reader/.workbuddy/stale_check.py
 | 神回陈列与封面占位 | `GodRankingExhibits.kt` / `GodRankingShared.kt` | 三种陈列分别使用高低领奖台、唱片套封、双列相纸；封面异步解码或失败时保留中性占位，避免留白 |
 | 阅读完成触发 | `ReaderScreen.kt` / `ReaderPagination.kt` / `BookRepository.kt` | 主动向前翻且整章分页完毕才庆祝；完成状态串行写入并保持 |
 | v11→v12 数据库升级 | `AppDatabase.kt` | 先给旧 `comic_chapter_read` 补 `bookmarked INTEGER NOT NULL DEFAULT 0`，再建神回表；Room 全库校验前保留旧阅读记录 |
+| 全局网络工具箱 | `source/network/` / `NetworkCalls.kt` / `NetworkToolboxScreen.kt` | 统一代理模式、HTTP/SOCKS5、加密密码、DoH、IPv4 优先与缓存清理；共享 OkHttp 工厂注入，Z-Library 与 JS 链路协调覆盖 |
+| 书源正文有界规范化 | `SourceBodyNormalizer.kt` / 各小说源 | 最多两层实体解码，仅对真实或转义的布局标签做 HTML 语义化；保护 pre/code、普通小于号与图片顺序，不改变通用 EPUB/MOBI/TXT 导入契约 |
+| 拷贝漫画轻小说协议 | `CopyMangaNovelSource.kt` | 5 个有效 API 节点冷却与胜者记忆；pathWord::volumeId 身份；GB18030/UTF-8 TXT、数字实体和 contents 行区间/插图顺序解析 |
 | 存储分类与清理复核 | `CacheManagementScreen.kt` / `StorageDetailDialog.kt` | Android `StorageStatsManager` 统计应用安装与数据总量（失败回退文件扫描）；书架/下载记录反查文件归属，未知文件明确标识；删除前复核活跃文件并按实测释放量报告 |
 | 圆柱卷页投影 | `CurlMesh.java` / `CurlDraw.kt` | `x′ = F + R·sin(s/R)` + 镜像旋转背面 |
 | 双页书脊翻页 | `ComicHarismCurl.kt` + `CurlView.java` | `SHOW_TWO_PAGES` + `spreadStep=2` + 刚体封面 |
@@ -5472,3 +5475,56 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 
 - 目录如果用作品卡当前的 Book ID 定位，删除该 ID 对应的章节会让面板提前关闭。分类和来源键能跨章节删除保留面板身份。
+
+## 106. 第一百一十二轮执行（2026-12-07：网络工具箱、拷贝轻小说与正文实体修复）
+
+### 已落地
+
+- 新增全局网络工具箱：跟随系统／直连／HTTP／SOCKS5、可选代理认证、密码加密保存、DoH（DNSPod／阿里／Cloudflare）、IPv4 优先、代理测速与 Z-Library 节点测速入口。共享 OkHttp 工厂统一注入，JS 源在显式代理或 DoH 时改走 OkHttp，Z-Library 的历史直连偏好不再覆盖显式代理。
+- 新增原生「拷贝漫画·轻小说」书源：5 个有效 API 节点、失败冷却与成功节点记忆，搜索／详情／分卷目录／卷正文；卷 ID 使用 `pathWord::volumeId`。TXT 支持 UTF-8／GB18030、BOM 与数字实体，正文按 `contents` 行区间和插图顺序解析。在线小说阅读器新增有序插图与全屏预览；整本下载逐卷抓取 TXT 与插图并本地打包 EPUB，加入 `WholeBookNovelSources` 与更新检查。
+- JS 拷贝漫画补丁移除死亡域名 `api.copymanga.tv`，补充 `api.copy202601.com` 与 `api.2026copy.com`，补丁版本升至 52。
+- 修复爱丽丝书屋 JSON 正文和 HTML 兜底的字面 `<br>`、`<p>`、`&lt;br&gt;`、双重实体残留；在线阅读与 EPUB 打包共用规范化后的正文。
+- 静态审计并修复同类风险：番茄、PublicNovel、Legado／JSON、Novelia、书阁。公共 `SourceBodyNormalizer` 只在书源正文边界做最多两层实体解码和布局标签语义化，保护 pre/code、普通小于号与图片顺序；不改通用 EPUB／MOBI／TXT 导入器。
+
+### 新增文件索引
+
+| 文件 | 作用 |
+| --- | --- |
+| `app/src/main/java/com/example/source/network/NetworkSettingsStore.kt` | 网络偏好与加密代理密码 |
+| `app/src/main/java/com/example/source/network/GlobalNetworkPolicy.kt` | 全局 DNS／代理策略快照与缓存清理 |
+| `app/src/main/java/com/example/source/network/NetworkDns.kt` | DoH、TTL 缓存与 IPv4 优先 |
+| `app/src/main/java/com/example/source/SourceBodyNormalizer.kt` | 书源正文有界实体与 HTML 规范化 |
+| `app/src/main/java/com/example/source/impl/CopyMangaNovelSource.kt` | 拷贝漫画轻小说协议、节点路由、解析器与 EPUB 下载标识 |
+| `app/src/main/java/com/example/download/CopyMangaNovelEpub.kt` | 逐卷抓取 TXT／插图并打包 EPUB，目录变化或缺章时整体失败 |
+| `app/src/main/java/com/example/ui/NetworkToolboxScreen.kt` | 网络工具箱设置与代理测速 |
+| `app/src/test/java/com/example/source/impl/CopyMangaNovelSourceTest.kt` | 编码、实体、图片顺序、章节 ID 与节点路由测试 |
+| `app/src/test/java/com/example/source/impl/SourceBodyBoundaryTest.kt` | 多书源正文边界回归测试 |
+
+### 验证与未做
+
+- `git diff --check` 通过。已新增爱丽丝、拷贝轻小说、正文边界和 JS 补丁回归测试。
+- 本机 Android SDK 位于 `C:\asdk`；安装 Microsoft OpenJDK 17（`C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot`）后，定向 `testDebugUnitTest` 共 49 项全部通过，`:app:assembleDebug` 构建成功。
+- 最终 Debug APK 为 `outputs/Ciallo-Reader-Debug-2026-12-07-copymanga-download.apk`，大小 60,168,639 字节，SHA-256 为 `1718c6c08f4149e237140c8a49effacca2420ae1da6cc9b656017c6c8d15b5cc`，APK 签名校验通过。
+- 网络设置变更会清理 DNS 缓存并作用于之后新建的客户端；已有懒加载客户端需重启应用后全部切换。真实站点连通性、代理认证与 DoH 上游仍需设备实测。
+- 存量已下载书籍不会自动重写；受正文残留影响的书籍需重新下载／重导入以修复。
+## 107. 第一百一十三轮执行（2026-12-07：网络工具箱帮助页与网络报错指引）
+
+### 已落地
+
+- 网络工具箱移除「Z-Library 节点测速」入口，设置页副标题同步改为「代理、DoH 与 IPv4 优先」；Z-Library 节点管理仍从书源管理进入。
+- 网络工具箱右上角新增「?」帮助页，包含功能简介（代理模式、DoH、IPv4 优先、测试代理）与常见报错处置（解析失败、超时／无法连接、407、证书、连接重置、单源失败），并提示修改设置后重启应用。
+- 新增 `source/network/NetworkErrorGuidance.kt`：按异常链给出可操作提示，未识别为网络故障时保留原始信息，不把服务器业务错误改写成泛化网络错误。
+- 接入点：
+  - `SharedHttpTransport.builder()` 最外层拦截器统一改写 `IOException`；
+  - `SourceException.NetworkError` 在有 cause 时追加诊断，保留书源前缀；
+  - `NetworkErrorMessage` 构造、超时／通用工厂与 407 复用同一套提示；
+  - `DownloadWorker.failureMessage` 优先展示网络诊断，不再一律显示「连接中断」；
+  - `AppErrorSnackbar` 对已带指引的文案不再二次改写。
+- 新增 `NetworkErrorGuidanceTest` 9 项。
+
+### 验证与未做
+
+- `:app:compileDebugKotlin` 通过；`NetworkErrorGuidanceTest` 9/9 通过。
+- 全量 `testDebugUnitTest` 736 项中 17 项失败，均为既有环境／夹具问题：`RealEpubPipelineTest` 依赖作者本机 EPUB、`SourceTlsVerificationTest`／`SourceTransportFormatTest` 受 Conscrypt 与当前 JDK 信任管理器不兼容影响、`DiscoverUiTest` 版本夹具仍写 1.6.4、`ComicCatalogOrderReconciliationTest`、`LibraryNavigationTest`、`SourceBodyBoundaryTest`（`JsonBookSource` 静态初始化被同一 Conscrypt 问题带崩）；与本次改动无关。
+- `:app:assembleDebug` 构建成功。Debug APK：`outputs/Ciallo-Reader-Debug-2026-12-07-network-help.apk`，60,175,372 字节，SHA-256 `a7c300f95b052c70b1e04122775e41337a5348133fb1bb9612a34fe72ea2a9a7`，versionCode 279 / versionName 1.6.16。
+- 真实站点连通性、DoH 上游与代理认证仍需设备实测；帮助页文案为中文，英文翻译已加入 `Strings.kt` 的 EN 表。

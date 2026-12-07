@@ -1201,6 +1201,7 @@ class MainActivity : ComponentActivity() {
                                                 onOpenCardTweaks = { navController.openPaperPage("card_appearance") },
                                                 onOpenCacheManager = { navController.openPaperPage("cache_management") },
                                                 onOpenCredentialVault = { navController.openPaperPage("credential_vault") },
+                                                onOpenNetworkToolbox = { navController.openPaperPage("network_toolbox") },
                                                 /* ── 隐私模式（第七轮第 6.4 条；第八轮审查修复：
                                                     底部 Tab 的设置页此前漏传隐私参数，全部落到默认
                                                     { false }——隐私模式在 Tab 设置页永远无法开启） ── */
@@ -1308,6 +1309,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenCardTweaks = { navController.openPaperPage("card_appearance") },
                                 onOpenCacheManager = { navController.openPaperPage("cache_management") },
                                 onOpenCredentialVault = { navController.openPaperPage("credential_vault") },
+                                onOpenNetworkToolbox = { navController.openPaperPage("network_toolbox") },
                                 /* ── 隐私模式（第七轮第 6.4 条） ── */
                                 privacyModeEnabled = viewModel.privacyModeEnabled.collectAsStateWithLifecycle().value,
                                 onEnablePrivacyMode = { pin -> viewModel.enablePrivacyMode(pin) },
@@ -2090,6 +2092,12 @@ class MainActivity : ComponentActivity() {
                         paperComposable("source_nodes", navController, revealContent = true) {
                             com.example.ui.source.ZLibraryNodeManagementScreen(
                                 onBack = { navController.dismissPaperPage() }
+                            )
+                        }
+
+                        paperComposable("network_toolbox", navController, revealContent = true) {
+                            com.example.ui.NetworkToolboxScreen(
+                                onBack = { navController.dismissPaperPage() },
                             )
                         }
 

@@ -1,5 +1,9 @@
 # releases
 
+**1.6.17 / 280** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.17) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.17/Ciallo-Reader-v1.6.17.apk) · [SHA-256](SHA256SUMS-v1.6.17.txt) · [发布说明](../docs/release-1.6.17-2026-12-07.md)
+
+全局网络工具箱、拷贝漫画轻小说源、正文 HTML 标签残留修复。
+
 **1.6.5 / 266** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.5) · [Android ARM64 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.5/Ciallo-Reader-v1.6.5.apk) · [SHA-256](v1.6.5/SHA256SUMS.txt) · [发布说明](../docs/release-1.6.5-2026-11-19.md)
 
 **1.6.1 / 260** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.1) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.1/Ciallo-Reader-v1.6.1.apk) · [更新说明](../docs/release-1.6.1-2026-11-10.md) · SHA-256 见 Release 附件 `SHA256SUMS-v1.6.1.txt`（构建后生成）。

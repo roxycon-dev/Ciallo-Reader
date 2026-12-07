@@ -39,9 +39,20 @@ internal fun Call.executeWithCancellation(job: Job?):Response {
 internal object SharedHttpTransport {
     private val pool=okhttp3.ConnectionPool(8,5,java.util.concurrent.TimeUnit.MINUTES)
     private val dispatcher=okhttp3.Dispatcher().apply { maxRequests=32; maxRequestsPerHost=4 }
-    fun builder():okhttp3.OkHttpClient.Builder=okhttp3.OkHttpClient.Builder()
-        .connectionPool(pool)
-        .dispatcher(dispatcher)
+    fun builder():okhttp3.OkHttpClient.Builder=com.example.source.network.GlobalNetworkPolicy.apply(
+        okhttp3.OkHttpClient.Builder()
+            .connectionPool(pool)
+            .dispatcher(dispatcher)
+    )
+        // Outermost application interceptor: turn low-level transport failures into
+        // messages that tell the reader which network-toolbox switch to try.
+        .addInterceptor { chain ->
+            try { chain.proceed(chain.request()) }
+            catch (e: java.io.IOException) {
+                throw java.io.IOException(
+                    com.example.source.network.NetworkErrorGuidance.message(e), e)
+            }
+        }
         // Runs after cookie/application interceptors and on every redirect hop.
         .addNetworkInterceptor { chain ->
             val request = chain.request()

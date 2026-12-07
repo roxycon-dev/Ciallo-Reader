@@ -55,7 +55,9 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         internal fun failureMessage(error: Throwable): String = when {
             foregroundStartRestricted(error) -> "后台启动受限，请重试"
             error.message.orEmpty().contains("ENOSPC",true) -> "存储空间不足"
-            error is java.io.IOException -> "连接中断，请重试"
+            error is com.example.data.remote.NetworkErrorMessage -> failureMessage(error.message.orEmpty())
+            error is java.io.IOException ->
+                com.example.source.network.NetworkErrorGuidance.diagnose(error) ?: "连接中断，请重试"
             else -> failureMessage(error.message.orEmpty())
         }
         internal fun shouldRetryPublicNovel(sourceId: String, error: Exception, attempt: Int): Boolean {
@@ -163,6 +165,17 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                         require(format == "epub") { tr("此源整本下载格式为 EPUB") }
                         AliceSwEpub.write(
                             com.example.source.impl.AliceSwSource(context), task.downloadUrl, temp
+                        ) { completed, count ->
+                            currentCoroutineContext().ensureActive()
+                            DownloadProgressBroadcaster.updateState(taskId,
+                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
+                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
+                        }
+                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
+                    } else if (task.sourceId == com.example.source.impl.CopyMangaNovelSource.SOURCE_ID) {
+                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
+                        CopyMangaNovelEpub.write(
+                            com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp
                         ) { completed, count ->
                             currentCoroutineContext().ensureActive()
                             DownloadProgressBroadcaster.updateState(taskId,

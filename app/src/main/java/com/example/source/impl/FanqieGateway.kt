@@ -11,7 +11,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
-import org.jsoup.parser.Parser
 
 /** Anonymous public catalogues; chapter text is supplied by the named third-party API. */
 internal class FanqieGateway(private val http: OkHttpClient) {
@@ -180,7 +179,7 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         }
         // Some gateway builds HTML-escape the body once more (`&lt;p&gt;正文&lt;/p&gt;`). Detect it
         // instead of shipping a chapter whose text is literal markup.
-        val decoded = if (html.indexOf('<') < 0 && html.contains("&lt;")) Parser.unescapeEntities(html, false) else html
+        val decoded = SourceBodyNormalizer.decodeBodyEntities(html)
         // A base URI is required: every illustration is resolved against it, and a bare
         // parseBodyFragment() would make absUrl() return "" for otherwise valid URLs.
         val doc = Jsoup.parseBodyFragment(decoded, BASE_URL)

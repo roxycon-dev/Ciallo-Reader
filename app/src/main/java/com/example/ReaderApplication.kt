@@ -2,10 +2,13 @@ package com.example
 
 import android.app.Application
 import com.example.data.StartupDiagnostics
+import com.example.source.network.GlobalNetworkPolicy
+import com.example.source.network.NetworkSettingsStore
 
 class ReaderApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         StartupDiagnostics.install(this)
+        GlobalNetworkPolicy.initialize(this, NetworkSettingsStore.get(this))
     }
 }

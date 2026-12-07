@@ -13,10 +13,12 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -34,6 +36,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -43,12 +46,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ReadingSession
 import com.example.data.ListeningChapter
 import com.example.data.PreferencesManager
-import com.example.data.SpokenParagraph
 import com.example.data.TtsManager
 import com.example.data.spokenParagraphs
 import com.example.ui.reader.ReaderListeningPanel
@@ -62,9 +65,16 @@ import com.example.ui.reader.ReaderMark
 import com.example.ui.reader.readerTextLongPress
 import com.example.ui.reader.addReaderMarks
 import com.example.ui.reader.OnlineNovelMarks
+import com.example.ui.reader.NovelImageFullscreenViewer
 import androidx.compose.ui.text.buildAnnotatedString
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
+import coil.request.ImageRequest
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.library.OnlineNovelChapterState
 import com.example.library.OnlineNovelPage
+import com.example.source.NovelChapterBlock
+import com.example.source.novelTextBlocks
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.pullOutClickable
@@ -123,6 +133,17 @@ internal fun NovelReaderScreen(
     var dictionaryPassage by remember { mutableStateOf<String?>(null) }
     var dictionaryWord by remember { mutableStateOf("") }
     var selection by remember(page?.chapter?.id) { mutableStateOf<ReaderTextSelection?>(null) }
+    var previewImage by remember(page?.chapter?.id) { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
+    val readerBlocks = remember(page) {
+        page?.blocks?.ifEmpty { novelTextBlocks(page.text) }.orEmpty()
+    }
+    val speechItemIndices = remember(readerBlocks) {
+        val indices = mutableListOf<Int>()
+        readerBlocks.forEachIndexed { index, block ->
+            if (block.text.isNotBlank()) indices += index + 1
+        }
+        indices
+    }
     val context = LocalContext.current
     val markStore = remember(context, listeningBookKey, page?.chapter?.id) {
         OnlineNovelMarks(context, listeningBookKey, page?.chapter?.id.orEmpty())
@@ -181,8 +202,8 @@ internal fun NovelReaderScreen(
             ttsManager.continueWith(listeningChapter, prefs.ttsSpeed, prefs.ttsPitch)
         }
     }
-    LaunchedEffect(activeParagraph, listState) {
-        val item = (activeParagraph ?: return@LaunchedEffect) + 1
+    LaunchedEffect(activeParagraph, listState, speechItemIndices) {
+        val item = speechItemIndices.getOrNull(activeParagraph ?: return@LaunchedEffect) ?: return@LaunchedEffect
         val visible = listState.layoutInfo.visibleItemsInfo.any {
             it.index == item && it.offset >= listState.layoutInfo.viewportStartOffset &&
                 it.offset < listState.layoutInfo.viewportEndOffset * .75f
@@ -236,9 +257,8 @@ internal fun NovelReaderScreen(
                         highlighted = activeParagraph.takeIf { active },
                         marks = visibleMarks.map { it.mark }.takeIf { active }.orEmpty(),
                         onSelect = if (active) ({ value: ReaderTextSelection -> selection = value }) else null,
-                        paragraphs = if (active) listeningChapter?.paragraphs.orEmpty() else remember(chapter.text) {
-                            spokenParagraphs(chapter.text)
-                        },
+                        blocks = readerBlocks,
+                        onImageTap = if (active) ({ url, headers -> previewImage = url to headers }) else null,
                         canPrevious = canPrevious,
                         canNext = canNext,
                         onToggleChrome = { showBars = !showBars },
@@ -334,6 +354,12 @@ internal fun NovelReaderScreen(
                 }
             }
         }
+        previewImage?.let { (url, headers) ->
+            val request = remember(url, headers) {
+                ImageRequest.Builder(context).data(url).apply { headers.forEach { (key, value) -> addHeader(key, value) } }.build()
+            }
+            NovelImageFullscreenViewer(url, { previewImage = null }, request)
+        }
         if (showListening) {
             ReaderListeningPanel(ttsManager,
                 if (ownsListening) listening else listening.copy(chapter = null, playing = false, preparing = false),
@@ -394,6 +420,12 @@ internal fun NovelReaderScreen(
     }
 }
 
+private data class OnlineNovelRow(
+    val block: NovelChapterBlock,
+    val offset: Int,
+    val speechIndex: Int?,
+)
+
 @Composable
 private fun OnlineNovelBody(
     page: OnlineNovelPage,
@@ -402,9 +434,10 @@ private fun OnlineNovelBody(
     motion: Boolean,
     active: Boolean,
     highlighted: Int?,
-    paragraphs: List<SpokenParagraph>,
+    blocks: List<NovelChapterBlock>,
     marks: List<ReaderMark>,
     onSelect: ((ReaderTextSelection) -> Unit)?,
+    onImageTap: ((String, Map<String, String>) -> Unit)?,
     canPrevious: Boolean,
     canNext: Boolean,
     onToggleChrome: () -> Unit,
@@ -412,6 +445,20 @@ private fun OnlineNovelBody(
     onNext: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val rows = remember(page, blocks) {
+        var cursor = 0
+        var speechIndex = -1
+        blocks.map { block ->
+            if (!block.imageUrl.isNullOrBlank()) {
+                OnlineNovelRow(block, cursor, null)
+            } else {
+                val offset = page.text.indexOf(block.text, cursor).takeIf { it >= 0 } ?: cursor
+                speechIndex += 1
+                cursor = offset + block.text.length
+                OnlineNovelRow(block, offset, speechIndex)
+            }
+        }
+    }
     val input = if (active) Modifier.pullOutClickable(onClickLabel = tr("切换阅读控件"), onClick = onToggleChrome)
         else Modifier.clearAndSetSemantics { }.wenkuBlockPointer()
     WenkuLoadedContentSequence(contentKey = page.chapter.id, modifier = Modifier.fillMaxSize()) {
@@ -430,23 +477,36 @@ private fun OnlineNovelBody(
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .4f))
                 }
             }
-            items(paragraphs.size) { index ->
-                val paragraph = paragraphs[index]
-                val offset = paragraph.start + page.text.substring(paragraph.start, paragraph.end).indexOf(paragraph.text).coerceAtLeast(0)
-                var layout by remember(paragraph) { mutableStateOf<TextLayoutResult?>(null) }
-                Text(
-                    buildAnnotatedString {
-                        append(paragraph.text)
-                        addReaderMarks(marks, offset, length)
-                        if (highlighted == index) addStyle(SpanStyle(background = colors.primary.copy(alpha = .16f)), 0, length)
-                    }, fontSize = fontSizeSp.sp, lineHeight = (fontSizeSp * 1.75f).sp,
-                    color = colors.onSurface.copy(alpha = .9f),
-                    onTextLayout = { layout = it },
-                    modifier = (if (motion) Modifier.wenkuReveal(index + 1) else Modifier)
-                        .readerTextLongPress(paragraph.text, offset, { layout }, onSelect)
-                )
+            itemsIndexed(rows, key = { index, row -> "block-$index-${row.block.imageUrl ?: row.block.text.hashCode()}" }) { index, row ->
+                val imageUrl = row.block.imageUrl
+                if (!imageUrl.isNullOrBlank()) {
+                    OnlineNovelBlockImage(
+                        url = imageUrl,
+                        headers = row.block.headers,
+                        enabled = active,
+                        motion = motion,
+                        revealIndex = index + 1,
+                        onTap = { onImageTap?.invoke(imageUrl, row.block.headers) },
+                    )
+                } else {
+                    val paragraph = row.block.text
+                    val offset = row.offset
+                    var layout by remember(paragraph, offset) { mutableStateOf<TextLayoutResult?>(null) }
+                    Text(
+                        buildAnnotatedString {
+                            append(paragraph)
+                            addReaderMarks(marks, offset, length)
+                            if (highlighted == row.speechIndex) addStyle(SpanStyle(background = colors.primary.copy(alpha = .16f)), 0, length)
+                        }, fontSize = fontSizeSp.sp, lineHeight = (fontSizeSp * 1.75f).sp,
+                        fontWeight = if (row.block.isHeading) FontWeight.SemiBold else FontWeight.Normal,
+                        color = colors.onSurface.copy(alpha = .9f),
+                        onTextLayout = { layout = it },
+                        modifier = (if (motion) Modifier.wenkuReveal(index + 1) else Modifier)
+                            .readerTextLongPress(paragraph, offset, { layout }, onSelect)
+                    )
+                }
             }
-            if (paragraphs.isEmpty()) item(key = "empty") { Text(tr("本章没有内容"), color = colors.onSurfaceVariant) }
+            if (rows.isEmpty()) item(key = "empty") { Text(tr("本章没有内容"), color = colors.onSurfaceVariant) }
             item(key = "nav") {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -459,6 +519,47 @@ private fun OnlineNovelBody(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun OnlineNovelBlockImage(
+    url: String,
+    headers: Map<String, String>,
+    enabled: Boolean,
+    motion: Boolean,
+    revealIndex: Int,
+    onTap: () -> Unit,
+) {
+    val context = LocalContext.current
+    val request = remember(url, headers) {
+        ImageRequest.Builder(context).data(url).apply {
+            headers.forEach { (key, value) -> addHeader(key, value) }
+        }.build()
+    }
+    val modifier = (if (motion) Modifier.wenkuReveal(revealIndex) else Modifier)
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(8.dp))
+        .then(if (enabled) Modifier.clickable(onClick = onTap) else Modifier)
+    SubcomposeAsyncImage(
+        model = request,
+        contentDescription = tr("章节插图"),
+        modifier = modifier,
+        contentScale = ContentScale.Fit,
+    ) {
+        when (painter.state) {
+            is coil.compose.AsyncImagePainter.State.Loading -> Box(
+                Modifier.fillMaxWidth().height(180.dp),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator() }
+            is coil.compose.AsyncImagePainter.State.Error -> Box(
+                Modifier.fillMaxWidth().height(120.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(tr("图片加载失败"), color = MaterialTheme.colorScheme.error) }
+            else -> SubcomposeAsyncImageContent(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
+            )
         }
     }
 }

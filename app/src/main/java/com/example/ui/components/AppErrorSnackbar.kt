@@ -45,6 +45,9 @@ fun AppErrorSnackbar(
     val friendlyMessage = remember(message) {
         val lower = message.lowercase()
         when {
+            // Keep the network toolbox's actionable hint; the generic rewrite below would
+            // otherwise turn "open DoH / switch proxy mode" back into a dead-end message.
+            message.contains("网络工具箱") || lower.contains("doh") || message.contains("代理模式") -> message
             lower.contains("timeout") || lower.contains("connect") -> tr("网络连接超时，请检查网络设置")
             lower.contains("json") || lower.contains("format") -> tr("书源文件解析失败：JSON 格式非法")
             lower.contains("backup") || lower.contains("restore") -> tr("备份恢复失败，请选择正确的备份包")

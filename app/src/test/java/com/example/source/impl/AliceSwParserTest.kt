@@ -21,6 +21,9 @@ class AliceSwParserTest {
 
     private val base = "https://alicesw1.homes"
 
+    private fun chapterJson(content: String): JSONObject = JSONObject()
+        .put("data", JSONObject().put("can_read", true).put("content", content))
+
     @Test
     fun `search api json parses items`() {
         val books = AliceSwParser.searchFromApi(JSONObject(resource("api_search.json")), "alicesw", base)
@@ -64,6 +67,46 @@ class AliceSwParserTest {
         assertTrue("应解析出多段正文：$paragraphs", paragraphs.size >= 2)
         assertTrue(text.contains("示例正文第1段。"))
         assertTrue(paragraphs.all { it.isNotBlank() })
+    }
+
+    @Test
+    fun `chapter content api json parses html tags and removes active content`() {
+        val content = """
+            <p>第一段<br>第二行</p>
+            <div>第三段</div>
+            <script>alert("x")</script>
+            <style>.chapter { color: red; }</style>
+        """.trimIndent()
+        val text = AliceSwParser.chapterTextFromApi(chapterJson(content))
+        assertEquals("第一段\n\n第二行\n\n第三段", text)
+    }
+
+    @Test
+    fun `chapter content api json decodes at most two entity layers`() {
+        val content = "&lt;p&gt;单层实体&lt;/p&gt;&lt;br&gt;&amp;lt;p&amp;gt;双层实体&amp;lt;/p&amp;gt;"
+        val text = AliceSwParser.chapterTextFromApi(chapterJson(content))
+        assertEquals("单层实体\n\n双层实体", text)
+    }
+
+    @Test
+    fun `chapter content api json preserves ordinary ampersands and comparisons`() {
+        val content = "AT&amp;T 1 < 2\n普通 &amp;lt; 与 &unknown;"
+        val text = AliceSwParser.chapterTextFromApi(chapterJson(content))
+        assertEquals("AT&T 1 < 2\n\n普通 < 与 &unknown;", text)
+    }
+
+    @Test
+    fun `read page html parses real paragraph and br semantics`() {
+        val html = """
+            <div class="ChapterContent_content">
+                <p>第一段<br>第二行</p>
+                <p>第三段</p>
+                <script>alert("x")</script>
+                <style>.chapter { color: red; }</style>
+            </div>
+        """.trimIndent()
+        val text = AliceSwParser.chapterTextFromHtml(html)
+        assertEquals("第一段\n\n第二行\n\n第三段", text)
     }
 
     @Test

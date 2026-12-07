@@ -164,7 +164,8 @@ class AutoNovelSource(
                     source.startsWith("<图片>") || source.none { it.isLetter() } -> source
                     else -> { missing++; "" }
                 }
-            if (text.startsWith("<图片>")) "[插图] " + text.removePrefix("<图片>") else text
+            val normalized = SourceBodyNormalizer.normalizeBlock(text)
+            if (normalized.startsWith("<图片>")) "[插图] " + normalized.removePrefix("<图片>") else normalized
         }
         if (missing > 0) throw SourceException.ParseError("本章中文译文尚未齐全（缺 $missing 段），请稍后重试")
         return paragraphs.filter(String::isNotBlank).joinToString("\n\n").also { require(it.isNotBlank()) { tr("本章中文译文为空") } }

@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.16 release notes (279)](docs/release-1.6.16-2026-12-05.md) · Fixes false rejections when downloading and importing EPUBs from public sources.
+[1.6.17 release notes (280)](docs/release-1.6.17-2026-12-07.md) · Adds a global network toolbox and Copy Manga light novels, and fixes literal HTML tags in source text.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 
@@ -115,6 +115,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 - View reading time, streaks, history, calendar, and trends. Rate favorite chapters and change how the ranking is displayed.
 - Customize accent colors, light or dark themes, backgrounds, startup artwork, graphics quality, haptics, and orientation lock. Switch between Chinese and English.
 - Use phone, tablet, and landscape layouts with minimal graphics and reduced-motion options.
+- The network toolbox in Settings configures proxy mode, DoH, and IPv4 preference for every source, with guidance for common network errors.
 - Use a PIN to protect selected shelf categories and favorites. Settings also provides storage cleanup, eye comfort, reading reminders, and data management. The password vault (Settings → Data management) encrypts sign-in accounts for sources that require them: logins are filled in automatically, it survives app updates, and it is not included in backups.
 
 ## Built-in sources
@@ -135,6 +136,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 | **Huaben Novels (话本小说)** | Search web fiction and fan works. Download complete EPUBs with available illustrations. |
 | **SF Light Novels (SF轻小说)** | Search light novels, browse categories and available rankings, and download eligible works as EPUB. |
 | **Shuge (书阁)** | Search, chapters, online reading, and EPUB packaging with chapter completeness checks. |
+| **Copy Manga · Light novels** | Shares the Copy Manga API: light-novel search, volume catalogues, online text and illustrations, and full-book EPUB downloads. |
 
 ### Manga
 

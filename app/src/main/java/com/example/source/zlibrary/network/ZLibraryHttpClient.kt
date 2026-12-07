@@ -24,7 +24,10 @@ class ZLibraryHttpClient(
     }
 
     private fun clientFor(url: HttpUrl): OkHttpClient =
-        if (ZLibraryNodeConfig.prefersDirect(url.host)) okHttpClient.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
+        if (com.example.source.network.GlobalNetworkPolicy.settings().proxyMode ==
+                com.example.source.network.ProxyMode.SYSTEM &&
+            ZLibraryNodeConfig.prefersDirect(url.host)
+        ) okHttpClient.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
         else okHttpClient
 
     val okHttpClient: OkHttpClient by lazy {

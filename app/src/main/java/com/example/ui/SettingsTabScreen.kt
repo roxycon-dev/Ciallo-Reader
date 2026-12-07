@@ -118,6 +118,7 @@ fun SettingsTabScreen(
     onOpenCardTweaks: (() -> Unit)? = null,
     onOpenCacheManager: (() -> Unit)? = null,
     onOpenCredentialVault: (() -> Unit)? = null,
+    onOpenNetworkToolbox: (() -> Unit)? = null,
     /* ── 神回（GodMoment）设置分组 ── */
     godSettings: com.example.god.GodMomentSettingsStore? = null,
     onOpenGodRanking: (() -> Unit)? = null,
@@ -939,6 +940,21 @@ fun SettingsTabScreen(
                                 }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Network toolbox: proxy, DoH and DNS ordering for every source.
+                item(key = "settings-网络工具箱") {
+                    SettingsSection(str.t("网络工具箱")) {
+                        onOpenNetworkToolbox?.let { open ->
+                            SettingsNavigationCard(
+                                title = str.t("网络工具箱"),
+                                subtitle = str.t("代理、DoH 与 IPv4 优先"),
+                                symbol = WenkuSymbol.Wifi,
+                                modifier = Modifier.testTag("network_toolbox_entry"),
+                                onClick = open
+                            )
                         }
                     }
                 }

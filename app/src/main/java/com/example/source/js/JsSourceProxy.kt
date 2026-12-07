@@ -64,6 +64,10 @@ object JsSourceProxy {
 
     fun forUrl(context: Context?, url: String): Proxy? {
         if (context == null || url.isEmpty()) return null
+        val global = com.example.source.network.GlobalNetworkPolicy.settings()
+        if (global.proxyMode != com.example.source.network.ProxyMode.SYSTEM || global.dohEnabled) {
+            return com.example.source.network.GlobalNetworkPolicy.resolveProxy(context) ?: Proxy.NO_PROXY
+        }
         val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty()
         if (host.isEmpty()) return null
         val isPicacg = PICACG_DOMAINS.any { host == it || host.endsWith(".$it") }

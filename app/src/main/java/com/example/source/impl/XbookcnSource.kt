@@ -12,6 +12,7 @@ import com.example.source.DownloadInfo
 import com.example.source.LoginCredential
 import com.example.source.NovelInfo
 import com.example.source.SearchBook
+import com.example.source.SourceBodyNormalizer
 import com.example.source.SourceCapabilities
 import com.example.source.SourceException
 import com.example.source.SourceResponse
@@ -485,7 +486,9 @@ internal object XbookcnParser {
         val article = doc.selectFirst("article.reading-text") ?: doc.selectFirst("article")
             ?: throw SourceException.ParseError(tr("书阁未返回正文，页面可能已变化"))
         val paragraphs = article.select("p").map { element: Element ->
-            element.text().filter { it == '\n' || it == '\t' || it.code >= 32 }.trim()
+            val content = if (element.select("pre, code").isEmpty()) element.text() else element.html()
+            SourceBodyNormalizer.normalizeBlock(content)
+                .filter { it == '\n' || it == '\t' || it.code >= 32 }.trim()
         }.filter { it.isNotBlank() }
         if (paragraphs.isEmpty()) {
             throw SourceException.ParseError(tr("本章正文为空，可能已下架或需要登录"))

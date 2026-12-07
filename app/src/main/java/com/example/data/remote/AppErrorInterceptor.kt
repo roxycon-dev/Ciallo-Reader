@@ -5,11 +5,8 @@ import com.example.i18n.tr
 import android.content.Context
 import okhttp3.Interceptor
 import okhttp3.Response
+import com.example.source.network.NetworkErrorGuidance
 import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import javax.net.ssl.SSLException
 
 /**
  * 网络层统一异常：把「底层异常 / HTTP 状态码 / 服务器自己写的拒绝理由」收敛成一句可展示文案。
@@ -25,13 +22,7 @@ class NetworkErrorMessage(
 ) : IOException(message) {
 
     constructor(cause: Throwable, url: String? = null) : this(
-        message = when (cause) {
-            is SocketTimeoutException -> tr("连接超时，请检查网络后重试")
-            is UnknownHostException -> tr("无法解析服务器地址，请检查网络或书源")
-            is ConnectException -> tr("无法连接到服务器")
-            is SSLException -> tr("安全连接失败，服务器证书可能不受信任")
-            else -> cause.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
-        },
+        message = NetworkErrorGuidance.message(cause),
         url = url
     )
 
@@ -43,15 +34,16 @@ class NetworkErrorMessage(
 
     companion object {
         fun networkTimeout(): NetworkErrorMessage =
-            NetworkErrorMessage("连接超时，请检查网络后重试")
+            NetworkErrorMessage(NetworkErrorGuidance.timeout())
 
         fun networkGeneric(): NetworkErrorMessage =
-            NetworkErrorMessage("网络异常，请稍后重试")
+            NetworkErrorMessage(NetworkErrorGuidance.generic())
 
         /** 服务器用非 2xx 拒绝请求；[message] 是服务器自己写的理由（可能为空）。 */
         fun serverHttp(code: Int, message: String?, url: String? = null): NetworkErrorMessage {
             val serverMessage = message?.trim()?.takeIf { it.isNotEmpty() }
             val base = when (code) {
+                407 -> NetworkErrorGuidance.proxyAuthentication()
                 401, 403 -> "服务器拒绝访问（$code），可能需要重新登录或书源已失效"
                 404 -> tr("服务器上没有这个内容（404）")
                 429 -> tr("请求过于频繁，服务器暂时拒绝了请求（429）")
@@ -83,6 +75,7 @@ object ServerMessageExtractor {
     private val MESSAGE_KEYS = arrayOf("message", "msg", "error", "detail", "errorMsg", "messageStr")
 
     fun extract(body: String?, code: Int): String {
+        if (code == 407) return NetworkErrorGuidance.proxyAuthentication()
         val text = body?.trim().orEmpty()
         if (text.isEmpty()) return "服务器返回错误（$code）"
         val serverMessage = parseServerMessage(text)

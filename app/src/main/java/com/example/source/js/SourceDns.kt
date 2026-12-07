@@ -36,20 +36,30 @@ object SourceDns {
     }
 
     /** 给 OkHttp 客户端挂上带兜底候选的 DNS。 */
-    fun dns(base: Dns = Dns.SYSTEM): Dns = object : Dns {
+    fun dns(base: Dns = com.example.source.network.NetworkDns.dns(
+        com.example.source.network.GlobalNetworkPolicy.settings()
+    )): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val host = hostname.lowercase().trim().trimEnd('.')
             val extra = pinnedCandidates
                 .firstOrNull { (zone, _) -> host == zone || host.endsWith(".$zone") }
                 ?.second
                 .orEmpty()
-            if (extra.isEmpty()) return preferIpv4(base.lookup(hostname))
+            if (extra.isEmpty()) {
+                val resolved = base.lookup(hostname)
+                return if (com.example.source.network.GlobalNetworkPolicy.settings().preferIpv4) {
+                    preferIpv4(resolved)
+                } else resolved
+            }
             synchronized(cache) {
                 cache[host]?.takeIf { System.currentTimeMillis() - it.first < CACHE_TTL_MS }
                     ?.let { return it.second }
             }
             val system = runCatching { base.lookup(host) }.getOrElse { emptyList() }
-            val merged = preferIpv4(system + extra.filter { pinned -> system.none { it.address == pinned.address } })
+            val combined = system + extra.filter { pinned -> system.none { it.address == pinned.address } }
+            val merged = if (com.example.source.network.GlobalNetworkPolicy.settings().preferIpv4) {
+                preferIpv4(combined)
+            } else combined
             if (merged.isEmpty()) throw UnknownHostException(host)
             synchronized(cache) { cache[host] = System.currentTimeMillis() to merged }
             return merged

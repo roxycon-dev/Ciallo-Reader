@@ -75,7 +75,7 @@ object JsSourceRepo {
     /** 本地补丁版本：升级后尝试更新源脚本，失败时仍可使用旧缓存。 */
     // 51：强制重拉远程源——goda 上游 v1.2.1 修复站点改版（/api/v2 章节图片混淆解码），
     // 旧缓存脚本搜不到/打不开，需随本次启动刷新（2026-11-19 实测搜索/目录/取图全链路可用）。
-    private const val PATCH_VERSION = 51
+    private const val PATCH_VERSION = 52
     // Raw cache format stays stable when compatibility patches change.
     private const val RAW_CACHE_PREFIX = "// EASYREADER_RAW_SOURCE_V28\n"
 
@@ -198,9 +198,7 @@ object JsSourceRepo {
                         script = if (body.startsWith(RAW_CACHE_PREFIX)) {
                             patchScript(meta.key, body.removePrefix(RAW_CACHE_PREFIX))
                         } else if (meta.key in setOf("copy_manga", "copy_manga_multi_accounts")) {
-                            // Older caches already contain protocol patches; only add the
-                            // idempotent initialization fix without rewriting them again.
-                            patchDiscoverSource(meta.key, patchCopyInit(body))
+                            patchScript(meta.key, body)
                         } else if (meta.key in setOf("wnacg", "mxs", "jm")) {
                             // These repairs are idempotent and also migrate pre-raw-cache scripts.
                             patchScript(meta.key, body)
@@ -1370,10 +1368,11 @@ function __cialloChapterJson(doc, html) {
                             """
                             async refreshAppApi() {
                                 const candidates = [
-                                    "https://api.copy-manga.com/api/v3/system/network2?platform=3",
+                                    "https://api.copy202601.com/api/v3/system/network2?platform=3",
                                     "https://api.copy2000.online/api/v3/system/network2?platform=3",
-                                    "https://api.copymanga.tv/api/v3/system/network2?platform=3",
-                                    "https://api.mangacopy.com/api/v3/system/network2?platform=3"
+                                    "https://api.2026copy.com/api/v3/system/network2?platform=3",
+                                    "https://api.mangacopy.com/api/v3/system/network2?platform=3",
+                                    "https://api.copy-manga.com/api/v3/system/network2?platform=3"
                                 ];
                                 for (const url of candidates) {
                                     try {

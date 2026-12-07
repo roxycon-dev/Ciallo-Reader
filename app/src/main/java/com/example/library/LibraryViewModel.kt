@@ -56,7 +56,12 @@ internal val READER_UNSUPPORTED_FORMATS = setOf("kfx", "djvu", "doc", "rtf", "ch
 internal fun filterReadableFormats(formats: List<BookFormat>): List<BookFormat> =
     formats.filter { it.format.trim().lowercase() !in READER_UNSUPPORTED_FORMATS }
 
-internal data class OnlineNovelPage(val chapter: ComicChapter, val text: String, val direction: Int)
+internal data class OnlineNovelPage(
+    val chapter: ComicChapter,
+    val text: String,
+    val direction: Int,
+    val blocks: List<NovelChapterBlock> = emptyList(),
+)
 
 internal data class OnlineNovelChapterState(
     val page: OnlineNovelPage? = null,
@@ -281,6 +286,7 @@ class LibraryViewModel private constructor(
                 sourceManager.registerSource(com.example.source.impl.XbookcnSource(application))
                 // 爱丽丝书屋（alicesw）：多线路自动切换，同样始终注册
                 sourceManager.registerSource(com.example.source.impl.AliceSwSource(application))
+                sourceManager.registerSource(com.example.source.impl.CopyMangaNovelSource(application))
 
                 // 一次性清理上一版内置的社区漫画源（comic_* 自定义书源）
                 if (prefs.hasImportedCommunityComics) {
@@ -379,12 +385,12 @@ class LibraryViewModel private constructor(
         val direction = if (index >= 0 && previousIndex > index) -1 else 1
         novelLoadJob = viewModelScope.launch {
             try {
-                val result = source.getChapterText(chapter.id)
+                val result = source.getChapterContent(chapter.id)
                 if (request != novelRequestSeq || _comicBook.value != book) return@launch
                 when (result) {
                     is SourceResult.Success -> {
                         _onlineNovelChapter.value = pending.copy(
-                            page = OnlineNovelPage(chapter, result.data, direction),
+                            page = OnlineNovelPage(chapter, result.data.text, direction, result.data.blocks),
                             loading = false
                         )
                         // The source owns a bounded text cache. Cancel this one next-chapter

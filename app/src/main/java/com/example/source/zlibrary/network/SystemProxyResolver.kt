@@ -17,11 +17,15 @@ import java.net.URI
  */
 object SystemProxyResolver {
 
-    fun resolve(context: Context?): Proxy? {
-        return resolveInternal(context)
+    fun resolve(context: Context?): Proxy? =
+        com.example.source.network.GlobalNetworkPolicy.resolveProxy(context)
+
+    /** System-only lookup; used by the global policy without recursing. */
+    fun resolveSystem(context: Context?): Proxy? {
+        return resolveSystemInternal(context)
     }
 
-    private fun resolveInternal(context: Context?): Proxy? {
+    private fun resolveSystemInternal(context: Context?): Proxy? {
         // Android: the real system proxy used by browsers/WebView
         if (context != null && Build.VERSION.SDK_INT >= 23) {
             try {

@@ -386,11 +386,19 @@ internal sealed class NovelPart {
 internal fun extractParts(root: Element): List<NovelPart> {
     val parts = mutableListOf<NovelPart>()
     val line = StringBuilder()
-    fun flush() { line.toString().trim().takeIf { it.isNotEmpty() }?.let { parts += NovelPart.Text(it) }; line.setLength(0) }
+    fun flush() {
+        SourceBodyNormalizer.normalizeBlock(line.toString()).takeIf { it.isNotEmpty() }?.let { parts += NovelPart.Text(it) }
+        line.setLength(0)
+    }
     fun walk(node: Node) {
         when (node) {
             is TextNode -> line.append(node.wholeText)
             is Element -> when (node.normalName()) {
+                "pre", "code" -> {
+                    flush()
+                    SourceBodyNormalizer.decodeText(node.wholeText()).trim().takeIf { it.isNotEmpty() }
+                        ?.let { parts += NovelPart.Text(it) }
+                }
                 "br" -> flush()
                 "img" -> {
                     flush()
