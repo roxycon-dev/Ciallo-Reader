@@ -10,9 +10,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -24,6 +26,7 @@ import com.example.ui.components.WeeklyReadingChart
 import com.example.ui.components.paperOpen
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -151,5 +154,67 @@ class WenkuSheetLifecycleTest {
         compose.onNodeWithText("Verified").performClick()
         compose.onNodeWithText("Verified").assertDoesNotExist()
         compose.runOnIdle { assertEquals(listOf("closed", "success"), events) }
+    }
+
+    @Test fun dragStaysAboveRestUntilFingerCrossesItsStartingPointThenSpringsBack() {
+        var dismissCount = 0
+        showDragSheet { dismissCount++ }
+        val sheetContent = compose.onNodeWithText("Drag sheet")
+        val bounds = sheetContent.fetchSemanticsNode().boundsInRoot
+        val dp = compose.density.density
+        val start = Offset(bounds.center.x, bounds.top - 2 * dp)
+        val root = compose.onRoot()
+
+        root.performTouchInput { down(start); moveTo(start - Offset(0f, 64 * dp)) }
+        val stretchedTop = sheetContent.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(stretchedTop < bounds.top)
+        assertTrue(stretchedTop > bounds.top - 64 * dp)
+
+        root.performTouchInput { moveTo(start - Offset(0f, 32 * dp)) }
+        val returningTop = sheetContent.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(returningTop > stretchedTop)
+        assertTrue(returningTop < bounds.top)
+
+        root.performTouchInput { moveTo(start) }
+        assertEquals(bounds.top, sheetContent.fetchSemanticsNode().boundsInRoot.top, 1f)
+        root.performTouchInput { moveTo(start + Offset(0f, 24 * dp), delayMillis = 100) }
+        assertEquals(bounds.top + 24 * dp, sheetContent.fetchSemanticsNode().boundsInRoot.top, 1f)
+
+        compose.mainClock.autoAdvance = false
+        root.performTouchInput { advanceEventTime(100); up() }
+        compose.mainClock.advanceTimeBy(80)
+        val reboundTop = sheetContent.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(reboundTop > bounds.top && reboundTop < bounds.top + 24 * dp)
+        compose.mainClock.advanceTimeBy(750)
+        assertEquals(bounds.top, sheetContent.fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.runOnIdle { assertEquals(0, dismissCount) }
+    }
+
+    @Test fun shortDownwardFlickDismissesEvenWhilePanelFollowsFinger() {
+        var dismissCount = 0
+        showDragSheet { dismissCount++ }
+        val bounds = compose.onNodeWithText("Drag sheet").fetchSemanticsNode().boundsInRoot
+        val dp = compose.density.density
+        val start = Offset(bounds.center.x, bounds.top - 2 * dp)
+        compose.onRoot().performTouchInput {
+            down(start)
+            moveTo(start + Offset(0f, 12 * dp), delayMillis = 8)
+            moveTo(start + Offset(0f, 24 * dp), delayMillis = 8)
+            moveTo(start + Offset(0f, 36 * dp), delayMillis = 8)
+            up()
+        }
+        compose.onNodeWithText("Drag sheet").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, dismissCount) }
+    }
+
+    private fun showDragSheet(onDismiss: () -> Unit) {
+        compose.setContent {
+            MyApplicationTheme {
+                WenkuSheetHost(visible = true, anchorBounds = null, onDismiss = onDismiss) {
+                    Box(Modifier.height(220.dp)) { Text("Drag sheet") }
+                }
+            }
+        }
+        compose.onNodeWithText("Drag sheet").assertIsDisplayed()
     }
 }

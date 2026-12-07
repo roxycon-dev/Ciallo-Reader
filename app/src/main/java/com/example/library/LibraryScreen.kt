@@ -811,7 +811,8 @@ fun LibraryScreen(
                                             state = downloadStates[com.example.download.DownloadManager.taskId(book.sourceId, book.id)] ?: DownloadState.Idle,
                                             downloaded = com.example.download.DownloadManager.taskId(book.sourceId, book.id) in downloadedNovelKeys,
                                             onClick = { novelDetailBook = book },
-                                            modifier = Modifier.wenkuReveal(groupIndex + index + 1))
+                                            modifier = Modifier.wenkuReveal(groupIndex + index + 1),
+                                            supportsDownload = bookSource.capabilities.supportDownload)
                                     } else {
                                     StaggeredComicCard(
                                         book = book,
@@ -999,7 +1000,8 @@ fun LibraryScreen(
                                 NovelSearchCard(book, currentSource?.name.orEmpty(), imageLoader, state = st,
                                     downloaded = com.example.download.DownloadManager.taskId(book.sourceId, book.id) in downloadedNovelKeys,
                                     onClick = { novelDetailBook = book },
-                                    modifier = Modifier.wenkuReveal(index))
+                                    modifier = Modifier.wenkuReveal(index),
+                                    supportsDownload = currentSource?.capabilities?.supportDownload != false)
                             } else LibraryBookCard(
                                 book = book,
                                 downloadState = st,
@@ -1056,13 +1058,15 @@ LibraryLoginDialog(
 
         novelDetailBook?.let { book ->
             val id = com.example.download.DownloadManager.taskId(book.sourceId, book.id)
-            NovelDetailSheet(book, availableSources.firstOrNull { it.id == book.sourceId }?.name.orEmpty(),
+            val source = availableSources.firstOrNull { it.id == book.sourceId }
+            val canOpenCatalog = source?.capabilities?.supportOnlineText == true
+            val catalogOnly = canOpenCatalog && source?.capabilities?.supportDownload != true
+            NovelDetailSheet(book, source?.name.orEmpty(),
                 if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else imageLoader,
                 novelDetailLoading, novelDetailError, downloadStates[id] ?: DownloadState.Idle,
                 hasLocal = id in downloadedNovelKeys,
                 onDismiss = { novelDetailBook = null }, onDownload = { close ->
                     scope.launch {
-                        val source = availableSources.firstOrNull { it.id == book.sourceId }
                         if (source?.capabilities?.downloadRequiresLogin == true && !source.isLoggedIn()) {
                             loginDialogSource = source
                         } else {
@@ -1076,7 +1080,9 @@ LibraryLoginDialog(
                     }
                 },
                 onRead = { scope.launch { viewModel.localNovel(book)?.let { local -> novelDetailBook = null; onOpenLocalNovel(local) } } },
-                onPause = { viewModel.pauseDownload(id) }, onResume = { viewModel.resumeDownload(id) }, onCancel = { onOpenDownloads() })
+                onPause = { viewModel.pauseDownload(id) }, onResume = { viewModel.resumeDownload(id) }, onCancel = { onOpenDownloads() },
+                onOpenCatalog = if (canOpenCatalog) ({ novelDetailBook = null; onOpenComic(book) }) else null,
+                catalogOnly = catalogOnly)
         }
 
         // 下载格式选择弹窗（Z-Library 多格式书源）

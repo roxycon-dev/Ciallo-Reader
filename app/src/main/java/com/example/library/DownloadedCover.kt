@@ -46,7 +46,7 @@ internal object DownloadedCover {
                         when (sourceId) {
                             "ixdzs8" -> mapOf("Referer" to "https://ixdzs8.com/")
                             "wenku8_library" -> mapOf("Referer" to "https://wenku8.ywy.moe/")
-                            else -> emptyMap()
+                            else -> com.example.source.impl.WebNovelSources.homeUrl(sourceId)?.let { mapOf("Referer" to it) }.orEmpty()
                         }
                     }
                     val request = Request.Builder().url(candidate).apply {

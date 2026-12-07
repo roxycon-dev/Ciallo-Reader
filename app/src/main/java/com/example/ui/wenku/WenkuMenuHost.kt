@@ -2,16 +2,17 @@ package com.example.ui.wenku
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalDragOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -37,7 +38,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -72,11 +73,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.withSign
 
 /**
  * Wenku8「玻璃菜单 / 玻璃 sheet」弹层动效：Flutter 参考实现的一比一 Compose 移植。
@@ -366,9 +369,9 @@ fun WenkuMenuHost(
  * - `sheet + anchor` → `SizeTransition(sizeFactor: ease, axisAlignment: 1)`（motion_ui.dart:1171-1176）；
  * - 否则 → `ArchivePlaneTransition(kind: sheet, bottomClearance: viewPadding.bottom + 24)`
  *   （motion_ui.dart:1178-1185、archive_motion.dart:331-334）；
- * - 垂直拖拽 `_drag.value += delta.dy`（app_ui.dart:2627-2628）；
+ * - 下拉跟手，上拉时逐渐增加阻力；
  * - 关闭条件 `primaryVelocity > 550` 或 `位移 > 面板高度 * .24`（:2636-2638）；
- * - 回弹 `animateTo(0, 420ms, easeOutCubic)`（:2613-2619、2617）；
+ * - 松手未达到关闭条件时弹回原位；
  * - 顶部 32×3 抓取条（:2695-2710）；
  * - 位移 `Transform.translate(0, drag)`（:2682-2686）。
  *
@@ -395,15 +398,13 @@ fun WenkuSheetHost(
     val animated = !a11y.reduceMotion && decorative
 
     val clock = remember { Animatable(0f) }
-    val drag = remember { Animatable(0f) }
+    val drag = remember { SheetDragState() }
     var mounted by remember { mutableStateOf(visible) }
     // 拖拽过阈值 = Navigator.pop：宿主自己播完反向转场再移除（不依赖调用方回写 visible）。
     var dismissing by remember { mutableStateOf(false) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
     val open = visible && !dismissing && !dismissRequested
     var panelHeight by remember { mutableFloatStateOf(0f) }
-    val tracker = remember { VelocityTracker() }
-    val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentPanelHeight by rememberUpdatedState(panelHeight)
 
@@ -427,7 +428,7 @@ fun WenkuSheetHost(
     LaunchedEffect(open, animated) {
         if (open) {
             mounted = true
-            drag.snapTo(0f)
+            drag.reset()
             if (animated) {
                 clock.animateTo(1f, tween(durationMillis = WenkuMotion.ENTER_MS, easing = LinearEasing))
             } else {
@@ -439,7 +440,7 @@ fun WenkuSheetHost(
             } else {
                 clock.snapTo(0f)
             }
-            drag.snapTo(0f)
+            drag.reset()
             mounted = false
             if (dismissing || dismissRequested) {
                 val action = afterClose
@@ -493,7 +494,6 @@ fun WenkuSheetHost(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // app_ui.dart:2682-2686：Transform.translate(offset: Offset(0, _drag.value))。
                         // 无锚点分支再叠加 archive_motion.dart:331-334 的平面位移。
                         .graphicsLayer {
                             val planeProgress = if (animated) {
@@ -505,7 +505,11 @@ fun WenkuSheetHost(
                             if (anchorBounds == null) {
                                 translationX = -18.dp.toPx() * (1f - planeProgress)
                             }
-                            translationY = drag.value + planeOffset
+                            val distance = drag.distance
+                            val stretch = if (distance < 0f) {
+                                distance / (1f - distance / WenkuTokens.SheetUpwardStretch.toPx())
+                            } else distance
+                            translationY = stretch + planeOffset
                         }
                         // motion_ui.dart:1171-1176：SizeTransition(sizeFactor = ease, axisAlignment = 1)。
                         .drawWithContent {
@@ -526,9 +530,8 @@ fun WenkuSheetHost(
                         .then(
                             if (dismissGesturesEnabled) sheetDragModifier(
                                 drag = drag,
-                                tracker = tracker,
-                                scope = scope,
                                 onDismiss = { currentClose {} },
+                                animateReturn = animated,
                                 velocityThresholdPx = WenkuTokens.SheetDismissVelocity * density.density,
                                 panelHeight = { currentPanelHeight }
                             ) else Modifier
@@ -901,79 +904,80 @@ private fun Modifier.wenkuPointerGate(
     }
 }
 
-/**
- * `_GlassSheetState` 的拖拽（app_ui.dart:2622-2689）：
- * - `onVerticalDragStart → _drag.stop()`（:2626）；
- * - `onVerticalDragUpdate → _drag.value = max(0, _drag.value + delta.dy)`（:2627-2628）；
- * - `onVerticalDragEnd`：`primaryVelocity > 550` 或 `value > 面板高度 * .24` → 关闭（:2636-2648）；
- *   否则 `_restore()`（:2649-2651）；
- * - `onVerticalDragCancel → _restore()`（:2653）；
- * - `_restore = animateTo(0, 420ms, ease)`（:2613-2619）。
- *
- * velocity 必须来自 `VelocityTracker`（Dart 用 `details.primaryVelocity`）：同一段手势的
- * 采样点喂 tracker，`calculateVelocity().y` 即 primaryVelocity。
- */
+private class SheetDragState {
+    var distance by mutableFloatStateOf(0f)
+    var rebound: Job? = null
+
+    fun reset() {
+        rebound?.cancel()
+        rebound = null
+        distance = 0f
+    }
+}
+
 private fun sheetDragModifier(
-    drag: Animatable<Float, AnimationVector1D>,
-    tracker: VelocityTracker,
-    scope: CoroutineScope,
+    drag: SheetDragState,
     onDismiss: () -> Unit,
+    animateReturn: Boolean,
     velocityThresholdPx: Float,
     panelHeight: () -> Float
-): Modifier = Modifier
-    .pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            tracker.resetTracking()
-            tracker.addPosition(down.uptimeMillis, down.position)
-            var pressed = true
-            while (pressed) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id }
-                if (change != null) tracker.addPosition(change.uptimeMillis, change.position)
-                pressed = event.changes.any { it.pressed }
+): Modifier = Modifier.pointerInput(velocityThresholdPx, animateReturn) {
+    coroutineScope {
+        val tracker = VelocityTracker()
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var distance = 0f
+                val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                    // 算上触摸阈值内的位移，让折返时仍以按下的位置为起点。
+                    distance = overSlop + viewConfiguration.touchSlop.withSign(change.positionChange().y)
+                    change.consume()
+                } ?: return@awaitEachGesture
+                drag.rebound?.cancel()
+                val initialDrag = drag.distance
+                drag.distance = initialDrag + distance
+                tracker.resetTracking()
+                tracker.addPosition(down.uptimeMillis, Offset.Zero)
+                tracker.addPosition(start.uptimeMillis, Offset(0f, distance))
+
+                var pointer = start.id
+                var released = false
+                while (true) {
+                    val change = awaitVerticalDragOrCancellation(pointer) ?: break
+                    // 局部坐标会随面板一起移动，用同一事件内的差值计算位移和抬手速度。
+                    distance += change.positionChange().y
+                    tracker.addPosition(change.uptimeMillis, Offset(0f, distance))
+                    if (!change.pressed) {
+                        released = true
+                        break
+                    }
+                    drag.distance = initialDrag + distance
+                    pointer = change.id
+                    change.consume()
+                }
+
+                val dragged = drag.distance
+                val dismiss = released && dragged > 0f && (
+                    dragged > panelHeight() * WenkuTokens.SheetDismissFraction ||
+                        tracker.calculateVelocity().y > velocityThresholdPx
+                    )
+                if (dismiss) {
+                    onDismiss()
+                } else if (animateReturn) {
+                    drag.rebound = launch {
+                        animate(dragged, 0f, animationSpec = WenkuMotion.spring()) { value, _ ->
+                            drag.distance = value
+                        }
+                    }
+                } else {
+                    drag.reset()
+                }
             }
+        } finally {
+            drag.reset()
         }
     }
-    .pointerInput(velocityThresholdPx) {
-        // 手势内的累计位移与 Dart `_drag.value += delta.dy` 同步（app_ui.dart:2627-2628）。
-        var dragged = 0f
-        detectVerticalDragGestures(
-            onDragStart = {
-                dragged = drag.value
-                scope.launch { drag.stop() }
-            },
-            onVerticalDrag = { _, delta ->
-                dragged = max(0f, dragged + delta)
-                scope.launch { drag.snapTo(dragged) }
-            },
-            onDragEnd = {
-                val primaryVelocity = tracker.calculateVelocity().y
-                val height = panelHeight()
-                val passed = primaryVelocity > velocityThresholdPx ||
-                    dragged > height * WenkuTokens.SheetDismissFraction
-                if (passed) {
-                    // Navigator.pop()：反向转场由宿主播完再移除（app_ui.dart:2639-2648）。
-                    onDismiss()
-                } else {
-                    scope.launch {
-                        drag.animateTo(
-                            0f,
-                            tween(durationMillis = WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)
-                        )
-                    }
-                }
-            },
-            onDragCancel = {
-                scope.launch {
-                    drag.animateTo(
-                        0f,
-                        tween(durationMillis = WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)
-                    )
-                }
-            }
-        )
-    }
+}
 
 // ---------------------------------------------------------------------------
 // sheet 材质

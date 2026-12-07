@@ -60,8 +60,12 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 com.example.source.network.NetworkErrorGuidance.diagnose(error) ?: "连接中断，请重试"
             else -> failureMessage(error.message.orEmpty())
         }
+        internal fun isChapterPackedNovel(sourceId: String): Boolean =
+            sourceId in com.example.source.impl.PublicNovelSources.ids ||
+                sourceId in com.example.source.impl.WebNovelSources.ids
+
         internal fun shouldRetryPublicNovel(sourceId: String, error: Exception, attempt: Int): Boolean {
-            if (sourceId !in com.example.source.impl.PublicNovelSources.ids || attempt >= 5) return false
+            if (!isChapterPackedNovel(sourceId) || attempt >= 5) return false
             if (error.message?.contains("ENOSPC", true) == true) return false
             return error is java.io.IOException && error !is java.io.FileNotFoundException ||
                 error is com.example.source.SourceException.NetworkError &&
@@ -133,15 +137,25 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
             slots.withPermit {
                 currentCoroutineContext().ensureActive()
                 dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING,
-                    if (task.sourceId in com.example.source.impl.PublicNovelSources.ids) maxOf(temp.length(), task.downloadedBytes) else temp.length(), total, null)
+                    if (isChapterPackedNovel(task.sourceId)) maxOf(temp.length(), task.downloadedBytes) else temp.length(), total, null)
                 // Failed imports can be retried from the completed file without consuming another download.
                 val metadata = runCatching { JSONObject(resume.readText()) }.getOrNull()
                 var guestIntegrityChecked = false
                 if (!(finalFile.isFile && metadata?.optString("url") == task.downloadUrl && metadata.optBoolean("complete"))) {
                     val publicNovel = com.example.source.impl.PublicNovelSources.create(context, task.sourceId)
+                    val webNovel = if (publicNovel == null) com.example.source.impl.WebNovelSources.create(context, task.sourceId) else null
                     if (publicNovel != null) {
                         require(format == "epub") { tr("此源整本下载格式为 EPUB") }
                         GuestNovelEpub.write(publicNovel, task.downloadUrl, temp) { completed, count ->
+                            currentCoroutineContext().ensureActive()
+                            DownloadProgressBroadcaster.updateState(taskId,
+                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
+                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
+                        }
+                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
+                    } else if (webNovel != null) {
+                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
+                        WebNovelEpub.write(webNovel, task.downloadUrl, temp) { completed, count ->
                             currentCoroutineContext().ensureActive()
                             DownloadProgressBroadcaster.updateState(taskId,
                                 DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
@@ -451,7 +465,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         // Explicit cancel may have deleted the row; never recreate it.
         val latest = dao.getTaskById(taskId)
         if (latest != null && latest.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
-            val bytes = if (latest.sourceId in com.example.source.impl.PublicNovelSources.ids)
+            val bytes = if (isChapterPackedNovel(latest.sourceId))
                 maxOf(temp.length(), latest.downloadedBytes) else temp.length()
             val waitingForNetwork = stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY
             dao.updateProgressAndStatus(taskId, if (waitingForNetwork) DownloadStatus.PENDING else DownloadStatus.PAUSED, bytes, total, null)

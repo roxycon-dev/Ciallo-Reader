@@ -127,7 +127,7 @@ private fun NovelLabels(labels: List<String>, modifier: Modifier = Modifier) {
 @Composable
 fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoader,
     state: DownloadState = DownloadState.Idle, downloaded: Boolean = false,
-    onClick: () -> Unit, modifier: Modifier = Modifier) {
+    onClick: () -> Unit, modifier: Modifier = Modifier, supportsDownload: Boolean = true) {
     val info = book.novelInfo
     Surface(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickableWithFeedback(onClick = onClick),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
@@ -158,7 +158,11 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
                     is DownloadState.Pending -> tr("正在准备整本下载")
                     is DownloadState.Paused -> tr("整本下载已暂停")
                     is DownloadState.Error -> if (downloaded) tr("可读离线版本 · 更新下载失败") else tr("下载失败 · 点开重试")
-                    else -> if (downloaded) tr("已在书架 · 离线阅读") else tr("查看详情 · 整本下载")
+                    else -> when {
+                        downloaded -> tr("已在书架 · 离线阅读")
+                        supportsDownload -> tr("查看详情 · 整本下载")
+                        else -> tr("查看详情 · 在线目录")
+                    }
                 }
                 Text(downloadLabel, fontSize = 11.sp, color = novelAccentColor(), fontWeight = FontWeight.Medium)
             }
@@ -301,7 +305,8 @@ fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageL
 fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoader, loading: Boolean,
     error: String?, state: DownloadState, hasLocal: Boolean = false, onDismiss: () -> Unit, onDownload: (close: (() -> Unit) -> Unit) -> Unit,
     onRead: () -> Unit, onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit,
-    flightKey: String? = null) {
+    flightKey: String? = null, onOpenCatalog: (() -> Unit)? = null,
+    catalogOnly: Boolean = onOpenCatalog != null) {
     val context = LocalContext.current
     var previewBook by remember { mutableStateOf<SearchBook?>(null) }
     PullOutBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -349,7 +354,11 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                     Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    when (state) {
+                    if (catalogOnly && onOpenCatalog != null) {
+                        WenkuTextButton(tr("查看在线目录"), { close(onOpenCatalog) }, Modifier.fillMaxWidth(),
+                            selected = true, enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
+                    } else {
+                        when (state) {
                         DownloadState.Pending, is DownloadState.Downloading -> {
                             val transfer = state as? DownloadState.Downloading
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,8 +403,13 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                             )
                         }
                     }
+                    if (!catalogOnly && onOpenCatalog != null) {
+                        WenkuTextButton(tr("查看在线目录"), { close(onOpenCatalog) }, Modifier.fillMaxWidth(),
+                            enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
+                    }
                     if (hasLocal && state !is DownloadState.Success) {
                         WenkuTextButton(tr("阅读已下载版本"), read, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Book)
+                    }
                     }
                 }
             }

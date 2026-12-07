@@ -481,7 +481,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    val allBooks: StateFlow<List<Book>> = repository.allBooks
+    /* ── 多选删除的撤销窗口 ──
+     * 提交必须挂在 ViewModel 级作用域上：挂在 rememberCoroutineScope 上时，
+     * 退出书架界面协程就被取消，且隐藏状态也应由 ViewModel 统一持有。
+     * 每批一个独立 token，连续删多批互不覆盖。 */
+    private val deletionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingBookDeletions = PendingBookDeletions(
+        scope = deletionScope,
+        delayMs = 10_500L,
+        deleteBook = { repository.deleteBook(it) },
+        awaitRemoved = { ids ->
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                repository.allBooks.first { dbBooks ->
+                    val dbIds = dbBooks.mapTo(HashSet()) { it.id }
+                    ids.none { it in dbIds }
+                }
+            }
+        },
+    )
+
+    val allBooks: StateFlow<List<Book>> = combine(
+        repository.allBooks,
+        pendingBookDeletions.hiddenBookIds,
+    ) { books, hiddenIds ->
+        if (hiddenIds.isEmpty()) books else books.filter { it.id !in hiddenIds }
+    }
         .map { books ->
             books.forEach { book ->
                 if (!book.coverUri.isNullOrEmpty()) {
@@ -908,30 +932,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /* ── 多选删除的撤销窗口 ──
-     * 提交必须挂在 Activity 级作用域上：挂在 rememberCoroutineScope 上时，
-     * 8 秒内离开该界面协程就被取消，删除被静默丢弃（界面显示已删、实际什么都没删）。
-     * 每批一个独立 token，连续删多批互不覆盖。 */
-    private val deletionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pendingDeleteTokens: MutableSet<String> =
-        java.util.concurrent.ConcurrentHashMap.newKeySet()
-
-    /** 8 秒后仍未撤销则真正落盘删除；onCommitted 在主线程回调（用于把该批从"软删除"列表移除）。 */
-    fun scheduleBooksDeletion(books: List<Book>, token: String, onCommitted: () -> Unit = {}) {
-        pendingDeleteTokens.add(token)
-        deletionScope.launch {
-            delay(8_000)
-            if (pendingDeleteTokens.remove(token)) {
-                books.forEach {
-                    runCatching { repository.deleteBook(it) }
-                }
-                withContext(Dispatchers.Main) { onCommitted() }
-            }
-        }
+    /** 延迟窗口到期（或手动提交）后真正落盘删除；窗口内书籍在 ViewModel 级保持隐藏。 */
+    fun scheduleBooksDeletion(books: List<Book>, token: String) {
+        pendingBookDeletions.schedule(books, token)
     }
 
     fun cancelBooksDeletion(token: String) {
-        pendingDeleteTokens.remove(token)
+        pendingBookDeletions.cancel(token)
+    }
+
+    fun commitBooksDeletionNow(token: String) {
+        pendingBookDeletions.commitNow(token)
+    }
+
+    fun commitAllPendingBookDeletions() {
+        pendingBookDeletions.commitAllNow()
     }
 
     /** 删除前预估这批书占用的磁盘字节（书体/封面/匹配的下载任务文件，含漫画目录递归）。 */
@@ -1211,6 +1226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        pendingBookDeletions.commitAllNow()
         ttsManager.release()
         super.onCleared()
     }

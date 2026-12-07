@@ -1,5 +1,9 @@
 # releases
 
+**1.6.18 / 281** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.18) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.18/Ciallo-Reader-v1.6.18.apk) · [SHA-256](SHA256SUMS-v1.6.18.txt) · [发布说明](../docs/release-1.6.18-2026-12-07.md)
+
+新增速读谷、笔趣阁、顶点小说、御宅书屋四个小说书源，滑动条与面板拖拽 UI 优化，修复书架删书回弹 Bug。
+
 **1.6.17 / 280** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.17) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.17/Ciallo-Reader-v1.6.17.apk) · [SHA-256](SHA256SUMS-v1.6.17.txt) · [发布说明](../docs/release-1.6.17-2026-12-07.md)
 
 全局网络工具箱、拷贝漫画轻小说源、正文 HTML 标签残留修复。

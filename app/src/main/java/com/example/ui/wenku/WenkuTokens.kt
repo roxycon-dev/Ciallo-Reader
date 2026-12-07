@@ -83,6 +83,7 @@ object WenkuTokens {
     val SheetHandleHeight: Dp = 3.dp
     const val SheetDismissVelocity = 550f
     const val SheetDismissFraction = 0.24f
+    val SheetUpwardStretch = 48.dp
 
     val shapes = WenkuShapes
     val spacing = WenkuSpacing

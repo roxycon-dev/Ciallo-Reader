@@ -181,6 +181,7 @@ fun ComicChaptersScreen(
     onSearchText: (String) -> Unit = {},
     readingStateReady: Boolean = true,
     onOpenCover: ((SearchBook) -> Unit)? = null,
+    onOpenExternalChapter: ((ComicChapter) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val ordered = remember(chapters) { ComicReadingLogic.ordered(chapters) }
@@ -374,6 +375,7 @@ fun ComicChaptersScreen(
                     )
                 } else {
                     val cont = continueTargetChapter()
+                    val siteChapter = cont?.first?.takeIf { it.external && it.externalUrl != null && onOpenExternalChapter != null }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -397,23 +399,25 @@ fun ComicChaptersScreen(
                         Spacer(Modifier.width(8.dp))
                         WenkuPillButton(
                             text = buildString {
-                                append("继续阅读")
+                                append(if (siteChapter != null) tr("在源站阅读") else tr("继续阅读"))
                                 append(" · ")
                                 if (cont != null) {
                                     append(com.example.source.ComicChapterTitle.label(cont.first.title))
-                                    append(" · P")
-                                    append(cont.second + 1)
+                                    if (siteChapter == null) {
+                                        append(" · P")
+                                        append(cont.second + 1)
+                                    }
                                 } else {
                                     append(ordered.firstOrNull()?.chapter?.title?.let(com.example.source.ComicChapterTitle::label) ?: "开始阅读")
                                 }
                             },
                             onClick = {
-                                val pair = cont
-                                if (pair != null && !pair.first.external) onReadChapterAt(pair.first, pair.second)
+                                if (siteChapter != null) onOpenExternalChapter?.invoke(siteChapter)
+                                else if (cont != null && !cont.first.external) onReadChapterAt(cont.first, cont.second)
                             },
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             primary = true,
-                            enabled = cont != null && !cont.first.external,
+                            enabled = siteChapter != null || (cont != null && !cont.first.external),
                         )
                     }
                 }
@@ -612,6 +616,7 @@ fun ComicChaptersScreen(
                                 onCancel = { onCancelDownload(chapter) },
                                 downloadProgress = downloadProgress[chapter.id] ?: 0f,
                                 external = chapter.external,
+                                opensOnWebsite = chapter.external && chapter.externalUrl != null && onOpenExternalChapter != null,
                                 highlighted = highlightId == chapter.id,
                                 selecting = selectionMode && !textMode,
                                 checked = chapter.id in effectiveSelection,
@@ -627,7 +632,11 @@ fun ComicChaptersScreen(
                                     if (selectionMode && !textMode) {
                                         toggleChapter(chapter.id)
                                     } else if (chapter.external) {
-                                        AppToast.makeText(context, tr("站外链接章节暂不支持在线阅读"), Toast.LENGTH_SHORT).show()
+                                        if (onOpenExternalChapter != null && chapter.externalUrl != null) {
+                                            onOpenExternalChapter(chapter)
+                                        } else {
+                                            AppToast.makeText(context, tr("站外链接章节暂不支持在线阅读"), Toast.LENGTH_SHORT).show()
+                                        }
                                     } else {
                                         onReadChapterAt(chapter, if (visual == com.example.ui.favorite.ChapterVisual.UNREAD) 0 else pageIndex)
                                     }
@@ -709,6 +718,7 @@ private fun ChapterCardSpec(
     onCancel: () -> Unit,
     downloadProgress: Float,
     external: Boolean,
+    opensOnWebsite: Boolean,
     highlighted: Boolean,
     selecting: Boolean,
     checked: Boolean,
@@ -789,6 +799,7 @@ private fun ChapterCardSpec(
                     )
                     if (downloaded) append("，已下载")
                     if (bookmarked) append("，已加书签")
+                    if (opensOnWebsite) append("，${tr("在源站阅读")}")
                 }
             }
             .then(
@@ -861,8 +872,9 @@ private fun ChapterCardSpec(
 
             // 中列
             Column(modifier = Modifier.weight(1f)) {
-                val label = com.example.source.ComicChapterTitle.numberText(title)?.let { "第 $it 话" }
+                val label = com.example.source.ComicChapterTitle.numberText(title)?.let { if (textMode) "第 $it 章" else "第 $it 话" }
                 val status = when {
+                    opensOnWebsite -> tr("在源站阅读")
                     isCurrent && pageCount > 0 -> "读到 ${lastPage + 1} / $pageCount 页"
                     isRead -> tr("已读")
                     isNew -> tr("新")

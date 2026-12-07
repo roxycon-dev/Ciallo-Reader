@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.17 release notes (280)](docs/release-1.6.17-2026-12-07.md) · Adds a global network toolbox and Copy Manga light novels, and fixes literal HTML tags in source text.
+[1.6.18 release notes (281)](docs/release-1.6.18-2026-12-07.md) · Adds Sudugu, Biquge, Dingdian Novels, and Yuzhai Bookstore novel sources, polishes slider/sheet drag interactions, and fixes bookshelf deletion state persistence.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 
@@ -137,6 +137,10 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 | **SF Light Novels (SF轻小说)** | Search light novels, browse categories and available rankings, and download eligible works as EPUB. |
 | **Shuge (书阁)** | Search, chapters, online reading, and EPUB packaging with chapter completeness checks. |
 | **Copy Manga · Light novels** | Shares the Copy Manga API: light-novel search, volume catalogues, online text and illustrations, and full-book EPUB downloads. |
+| **Sudugu (速读谷)** | Search web novels, browse chapter lists, read online, and download resumable whole-book EPUBs. |
+| **Biquge (笔趣阁)** | Search web novels, inspect details and chapter lists, read online, and download whole-book EPUBs. |
+| **Dingdian Novels (顶点小说)** | Search novels, browse chapter catalogues, read online, and download whole-book EPUBs. |
+| **Yuzhai Bookstore (御宅书屋)** | Search novels, view chapter lists, read text online, and download whole-book EPUBs. |
 
 ### Manga
 

@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.example.ui.components.dismissPaperPage
 import com.example.ui.components.replacePaperPage
 import com.example.ui.components.PullOutVisibility
+import android.content.Context
 import android.net.Uri
 import com.example.ui.reader.coverGalleryDestination
 import com.example.ui.reader.openCoverGallery
@@ -62,7 +63,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.UriHandler
 import kotlinx.coroutines.launch
 import androidx.core.view.WindowCompat
 import dev.liquidglass.compose.liquidGlassProvider
@@ -96,6 +99,15 @@ import com.example.library.librarySearchViewModel
 import com.example.library.librarySessionArguments
 import com.example.library.libraryViewModelForSession
 import com.example.library.openDetailSearch
+import com.example.source.ComicChapter
+import com.example.source.DetailLink
+
+private fun openNovelChapterOnSite(chapter: ComicChapter, browser: UriHandler, context: Context) {
+    val url = DetailLink.valid(chapter.externalUrl)
+    if (url == null || runCatching { browser.openUri(url) }.isFailure) {
+        AppToast.makeText(context, tr("暂时无法打开源站章节"), Toast.LENGTH_SHORT).show()
+    }
+}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
@@ -768,18 +780,7 @@ class MainActivity : ComponentActivity() {
                             val homeScope = rememberCoroutineScope()
                             var discoverReadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-                            /**
-                             * 删除下载的"撤销窗口"：先软删除（立刻从界面移除，DB 与文件都还在），
-                             * 8 秒后仍未撤销才真正删除 —— 撤销窗口内文件绝不会被删掉。
-                             */
-                            var pendingDeleteBooks by remember {
-                                mutableStateOf<List<com.example.data.Book>>(emptyList())
-                            }
-                            val visibleBooks = remember(books, pendingDeleteBooks) {
-                                val ids = pendingDeleteBooks.map { it.id }.toHashSet()
-                                books.filter { it.id !in ids }
-                            }
-                            fun showUndo(message: String, undo: () -> Unit) {
+                            fun showUndo(message: String, onDismissed: () -> Unit = {}, undo: () -> Unit) {
                                 homeScope.launch {
                                     // ⚠️ 这是**成功 + 撤销**提示，不是错误。
                                     // 走 TOAST 语义，否则会被渲染成红色「操作出错」卡 ——
@@ -790,7 +791,10 @@ class MainActivity : ComponentActivity() {
                                         actionLabel = "撤销",
                                         duration = SnackbarDuration.Long,
                                     )
-                                    if (result == SnackbarResult.ActionPerformed) undo()
+                                    when (result) {
+                                        SnackbarResult.ActionPerformed -> undo()
+                                        SnackbarResult.Dismissed -> onDismissed()
+                                    }
                                 }
                             }
 
@@ -909,7 +913,7 @@ class MainActivity : ComponentActivity() {
                                                         libraryViewModel.openComic(book)
                                                         navController.navigate("comic_chapters")
                                                     },
-                                                    onOpenLocalNovel = { book -> viewModel.selectBook(book); navController.navigate("reader") },
+                                                    onOpenLocalNovel = { book -> viewModel.commitAllPendingBookDeletions(); viewModel.selectBook(book); navController.navigate("reader") },
                                                     extraBottomPadding = LocalAppBottomInset.current
                                                 )
                                             1 -> {
@@ -937,11 +941,12 @@ class MainActivity : ComponentActivity() {
                                             }
                                             2 -> HomeScreen(
                                                 search = shelfSearch,
-                                                books = visibleBooks,
+                                                books = books,
                                                 categories = categories,
                                                 shelfCategory = shelfCategory,
                                                 onShelfCategoryChange = { shelfCategory = it },
                                                 onBookClick = { book ->
+                                                    viewModel.commitAllPendingBookDeletions()
                                                     viewModel.selectBook(book)
                                                     if (book.isComic) {
                                                         navController.navigate("comic_reader")
@@ -1051,26 +1056,18 @@ class MainActivity : ComponentActivity() {
                                                  },
                                                 onDeleteDownloads = { list, cardCount ->
                                                     val token = java.util.UUID.randomUUID().toString()
-                                                    // 多批次并存：每批独立撤销/提交，后一批不能覆盖前一批
-                                                    pendingDeleteBooks = pendingDeleteBooks + list
-                                                    viewModel.scheduleBooksDeletion(list, token) {
-                                                        pendingDeleteBooks = pendingDeleteBooks.filter { b ->
-                                                            list.none { it.id == b.id }
-                                                        }
-                                                    }
+                                                    viewModel.scheduleBooksDeletion(list, token)
                                                     homeScope.launch {
                                                         val bytes = viewModel.booksDiskBytes(list)
                                                         showUndo(
-                                                            "已删除 $cardCount 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）"
+                                                            message = "已删除 $cardCount 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）",
+                                                            onDismissed = { viewModel.commitBooksDeletionNow(token) },
                                                         ) {
                                                             viewModel.cancelBooksDeletion(token)
-                                                            pendingDeleteBooks = pendingDeleteBooks.filter { b ->
-                                                                list.none { it.id == b.id }
-                                                            }
                                                         }
                                                     }
                                                 },
-                                                onShowUndo = { message, undo -> showUndo(message, undo) },
+                                                onShowUndo = { message, undo -> showUndo(message = message, undo = undo) },
                                                 onMarkFinished = { book ->
                                                     viewModel.updateProgress(book.id, book.totalChapters, 0, true)
                                                 },
@@ -1117,6 +1114,7 @@ class MainActivity : ComponentActivity() {
                                                     navController.navigate("comic_chapters")
                                                 },
                                                 onOpenBook = { book ->
+                                                    viewModel.commitAllPendingBookDeletions()
                                                     viewModel.selectBook(book)
                                                     if (book.isComic) {
                                                         navController.navigate("comic_reader")
@@ -1587,6 +1585,7 @@ class MainActivity : ComponentActivity() {
                             val comicMessage by libraryViewModel.comicMessage.collectAsStateWithLifecycle()
                             val comicIsTextMode by libraryViewModel.comicIsTextMode.collectAsStateWithLifecycle()
                             val comicContext = androidx.compose.ui.platform.LocalContext.current
+                            val chapterBrowser = LocalUriHandler.current
 
                             /* ── 「我喜欢的」与阅读进度（与是否下载无关） ── */
                             val comicSourceId = comicBook?.sourceId ?: ""
@@ -1770,6 +1769,9 @@ class MainActivity : ComponentActivity() {
                                 downloadProgress = comicDownloadProgress,
                                 pausedChapters = comicPaused,
                                 textMode = comicIsTextMode,
+                                onOpenExternalChapter = if (comicIsTextMode) ({ chapter ->
+                                    openNovelChapterOnSite(chapter, chapterBrowser, comicContext)
+                                }) else null,
                                 onDownloadNovel = if (comicIsTextMode && com.example.source.WholeBookNovelSources.contains(comicBook?.sourceId)) ({
                                     comicBook?.let { libraryViewModel.startDownload(it, "epub") }
                                     AppToast.makeText(comicContext, tr("已请求整本下载，可在下载管理查看进度"), Toast.LENGTH_SHORT).show()
@@ -2008,6 +2010,15 @@ class MainActivity : ComponentActivity() {
                             val chapters by libraryViewModel.comicChapters.collectAsStateWithLifecycle()
                             val novelChapter = chapterState.page?.chapter ?: chapterState.requested
                             val idx = chapters.indexOfFirst { it.id == novelChapter?.id }
+                            val chapterBrowser = LocalUriHandler.current
+                            val chapterContext = LocalContext.current
+                            val readChapter: (ComicChapter) -> Unit = { chapter ->
+                                if (chapter.external && chapter.externalUrl != null) {
+                                    openNovelChapterOnSite(chapter, chapterBrowser, chapterContext)
+                                } else {
+                                    libraryViewModel.loadChapterText(chapter)
+                                }
+                            }
 
                             com.example.ui.NovelReaderScreen(
                                 bookTitle = comicBook?.title,
@@ -2024,14 +2035,10 @@ class MainActivity : ComponentActivity() {
                                 onBack = { navController.dismissPaperPage() },
                                 onRetry = { chapterState.requested?.let(libraryViewModel::loadChapterText) },
                                 onLoadPrev = {
-                                    if (idx > 0) {
-                                        libraryViewModel.loadChapterText(chapters[idx - 1])
-                                    }
+                                    if (idx > 0) readChapter(chapters[idx - 1])
                                 },
                                 onLoadNext = {
-                                    if (idx >= 0 && idx < chapters.size - 1) {
-                                        libraryViewModel.loadChapterText(chapters[idx + 1])
-                                    }
+                                    if (idx >= 0 && idx < chapters.size - 1) readChapter(chapters[idx + 1])
                                 },
                                 onRecordTime = { seconds ->
                                     // 阅读统计修复：传书名——此前在线小说阅读从不写阅读记录

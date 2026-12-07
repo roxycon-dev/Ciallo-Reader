@@ -24,7 +24,9 @@ data class NovelInfo(
 
 /** Only these public whole-book sources opt into novel UI and update handling. */
 object WholeBookNovelSources {
-    val ids = setOf("auto_novel", "wenku8_library", "ixdzs8", "xbookcn", "alicesw", "copymanga_novel") + com.example.source.impl.PublicNovelSources.ids
+    val ids = setOf("auto_novel", "wenku8_library", "ixdzs8", "xbookcn", "alicesw", "copymanga_novel") +
+        com.example.source.impl.PublicNovelSources.ids +
+        com.example.source.impl.WebNovelSources.ids
     fun contains(id: String?) = id in ids
 }
 

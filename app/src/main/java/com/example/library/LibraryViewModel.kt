@@ -281,6 +281,7 @@ class LibraryViewModel private constructor(
                 sourceManager.registerSource(com.example.source.impl.Wenku8LibrarySource(application))
                 sourceManager.registerSource(com.example.source.impl.IxdzsSource(application))
                 com.example.source.impl.PublicNovelSources.all(application).forEach { sourceManager.registerSource(it) }
+                com.example.source.impl.additionalNovelSources(application).forEach { sourceManager.registerSource(it) }
                 sourceManager.registerSource(MangaDexSource(context = application))
                 // 书阁（po18 系成人小说）：始终注册，不跟随成人源开关
                 sourceManager.registerSource(com.example.source.impl.XbookcnSource(application))
@@ -351,7 +352,7 @@ class LibraryViewModel private constructor(
         val chapters = _comicChapters.value
         return { previous ->
             val index = chapters.indexOfFirst { it.id == previous.chapterKey }
-            val next = chapters.getOrNull(index + 1)?.takeIf { index >= 0 }
+            val next = chapters.getOrNull(index + 1)?.takeIf { index >= 0 && !it.external }
             if (next == null) null else when (val text = source.getChapterText(next.id)) {
                 is SourceResult.Error -> throw text.exception
                 is SourceResult.Success -> com.example.data.ListeningChapter(previous.bookKey, next.id,

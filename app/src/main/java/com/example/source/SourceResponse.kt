@@ -29,11 +29,16 @@ internal object SourceResponse {
             ?: (if (prefix.trimStart().startsWith('<')) Regex("charset\\s*=\\s*[\"']?\\s*(gbk|gb2312|gb18030)", RegexOption.IGNORE_CASE)
                 .find(prefix)?.groupValues?.get(1) else null)
             ?: fallback
+        val normalizedCharset = if (charsetName.equals("gb2312", ignoreCase = true) || charsetName.equals("gbk", ignoreCase = true)) {
+            "GB18030"
+        } else {
+            charsetName
+        }
         val charset = when {
             bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte() -> Charsets.UTF_8
             bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() -> Charsets.UTF_16LE
             bytes.size >= 2 && bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte() -> Charsets.UTF_16BE
-            charsetName != null -> runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+            normalizedCharset != null -> runCatching { Charset.forName(normalizedCharset) }.getOrDefault(Charsets.UTF_8)
             else -> Charsets.UTF_8
         }
         val text = if (charset == Charsets.UTF_8 && charsetName == null) {
