@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.18 release notes (281)](docs/release-1.6.18-2026-12-07.md) · Adds Sudugu, Biquge, Dingdian Novels, and Yuzhai Bookstore novel sources, polishes slider/sheet drag interactions, and fixes bookshelf deletion state persistence.
+[1.6.19 release notes (282)](docs/release-1.6.19-2026-12-08.md) · Polishes the liquid slider droplet physics to follow finger direction upward, downward, or level with 2D directional stretch and tilt.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 

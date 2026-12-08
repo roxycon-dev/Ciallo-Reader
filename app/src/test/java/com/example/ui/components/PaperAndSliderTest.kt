@@ -131,6 +131,46 @@ class PaperAndSliderTest {
         view.event(MotionEvent.ACTION_DOWN, 340f); view.event(MotionEvent.ACTION_UP, 340f, time = 200L)
         assertTrue(end > .5f)
     }
+    @Test fun dropletFollowsFingerVerticalDirectionAndReboundsOnRelease() {
+        val view = slider(.5f)
+        val bendField = LiquidSliderView::class.java.getDeclaredField("bend").apply { isAccessible = true }
+        fun bend0() = (bendField.get(view) as FloatArray)[0]
+
+        view.event(MotionEvent.ACTION_DOWN, 205f, 68f, 100L)
+        view.event(MotionEvent.ACTION_MOVE, 240f, 68f, 120L)
+        repeat(60) { view.advancePhysics(1f / 120) }
+        assertTrue("Level drag must not force downward bend", abs(bend0()) < .5f)
+
+        // Pulling upward bows the droplet and track upward (negative bend).
+        view.event(MotionEvent.ACTION_MOVE, 250f, 32f, 140L)
+        repeat(60) { view.advancePhysics(1f / 120) }
+        assertTrue("Upward drag should bow upward, got ${bend0()}", bend0() < -4f)
+
+        // Render during upward pull to verify clamped bubble & rotated droplet draw cleanly.
+        val image = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(image))
+        image.recycle()
+
+        // Pulling downward bows downward (positive bend).
+        view.event(MotionEvent.ACTION_MOVE, 260f, 102f, 160L)
+        repeat(60) { view.advancePhysics(1f / 120) }
+        assertTrue("Downward drag should bow downward, got ${bend0()}", bend0() > 4f)
+
+        // Returning finger to centerline returns bend to level.
+        view.event(MotionEvent.ACTION_MOVE, 270f, 68f, 180L)
+        repeat(120) { view.advancePhysics(1f / 120) }
+        assertTrue("Level drag should stay level, got ${bend0()}", abs(bend0()) < .5f)
+
+        // Release rebounds cleanly and physics sleeps.
+        view.event(MotionEvent.ACTION_MOVE, 270f, 32f, 200L)
+        repeat(60) { view.advancePhysics(1f / 120) }
+        view.event(MotionEvent.ACTION_UP, 270f, 32f, 220L)
+        var moving = true
+        repeat(1000) { moving = view.advancePhysics(1f / 120) }
+        assertTrue("Released droplet must rebound to 0, got ${bend0()}", abs(bend0()) < .05f)
+        assertFalse("No idle redraw loop after release", moving)
+    }
+
     @Test fun nativeSliderRendersBothThemesAndTheMagnifyingLens() {
         val view = slider(.55f)
         val folder = File("build/outputs/touch-zones-1.4.11").apply { mkdirs() }

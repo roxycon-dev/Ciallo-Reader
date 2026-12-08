@@ -28,6 +28,9 @@ object LiquidSliderConfig {
     const val MAX_STOPS = 200
     const val TRACK = 6f
     const val BEND = 11f
+    const val MAX_BEND_UP = 18f
+    const val MAX_BEND_DOWN = 16f
+    const val BEND_RESPONSE = 1.6f
     const val TAIL = .045f
     const val RADIUS = 14f
     const val PRESS_RADIUS = 3.5f
@@ -164,6 +167,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
     private val velocity = FloatArray(2)
     private val press = FloatArray(2)
     private val bend = FloatArray(2)
+    private val bendTarget = FloatArray(2)
     private val bendVelocity = FloatArray(2)
     private var tickPulse = FloatArray(2)
     private var lastStop = -1
@@ -256,17 +260,18 @@ internal class LiquidSliderView(context: Context) : View(context) {
                 position[i] = position[i].coerceIn(if (i == 1 && ranged) position[0] + gap else 0f,
                     if (i == 0 && ranged) max(0f, position[1] - gap) else 1f)
                 press[i] += ((if (i == active) 1f else 0f) - press[i]) * pressGain
-                bendVelocity[i] += ((cfg.BEND * press[i] - bend[i]) * cfg.BEND_K - cfg.BEND_D * bendVelocity[i]) * h
+                val desiredBend = if (i == active) bendTarget[i] * press[i] else 0f
+                bendVelocity[i] += ((desiredBend - bend[i]) * cfg.BEND_K - cfg.BEND_D * bendVelocity[i]) * h
                 bend[i] += bendVelocity[i] * h
                 tickPulse[i] = (tickPulse[i] - h / .33f).coerceAtLeast(0f)
                 if (reduced) { position[i] = target[i]; velocity[i] = 0f; bend[i] = 0f; bendVelocity[i] = 0f }
                 moving = moving || abs(target[i] - position[i]) > .0001f || abs(velocity[i]) > .001f ||
-                    abs(press[i] - if (i == active) 1f else 0f) > .002f || abs(bendVelocity[i]) > .02f || abs(bend[i] - cfg.BEND * press[i]) > .02f || tickPulse[i] > 0
+                    abs(press[i] - if (i == active) 1f else 0f) > .002f || abs(bendVelocity[i]) > .02f || abs(bend[i] - desiredBend) > .02f || tickPulse[i] > 0
             }
         }
         return moving
     }
-    fun stop() { release(false); pauseFrames(); buffer?.recycle(); buffer = null; bitmapCanvas = null; active = -1 }
+    fun stop() { release(false); pauseFrames(); buffer?.recycle(); buffer = null; bitmapCanvas = null; bendTarget.fill(0f); active = -1 }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); wake() }
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
@@ -324,6 +329,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
                 pointerId = e.getPointerId(0); dragging = false
                 published = false; initialTarget = target[active]
                 thumbPress = abs(x - px(active)) <= 28f
+                bendTarget[active] = if (thumbPress) bendForY(y) else 0f
                 lastStop = if (stops > 0) (target[active] * (stops + 1)).roundToInt() else -1
                 wake(); return true
             }
@@ -338,6 +344,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
                 }
                 if (horizontal) {
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    updateBendTarget(active, y)
                     publish(requested())
                 }
                 return true
@@ -359,6 +366,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
         if (!commit && !published) target[active] = initialTarget
         if (stops > 0) target[active] = ((target[active] * (stops + 1)).roundToInt().toFloat() / (stops + 1))
             .coerceIn(if (active == 1) target[0] + gap else 0f, if (active == 0 && ranged) target[1] - gap else 1f)
+        bendTarget[active] = 0f
         active = -1; pointerId = MotionEvent.INVALID_POINTER_ID
         if (dragging) { dragging = false; draggingChanged(false) }
         if (published) finished()
@@ -366,6 +374,22 @@ internal class LiquidSliderView(context: Context) : View(context) {
     }
     override fun performClick(): Boolean { super.performClick(); return true }
     private fun tint(alpha: Float) = (accent and 0x00ffffff) or ((alpha.coerceIn(0f, 1f) * 255).toInt() shl 24)
+    private fun bendForY(y: Float): Float {
+        val dy = y - cy
+        val heightDp = height / d
+        val maxUp = min(cfg.MAX_BEND_UP, max(0f, cy - 34f))
+        val maxDown = min(cfg.MAX_BEND_DOWN, max(0f, heightDp - cy - 22f))
+        val limit = if (dy < 0f) maxUp else maxDown
+        if (limit <= 0f) return 0f
+        return limit * tanh(dy / (limit * cfg.BEND_RESPONSE))
+    }
+    private fun updateBendTarget(i: Int, y: Float) {
+        val next = bendForY(y)
+        if (abs(next - bendTarget[i]) > .05f) {
+            bendTarget[i] = next
+            wake()
+        }
+    }
     private fun y(x: Float): Float {
         var result = cy
         for (i in 0 until if (ranged) 2 else 1) {
@@ -443,32 +467,41 @@ internal class LiquidSliderView(context: Context) : View(context) {
         for (i in 0 until if (ranged) 2 else 1) {
             val p = press[i]; val x = lensPosition[i]; val centerY = y(x)
             val v = lensVelocity[i]
-            val stretch = (abs(v) / 1400f).coerceIn(0f, .45f)
+            val vy = bendVelocity[i] * 3.5f + bend[i] * 24f
+            val motion = hypot(v, vy)
+            val stretch = (motion / 1400f).coerceIn(0f, .45f)
+            val angleDeg = if (motion > 1f) Math.toDegrees(atan2(vy.toDouble(), v.toDouble())).toFloat() else 0f
             val radius = cfg.RADIUS + p * cfg.PRESS_RADIUS
-            val rx = radius * (1 + stretch); val ry = radius * (1 - stretch * .5f)
+            val rx = radius * (1 + stretch); val ry = radius * (1 - stretch * .45f)
+            paint.style = Paint.Style.FILL
             paint.color = tint(.16f * p); c.drawCircle(x, centerY, radius + 8f, paint)
+            val rotSaved = c.save()
+            if (angleDeg != 0f) c.rotate(angleDeg, x, centerY)
             oval.set(x - rx, centerY - ry, x + rx, centerY + ry)
             paint.color = if (dark) 0x24ffffff else Color.rgb(255 - ((255 - Color.red(accent)) * .06f).toInt(), 255 - ((255 - Color.green(accent)) * .06f).toInt(), 255 - ((255 - Color.blue(accent)) * .06f).toInt())
             paint.setShadowLayer(10f + 8f * p, 0f, 3f + 2f * p, if (p > .02f) tint(.22f + .18f * p) else 0x38000000)
             c.drawOval(oval, paint); paint.clearShadowLayer()
-            c.save(); path.reset(); path.addOval(oval, Path.Direction.CW); c.clipPath(path)
+            val clipSaved = c.save(); path.reset(); path.addOval(oval, Path.Direction.CW); c.clipPath(path)
+            if (angleDeg != 0f) c.rotate(-angleDeg, x, centerY)
             c.save(); c.scale(cfg.LENS, cfg.LENS, x, centerY); base(c); c.restore()
             paint.style = Paint.Style.FILL
-            lensGradientMatrix.setScale(ry * 1.4f, ry * 1.4f)
-            lensGradientMatrix.postTranslate(x, centerY + ry)
+            lensGradientMatrix.setScale(radius * 1.4f, radius * 1.4f)
+            lensGradientMatrix.postTranslate(x, centerY + radius)
             tintGradient?.setLocalMatrix(lensGradientMatrix)
             paint.shader = tintGradient
-            c.drawOval(oval, paint)
-            lensGradientMatrix.setScale(rx * .85f, rx * .85f)
-            lensGradientMatrix.postTranslate(x - rx * .35f, centerY - ry * .5f)
+            c.drawRect(x - rx, centerY - rx, x + rx, centerY + rx, paint)
+            lensGradientMatrix.setScale(radius * .85f, radius * .85f)
+            lensGradientMatrix.postTranslate(x - radius * .35f, centerY - radius * .5f)
             lightGradient.setLocalMatrix(lensGradientMatrix)
             paint.shader = lightGradient
-            c.drawOval(oval, paint); paint.shader = null; c.restore()
+            c.drawRect(x - rx, centerY - rx, x + rx, centerY + rx, paint); paint.shader = null; c.restoreToCount(clipSaved)
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.6f; paint.color = if (dark) 0xb3ffffff.toInt() else 0xf2ffffff.toInt(); c.drawOval(oval, paint)
             oval.inset(-.9f, -.9f); paint.strokeWidth = 1f; paint.color = tint(.45f); c.drawOval(oval, paint)
-            oval.set(x - rx + 4f, centerY - ry + 4f, x + rx - 4f, centerY + ry - 4f)
+            c.restoreToCount(rotSaved)
+            val specR = max(2f, min(rx, ry) - 4f)
+            oval.set(x - specR, centerY - specR, x + specR, centerY + specR)
             paint.color = Color.WHITE; paint.strokeWidth = 2.2f; c.drawArc(oval, 194.4f, 61.2f, false, paint)
-            paint.style = Paint.Style.FILL; c.drawCircle(x + rx * .43f, centerY + ry * .4f, 1.6f, paint)
+            paint.style = Paint.Style.FILL; c.drawCircle(x + specR * .5f, centerY + specR * .46f, 1.6f, paint)
             if (p > .005f) {
                 val text = label(value(if (stops > 0) (target[i] * (stops + 1)).roundToInt().toFloat() / (stops + 1) else target[i]))
                 paint.textSize = 12f; paint.typeface = bubbleTypeface
@@ -480,7 +513,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
                 val textWidth = bubbleTextWidth[i]
                 val half = min(widthDp / 2f, textWidth / 2 + 9f)
                 val bx = (x - v * .03f).coerceIn(half, max(half, widthDp - half))
-                val by = centerY - 42f - 4f * p
+                val by = (centerY - 42f - 4f * p).coerceIn(14f, max(14f, height / d - 14f))
                 paint.color = tint(p); c.drawRoundRect(bx - half, by - 12, bx + half, by + 12, 12f, 12f, paint)
                 paint.color = Color.argb((255 * p).toInt(), 255, 255, 255)
                 c.drawText(text, bx - textWidth / 2, by - bubbleTextBaseline, paint)
