@@ -272,6 +272,7 @@ class NovelSourceAuditFixesTest {
             when {
                 path == "/api/v1/auth/captcha" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
                     .code(200).message("OK")
+                    .header("Set-Cookie", "server_name_session=sticky123; Max-Age=86400; httponly; path=/")
                     .body(
                         JSONObject().put(
                             "data",
@@ -282,6 +283,8 @@ class NovelSourceAuditFixesTest {
                     ).build()
                 path == "/api/v1/auth/login" -> {
                     loginCalls.incrementAndGet()
+                    assertEquals("server_name_session=sticky123", req.header("Cookie"))
+                    assertEquals("https://alicesw1.homes", req.header("Origin"))
                     val buf = okio.Buffer()
                     req.body!!.writeTo(buf)
                     val bodyJson = JSONObject(buf.readUtf8())
@@ -304,8 +307,13 @@ class NovelSourceAuditFixesTest {
                             .body(
                                 JSONObject().put(
                                     "data",
-                                    JSONObject().put("access_token", "expired-or-first-token")
-                                        .put("refresh_token", "refresh-1")
+                                    JSONObject()
+                                        .put("user", JSONObject().put("id", 1))
+                                        .put(
+                                            "tokens",
+                                            JSONObject().put("access_token", "expired-or-first-token")
+                                                .put("refresh_token", "refresh-1")
+                                        )
                                 ).toString().toResponseBody()
                             ).build()
                     }
@@ -361,6 +369,7 @@ class NovelSourceAuditFixesTest {
         // Fetch captcha and test wrong captcha classification.
         val challenge = value(source.fetchLoginCaptcha())
         assertEquals("cap-1", challenge.id)
+        assertEquals(4, challenge.maxLength)
         assertArrayEquals(Base64.decode(samplePngBase64, Base64.DEFAULT), challenge.imageBytes)
 
         val badCap = (source.login(
@@ -375,6 +384,9 @@ class NovelSourceAuditFixesTest {
         ) as SourceResult.Error).exception
         assertEquals(SourceException.LoginFailureKind.NEEDS_VERIFICATION, (badCap as SourceException.LoginError).kind)
 
+        // Fetch fresh captcha after failed attempt before submitting valid captcha.
+        val challenge2 = value(source.fetchLoginCaptcha())
+
         // Login with valid lowercase/whitespace captcha normalizes to uppercase AB12, triggers 401 refresh flow, and reads chapter 4.
         assertEquals(
             SourceResult.Success(true),
@@ -383,7 +395,7 @@ class NovelSourceAuditFixesTest {
                     username = "u@example.com",
                     password = "pw",
                     extraData = mapOf(
-                        LoginCredential.EXTRA_CAPTCHA_ID to challenge.id,
+                        LoginCredential.EXTRA_CAPTCHA_ID to challenge2.id,
                         LoginCredential.EXTRA_CAPTCHA_ANSWER to " ab12 "
                     )
                 )

@@ -228,6 +228,12 @@ class AliceSwSource internal constructor(
         return DetailLink.valid("$base/books/$bookNo")
     }
 
+    @Volatile
+    private var captchaSessionBase: String? = null
+
+    @Volatile
+    private var captchaSessionCookie: String? = null
+
     override val loginRequiresCaptcha: Boolean = true
 
     override suspend fun fetchLoginCaptcha(): SourceResult<LoginCaptchaChallenge> = withContext(Dispatchers.IO) {
@@ -237,6 +243,7 @@ class AliceSwSource internal constructor(
                 .url("$base/api/v1/auth/captcha")
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
+                .header("Origin", base)
                 .header("Referer", "$base/")
                 .post("{}".toRequestBody(JSON_MEDIA_TYPE))
                 .build()
@@ -248,6 +255,11 @@ class AliceSwSource internal constructor(
                         SourceException.NetworkError("获取图片验证码失败（HTTP ${response.code}）")
                     )
                 }
+                val sessionCookie = response.headers("Set-Cookie")
+                    .map { it.substringBefore(';').trim() }
+                    .filter { it.contains('=') }
+                    .joinToString("; ")
+                    .ifBlank { null }
                 val data = JSONObject(text).optJSONObject("data")
                     ?: return@withContext SourceResult.Error(SourceException.ParseError("爱丽丝书屋未返回验证码数据"))
                 val captchaId = data.optString("captcha_id").trim()
@@ -259,7 +271,9 @@ class AliceSwSource internal constructor(
                 if (captchaId.isBlank() || imageBytes.isEmpty()) {
                     return@withContext SourceResult.Error(SourceException.ParseError("爱丽丝书屋验证码格式无效"))
                 }
-                SourceResult.Success(LoginCaptchaChallenge(id = captchaId, imageBytes = imageBytes))
+                captchaSessionBase = base
+                captchaSessionCookie = sessionCookie
+                SourceResult.Success(LoginCaptchaChallenge(id = captchaId, imageBytes = imageBytes, maxLength = 4))
             }
         } catch (e: CancellationException) {
             throw e
@@ -324,7 +338,9 @@ class AliceSwSource internal constructor(
                     )
                 )
             }
-            val base = baseUrlOrThrow()
+            val base = captchaSessionBase ?: baseUrlOrThrow()
+            val sessionCookie = captchaSessionCookie
+            captchaSessionCookie = null
             val payload = JSONObject()
                 .put("email", email)
                 .put("password", password)
@@ -335,7 +351,9 @@ class AliceSwSource internal constructor(
                 .url("$base/api/v1/auth/login")
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
+                .header("Origin", base)
                 .header("Referer", "$base/")
+                .apply { if (!sessionCookie.isNullOrBlank()) header("Cookie", sessionCookie) }
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             http.newCall(req).executeCancellable().use { response ->
@@ -360,7 +378,10 @@ class AliceSwSource internal constructor(
                     )
                 }
                 val data = json?.optJSONObject("data")
-                val accessToken = data?.optString("access_token")?.takeIf { it.isNotBlank() }
+                val tokenObj = data?.optJSONObject("tokens") ?: data
+                val accessToken = tokenObj?.optString("access_token")?.takeIf { it.isNotBlank() }
+                    ?: data?.optString("access_token")?.takeIf { it.isNotBlank() }
+                    ?: json?.optString("access_token")?.takeIf { it.isNotBlank() }
                     ?: return@withContext SourceResult.Error(
                         SourceException.LoginError(
                             SourceException.LoginFailureKind.UNRECOGNIZED_RESPONSE,
@@ -368,7 +389,9 @@ class AliceSwSource internal constructor(
                         )
                     )
                 authStore.write(SECRET_ACCESS_TOKEN, accessToken)
-                data.optString("refresh_token").takeIf { it.isNotBlank() }?.let {
+                val refreshToken = tokenObj?.optString("refresh_token")?.takeIf { it.isNotBlank() }
+                    ?: data?.optString("refresh_token")?.takeIf { it.isNotBlank() }
+                refreshToken?.let {
                     authStore.write(SECRET_REFRESH_TOKEN, it)
                 }
                 SourceResult.Success(true)
@@ -411,6 +434,7 @@ class AliceSwSource internal constructor(
             .url("$base/api/v1/auth/refresh")
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json")
+            .header("Origin", base)
             .header("Referer", "$base/")
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -426,9 +450,13 @@ class AliceSwSource internal constructor(
                 val text = response.body?.byteStream()?.use { it.readImportBytes(256 * 1024) }
                     ?.toString(Charsets.UTF_8).orEmpty()
                 val data = JSONObject(text).optJSONObject("data") ?: return false
-                val nextAccess = data.optString("access_token").takeIf { it.isNotBlank() } ?: return false
+                val tokenObj = data.optJSONObject("tokens") ?: data
+                val nextAccess = tokenObj.optString("access_token").takeIf { it.isNotBlank() }
+                    ?: data.optString("access_token").takeIf { it.isNotBlank() }
+                    ?: return false
                 authStore.write(SECRET_ACCESS_TOKEN, nextAccess)
-                data.optString("refresh_token").takeIf { it.isNotBlank() }?.let {
+                (tokenObj.optString("refresh_token").takeIf { it.isNotBlank() }
+                    ?: data.optString("refresh_token").takeIf { it.isNotBlank() })?.let {
                     authStore.write(SECRET_REFRESH_TOKEN, it)
                 }
                 true
