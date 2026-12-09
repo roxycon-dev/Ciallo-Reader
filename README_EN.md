@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.19 release notes (282)](docs/release-1.6.19-2026-12-08.md) · Polishes the liquid slider droplet physics to follow finger direction upward, downward, or level with 2D directional stretch and tilt.
+[1.6.20 release notes (283)](docs/release-1.6.20-2026-12-09.md) · Enables zoomed edge-swipe page turning in 3D comic curl mode (resetting new pages to 1x) and delivers comprehensive download, catalog, auth, and resume fixes across all 14 built-in novel sources.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 

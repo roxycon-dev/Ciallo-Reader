@@ -113,7 +113,13 @@ internal object GuestNovelIntegrity {
                 require(!raw.contains('\uFFFD') && !raw.contains('\u0000')) { tr("源站 TXT 包含乱码") }
                 val line = raw.trim().trimStart('\uFEFF')
                 val number = heading.matchEntire(line)?.groupValues?.get(1)?.toIntOrNull()
-                if (number != null) { finish(); active = number; body = false }
+                if (number != null) {
+                    // Some source TXT files repeat the chapter heading (indented) as the first
+                    // line after the heading before body paragraphs begin; do not treat that echo
+                    // as an empty chapter.
+                    if (number == active && !body) return@forEach
+                    finish(); active = number; body = false
+                }
                 else if (line.isNotBlank()) {
                     require(!com.example.source.hasMissingNovelContent(line) && !line.startsWith("正文加载失败")) { tr("源站 TXT 包含缺章占位内容") }
                     body = true

@@ -164,10 +164,12 @@ class CopyMangaNovelSource(
             .apply { headers.forEach { (key, value) -> header(key, value) } }
             .get()
             .build()
-        http.newCall(request).executeCancellable().use { response ->
-            if (!response.isSuccessful) throw IOException("卷正文下载失败 HTTP ${response.code}")
-            response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
-                ?: throw IOException("卷正文为空")
+        guestNovelIoRetry {
+            http.newCall(request).executeCancellable().use { response ->
+                if (!response.isSuccessful) throw IOException("卷正文下载失败 HTTP ${response.code}")
+                response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
+                    ?: throw IOException("卷正文为空")
+            }
         }
     }
 
@@ -315,7 +317,7 @@ internal object CopyMangaNovelParser {
             author = book.authors().ifBlank { "未知作者" },
             cover = book.string("cover").ifBlank { null },
             description = synopsis,
-            format = "txt",
+            format = "epub",
             language = "中文",
             novelInfo = NovelInfo(
                 synopsis = synopsis,

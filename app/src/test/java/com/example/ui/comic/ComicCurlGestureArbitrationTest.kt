@@ -255,4 +255,261 @@ class ComicCurlGestureArbitrationTest {
         assertEquals(0, opened)
         assertEquals(1, zoomOpened)
     }
+
+    private fun prepareRendererGeometry(width: Int = 1080, height: Int = 1920) {
+        v.layout(0, 0, width, height)
+        val renderer = fi.harism.curl.CurlView::class.java.getDeclaredField("mRenderer")
+            .apply { isAccessible = true }.get(v) as fi.harism.curl.CurlRenderer
+        for ((name, value) in listOf("mViewportWidth" to width, "mViewportHeight" to height)) {
+            fi.harism.curl.CurlRenderer::class.java.getDeclaredField(name)
+                .apply { isAccessible = true }.setInt(renderer, value)
+        }
+        (fi.harism.curl.CurlRenderer::class.java.getDeclaredField("mViewRect")
+            .apply { isAccessible = true }.get(renderer) as android.graphics.RectF)
+            .set(-width / height.toFloat(), 1f, width / height.toFloat(), -1f)
+        renderer.setPageRectPixels(
+            android.graphics.RectF(0f, 0f, 0f, height.toFloat()),
+            android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat()),
+        )
+        v.setBookTouchBounds(0f, width.toFloat())
+        v.setPageProvider(object : fi.harism.curl.CurlView.PageProvider {
+            override fun getPageCount() = 10
+            override fun updatePage(page: fi.harism.curl.CurlPage, w: Int, h: Int, index: Int) {
+                page.setColor(android.graphics.Color.WHITE, fi.harism.curl.CurlPage.SIDE_BOTH)
+            }
+        })
+        v.currentIndex = 2
+    }
+
+    @Test fun zoomedDragFromInsideReachesEdgeAndPast56dpTriggersTurnInLtrAndRtl() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        var ends = 0
+        var atEdge = false
+        v.isZoomed = { true }
+        v.isRealZoomed = { true }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = true
+        v.isAtHorizontalPanEdge = { atEdge }
+        v.onZoomMotion = { atEdge = true }
+        v.onZoomEnd = { ends++ }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        // LTR: swipe left (dir = -1)
+        v.forwardSign = -1f
+        atEdge = false
+        val t0 = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 700f, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 30, MotionEvent.ACTION_MOVE, 700f - 40f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_MOVE, 700f - 80f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 90, MotionEvent.ACTION_MOVE, 700f - 110f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 120, MotionEvent.ACTION_UP, 700f - 110f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        // RTL: swipe right (dir = +1)
+        v.forwardSign = 1f
+        atEdge = false
+        val t1 = t0 + 200
+        listOf(
+            MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 300f, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 30, MotionEvent.ACTION_MOVE, 300f + 40f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 60, MotionEvent.ACTION_MOVE, 300f + 80f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 90, MotionEvent.ACTION_MOVE, 300f + 110f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 120, MotionEvent.ACTION_UP, 300f + 110f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        assertEquals(listOf(-1, 1), turned)
+        assertEquals(0, ends)
+    }
+
+    @Test fun zoomedDragUnderThresholdOrPulledBackDoesNotTurnAndCallsZoomEnd() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        var ends = 0
+        var atEdge = false
+        v.forwardSign = -1f
+        v.isZoomed = { true }
+        v.isRealZoomed = { true }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = true
+        v.isAtHorizontalPanEdge = { atEdge }
+        v.onZoomMotion = { atEdge = true }
+        v.onZoomEnd = { ends++ }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        // Under 56dp over-drag after hitting edge
+        val t0 = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 700f, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 30, MotionEvent.ACTION_MOVE, 700f - 40f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_MOVE, 700f - 70f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 90, MotionEvent.ACTION_UP, 700f - 70f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        // Pulled back below disarm threshold after arming
+        atEdge = false
+        val t1 = t0 + 200
+        listOf(
+            MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 700f, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 30, MotionEvent.ACTION_MOVE, 700f - 40f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 60, MotionEvent.ACTION_MOVE, 700f - 105f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 90, MotionEvent.ACTION_MOVE, 700f - 65f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 120, MotionEvent.ACTION_UP, 700f - 65f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        assertTrue(turned.isEmpty())
+        assertEquals(2, ends)
+    }
+
+    @Test fun zoomedDragStartingAtEdgeTriggersPast36dpOrOnFastFlick() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        v.forwardSign = -1f
+        v.isZoomed = { true }
+        v.isRealZoomed = { true }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = true
+        v.isAtHorizontalPanEdge = { dir -> dir == -1 }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        // Started at edge, slow drag past 36dp
+        val t0 = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_MOVE, 600f - 20f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 120, MotionEvent.ACTION_MOVE, 600f - 42f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 220, MotionEvent.ACTION_UP, 600f - 42f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        // Started at edge, short fast flick (>= 18dp, >= 850dp/s)
+        val t1 = t0 + 400
+        listOf(
+            MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 10, MotionEvent.ACTION_MOVE, 600f - 26f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 15, MotionEvent.ACTION_UP, 600f - 28f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        assertEquals(listOf(-1, -1), turned)
+    }
+
+    @Test fun actionCancelNeverTriggersZoomedEdgeTurn() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        var ends = 0
+        v.forwardSign = -1f
+        v.isZoomed = { true }
+        v.isRealZoomed = { true }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = true
+        v.isAtHorizontalPanEdge = { true }
+        v.onZoomEnd = { ends++ }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        val t = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t, t + 30, MotionEvent.ACTION_MOVE, 600f - 80f * d, 800f, 0),
+            MotionEvent.obtain(t, t + 60, MotionEvent.ACTION_CANCEL, 600f - 80f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        assertTrue(turned.isEmpty())
+        assertEquals(1, ends)
+    }
+
+    @Test fun zoomWhileTurnDisabledBlocksRealZoomEdgeTurnButAllows1xLayoutOverflow() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        var ends = 0
+        var realZoomed = true
+        v.forwardSign = -1f
+        v.isZoomed = { true }
+        v.isRealZoomed = { realZoomed }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = false
+        v.isAtHorizontalPanEdge = { true }
+        v.onZoomEnd = { ends++ }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        val t0 = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 30, MotionEvent.ACTION_MOVE, 600f - 70f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_UP, 600f - 70f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+        assertTrue(turned.isEmpty())
+        assertEquals(1, ends)
+
+        realZoomed = false
+        val t1 = t0 + 200
+        listOf(
+            MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 30, MotionEvent.ACTION_MOVE, 600f - 70f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 60, MotionEvent.ACTION_UP, 600f - 70f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+        assertEquals(listOf(-1), turned)
+    }
+
+    @Test fun bookBoundaryChecksHasChapterEdgeBeforeTriggeringZoomedEdgeTurn() {
+        prepareRendererGeometry()
+        val d = v.resources.displayMetrics.density
+        val turned = mutableListOf<Int>()
+        var ends = 0
+        var hasNextChapter = false
+        v.forwardSign = -1f
+        v.isAtForwardEdge = { true }
+        v.isAtBackwardEdge = { false }
+        v.hasChapterEdge = { forward -> if (forward) hasNextChapter else false }
+        v.isZoomed = { true }
+        v.isRealZoomed = { true }
+        v.canPanHorizontally = { true }
+        v.zoomWhileTurnEnabled = true
+        v.isAtHorizontalPanEdge = { true }
+        v.onZoomEnd = { ends++ }
+        v.onZoomedEdgeTurn = { turned += it }
+
+        val t0 = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 30, MotionEvent.ACTION_MOVE, 600f - 70f * d, 800f, 0),
+            MotionEvent.obtain(t0, t0 + 60, MotionEvent.ACTION_UP, 600f - 70f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+        assertTrue(turned.isEmpty())
+        assertEquals(1, ends)
+
+        hasNextChapter = true
+        val t1 = t0 + 200
+        listOf(
+            MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 600f, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 30, MotionEvent.ACTION_MOVE, 600f - 70f * d, 800f, 0),
+            MotionEvent.obtain(t1, t1 + 60, MotionEvent.ACTION_UP, 600f - 70f * d, 800f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+        assertEquals(listOf(-1), turned)
+    }
+
+    @Test fun unzoomedVerticalOverflowAllowsHorizontalDragToStartNativeCurl() {
+        prepareRendererGeometry()
+        v.doubleTapZoomEnabled = false
+        v.longPressZoomEnabled = false
+        v.swipeEnabled = true
+        v.isZoomed = { true }
+        v.isRealZoomed = { false }
+        v.canPanHorizontally = { false }
+        var zoomMotions = 0
+        v.onZoomMotion = { zoomMotions++ }
+
+        val t = SystemClock.uptimeMillis()
+        listOf(
+            MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 700f, 800f, 0),
+            MotionEvent.obtain(t, t + 40, MotionEvent.ACTION_MOVE, 580f, 805f, 0),
+        ).forEach { v.onTouch(v, it); it.recycle() }
+
+        assertTrue("横向无溢出时未放大水平拖应直接走原生 3D 卷页", v.isDraggingPage)
+        assertEquals(0, zoomMotions)
+    }
 }

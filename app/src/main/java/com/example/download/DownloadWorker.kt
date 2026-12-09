@@ -62,7 +62,13 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         }
         internal fun isChapterPackedNovel(sourceId: String): Boolean =
             sourceId in com.example.source.impl.PublicNovelSources.ids ||
-                sourceId in com.example.source.impl.WebNovelSources.ids
+                sourceId in com.example.source.impl.WebNovelSources.ids ||
+                sourceId in setOf(
+                    com.example.source.impl.IxdzsSource.SOURCE_ID,
+                    com.example.source.impl.AliceSwSource.SOURCE_ID,
+                    com.example.source.impl.XbookcnSource.SOURCE_ID,
+                    com.example.source.impl.CopyMangaNovelSource.SOURCE_ID,
+                )
 
         internal fun shouldRetryPublicNovel(sourceId: String, error: Exception, attempt: Int): Boolean {
             if (!isChapterPackedNovel(sourceId) || attempt >= 5) return false
@@ -190,6 +196,16 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                         require(format == "epub") { tr("此源整本下载格式为 EPUB") }
                         CopyMangaNovelEpub.write(
                             com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp
+                        ) { completed, count ->
+                            currentCoroutineContext().ensureActive()
+                            DownloadProgressBroadcaster.updateState(taskId,
+                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
+                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
+                        }
+                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
+                    } else if (task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID && format == "epub") {
+                        IxdzsEpub.write(
+                            com.example.source.impl.IxdzsSource(context), task.downloadUrl, temp
                         ) { completed, count ->
                             currentCoroutineContext().ensureActive()
                             DownloadProgressBroadcaster.updateState(taskId,
@@ -502,7 +518,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     is com.example.source.SourceResult.Success -> result.data
                     is com.example.source.SourceResult.Error -> throw result.exception
                 }
-                fun compact(value: String) = value.filterNot(Char::isWhitespace)
+                fun compact(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                    .filterNot(Char::isWhitespace)
                 require(summary.titles.map(::compact) == toc.map { compact(it.title) }) {
                     "Novelia 下载文件与完整目录不一致，未导入缺章或乱序译本"
                 }

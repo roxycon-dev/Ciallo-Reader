@@ -31,7 +31,10 @@ internal class FanqieGateway(private val http: OkHttpClient) {
             SourceResponse.jsonObject(body).also {
                 // This gateway intermittently returns code -1 before the next public GET succeeds.
                 if (it.optInt("code", -1) == -1) throw java.io.IOException(tr("番茄接口暂时无法提供此内容，请稍后重试或换源"))
-                require(it.optInt("code", -1) in setOf(0, 200)) { tr("番茄接口暂时无法提供此内容，请稍后重试或换源") }
+                val code = it.optInt("code", -1)
+                if (code !in setOf(0, 200)) {
+                    throw SourceException.NetworkError(tr("番茄接口暂时无法提供此内容，请稍后重试或换源"), java.io.IOException("code=$code"))
+                }
             }
         }
     }
@@ -161,7 +164,9 @@ internal class FanqieGateway(private val http: OkHttpClient) {
     internal fun parseParts(data: JSONObject): List<NovelPart> {
         val nested = data.optJSONObject("data")
         val code = data.optInt("code", nested?.optInt("code", 0) ?: 0)
-        require(code in setOf(0, 200)) { tr("番茄正文接口暂时不可用") }
+        if (code !in setOf(0, 200)) {
+            throw SourceException.NetworkError(tr("番茄正文接口暂时不可用"), java.io.IOException("code=$code"))
+        }
         val payload = nested?.takeIf { it.has("content") } ?: data
         val html = when (val raw = payload.opt("content")) {
             is String -> raw

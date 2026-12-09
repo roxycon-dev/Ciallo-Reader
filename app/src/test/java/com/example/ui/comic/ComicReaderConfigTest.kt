@@ -79,6 +79,14 @@ class ComicReaderConfigTest {
         assertEquals(ComicMode.DOUBLE, cfg.mode)
         assertEquals(ComicDirection.RTL, cfg.direction)
         assertEquals(ComicPageAnim.SLIDE, cfg.pageAnim)
+        assertTrue(cfg.zoomWhileTurn)
+    }
+
+    @Test
+    fun `zoomWhileTurn defaults to true and preserves explicit false`() {
+        assertTrue(ComicReaderConfig().zoomWhileTurn)
+        val disabled = ComicReaderConfig(zoomWhileTurn = false)
+        assertEquals(disabled, ComicReaderConfig.fromJson(disabled.toJson()))
     }
 
     @Test

@@ -245,13 +245,34 @@ class PublicNovelSource(
             synopsis = doc.selectFirst(".description")?.text().orEmpty()
         }
         require(title.isNotBlank()) { tr("未找到小说标题") }
-        val toc = if (site == PublicNovelSite.CZBOOKS) parseChapters(bookId, doc) else chapters(bookId)
+        var vipNotice: String? = null
+        val toc = if (site == PublicNovelSite.CZBOOKS) {
+            parseChapters(bookId, doc)
+        } else if (site in setOf(PublicNovelSite.SFACG, PublicNovelSite.IHUABEN, PublicNovelSite.LINOVEL)) {
+            try {
+                chapters(bookId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (listOf("VIP", "付费", "锁定", "非公开").any { msg.contains(it, ignoreCase = true) }) {
+                    vipNotice = msg
+                    emptyList()
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            chapters(bookId)
+        }
         return SearchBook(bookId, id, title, author, cover = meta(doc, "og:image").takeIf { it.isNotBlank() },
             description = synopsis, format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = synopsis,
                 status = meta(doc, "og:novel:status").takeIf { it.isNotBlank() }
                     ?: doc.selectFirst(".novel-detail .state")?.text(),
-                chapterCount = toc.size, latestChapter = toc.last().title, translation = "中文",
-                notice = "整本下载包含源站本次公开目录的全部章节；源站缺章或更新滞后无法由客户端补齐。"))
+                chapterCount = toc.size.takeIf { it > 0 },
+                latestChapter = toc.lastOrNull()?.title,
+                translation = "中文",
+                notice = vipNotice ?: "整本下载包含源站本次公开目录的全部章节；源站缺章或更新滞后无法由客户端补齐。"))
     }
     override suspend fun getChapters(bookId: String) = result { chapters(bookId) }
     internal suspend fun chapters(bookId: String): List<ComicChapter> {
@@ -315,7 +336,58 @@ class PublicNovelSource(
             }.also { require(it.map { c -> c.id }.distinct().size == it.size) { tr("话本目录有重复章节地址") } }
         }
         val url = if (site == PublicNovelSite.QUANBEN) bookUrl(bookId).newBuilder().addPathSegment("list.html").build() else bookUrl(bookId)
-        return parseChapters(bookId, page(url))
+        val doc = page(url)
+        if (site == PublicNovelSite.QUANBEN) {
+            quanbenListJsonpUrl(doc, baseUrl)?.let { (callback, jsonpUrl) ->
+                val raw = guestNovelIoRetry {
+                    val request = Request.Builder().url(jsonpUrl)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36")
+                        .header("Referer", url.toString())
+                        .header("Accept", "*/*")
+                        .build()
+                    http.newCall(request).executeCancellable().use { response ->
+                        require(response.request.url.host == baseUrl.host && response.request.url.scheme == baseUrl.scheme) { tr("源站页面地址异常") }
+                        require(response.isSuccessful) { "$name 目录请求失败（HTTP ${response.code}）" }
+                        response.readSourceText(8 * 1024 * 1024)
+                    }
+                }
+                return parseChapters(bookId, parseQuanbenJsonpHtml(raw, callback, baseUrl))
+            }
+        }
+        return parseChapters(bookId, doc)
+    }
+
+    internal fun quanbenListJsonpUrl(listDoc: Document, rootBase: HttpUrl = baseUrl): Pair<String, HttpUrl>? {
+        val html = listDoc.html()
+        val bookNum = Regex("""load_more\(\s*'(\d+)'\s*\)""").find(html)?.groupValues?.get(1) ?: return null
+        val callback = Regex("""var\s+callback\s*=\s*'([A-Za-z0-9_]+)'""").find(html)?.groupValues?.get(1) ?: "cb12345"
+        val encoded = quanbenEncodeCallback(callback)
+        val url = rootBase.newBuilder()
+            .encodedPath("/index.php")
+            .addQueryParameter("c", "book")
+            .addQueryParameter("a", "list.jsonp")
+            .addQueryParameter("callback", callback)
+            .addQueryParameter("book_id", bookNum)
+            .addQueryParameter("b", encoded)
+            .build()
+        return callback to url
+    }
+
+    internal fun parseQuanbenJsonpHtml(raw: String, callback: String, rootBase: HttpUrl = baseUrl): Document {
+        val trimmed = raw.trim().trimEnd(';')
+        val payload = when {
+            trimmed.startsWith("{") -> trimmed
+            else -> {
+                val prefix = Regex("^${Regex.escape(callback)}\\s*\\(").find(trimmed)
+                    ?: error("全本小说目录 JSONP 回调不匹配")
+                val inner = trimmed.substring(prefix.range.last + 1).trim()
+                require(inner.endsWith(")")) { tr("全本小说目录 JSONP 格式异常") }
+                inner.dropLast(1).trim()
+            }
+        }
+        val content = SourceResponse.jsonObject(payload).optString("content")
+        require(content.isNotBlank()) { tr("全本小说未返回完整目录内容") }
+        return Jsoup.parse(content, rootBase.toString())
     }
     private fun parseChapters(bookId: String, doc: Document): List<ComicChapter> {
         val root = doc.selectFirst(if (site == PublicNovelSite.CZBOOKS) "#chapter-list" else ".list3")
@@ -346,8 +418,13 @@ class PublicNovelSource(
         val copy = root.clone()
         copy.select("script, style, noscript, #ad, ins, iframe").remove()
         if (site == PublicNovelSite.IHUABEN) copy.select(".avatar, .num, .passage-cosplay-preview").remove()
-        require(copy.select("canvas, svg, video, audio").isEmpty()) { tr("章节包含尚不支持的正文格式，未生成残缺下载") }
+        require(copy.select("canvas, video, audio").isEmpty()) { tr("章节包含尚不支持的正文格式，未生成残缺下载") }
+        val hadSvg = copy.select("svg").isNotEmpty()
+        if (hadSvg) copy.select("svg").remove()
         val parts = extractParts(copy)
+        require(!hadSvg || parts.any { it is NovelPart.Text && it.value.isNotBlank() }) {
+            tr("章节包含尚不支持的正文格式，未生成残缺下载")
+        }
         validateParts(parts)
         // Do not silently accept a teaser in place of a chapter.
         val text = parts.filterIsInstance<NovelPart.Text>().joinToString("\n") { it.value }
@@ -375,6 +452,21 @@ class PublicNovelSource(
     override suspend fun login(credential: LoginCredential) = SourceResult.Success(true)
     override suspend fun logout() = Unit
     override suspend fun isLoggedIn() = true
+
+    companion object {
+        private const val QUANBEN_CIPHER_TABLE = "PXhw7UT1B0a9kQDKZsjIASmOezxYG4CHo5Jyfg2b8FLpEvRr3WtVnlqMidu6cN"
+
+        internal fun quanbenEncodeCallback(callback: String): String = buildString(callback.length * 3) {
+            val len = QUANBEN_CIPHER_TABLE.length
+            callback.forEachIndexed { i, c ->
+                val idx = QUANBEN_CIPHER_TABLE.indexOf(c)
+                val mapped = if (idx == -1) c else QUANBEN_CIPHER_TABLE[(idx + 3) % len]
+                append(QUANBEN_CIPHER_TABLE[(i * 7 + 1) % len])
+                append(mapped)
+                append(QUANBEN_CIPHER_TABLE[(i * 11 + 5) % len])
+            }
+        }
+    }
 }
 
 internal sealed class NovelPart {

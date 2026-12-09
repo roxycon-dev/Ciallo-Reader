@@ -224,6 +224,36 @@ class ComicZoomStateTest {
     }
 
     @Test
+    fun `animateResetToOrigin resets scale and offsets to 1x origin`() {
+        val s = state(Size(1800f, 1600f), Size(900f, 1600f))
+        s.scale = 1.005f
+        s.offsetX = 0.5f
+        s.offsetY = -0.4f
+        val completed = kotlinx.coroutines.runBlocking { s.animateResetToOrigin(durationMs = 120) }
+        assertTrue(completed)
+        assertEquals(1f, s.scale, 0.001f)
+        assertEquals(0f, s.offsetX, 0.001f)
+        assertEquals(0f, s.offsetY, 0.001f)
+
+        // When zoomed/offset far from 1x, animating with a frame clock reaches 1x origin cleanly
+        s.updateTransform(2.5f, Offset(120f, -80f), Offset(450f, 800f))
+        val clock = object : androidx.compose.runtime.MonotonicFrameClock {
+            private var timeNs = 0L
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                timeNs += 40_000_000L
+                return onFrame(timeNs)
+            }
+        }
+        val animatedDone = kotlinx.coroutines.runBlocking(clock) {
+            s.animateResetToOrigin(durationMs = 120)
+        }
+        assertTrue(animatedDone)
+        assertEquals(1f, s.scale, 0.001f)
+        assertEquals(0f, s.offsetX, 0.001f)
+        assertEquals(0f, s.offsetY, 0.001f)
+    }
+
+    @Test
     fun `fitted size follows fit mode`() {
         val intrinsic = Size(600f, 900f)
         val container = Size(900f, 1600f)

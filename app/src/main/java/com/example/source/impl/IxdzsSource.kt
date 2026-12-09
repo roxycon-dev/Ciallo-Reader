@@ -5,7 +5,6 @@ import com.example.i18n.tr
 import android.content.Context
 import android.os.SystemClock
 import android.util.LruCache
-import com.example.data.readImportBytes
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
 import kotlinx.coroutines.CancellationException
@@ -13,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -20,22 +20,27 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import java.util.concurrent.TimeUnit
 
-/** Search and download links from the site's public guest-facing HTML. */
+/** Search, online chapter reading, and main-host EPUB assembly from public guest HTML/JSON. */
 class IxdzsSource(
     context: Context,
     private val baseUrl: HttpUrl = "https://ixdzs8.com/".toHttpUrl(),
     client: OkHttpClient? = null
-) : UpdatableNovelSource {
-    override val id = "ixdzs8"
+) : ComicSource, UpdatableNovelSource {
+    override val id = SOURCE_ID
     override val name = "爱下电子书"
     override suspend fun getShareUrl(bookId: String): String = bookUrl(bookId).toString()
     override suspend fun getCoverHeaders(url: String) = mapOf("Referer" to baseUrl.toString())
-    override val capabilities = SourceCapabilities(supportEbook = true)
+    override val capabilities = SourceCapabilities(
+        supportSearch = true,
+        supportDownload = true,
+        supportEbook = true,
+        supportOnlineText = true
+    )
     private val appContext: Context = context.applicationContext
     private val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build())
-    private data class Detail(val at: Long, val book: SearchBook, val download: String)
+    private data class Detail(val at: Long, val book: SearchBook)
     private val cache = LruCache<String, Detail>(16)
     private val mutex = Mutex()
 
@@ -43,29 +48,42 @@ class IxdzsSource(
         require(bookId.matches(Regex("[1-9][0-9]{0,8}"))) { tr("无效的网文书籍标识") }
         return baseUrl.newBuilder().addPathSegment("read").addPathSegment(bookId).addPathSegment("").build()
     }
+
+    internal fun bookIdFromDownloadUrl(url: HttpUrl): String {
+        require(url.fragment == EPUB_MARKER) { tr("爱下电子书下载标识无效") }
+        val match = Regex("^/read/([1-9][0-9]{0,8})/?$").matchEntire(url.encodedPath)
+            ?: error(tr("爱下电子书下载地址无效"))
+        return match.groupValues[1]
+    }
+
+    private fun cookieHeaderFor(url: HttpUrl): String {
+        val storedCookie = runCatching {
+            com.example.source.js.JsCookieJar.cookieHeader(appContext, url.toString())
+        }.getOrNull()
+        return listOf(CN_COOKIE, storedCookie.orEmpty().trim())
+            .filter { it.isNotBlank() }
+            .joinToString("; ")
+    }
+
     private suspend fun page(url: HttpUrl): org.jsoup.nodes.Document {
         // 2026-11-20 实测：ixdzs8.com 的 Tengine WAF 按 UA 拦截——所有 Chrome/Mozilla
         // 浏览器 UA 一律 403，而非浏览器 UA（curl/okhttp/自定义）返回 200。同时详情/
         // 阅读页有 __cn_v JS Cookie 门，站点脚本固定写 `(882654).toString(36)+
         // "_"+(1583867302136).toString(36)` = "ix26_k7m9p3w8"，执行后 reload 放行。
         // 故用非浏览器 UA + 该固定 Cookie 直取；不再用浏览器 UA（那正是被拦的根因）。
-        val ua = "EASYREADER/1.6 (+Android Reader)"
-        val cnCookie = "__cn_v=ix26_k7m9p3w8"
-        fun request(extraCookie: String?) = Request.Builder().url(url).header("Referer", baseUrl.toString())
-            .header("User-Agent", ua)
-            .header("Cookie", listOf(cnCookie, extraCookie.orEmpty().trim())
-                .filter { it.isNotBlank() }.joinToString("; "))
+        fun request() = Request.Builder().url(url).header("Referer", baseUrl.toString())
+            .header("User-Agent", USER_AGENT)
+            .header("Cookie", cookieHeaderFor(url))
             .build()
         suspend fun fetchOnce(): org.jsoup.nodes.Document {
-            val storedCookie = com.example.source.js.JsCookieJar.cookieHeader(appContext, url.toString())
-            val response = http.newCall(request(storedCookie)).executeCancellable()
+            val response = http.newCall(request()).executeCancellable()
             val code = response.code
             val html = response.use { it.readSourceText() }
             val blocked = code !in 200..299 || SourceResponse.problem(html) != null ||
                 html.contains("<title>Loading...</title>", ignoreCase = true)
             if (!blocked) return Jsoup.parse(html, url.toString())
             // 兜底：真实 WebView 执行站点 JS 拿 Cookie（同样用非浏览器 UA，避免 Tengine 403）。
-            val webHtml = com.example.source.js.WebViewPageLoader.loadHtml(appContext, url.toString(), ua)
+            val webHtml = com.example.source.js.WebViewPageLoader.loadHtml(appContext, url.toString(), USER_AGENT)
             if (webHtml != null && SourceResponse.problem(webHtml) == null &&
                 !webHtml.contains("<title>Loading...</title>", ignoreCase = true)) {
                 return Jsoup.parse(webHtml, url.toString())
@@ -78,29 +96,26 @@ class IxdzsSource(
         }
         return guestNovelIoRetry { fetchOnce() }
     }
+
     private suspend fun detail(bookId: String, fresh: Boolean = false): Detail = mutex.withLock {
         cache[bookId]?.takeIf { !fresh && SystemClock.elapsedRealtime() - it.at < 60_000 } ?: run {
             val doc = page(bookUrl(bookId))
             val title = doc.selectFirst(".novel h1")?.text().orEmpty()
             require(title.isNotBlank()) { tr("未找到小说详情，站点可能暂时不可用") }
-            val download = doc.select(".n-btn a[href]").firstOrNull { it.text().contains("TXT下载") }
-                ?.absUrl("href")?.toHttpUrl() ?: throw SourceException.ParseError(tr("本书未提供 TXT 下载"))
-            require(download.scheme == "https" && (download.host.matches(Regex("down[0-9]+\\.ixdzs8\\.com")) ||
-                download.host == baseUrl.host)) { "网文下载地址异常" }
-            val info = doc.selectFirst(".n-text")!!
+            val info = doc.selectFirst(".n-text") ?: error(tr("未找到小说详情，站点可能暂时不可用"))
             val latest = info.select("p").firstOrNull { it.text().startsWith("最新:") }?.text().orEmpty()
             val updated = info.select("p").firstOrNull { it.text().startsWith("更新:") }?.text().orEmpty()
             val book = SearchBook(bookId, id, title, info.selectFirst(".bauthor")?.text().orEmpty(),
-                cover = doc.selectFirst(".n-img img[src]")?.absUrl("src"), format = "txt", language = "中文",
-                description = tr("中文网文，TXT 下载到书架阅读。原站下载包可能缺章或更新滞后。\n") +
+                cover = doc.selectFirst(".n-img img[src]")?.absUrl("src"), format = "epub", language = "中文",
+                description = tr("支持在线阅读与主站逐章打包 EPUB 离线下载。\n") +
                     "$latest\n$updated\n\n" + doc.selectFirst("#intro")?.text().orEmpty(),
                 novelInfo = NovelInfo(synopsis = doc.selectFirst("#intro")?.text(),
                     status = info.selectFirst(".lz")?.text(), category = info.selectFirst(".nsort")?.text(),
                     wordCount = info.selectFirst(".nsize")?.text(), latestChapter = latest.removePrefix("最新:").takeIf(String::isNotBlank),
                     updatedAt = updated.removePrefix("更新:").takeIf(String::isNotBlank),
                     tags = doc.select(".tags a").map { it.text() }, translation = "中文网文",
-                    notice = "原站下载包可能缺章或更新滞后；标称最新章节不代表下载包已有完整正文。"))
-            Detail(SystemClock.elapsedRealtime(), book, download.toString()).also { cache.put(bookId, it) }
+                    notice = "支持在线阅读与主站逐章打包 EPUB 离线下载，任一章抓取失败不会导入残缺电子书。"))
+            Detail(SystemClock.elapsedRealtime(), book).also { cache.put(bookId, it) }
         }
     }
     private suspend fun <T> result(block: suspend () -> T): SourceResult<T> = withContext(Dispatchers.IO) {
@@ -120,29 +135,123 @@ class IxdzsSource(
                 ?: return@mapNotNull null
             if (url.host != baseUrl.host || link.text().isBlank()) return@mapNotNull null
             SearchBook(bookId, id, link.text(), info.selectFirst(".bauthor")?.text().orEmpty(),
-                cover = info.parent()?.parent()?.selectFirst("img[src]")?.absUrl("src"), format = "txt", language = "中文",
-                description = tr("中文网文，TXT 下载到书架阅读；原站下载包可能缺章或更新滞后。\n") +
+                cover = info.parent()?.parent()?.selectFirst("img[src]")?.absUrl("src"), format = "epub", language = "中文",
+                description = tr("支持在线阅读与主站逐章打包 EPUB 离线下载。\n") +
                     info.selectFirst(".l-last")?.text().orEmpty() + "\n\n" + info.selectFirst(".l-p2")?.text().orEmpty(),
                 novelInfo = NovelInfo(synopsis = info.selectFirst(".l-p2")?.text(),
                     status = info.selectFirst(".lz")?.text(), category = info.selectFirst(".nsort")?.text(),
                     latestChapter = info.selectFirst(".l-last a")?.text(),
-                    translation = "中文网文", notice = "原站下载包可能缺章或更新滞后。"))
+                    translation = "中文网文", notice = "支持在线阅读与主站逐章打包 EPUB 离线下载。"))
         }.distinctBy { it.id }
     }
     private val discovery by lazy { HtmlNovelDiscovery(id, baseUrl, ::page, { url ->
         if (url.host == baseUrl.host) Regex("^/read/([1-9][0-9]{0,8})/$").matchEntire(url.encodedPath)?.groupValues?.get(1) else null
-    }, format = "txt") }
+    }, format = "epub") }
     override suspend fun discoverCatalog(resolveDynamic: Boolean) = result { discovery.catalog() }
     override suspend fun discover(query: com.example.discover.DiscoverQuery) = result { discovery.discover(query) }
 
     override suspend fun getDetail(bookId: String) = result { detail(bookId).book }
     override suspend fun refreshNovelDetail(bookId: String) = result { detail(bookId, fresh = true).book }
+
+    override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> = result { chapters(bookId) }
+
+    internal suspend fun chapters(bookId: String): List<ComicChapter> {
+        bookUrl(bookId)
+        val clistUrl = baseUrl.newBuilder().addPathSegments("novel/clist/").build()
+        val json = guestNovelIoRetry {
+            val request = Request.Builder()
+                .url(clistUrl)
+                .header("Referer", baseUrl.toString())
+                .header("User-Agent", USER_AGENT)
+                .header("Cookie", cookieHeaderFor(clistUrl))
+                .post(FormBody.Builder().add("bid", bookId).build())
+                .build()
+            http.newCall(request).executeCancellable().use { response ->
+                if (!response.isSuccessful) {
+                    throw SourceException.NetworkError("爱下电子书目录返回 HTTP ${response.code}")
+                }
+                val raw = response.readSourceText(8 * 1024 * 1024)
+                SourceResponse.jsonObject(raw)
+            }
+        }
+        require(json.optInt("rs", -1) == 200) { tr("爱下电子书目录接口不可用，请稍后重试") }
+        val items = json.optJSONArray("data") ?: error(tr("爱下电子书未返回章节目录"))
+        val chapters = linkedMapOf<String, ComicChapter>()
+        var currentVolume: String? = null
+        val positiveInt = Regex("^[1-9][0-9]*$")
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val ctype = item.optString("ctype", "0").trim()
+            val title = item.optString("title").trim()
+            val orderNum = item.optString("ordernum").trim()
+            if (ctype != "0" || !positiveInt.matches(orderNum)) {
+                if (title.isNotBlank()) currentVolume = title
+                continue
+            }
+            if (title.isBlank()) continue
+            val chapterId = "$bookId/p$orderNum"
+            chapters.putIfAbsent(
+                chapterId,
+                ComicChapter(
+                    id = chapterId,
+                    title = title,
+                    volume = currentVolume,
+                    order = chapters.size.toFloat()
+                )
+            )
+        }
+        require(chapters.size in 1..30_000) { tr("爱下电子书章节目录为空或数量异常") }
+        return chapters.values.toList()
+    }
+
+    internal suspend fun chapterParts(chapterId: String): List<NovelPart> {
+        val match = Regex("^([1-9][0-9]{0,8})/p([1-9][0-9]{0,7})$").matchEntire(chapterId.trim())
+            ?: throw SourceException.ParseError(tr("爱下电子书章节标识无效"))
+        val bookId = match.groupValues[1]
+        val orderNum = match.groupValues[2]
+        val chapterUrl = baseUrl.newBuilder()
+            .addPathSegment("read")
+            .addPathSegment(bookId)
+            .addPathSegment("p$orderNum.html")
+            .build()
+        val doc = page(chapterUrl)
+        val root = doc.selectFirst(".page-content section, article section, section")
+            ?: doc.selectFirst("article")
+            ?: error(tr("爱下电子书未返回可读章节正文"))
+        val copy = root.clone()
+        copy.select("script, style, noscript, ins, iframe, .ad, .ads, h1, h2, h3").remove()
+        val parts = extractParts(copy).filterIsInstance<NovelPart.Text>()
+        validateParts(parts)
+        val joined = parts.joinToString("\n") { it.value }
+        require(!hasMissingNovelContent(joined)) { tr("章节正文不完整或正在维护，未保存残缺内容") }
+        return parts
+    }
+
+    override suspend fun getChapterText(chapterId: String): SourceResult<String> = result {
+        chapterParts(chapterId).filterIsInstance<NovelPart.Text>().joinToString("\n\n") { it.value }
+    }
+
+    override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> =
+        SourceResult.Error(SourceException.ParseError(tr("爱下电子书是文字小说源，请使用小说阅读器")))
+
     override suspend fun getDownloadInfo(bookId: String) = result {
         val data = detail(bookId)
-        val filename = data.book.title.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".txt"
-        DownloadInfo(data.download, filename, "txt", referer = baseUrl.toString())
+        val safeTitle = data.book.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { bookId }
+        DownloadInfo(
+            url = bookUrl(bookId).newBuilder().fragment(EPUB_MARKER).build().toString(),
+            fileName = "$safeTitle.epub",
+            format = "epub",
+            referer = baseUrl.toString()
+        )
     }
     override suspend fun login(credential: LoginCredential) = SourceResult.Success(true)
     override suspend fun logout() = Unit
     override suspend fun isLoggedIn() = true
+
+    companion object {
+        const val SOURCE_ID = "ixdzs8"
+        const val EPUB_MARKER = "ciallo-ixdzs-epub-v1"
+        private const val USER_AGENT = "EASYREADER/1.6 (+Android Reader)"
+        private const val CN_COOKIE = "__cn_v=ix26_k7m9p3w8"
+    }
 }

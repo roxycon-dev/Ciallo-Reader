@@ -3,6 +3,7 @@ package com.example.download
 import com.example.i18n.tr
 
 import com.example.source.SourceResult
+import com.example.source.impl.NovelPart
 import com.example.source.impl.XbookcnSource
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -47,6 +48,9 @@ internal object XbookcnEpub {
         val book = value(source.getDetail(bookId))
         val toc = value(source.getChapters(bookId))
         require(toc.isNotEmpty()) { tr("书阁目录为空，未生成电子书") }
+        val checkpoint = GuestNovelCheckpoint(target, source.id, downloadUrl, toc)
+        val restored = checkpoint.completedChapters.coerceAtMost(toc.size)
+        progress(restored, toc.size)
         val records = JSONArray()
         var complete = false
         try {
@@ -74,9 +78,18 @@ internal object XbookcnEpub {
                 )
                 for ((index, chapter) in toc.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    val body = value(source.getChapterText(chapter.id))
-                    val paragraphs = body.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }
-                    require(paragraphs.isNotEmpty()) { "第 ${index + 1} 章正文为空，未生成缺章电子书" }
+                    val cached = checkpoint.chapter(index)?.filterIsInstance<NovelPart.Text>()?.map { it.value }
+                    val paragraphs = if (!cached.isNullOrEmpty()) {
+                        cached
+                    } else {
+                        val body = value(source.getChapterText(chapter.id))
+                        val parsed = body.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }
+                        require(parsed.isNotEmpty()) { "第 ${index + 1} 章正文为空，未生成缺章电子书" }
+                        checkpoint.saveChapter(index, parsed.map(NovelPart::Text))
+                        // 顺序抓取，避免对源站形成并发压力。
+                        delay(180)
+                        parsed
+                    }
                     val html = buildString {
                         append("""<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>""")
                         append(xml(chapter.title)).append("</title></head><body><h1>")
@@ -92,9 +105,7 @@ internal object XbookcnEpub {
                             .put("characters", plain.length)
                             .put("paragraphs", paragraphs.size)
                     )
-                    progress(index + 1, toc.size)
-                    // 顺序抓取，避免对源站形成并发压力。
-                    delay(180)
+                    progress(maxOf(restored, index + 1), toc.size)
                 }
                 val latest = value(source.getChapters(bookId))
                 require(toc.map { it.id to it.title } == latest.map { it.id to it.title }) {

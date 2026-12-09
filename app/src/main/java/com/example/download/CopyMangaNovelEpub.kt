@@ -90,7 +90,7 @@ internal object CopyMangaNovelEpub {
                                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                                 require(options.outWidth > 0 && options.outHeight > 0) { "插图损坏，未生成缺图电子书" }
-                                val mime = options.outMimeType ?: error("插图格式无法识别")
+                                val mime = options.outMimeType ?: sniffImageMime(bytes) ?: error("插图格式无法识别")
                                 val extension = when (mime) {
                                     "image/jpeg" -> "jpg"
                                     "image/png" -> "png"
@@ -115,7 +115,7 @@ internal object CopyMangaNovelEpub {
                             }
                         }
                     }
-                    require(textParagraphs > 0) { "第 ${index + 1} 卷没有可读取正文，未生成残缺电子书" }
+                    require(textParagraphs > 0 || chapterImages > 0) { "第 ${index + 1} 卷没有可读取正文或插图，未生成残缺电子书" }
                     text(
                         "OEBPS/chapter$index.xhtml",
                         """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(chapter.title)}</title></head><body><h1>${xml(chapter.title)}</h1>$body</body></html>"""
@@ -163,5 +163,23 @@ internal object CopyMangaNovelEpub {
         } finally {
             if (!complete) target.delete()
         }
+    }
+
+    private fun sniffImageMime(bytes: ByteArray): String? = when {
+        bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte() -> "image/png"
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+        bytes.size >= 6 && (
+            bytes.copyOfRange(0, 6).contentEquals("GIF87a".toByteArray(Charsets.US_ASCII)) ||
+                bytes.copyOfRange(0, 6).contentEquals("GIF89a".toByteArray(Charsets.US_ASCII))
+            ) -> "image/gif"
+        bytes.size >= 12 &&
+            bytes.copyOfRange(0, 4).contentEquals("RIFF".toByteArray(Charsets.US_ASCII)) &&
+            bytes.copyOfRange(8, 12).contentEquals("WEBP".toByteArray(Charsets.US_ASCII)) -> "image/webp"
+        else -> null
     }
 }

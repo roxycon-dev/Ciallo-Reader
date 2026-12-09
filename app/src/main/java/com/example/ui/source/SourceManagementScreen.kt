@@ -1095,7 +1095,7 @@ private fun SourceGroupCard(
                             onOpenLogin = if (
                                 (source.capabilities.requiresLogin ||
                                     (source as? com.example.source.js.JsComicSource)?.supportsImportedLogin == true ||
-                                    source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn")) && source.id != "zlibrary"
+                                    source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn", "alicesw")) && source.id != "zlibrary"
                             ) {
                                 { onOpenLogin(source) }
                             } else null,
@@ -1278,7 +1278,7 @@ private fun SourceRow(
     // 登录成功后 capabilities.requiresLogin 不变，旧实现因此永远显示“需登录”。
     val needsAuth = source.capabilities.requiresLogin ||
         (source as? com.example.source.js.JsComicSource)?.supportsImportedLogin == true ||
-        source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn")
+        source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn", "alicesw")
     var authed by remember(source.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(source.id, sourceAuthEpoch.intValue) {
         if (needsAuth) authed = runCatching { source.isLoggedIn() }.getOrDefault(false)
@@ -1320,11 +1320,12 @@ private fun SourceRow(
                 }
                 if (needsAuth) {
                     Spacer(modifier = Modifier.width(6.dp))
-                    // 书阁是 Cloudflare 站点验证而非账号登录，标签用「需验证/已验证」更准确。
+                    // 书阁是 Cloudflare 站点验证而非账号登录，标签用「需验证/已验证」更准确；爱丽丝书屋前 3 章免登录，标「可登录」。
                     val verifySource = source.id == "xbookcn"
                     SourceMiniLabel(
                         text = when {
                             authed == true -> if (verifySource) tr("已验证") else tr("已登录")
+                            source.id == "alicesw" -> tr("可登录")
                             else -> if (verifySource) tr("需验证") else tr("需登录")
                         },
                         success = authed == true

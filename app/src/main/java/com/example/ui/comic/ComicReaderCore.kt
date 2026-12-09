@@ -776,6 +776,8 @@ fun ComicReaderCore(
                 goNext = { goNext() },
                 dynamicBgColor = if (config.bgType == ComicBgType.DYNAMIC) dynamicBg else null,
                 goPrev = { goPrev() },
+                hasPrevChapter = onPrevChapter != null,
+                hasNextChapter = onNextChapter != null,
             )
         }
         }
@@ -1173,6 +1175,8 @@ private fun ComicPagedReader(
     goNext: () -> Unit,
     goPrev: () -> Unit,
     dynamicBgColor: Color? = null,
+    hasPrevChapter: Boolean = false,
+    hasNextChapter: Boolean = false,
 ) {
     val rtl = config.direction == ComicDirection.RTL
     val ttb = config.direction == ComicDirection.TTB
@@ -1189,6 +1193,8 @@ private fun ComicPagedReader(
             autoRead = autoRead, autoIntervalSec = autoIntervalSec, goNext = goNext,
             dynamicBgColor = dynamicBgColor,
             goPrev = goPrev,
+            hasPrevChapter = hasPrevChapter,
+            hasNextChapter = hasNextChapter,
         )
         return
     }

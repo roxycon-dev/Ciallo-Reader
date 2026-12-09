@@ -13,6 +13,7 @@ import com.example.source.hasMissingNovelContent
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
@@ -330,21 +331,26 @@ internal class WebNovelSource internal constructor(
         val firstDoc = page(start)
         val pages = linkedMapOf(1 to firstDoc)
         val pagePattern = Regex("^/\\d+/${num}_(\\d+)/?$")
-        val extraUrls = firstDoc.select(".showpage a[href]").mapNotNull { a ->
-            val u = sameSite(start, a.attr("href")) ?: return@mapNotNull null
-            val p = pagePattern.matchEntire(u.encodedPath)?.groupValues?.get(1)?.toIntOrNull()
-                ?: return@mapNotNull null
-            if (p in 2..200) p to u else null
-        }.distinctBy { it.first }.sortedBy { it.first }
-
-        if (extraUrls.isNotEmpty()) {
-            val gate = Semaphore(4)
+        fun discoverUrls(doc: Document): Map<Int, HttpUrl> =
+            doc.select(".showpage a[href]").mapNotNull { a ->
+                val u = sameSite(start, a.attr("href")) ?: return@mapNotNull null
+                val p = pagePattern.matchEntire(u.encodedPath)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: return@mapNotNull null
+                if (p in 2..200 && p !in pages) p to u else null
+            }.toMap()
+        val pending = linkedMapOf<Int, HttpUrl>()
+        pending.putAll(discoverUrls(firstDoc))
+        val gate = Semaphore(4)
+        while (pending.isNotEmpty() && pages.size < 200) {
+            val batch = pending.entries.map { it.key to it.value }.sortedBy { it.first }.take(200 - pages.size)
+            batch.forEach { (p, _) -> pending.remove(p) }
             val fetched = coroutineScope {
-                extraUrls.map { (p, u) ->
-                    async { gate.withPermit { p to page(u) } }
-                }.awaitAll()
+                batch.map { (p, u) -> async { gate.withPermit { p to page(u) } } }.awaitAll()
             }
-            fetched.forEach { (p, doc) -> pages[p] = doc }
+            for ((p, doc) in fetched) {
+                pages[p] = doc
+                discoverUrls(doc).forEach { (np, nu) -> if (np !in pages) pending.putIfAbsent(np, nu) }
+            }
         }
 
         val chapters = linkedMapOf<String, ComicChapter>()
@@ -396,16 +402,27 @@ internal class WebNovelSource internal constructor(
         var url = firstUrl
         var number = 1
         while (true) {
-            val doc = page(url)
-            require(chapterKey(doc.baseUri().toHttpUrl()) == first.copy(page = number)) { tr("源站正文与所选章节不匹配") }
-            require(doc.selectFirst(accessGate) == null) { tr("此章非公开免费正文") }
-            val body = doc.selectFirst(site.reader) ?: error(tr("源站未返回可读正文"))
-            body.select("script, style, noscript, iframe, .adsbygoogle, .ad, .ads").remove()
-            val pageParts = extractParts(body).filterIsInstance<NovelPart.Text>().filterNot {
-                pageLabel.matches(it.value) || siteBanner.matches(it.value)
+            suspend fun fetchChapterPage(): Pair<Document, List<NovelPart.Text>> {
+                val doc = page(url)
+                require(chapterKey(doc.baseUri().toHttpUrl()) == first.copy(page = number)) { tr("源站正文与所选章节不匹配") }
+                require(doc.selectFirst(accessGate) == null) { tr("此章非公开免费正文") }
+                val body = doc.selectFirst(site.reader) ?: error(tr("源站未返回可读正文"))
+                body.select("script, style, noscript, iframe, .adsbygoogle, .ad, .ads").remove()
+                val pageParts = extractParts(body).filterIsInstance<NovelPart.Text>().filterNot {
+                    pageLabel.matches(it.value) || siteBanner.matches(it.value)
+                }
+                validateParts(pageParts)
+                return doc to pageParts
             }
-            validateParts(pageParts)
-            val joined = pageParts.joinToString("\n") { it.value }.trim()
+            var (doc, pageParts) = fetchChapterPage()
+            var joined = pageParts.joinToString("\n") { it.value }.trim()
+            if (joined.contains("内容正在获取中") || joined.contains("內容正在獲取中")) {
+                delay(1500)
+                val retried = fetchChapterPage()
+                doc = retried.first
+                pageParts = retried.second
+                joined = pageParts.joinToString("\n") { it.value }.trim()
+            }
             require(!emptyReaderNotice.matches(joined) && !hasMissingNovelContent(joined)) {
                 tr("源站未返回可读正文")
             }

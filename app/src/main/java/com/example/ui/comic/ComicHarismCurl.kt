@@ -111,10 +111,24 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
 
     /** 放大中单指拖拽=平移：为真时不投递合成 DOWN、不启动卷页（S6） */
     var isZoomed: (() -> Boolean)? = null
+    var zoomWhileTurnEnabled = true
+    var isRealZoomed: (() -> Boolean)? = null
+    var canPanHorizontally: (() -> Boolean)? = null
+    var isAtHorizontalPanEdge: ((Int) -> Boolean)? = null
+    var hasChapterEdge: ((Boolean) -> Boolean)? = null
+    var onZoomedEdgeTurn: ((Int) -> Unit)? = null
 
     private var curlSessionActive = false
     private var curlSessionId = 0L
     private var zoomPanMoved = false
+    private var zoomPanPrevX = 0f
+    private var zoomPanPrevY = 0f
+    private var zoomStartedAtLeftEdge = false
+    private var zoomStartedAtRightEdge = false
+    private var zoomEdgeDir = 0
+    private var zoomEdgeOverDragPx = 0f
+    private var zoomEdgeArmedDir = 0
+    private var zoomEdgeHapticPlayed = false
 
     /**
      * 缩放手势触发（第 17 条）：双击 / 长按放大 / 双指捏合命中时回调，
@@ -212,6 +226,21 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         syntheticDrag = false
         syntheticDownTime = 0L
         finishCurlSession()
+    }
+
+    private fun resetZoomEdgeState() {
+        zoomEdgeDir = 0
+        zoomEdgeOverDragPx = 0f
+        zoomEdgeArmedDir = 0
+        zoomEdgeHapticPlayed = false
+    }
+
+    private fun canTurnInSwipeDir(dir: Int): Boolean {
+        if (dir == 0) return false
+        val isForward = dir * forwardSign > 0f
+        val atBookEdge = if (isForward) isAtForwardEdge?.invoke() == true else isAtBackwardEdge?.invoke() == true
+        if (!atBookEdge) return true
+        return hasChapterEdge?.invoke(isForward) ?: (onChapterEdge != null)
     }
 
     private fun beginCurlSession() {
@@ -394,6 +423,12 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(me) }
                 dragForwarded = false
                 zoomPanMoved = false
+                zoomPanPrevX = me.x
+                zoomPanPrevY = me.y
+                resetZoomEdgeState()
+                val zoomedNow = isZoomed?.invoke() == true
+                zoomStartedAtLeftEdge = zoomedNow && isAtHorizontalPanEdge?.invoke(1) == true
+                zoomStartedAtRightEdge = zoomedNow && isAtHorizontalPanEdge?.invoke(-1) == true
                 chapterEdgeActive = false
                 startedAtForwardEdge = !isAnimating() && isAtForwardEdge?.invoke() == true
                 startedAtBackwardEdge = !isAnimating() && isAtBackwardEdge?.invoke() == true
@@ -425,6 +460,8 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                         dispatchSynthetic(MotionEvent.ACTION_CANCEL, curlStartX + (me.x - downX), downY + (me.y - downY), downTime)
                         dragForwarded = false
                     }
+                    zoomPanMoved = false
+                    resetZoomEdgeState()
                     chapterEdgeActive = false
                     multiTouch = true
                     longPressFired = false
@@ -440,16 +477,78 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                     onZoomMotion?.invoke(me)
                     return true
                 }
-                // S6 仲裁：放大状态（含布局溢出可平移）下单指拖拽=平移，
-                // 不投递合成 DOWN、不启动卷页，也不触发边缘返回/章节边界。
+                // S6 仲裁：放大状态（含布局溢出可平移）下单指拖拽=平移；
+                // 到水平边缘后继续橡皮筋过拉，满足条件时标记为松手后平滑缩回 1x 并 3D 翻页。
+                val stepDx = me.x - zoomPanPrevX
+                val stepDy = me.y - zoomPanPrevY
+                val dxTotal = me.x - downX
+                val dyTotal = me.y - downY
                 if (!syntheticDrag && isZoomed?.invoke() == true) {
-                    if (touchTravel > slopPx) {
-                        view.removeCallbacks(longPressRunnable)
-                        zoomPanMoved = true
-                        onZoomMotion?.invoke(me)
+                    val realZoom = isRealZoomed?.invoke() ?: true
+                    val canPanX = canPanHorizontally?.invoke() ?: true
+                    val zone = touchZones?.let {
+                        TouchZone.hit(it, downX / width.coerceAtLeast(1), downY / height.coerceAtLeast(1))
                     }
-                    return true
+                    val horizontalUnzoomedCurl = !realZoom && !canPanX && !zoomPanMoved &&
+                        swipeEnabled && zone.allowsNativeSwipe() &&
+                        abs(dxTotal) > slopPx && abs(dxTotal) >= abs(dyTotal) * 1.2f
+                    if (!horizontalUnzoomedCurl) {
+                        if (touchTravel > slopPx) {
+                            view.removeCallbacks(longPressRunnable)
+                            val allowEdgeTurn = swipeEnabled && zone.allowsNativeSwipe() &&
+                                onZoomedEdgeTurn != null && (zoomWhileTurnEnabled || !realZoom)
+                            val activeDir = when {
+                                zoomEdgeDir != 0 && isAtHorizontalPanEdge?.invoke(zoomEdgeDir) == true -> zoomEdgeDir
+                                stepDx > 0.5f -> 1
+                                stepDx < -0.5f -> -1
+                                else -> 0
+                            }
+                            val atEdgeBefore = activeDir != 0 && isAtHorizontalPanEdge?.invoke(activeDir) == true
+                            zoomPanMoved = true
+                            onZoomMotion?.invoke(me)
+                            if (allowEdgeTurn && abs(dxTotal) >= abs(dyTotal) * 1.2f &&
+                                activeDir != 0 && canTurnInSwipeDir(activeDir)
+                            ) {
+                                val atEdgeAfter = isAtHorizontalPanEdge?.invoke(activeDir) == true
+                                if (atEdgeAfter) {
+                                    if (zoomEdgeDir != activeDir) {
+                                        zoomEdgeDir = activeDir
+                                        zoomEdgeOverDragPx = 0f
+                                        zoomEdgeArmedDir = 0
+                                        zoomEdgeHapticPlayed = false
+                                    }
+                                    if (atEdgeBefore) {
+                                        zoomEdgeOverDragPx = (zoomEdgeOverDragPx + stepDx * activeDir).coerceAtLeast(0f)
+                                    }
+                                    val startedAtThisEdge = if (activeDir > 0) zoomStartedAtLeftEdge else zoomStartedAtRightEdge
+                                    val armThreshold = zoomedEdgeTurnThresholdPx(startedAtThisEdge, resources.displayMetrics.density)
+                                    val disarmThreshold = armThreshold * 0.55f
+                                    if (zoomEdgeOverDragPx >= armThreshold) {
+                                        zoomEdgeArmedDir = activeDir
+                                        if (!zoomEdgeHapticPlayed) {
+                                            zoomEdgeHapticPlayed = true
+                                            if (com.example.ui.feedback.HapticsGate.enabled) {
+                                                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        }
+                                    } else if (zoomEdgeArmedDir == activeDir && zoomEdgeOverDragPx < disarmThreshold) {
+                                        zoomEdgeArmedDir = 0
+                                        zoomEdgeHapticPlayed = false
+                                    }
+                                } else {
+                                    resetZoomEdgeState()
+                                }
+                            } else if (zoomEdgeDir != 0 && (!allowEdgeTurn || abs(dyTotal) > abs(dxTotal))) {
+                                resetZoomEdgeState()
+                            }
+                        }
+                        zoomPanPrevX = me.x
+                        zoomPanPrevY = me.y
+                        return true
+                    }
                 }
+                zoomPanPrevX = me.x
+                zoomPanPrevY = me.y
                 val zone = touchZones?.let {
                     TouchZone.hit(it, downX / width.coerceAtLeast(1), downY / height.coerceAtLeast(1))
                 }
@@ -517,8 +616,35 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 view.removeCallbacks(longPressRunnable)
                 if (!syntheticDrag && zoomPanMoved) {
                     zoomPanMoved = false
-                    // 放大平移松手：交给 ComicZoomState 的惯性/回弹收尾（与其他模式一致）
-                    onZoomEnd?.invoke()
+                    val density = resources.displayMetrics.density
+                    val dxTotal = me.x - downX
+                    val dyTotal = me.y - downY
+                    val realZoom = isRealZoomed?.invoke() ?: true
+                    val allowEdgeTurn = me.actionMasked == MotionEvent.ACTION_UP &&
+                        swipeEnabled && releaseZone.allowsNativeSwipe() &&
+                        onZoomedEdgeTurn != null && (zoomWhileTurnEnabled || !realZoom)
+                    val armedDir = if (allowEdgeTurn && zoomEdgeArmedDir != 0 &&
+                        canTurnInSwipeDir(zoomEdgeArmedDir) &&
+                        !(releaseVelocity * zoomEdgeArmedDir < 0f && abs(releaseVelocity) >= 400f * density)
+                    ) zoomEdgeArmedDir else 0
+                    val flickDir = if (armedDir == 0 && allowEdgeTurn) {
+                        val d = if (dxTotal > 0f) 1 else if (dxTotal < 0f) -1 else 0
+                        val startedAtEdge = if (d > 0) zoomStartedAtLeftEdge else if (d < 0) zoomStartedAtRightEdge else false
+                        if (d != 0 && startedAtEdge && canTurnInSwipeDir(d) &&
+                            isAtHorizontalPanEdge?.invoke(d) == true &&
+                            abs(dxTotal) >= 18f * density &&
+                            abs(dxTotal) >= abs(dyTotal) * 1.2f &&
+                            releaseVelocity * d >= 850f * density
+                        ) d else 0
+                    } else 0
+                    val turnDir = if (armedDir != 0) armedDir else flickDir
+                    resetZoomEdgeState()
+                    if (turnDir != 0) {
+                        onZoomedEdgeTurn?.invoke(turnDir)
+                    } else {
+                        // 放大平移松手：交给 ComicZoomState 的惯性/回弹收尾（与其他模式一致）
+                        onZoomEnd?.invoke()
+                    }
                     return true
                 }
                 if (!syntheticDrag && !releaseZone.allowsNativeSwipe() && touchTravel > slopPx && !longPressFired && !doubleTapActive && !multiTouch) {
@@ -650,6 +776,10 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         animator.start()
     }
 }
+
+/** 放大态边缘过拉翻页阈值（起手已在边缘 36dp，页内拖入边缘 56dp） */
+internal fun zoomedEdgeTurnThresholdPx(startedAtEdge: Boolean, density: Float): Float =
+    (if (startedAtEdge) 36f else 56f) * density
 
 /** 页面矩形 → 纹理合成尺寸：始终使用实际像素，不降采样。 */
 internal fun curlTextureSize(w: Int, h: Int): Pair<Int, Int> =
@@ -1525,6 +1655,8 @@ internal fun ComicHarismCurlReader(
     /** 沉浸式主色（第六轮第 2 条：GL 内背景跟随，与 Compose 层同源） */
     dynamicBgColor: Color? = null,
     goPrev: () -> Unit,
+    hasPrevChapter: Boolean = false,
+    hasNextChapter: Boolean = false,
 ) {
     val rtl = config.direction == ComicDirection.RTL
     val n = layout.spreadCount
@@ -1545,10 +1677,14 @@ internal fun ComicHarismCurlReader(
     var zoomPointerCount = 0
     var zoomMotionStarted = false
     // S6：放大 = 静态层原地变换（不再有全屏覆盖层）。返回键退出放大。
-    val zoomed by remember { derivedStateOf { curlZoom.isZoomed } }
+    val zoomed by remember { derivedStateOf { curlZoom.scale > 1.02f } }
     androidx.activity.compose.BackHandler(enabled = zoomed) {
         curlZoom.releaseJob?.cancel()
         curlZoom.releaseJob = zoomScope.launch { curlZoom.animateReset() }
+    }
+    LaunchedEffect(layout) {
+        curlZoom.releaseJob?.cancel()
+        curlZoom.snapReset()
     }
 
     /* ── 三态状态机（§3）：IDLE（静态层原图 + GL 背景）/ ZOOM（静态层变换）/
@@ -1579,6 +1715,8 @@ internal fun ComicHarismCurlReader(
     val latestConfig by rememberUpdatedState(config)
     val latestLayout by rememberUpdatedState(layout)
     val latestBookState by rememberUpdatedState(bookState)
+    val latestHasPrevChapter by rememberUpdatedState(hasPrevChapter)
+    val latestHasNextChapter by rememberUpdatedState(hasNextChapter)
 
     /* ── §3.1 交接协议 ──
      * 进入 CURL：View 已 setPageMeshesVisible(true) 并投递合成 DOWN；
@@ -2071,6 +2209,29 @@ internal fun ComicHarismCurlReader(
                     onEdgeBack = {
                         latestCallbacks.onEdgeBack()
                     }
+                    onZoomedEdgeTurn = edgeTurn@{ dir ->
+                        if (curlActive || autoFlipping || isAnimating()) return@edgeTurn
+                        val forward = dir * forwardSign > 0f
+                        val atBookEdge = if (forward) {
+                            latestCurrent >= latestLayout.spreadCount - 1
+                        } else {
+                            latestCurrent <= 0
+                        }
+                        val canChangeChapter = if (forward) latestHasNextChapter else latestHasPrevChapter
+                        if (atBookEdge && !canChangeChapter) {
+                            curlZoom.releaseJob?.cancel()
+                            curlZoom.releaseJob = zoomScope.launch { curlZoom.settle() }
+                            return@edgeTurn
+                        }
+                        zoomKind = ""
+                        zoomPointerCount = 0
+                        curlZoom.releaseJob?.cancel()
+                        curlZoom.releaseJob = zoomScope.launch {
+                            val completed = curlZoom.animateResetToOrigin(durationMs = 120)
+                            if (!completed || curlActive || isTouchActive) return@launch
+                            if (forward) latestGoNext() else latestGoPrev()
+                        }
+                    }
                     // §3.1 进入 CURL：网格已可见，等 GL 首帧后再撤静态层
                     onCurlBegin = { session ->
                         curlZoom.releaseJob?.cancel()
@@ -2135,6 +2296,11 @@ internal fun ComicHarismCurlReader(
                 v.onChapterEdge = { next -> if (next) latestGoNext() else latestGoPrev() }
                 // S6 仲裁：放大中单指拖拽走平移，不启动卷页
                 v.isZoomed = { curlZoom.isZoomed }
+                v.zoomWhileTurnEnabled = latestConfig.zoomWhileTurn
+                v.isRealZoomed = { curlZoom.scale > 1.02f }
+                v.canPanHorizontally = { curlZoom.canPanX }
+                v.isAtHorizontalPanEdge = { dir -> curlZoom.horizontalPanEdge(dir) }
+                v.hasChapterEdge = { forward -> if (forward) latestHasNextChapter else latestHasPrevChapter }
             },
         )
 
@@ -2285,6 +2451,13 @@ internal fun ComicCurlStaticLayer(
             if (final0 != null) retained0 = final0
             if (final1 != null) retained1 = final1
             onRectsChanged(rects)
+            if (container.width > 0f && container.height > 0f) {
+                zoomState.containerSize = container
+                if (contentBounds != null && contentBounds.width() > 0f && contentBounds.height() > 0f) {
+                    zoomState.contentSize = Size(contentBounds.width(), contentBounds.height())
+                    zoomState.contentCenter = Offset(contentBounds.centerX(), contentBounds.centerY())
+                }
+            }
             // 当前 spread 的所有槽位都必须就绪才允许撤 GL 网格（否则缺页侧露背景）
             val requiredSlots = spread?.slots?.indices?.toList().orEmpty()
             onReadyChanged(requiredSlots.isNotEmpty() && requiredSlots.all { index ->

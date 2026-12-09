@@ -365,6 +365,33 @@ class ComicZoomState(
 
     suspend fun animateReset() = animateZoomTo(1f)
 
+    /** 平滑缩回原图 1x 并归零偏移（3D 卷页放大态边缘翻页交接用）；未被打断返回 true */
+    suspend fun animateResetToOrigin(durationMs: Int = 120): Boolean {
+        val token = ++transformToken
+        val startScale = scale
+        val startOffX = offsetX
+        val startOffY = offsetY
+        if (abs(startScale - 1f) < 0.01f && abs(startOffX) < 1f && abs(startOffY) < 1f) {
+            scale = 1f
+            offsetX = 0f
+            offsetY = 0f
+            return true
+        }
+        val anim = Animatable(0f)
+        anim.animateTo(1f, tween(durationMs.coerceAtLeast(1))) {
+            if (token != transformToken) return@animateTo
+            val v = this.value
+            scale = startScale + (1f - startScale) * v
+            offsetX = startOffX * (1f - v)
+            offsetY = startOffY * (1f - v)
+        }
+        if (token != transformToken) return false
+        scale = 1f
+        offsetX = 0f
+        offsetY = 0f
+        return true
+    }
+
     /** 瞬时缩放到目标（CURL 卷页模式与状态快照用；阅读器长按改走 [animateHoldZoomIn]） */
     fun snapZoomTo(targetScale: Float, focal: Offset? = null) {
         transformToken++

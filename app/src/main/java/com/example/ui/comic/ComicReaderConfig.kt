@@ -38,7 +38,7 @@ data class ComicReaderConfig(
     /* ── 缩放 ── */
     val doubleTapZoom: Boolean = true,      // 双击放大（可关闭）
     val longPressZoom: Boolean = true,      // 长按放大
-    val zoomWhileTurn: Boolean = false,     // 放大状态允许翻页
+    val zoomWhileTurn: Boolean = true,      // 放大状态允许翻页
 
     /* ── 旋转 ── */
     val bookRotation: Int = 0,              // 整本旋转 0/90/180/270
@@ -260,7 +260,7 @@ data class ComicReaderConfig(
                 doubleShiftYDp = json.optDouble("doubleShiftYDp", 0.0).toFloat(),
                 doubleTapZoom = json.optBoolean("doubleTapZoom", true),
                 longPressZoom = json.optBoolean("longPressZoom", true),
-                zoomWhileTurn = json.optBoolean("zoomWhileTurn", false),
+                zoomWhileTurn = json.optBoolean("zoomWhileTurn", true),
                 bookRotation = json.optInt("bookRotation", 0),
                 cropMode = safe("cropMode", ComicCropMode.OFF, ComicCropMode.entries.toTypedArray()),
                 manualCrop = runCatching {
