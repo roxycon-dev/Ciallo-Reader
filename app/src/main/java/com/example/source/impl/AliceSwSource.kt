@@ -236,6 +236,8 @@ class AliceSwSource internal constructor(
 
     override val loginRequiresCaptcha: Boolean = true
 
+    override val loginUsesBearerToken: Boolean = true
+
     override suspend fun fetchLoginCaptcha(): SourceResult<LoginCaptchaChallenge> = withContext(Dispatchers.IO) {
         try {
             val base = baseUrlOrThrow()
@@ -288,34 +290,55 @@ class AliceSwSource internal constructor(
         try {
             val rawCookie = credential.cookie?.trim().orEmpty()
             if (rawCookie.isNotBlank()) {
-                val bearer = rawCookie.removePrefix("Bearer ").removePrefix("bearer ").trim()
-                if (bearer.count { it == '.' } == 2 && !bearer.contains(';') && !bearer.contains('=')) {
-                    authStore.write(SECRET_ACCESS_TOKEN, bearer)
-                    return@withContext SourceResult.Success(true)
-                }
-                val pairs = rawCookie.split(';').map { it.trim() }.filter { it.contains('=') }
-                if (pairs.isEmpty()) {
+                val (pastedAccess, pastedRefresh) = parsePastedTokens(rawCookie)
+                if (pastedAccess == null && pastedRefresh == null) {
                     return@withContext SourceResult.Error(
                         SourceException.LoginError(
                             SourceException.LoginFailureKind.CREDENTIALS,
-                            "凭据格式无效，请粘贴 Cookie 或 Bearer Token"
+                            "爱丽丝书屋使用 localStorage 中的 JWT（Authorization: Bearer）鉴权，不使用 Cookie；请粘贴 access_token / refresh_token，或改用「账号密码 + 图片验证码」登录"
                         )
                     )
                 }
-                val map = pairs.associate {
-                    val idx = it.indexOf('=')
-                    it.substring(0, idx).trim() to it.substring(idx + 1).trim()
+                val base = baseUrlOrThrow()
+                if (pastedRefresh != null && (pastedAccess == null || isJwtExpired(pastedAccess))) {
+                    val refreshed = refreshTokensRaw(base, pastedRefresh)
+                        ?: return@withContext SourceResult.Error(
+                            SourceException.LoginError(
+                                SourceException.LoginFailureKind.CREDENTIALS,
+                                "refresh_token 无效或已过期，请重新获取或使用账号密码登录"
+                            )
+                        )
+                    authStore.remove(SECRET_COOKIE)
+                    authStore.write(SECRET_ACCESS_TOKEN, refreshed.first)
+                    authStore.write(SECRET_REFRESH_TOKEN, refreshed.second ?: pastedRefresh)
+                    return@withContext SourceResult.Success(true)
                 }
-                val tokenFromCookie = map["access_token"]?.takeIf { it.isNotBlank() }
-                if (tokenFromCookie != null) {
-                    authStore.write(SECRET_ACCESS_TOKEN, tokenFromCookie)
-                    map["refresh_token"]?.takeIf { it.isNotBlank() }?.let {
-                        authStore.write(SECRET_REFRESH_TOKEN, it)
+                val candidateAccess = requireNotNull(pastedAccess)
+                if (verifyAccessToken(base, candidateAccess)) {
+                    authStore.remove(SECRET_COOKIE)
+                    authStore.write(SECRET_ACCESS_TOKEN, candidateAccess)
+                    if (pastedRefresh != null) {
+                        authStore.write(SECRET_REFRESH_TOKEN, pastedRefresh)
+                    } else {
+                        authStore.remove(SECRET_REFRESH_TOKEN)
                     }
-                } else {
-                    authStore.write(SECRET_COOKIE, pairs.joinToString("; "))
+                    return@withContext SourceResult.Success(true)
                 }
-                return@withContext SourceResult.Success(true)
+                if (pastedRefresh != null) {
+                    val refreshed = refreshTokensRaw(base, pastedRefresh)
+                    if (refreshed != null) {
+                        authStore.remove(SECRET_COOKIE)
+                        authStore.write(SECRET_ACCESS_TOKEN, refreshed.first)
+                        authStore.write(SECRET_REFRESH_TOKEN, refreshed.second ?: pastedRefresh)
+                        return@withContext SourceResult.Success(true)
+                    }
+                }
+                return@withContext SourceResult.Error(
+                    SourceException.LoginError(
+                        SourceException.LoginFailureKind.CREDENTIALS,
+                        "access_token 无效或已过期（有效期仅 2 小时），请同时提供 refresh_token 或改用账号密码登录"
+                    )
+                )
             }
 
             val email = credential.username?.trim().orEmpty()
@@ -417,9 +440,12 @@ class AliceSwSource internal constructor(
         authStore.remove(SECRET_COOKIE)
     }
 
-    override suspend fun isLoggedIn(): Boolean =
-        !authStore.read(SECRET_ACCESS_TOKEN).isNullOrBlank() ||
-            !authStore.read(SECRET_COOKIE).isNullOrBlank()
+    override suspend fun isLoggedIn(): Boolean {
+        val refresh = authStore.read(SECRET_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
+        if (refresh != null) return true
+        val access = authStore.read(SECRET_ACCESS_TOKEN)?.takeIf { it.isNotBlank() } ?: return false
+        return !isJwtExpired(access, skewMs = 0L)
+    }
 
     override suspend fun getAuthenticationState(): AuthenticationState =
         if (isLoggedIn()) AuthenticationState.Authenticated else AuthenticationState.NotRequired
@@ -428,7 +454,28 @@ class AliceSwSource internal constructor(
         (endpoints.currentBase() ?: runCatching { endpoints.baseUrl() }.getOrNull() ?: "https://alicesw1.homes") +
             "/register"
 
-    private suspend fun tryRefreshToken(base: String, refreshToken: String): Boolean {
+    private suspend fun verifyAccessToken(base: String, accessToken: String): Boolean {
+        val req = Request.Builder()
+            .url("$base/api/v1/users/me")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Origin", base)
+            .header("Referer", "$base/")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        return try {
+            http.newCall(req).executeCancellable().use { response ->
+                response.isSuccessful
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun refreshTokensRaw(base: String, refreshToken: String): Pair<String, String?>? {
         val payload = JSONObject().put("refresh_token", refreshToken).toString()
         val req = Request.Builder()
             .url("$base/api/v1/auth/refresh")
@@ -445,28 +492,39 @@ class AliceSwSource internal constructor(
                         authStore.remove(SECRET_ACCESS_TOKEN)
                         authStore.remove(SECRET_REFRESH_TOKEN)
                     }
-                    return false
+                    return null
                 }
                 val text = response.body?.byteStream()?.use { it.readImportBytes(256 * 1024) }
                     ?.toString(Charsets.UTF_8).orEmpty()
-                val data = JSONObject(text).optJSONObject("data") ?: return false
+                val data = JSONObject(text).optJSONObject("data") ?: return null
                 val tokenObj = data.optJSONObject("tokens") ?: data
                 val nextAccess = tokenObj.optString("access_token").takeIf { it.isNotBlank() }
                     ?: data.optString("access_token").takeIf { it.isNotBlank() }
-                    ?: return false
-                authStore.write(SECRET_ACCESS_TOKEN, nextAccess)
-                (tokenObj.optString("refresh_token").takeIf { it.isNotBlank() }
-                    ?: data.optString("refresh_token").takeIf { it.isNotBlank() })?.let {
-                    authStore.write(SECRET_REFRESH_TOKEN, it)
-                }
-                true
+                    ?: return null
+                val nextRefresh = tokenObj.optString("refresh_token").takeIf { it.isNotBlank() }
+                    ?: data.optString("refresh_token").takeIf { it.isNotBlank() }
+                nextAccess to nextRefresh
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            false
+            null
         }
     }
+
+    private suspend fun refreshTokenLocked(base: String, failedAccessToken: String?): Boolean =
+        tokenRefreshMutex.withLock {
+            val currentAccess = authStore.read(SECRET_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+            if (currentAccess != null && currentAccess != failedAccessToken && !isJwtExpired(currentAccess)) {
+                return@withLock true
+            }
+            val currentRefresh = authStore.read(SECRET_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
+                ?: return@withLock false
+            val refreshed = refreshTokensRaw(base, currentRefresh) ?: return@withLock false
+            authStore.write(SECRET_ACCESS_TOKEN, refreshed.first)
+            refreshed.second?.let { authStore.write(SECRET_REFRESH_TOKEN, it) }
+            true
+        }
 
     private fun isAuthRequiredMessage(message: String): Boolean =
         message.contains("登录") || message.contains("HTTP 401")
@@ -510,8 +568,13 @@ class AliceSwSource internal constructor(
 
     private suspend fun request(url: String, base: String, allowRefresh: Boolean = true): String = withContext(Dispatchers.IO) {
         val target = url.toHttpUrl()
-        val accessToken = authStore.read(SECRET_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
-        val cookie = authStore.read(SECRET_COOKIE)?.takeIf { it.isNotBlank() }
+        var accessToken = authStore.read(SECRET_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+        val refreshToken = authStore.read(SECRET_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
+        if (allowRefresh && refreshToken != null && (accessToken == null || isJwtExpired(accessToken))) {
+            if (refreshTokenLocked(base, failedAccessToken = accessToken)) {
+                accessToken = authStore.read(SECRET_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
+            }
+        }
         val request = Request.Builder()
             .url(target)
             .header("User-Agent", USER_AGENT)
@@ -520,7 +583,6 @@ class AliceSwSource internal constructor(
             .header("Referer", "$base/")
             .apply {
                 if (accessToken != null) header("Authorization", "Bearer $accessToken")
-                if (cookie != null) header("Cookie", cookie)
             }
             .get()
             .build()
@@ -530,8 +592,9 @@ class AliceSwSource internal constructor(
             if (response.code == 401) {
                 val errBody = response.body?.byteStream()?.use { it.readImportBytes(64 * 1024) }
                     ?.toString(Charsets.UTF_8).orEmpty()
-                val refreshToken = authStore.read(SECRET_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
-                if (allowRefresh && refreshToken != null && tryRefreshToken(base, refreshToken)) {
+                if (allowRefresh && !authStore.read(SECRET_REFRESH_TOKEN).isNullOrBlank() &&
+                    refreshTokenLocked(base, failedAccessToken = accessToken)
+                ) {
                     refreshRetry = true
                     return@use ""
                 }
@@ -600,8 +663,74 @@ class AliceSwSource internal constructor(
         internal const val SECRET_REFRESH_TOKEN = "alicesw:refresh_token"
         internal const val SECRET_COOKIE = "alicesw:cookie"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val tokenRefreshMutex = Mutex()
 
         internal const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+        internal fun parseJwtPayload(token: String): JSONObject? {
+            val parts = token.trim().split('.')
+            if (parts.size != 3) return null
+            return runCatching {
+                val decoded = android.util.Base64.decode(
+                    parts[1],
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
+                JSONObject(decoded.toString(Charsets.UTF_8))
+            }.getOrNull()
+        }
+
+        internal fun isJwtExpired(
+            token: String,
+            nowMs: Long = System.currentTimeMillis(),
+            skewMs: Long = 30_000L,
+        ): Boolean {
+            val exp = parseJwtPayload(token)?.optLong("exp", 0L) ?: return false
+            return exp > 0L && exp * 1000L <= nowMs + skewMs
+        }
+
+        internal fun parsePastedTokens(raw: String): Pair<String?, String?> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null to null
+
+            if (trimmed.startsWith("{")) {
+                val json = runCatching { JSONObject(trimmed) }.getOrNull()
+                if (json != null) {
+                    val tokens = json.optJSONObject("tokens")
+                        ?: json.optJSONObject("data")?.optJSONObject("tokens")
+                        ?: json.optJSONObject("data")
+                        ?: json.optJSONObject("state")
+                        ?: json
+                    val access = tokens.optString("access_token").ifBlank { tokens.optString("token") }
+                        .takeIf { it.isNotBlank() }
+                    val refresh = tokens.optString("refresh_token").takeIf { it.isNotBlank() }
+                    if (access != null || refresh != null) return access to refresh
+                }
+            }
+
+            val stripped = trimmed.removePrefix("Authorization:").removePrefix("authorization:")
+                .trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+            if (!stripped.contains('=') && !stripped.contains(';') && stripped.count { it == '.' } == 2) {
+                val type = parseJwtPayload(stripped)?.optString("token_type").orEmpty()
+                return if (type.equals("refresh", ignoreCase = true)) null to stripped else stripped to null
+            }
+
+            var access: String? = null
+            var refresh: String? = null
+            for (segment in trimmed.split(';', '\n', '&')) {
+                val part = segment.trim()
+                val idx = part.indexOf('=')
+                if (idx <= 0) continue
+                val key = part.substring(0, idx).trim().lowercase()
+                val value = part.substring(idx + 1).trim()
+                    .removePrefix("Bearer ").removePrefix("bearer ").trim()
+                if (value.isBlank()) continue
+                when (key) {
+                    "access_token", "token", "jwt", "authorization" -> access = value
+                    "refresh_token" -> refresh = value
+                }
+            }
+            return access to refresh
+        }
     }
 }

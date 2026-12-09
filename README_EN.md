@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.20 release notes (283)](docs/release-1.6.20-2026-12-09.md) · Enables zoomed edge-swipe page turning in 3D comic curl mode (resetting new pages to 1x) and delivers comprehensive download, catalog, auth, and resume fixes across all 14 built-in novel sources.
+[1.6.20.1 release notes (284)](docs/release-1.6.20.1-2026-12-09.md) · Corrects AliceSw authentication to JWT Bearer (browser cookies rejected, paste-token login, proactive refresh before the 2-hour expiry) while retaining the 1.6.20 zoomed 3D edge-swipe page turning and 14-source download/catalog fixes.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 

@@ -92,6 +92,7 @@ fun ZLibraryLoginDialog(
     var loading by remember(source.id) { mutableStateOf(false) }
     var error by remember(source.id) { mutableStateOf<String?>(null) }
     var webLogin by remember(source.id) { mutableStateOf(false) }
+    val usesBearerToken = source.loginUsesBearerToken
     val title = if (siteVerification) "验证 ${source.name}" else "登录 ${source.name}"
     val closeAfterSuccess = paperDismiss(onSuccess)
 
@@ -231,7 +232,7 @@ fun ZLibraryLoginDialog(
 
         if (!isJsSource && !siteVerification) {
             SegmentedPillSelector(
-                options = listOf(0 to tr("账号密码"), 1 to tr("粘贴 Cookie")),
+                options = listOf(0 to tr("账号密码"), 1 to if (usesBearerToken) tr("粘贴 Token") else tr("粘贴 Cookie")),
                 selected = loginMode,
                 onSelect = { if (!loading) { loginMode = it; error = null } },
                 fontSp = 14f,
@@ -378,15 +379,31 @@ fun ZLibraryLoginDialog(
                         }
                     }
                 } else {
-                    OutlinedTextField(
-                        value = cookie,
-                        onValueChange = { cookie = it },
-                        label = { Text("Cookie") },
-                        placeholder = { Text("remix_userid=…; remix_userkey=…") },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
-                        enabled = !loading,
-                        shape = RoundedCornerShape(16.dp),
-                    )
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = cookie,
+                            onValueChange = { cookie = it; error = null },
+                            label = {
+                                Text(if (usesBearerToken) tr("JWT Token（access_token / refresh_token）") else "Cookie")
+                            },
+                            placeholder = {
+                                Text(
+                                    if (usesBearerToken) "access_token=eyJ…; refresh_token=eyJ… 或 Bearer eyJ…"
+                                    else "remix_userid=…; remix_userkey=…"
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+                            enabled = !loading,
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        if (usesBearerToken) {
+                            Text(
+                                text = tr("该站点使用 localStorage 中的 JWT（Authorization: Bearer）鉴权，不使用 Cookie；access_token 有效期仅 2 小时，建议同时粘贴 refresh_token 或直接使用账号密码 + 验证码登录以自动续期。"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
             if (savedCredential != null && loginMode == 0 &&

@@ -407,6 +407,133 @@ class NovelSourceAuditFixesTest {
     }
 
     @Test
+    fun aliceSwRejectsBrowserCookiesValidatesBearerJwtAndProactivelyRefreshesExpiredToken() = runBlocking {
+        context.getSharedPreferences("alicesw_route_cache", Context.MODE_PRIVATE).edit()
+            .putString("domain", "alicesw1.homes")
+            .putLong("timestamp", System.currentTimeMillis())
+            .commit()
+
+        fun makeJwt(tokenType: String, expEpochSeconds: Long): String {
+            fun b64(json: String): String = Base64.encodeToString(
+                json.toByteArray(Charsets.UTF_8),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+            )
+            val header = b64("""{"alg":"HS256","typ":"JWT"}""")
+            val payload = b64(
+                JSONObject().put("user_id", 42).put("token_type", tokenType)
+                    .put("exp", expEpochSeconds).toString()
+            )
+            return "$header.$payload.testsig"
+        }
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        val validAccess = makeJwt("access", nowSec + 7200)
+        val expiredAccess = makeJwt("access", nowSec - 60)
+        val rotatedAccess = makeJwt("access", nowSec + 7200)
+        val refreshJwt = makeJwt("refresh", nowSec + 86400 * 30)
+        val rotatedRefresh = makeJwt("refresh", nowSec + 86400 * 30)
+
+        val memoryStore = object : AliceSwAuthStore {
+            private val data = ConcurrentHashMap<String, String>()
+            override fun read(key: String): String? = data[key]
+            override fun write(key: String, value: String) { data[key] = value }
+            override fun remove(key: String) { data.remove(key) }
+        }
+        val probeClient = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(500).message("No Probe").body("".toResponseBody()).build()
+        }.build()
+        val refreshHits = AtomicInteger(0)
+        val chapterAuthHeaders = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath
+            val auth = req.header("Authorization").orEmpty()
+            when (path) {
+                "/api/v1/users/me" -> if (auth == "Bearer $validAccess" || auth == "Bearer $rotatedAccess") {
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":200,"data":{"id":42}}""".toResponseBody()).build()
+                } else {
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(401).message("Unauthorized")
+                        .body("""{"error":"未提供认证信息"}""".toResponseBody()).build()
+                }
+                "/api/v1/auth/refresh" -> {
+                    refreshHits.incrementAndGet()
+                    val buf = okio.Buffer()
+                    req.body!!.writeTo(buf)
+                    val rToken = JSONObject(buf.readUtf8()).optString("refresh_token")
+                    if (rToken == refreshJwt) {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body(
+                                JSONObject().put(
+                                    "data",
+                                    JSONObject().put("access_token", rotatedAccess)
+                                        .put("refresh_token", rotatedRefresh)
+                                ).toString().toResponseBody()
+                            ).build()
+                    } else {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(401).message("Unauthorized")
+                            .body("""{"error":"无效的刷新令牌"}""".toResponseBody()).build()
+                    }
+                }
+                "/api/v1/chapters/500" -> {
+                    chapterAuthHeaders += auth
+                    assertEquals("Proactive refresh must upgrade expired access token before chapter request", "Bearer $rotatedAccess", auth)
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(
+                            JSONObject().put(
+                                "data",
+                                JSONObject().put("can_read", true).put("content", "<p>主动续期后首跳成功。</p>")
+                            ).toString().toResponseBody()
+                        ).build()
+                }
+                else -> error("Unexpected request: $path")
+            }
+        }.build()
+
+        val source = AliceSwSource(context, AliceSwEndpoints(context, probeClient), client, memoryStore)
+        assertTrue(source.loginUsesBearerToken)
+
+        // 1. Browser preference cookies must be rejected and never saved.
+        val cookieRes = source.login(LoginCredential(cookie = "nb_in=1; zh=hans"))
+        assertTrue(cookieRes is SourceResult.Error)
+        assertTrue((cookieRes as SourceResult.Error).exception.message.orEmpty().contains("JWT"))
+        assertFalse(source.isLoggedIn())
+        assertNull(memoryStore.read(AliceSwSource.SECRET_COOKIE))
+
+        // 2. Invalid/expired access_token without refresh_token must be rejected.
+        val badTokenRes = source.login(LoginCredential(cookie = "Bearer $expiredAccess"))
+        assertTrue(badTokenRes is SourceResult.Error)
+        assertFalse(source.isLoggedIn())
+
+        // 3. Valid Bearer access_token passes /users/me check and marks logged in.
+        assertEquals(SourceResult.Success(true), source.login(LoginCredential(cookie = "Bearer $validAccess")))
+        assertTrue(source.isLoggedIn())
+
+        // Simulate 2-hour expiry on stored access_token with no refresh_token -> isLoggedIn() reports false.
+        memoryStore.write(AliceSwSource.SECRET_ACCESS_TOKEN, expiredAccess)
+        assertFalse(source.isLoggedIn())
+
+        // 4. Pasting expired access_token alongside valid refresh_token validates via /auth/refresh and proactively stores fresh tokens.
+        memoryStore.remove(AliceSwSource.SECRET_ACCESS_TOKEN)
+        assertEquals(
+            SourceResult.Success(true),
+            source.login(LoginCredential(cookie = "access_token=$expiredAccess; refresh_token=$refreshJwt"))
+        )
+        assertEquals(rotatedAccess, memoryStore.read(AliceSwSource.SECRET_ACCESS_TOKEN))
+        assertEquals(rotatedRefresh, memoryStore.read(AliceSwSource.SECRET_REFRESH_TOKEN))
+        assertEquals(1, refreshHits.get())
+
+        // 5. Stored expired access_token + refresh_token proactively refreshes BEFORE calling /api/v1/chapters/500 (zero 401).
+        memoryStore.write(AliceSwSource.SECRET_ACCESS_TOKEN, expiredAccess)
+        memoryStore.write(AliceSwSource.SECRET_REFRESH_TOKEN, refreshJwt)
+        assertTrue(source.isLoggedIn())
+        assertEquals("主动续期后首跳成功。", value(source.getChapterText("500")))
+        assertEquals(listOf("Bearer $rotatedAccess"), chapterAuthHeaders)
+        assertEquals(2, refreshHits.get())
+    }
+
+    @Test
     fun allBuiltInNovelSourcesWithCaptchaFlagExposeCaptchaApiAndRejectBlindSubmit() = runBlocking {
         context.getSharedPreferences("alicesw_route_cache", Context.MODE_PRIVATE).edit()
             .putString("domain", "alicesw1.homes")
