@@ -3,10 +3,14 @@ package com.example.ui.source
 import com.example.i18n.tr
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -18,6 +22,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -29,6 +36,7 @@ import com.example.data.CredentialVault
 import com.example.data.VaultCredential
 import com.example.library.ZLibraryWebLoginDialog
 import com.example.source.BookSource
+import com.example.source.LoginCaptchaChallenge
 import com.example.source.LoginCredential
 import com.example.source.SourceException
 import com.example.source.SourceResult
@@ -75,12 +83,48 @@ fun ZLibraryLoginDialog(
     var username by remember(source.id) { mutableStateOf(savedCredential?.username.orEmpty()) }
     var password by remember(source.id) { mutableStateOf(savedCredential?.password.orEmpty()) }
     var cookie by remember(source.id) { mutableStateOf("") }
+    var showCaptcha by remember(source.id) { mutableStateOf(source.loginRequiresCaptcha) }
+    var captcha by remember(source.id) { mutableStateOf<LoginCaptchaChallenge?>(null) }
+    var captchaAnswer by remember(source.id) { mutableStateOf("") }
+    var captchaLoading by remember(source.id) { mutableStateOf(false) }
+    var captchaError by remember(source.id) { mutableStateOf<String?>(null) }
     var saveToVault by remember(source.id) { mutableStateOf(true) }
     var loading by remember(source.id) { mutableStateOf(false) }
     var error by remember(source.id) { mutableStateOf<String?>(null) }
     var webLogin by remember(source.id) { mutableStateOf(false) }
     val title = if (siteVerification) "验证 ${source.name}" else "登录 ${source.name}"
     val closeAfterSuccess = paperDismiss(onSuccess)
+
+    fun refreshCaptcha() {
+        if (captchaLoading) return
+        captchaLoading = true
+        captchaError = null
+        captchaAnswer = ""
+        scope.launch {
+            try {
+                when (val fetched = source.fetchLoginCaptcha()) {
+                    is SourceResult.Success -> {
+                        captcha = fetched.data
+                        captchaError = null
+                    }
+                    is SourceResult.Error -> {
+                        captcha = null
+                        captchaError = fetched.exception.message ?: tr("图片验证码加载失败，点击重试")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                captchaLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(source.id, loginMode, showCaptcha) {
+        if (!siteVerification && loginMode == 0 && showCaptcha && captcha == null && !captchaLoading && captchaError == null) {
+            refreshCaptcha()
+        }
+    }
 
     fun saveCredentialIfNeeded() {
         if (saveToVault && !siteVerification && loginMode == 0 &&
@@ -112,7 +156,8 @@ fun ZLibraryLoginDialog(
         val canSubmit = !loading && when {
             xbookcnCookieMode -> cookie.isNotBlank()
             siteVerification -> true
-            loginMode == 0 -> username.isNotBlank() && password.isNotBlank()
+            loginMode == 0 -> username.isNotBlank() && password.isNotBlank() &&
+                (!showCaptcha || (captcha != null && captchaAnswer.trim().isNotEmpty()))
             else -> cookie.isNotBlank()
         }
         val submit: () -> Unit = {
@@ -124,7 +169,16 @@ fun ZLibraryLoginDialog(
                     val credential = if (siteVerification || loginMode == 1) {
                         LoginCredential(cookie = cookie)
                     } else {
-                        LoginCredential(username = username.trim(), password = password)
+                        LoginCredential(
+                            username = username.trim(),
+                            password = password,
+                            extraData = if (showCaptcha && captcha != null) {
+                                mapOf(
+                                    LoginCredential.EXTRA_CAPTCHA_ID to captcha!!.id,
+                                    LoginCredential.EXTRA_CAPTCHA_ANSWER to captchaAnswer.trim(),
+                                )
+                            } else emptyMap(),
+                        )
                     }
                     try {
                         when (val result = source.login(credential)) {
@@ -137,6 +191,23 @@ fun ZLibraryLoginDialog(
                                 loading = false
                                 error = result.exception.message ?: "登录失败"
                                 val kind = (result.exception as? SourceException.LoginError)?.kind
+                                if (showCaptcha && loginMode == 0) {
+                                    refreshCaptcha()
+                                } else if (!siteVerification && !webFallbackAvailable && loginMode == 0 &&
+                                    kind == SourceException.LoginFailureKind.NEEDS_VERIFICATION
+                                ) {
+                                    when (val fetched = source.fetchLoginCaptcha()) {
+                                        is SourceResult.Success -> {
+                                            showCaptcha = true
+                                            captcha = fetched.data
+                                            captchaAnswer = ""
+                                            captchaError = null
+                                        }
+                                        is SourceResult.Error -> {
+                                            captchaError = fetched.exception.message
+                                        }
+                                    }
+                                }
                                 if (webFallbackAvailable && (kind == null || kind in setOf(
                                         SourceException.LoginFailureKind.CREDENTIALS,
                                         SourceException.LoginFailureKind.NEEDS_VERIFICATION,
@@ -224,7 +295,88 @@ fun ZLibraryLoginDialog(
                 label = "sourceLoginMethod",
             ) { mode ->
                 if (mode == 0) {
-                    SourceCredentialFields(username, { username = it; error = null }, password, { password = it; error = null }, !loading, submit)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SourceCredentialFieldsContent(
+                            username = username,
+                            onUsernameChange = { username = it; error = null },
+                            password = password,
+                            onPasswordChange = { password = it; error = null },
+                            enabled = !loading,
+                            passwordImeAction = if (showCaptcha) ImeAction.Next else ImeAction.Done,
+                            onSubmit = submit,
+                        )
+                        if (showCaptcha) {
+                            val currentCaptcha = captcha
+                            val bitmap = remember(currentCaptcha) {
+                                currentCaptcha?.imageBytes?.let { bytes ->
+                                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                                }
+                            }
+                            val maxLen = currentCaptcha?.maxLength ?: 6
+                            val uppercaseOnly = currentCaptcha?.uppercase ?: true
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = captchaAnswer,
+                                    onValueChange = { raw ->
+                                        val cleaned = raw.filter { !it.isWhitespace() }.take(maxLen)
+                                        captchaAnswer = if (uppercaseOnly) cleaned.uppercase() else cleaned
+                                        error = null
+                                    },
+                                    label = { Text(tr("图片验证码")) },
+                                    placeholder = { Text(tr("输入验证码")) },
+                                    singleLine = true,
+                                    enabled = !loading,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Ascii,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(132.dp)
+                                        .height(52.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                        .clickable(enabled = !loading && !captchaLoading) { refreshCaptcha() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        captchaLoading -> CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        bitmap != null -> Image(
+                                            bitmap = bitmap,
+                                            contentDescription = tr("图片验证码"),
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize().padding(4.dp),
+                                        )
+                                        else -> Text(
+                                            tr("点击刷新"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = captchaError ?: currentCaptcha?.hint ?: tr("看不清？点图片换一张"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (captchaError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 } else {
                     OutlinedTextField(
                         value = cookie,
@@ -368,6 +520,25 @@ internal fun SourceCredentialFields(
     onPasswordChange: (String) -> Unit,
     enabled: Boolean,
     onSubmit: () -> Unit,
+) = SourceCredentialFieldsContent(
+    username = username,
+    onUsernameChange = onUsernameChange,
+    password = password,
+    onPasswordChange = onPasswordChange,
+    enabled = enabled,
+    passwordImeAction = ImeAction.Done,
+    onSubmit = onSubmit,
+)
+
+@Composable
+private fun SourceCredentialFieldsContent(
+    username: String,
+    onUsernameChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    enabled: Boolean,
+    passwordImeAction: ImeAction,
+    onSubmit: () -> Unit,
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -390,7 +561,7 @@ internal fun SourceCredentialFields(
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = passwordImeAction),
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             trailingIcon = {
                 AppIconButton(

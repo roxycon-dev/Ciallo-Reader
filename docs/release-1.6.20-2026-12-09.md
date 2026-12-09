@@ -8,7 +8,7 @@
 - **内置小说源全面排查与修复**：
   - **爱下电子书（`ixdzs8`）**：由于原第三方 `down7` 子域下载证书过期，改为接入主站目录与章节页，支持在线阅读与 4 并发断点续传本地打包 EPUB；同步修复 TXT 完整性校验对章首缩进重复标题的误拒。
   - **全本小说网（`quanben`）**：修复长篇小说 `list.html` 只展示前约 47 章的问题，自动展开 `list.jsonp` 完整目录，并允许正文内装饰性 `<svg>` 不再误杀完整章节。
-  - **爱丽丝书屋（`alicesw`）**：区分第 4 章起 HTTP 401 `GUEST_LOGIN_REQUIRED` 鉴权提示与网络故障，避免污染可用线路池或误报书籍不存在；新增邮箱密码/Token/Cookie 登录与自动刷新，开放书源管理登录入口，整本打包接入断点续传。
+  - **爱丽丝书屋（`alicesw`）**：区分第 4 章起 HTTP 401 `GUEST_LOGIN_REQUIRED` 鉴权提示与网络故障，避免污染可用线路池或误报书籍不存在；新增邮箱密码/Token/Cookie 登录与自动刷新，支持在登录弹窗内加载并输入图形验证码（失败自动刷新，且对后续触发验证的书源提供动态验证码兜底），整本打包接入断点续传。
   - **拷贝漫画·轻小说（`copymanga_novel`）**：统一详情页格式为 `epub`，支持纯插图卷并增加图片文件头 MIME 识别兜底，正文/插图下载补齐瞬断重试。
   - **其他小说源与下载器统一加固**：笔趣阁（`biquge_co`）增加“内容正在获取中”检测与重试；御宅书屋（`xyuzhaiwu`）目录分页改为多轮广度优先抓取；SF轻小说（`sfacg`）与话本小说（`ihuaben`）允许 VIP/付费作品正常打开详情页并提示原因；番茄公开聚合（`fanqie`）非正常状态码改为可重试网络异常；书阁（`xbookcn`）接入断点续传；Novelia（`auto_novel`）目录核对加入 NFKC 规范化；`DownloadWorker` 将全部章节打包源纳入统一断点续传策略。
 
@@ -18,8 +18,8 @@
 
 ## 验证
 
-- 单元测试：`NovelSourceAuditFixesTest`（9/9）、`AliceSwParserTest`、`FanqieGatewayTest`、`CopyMangaNovelSourceTest`、`PublisherNovelSourceTest`、`WebNovelEndToEndTest`、`GuestNovelIntegrityTest`、`GuestNovelResumeTest` 及 `ComicCurlGestureArbitrationTest`、`ComicReaderConfigTest`、`ComicGestureLogicTest` 通过；`:app:compileDebugAndroidTestKotlin` 编译通过。
-- 正式包 `Ciallo-Reader-v1.6.20.apk`，31,615,394 字节，SHA-256 `b4c87608c475d378f135e82c6f7d35b6ac89a22d3bb567c0ab5ba09d400b2360`，`:app:verifyReleaseSigning` 与 `:app:lintVitalRelease` 通过。
+- 单元测试：`NovelSourceAuditFixesTest`（10/10，含爱丽丝书屋图形验证码登录、错误码分类与全内置源验证码契约检查）、`AliceSwParserTest`、`FanqieGatewayTest`、`CopyMangaNovelSourceTest`、`PublisherNovelSourceTest`、`WebNovelEndToEndTest`、`GuestNovelIntegrityTest`、`GuestNovelResumeTest` 及 `ComicCurlGestureArbitrationTest`、`ComicReaderConfigTest`、`ComicGestureLogicTest` 通过；`:app:compileDebugAndroidTestKotlin` 编译通过。
+- 正式包 `Ciallo-Reader-v1.6.20.apk`，31,622,790 字节，SHA-256 `d2fd5a7ff3206193df39a385c7e71c857690b679da69143868e07432637e8f0f`，`:app:verifyReleaseSigning` 与 `:app:lintVitalRelease` 通过。
 
 ## English
 
@@ -27,7 +27,7 @@
 - **Comprehensive fixes across all 14 built-in novel sources**:
   - **Ixdzs (`ixdzs8`)**: Switched from the expired `down7` archive host to main-host chapter directory and content endpoints with resumable EPUB packing, and prevented echoed chapter headings from failing TXT integrity checks.
   - **Quanben (`quanben`)**: Expanded long-book catalogs via `list.jsonp` instead of truncating at ~47 chapters, and tolerated decorative inline `<svg>` when real text is present.
-  - **AliceSw (`alicesw`)**: Handled HTTP 401 `GUEST_LOGIN_REQUIRED` cleanly without poisoning endpoint health caches, added email/password, token, and cookie authentication + refresh with UI login access, and added checkpoint resume to EPUB packing.
+  - **AliceSw (`alicesw`)**: Handled HTTP 401 `GUEST_LOGIN_REQUIRED` cleanly without poisoning endpoint health caches, added email/password, token, and cookie authentication + refresh with inline image captcha support (`POST /api/v1/auth/captcha`) and dynamic `NEEDS_VERIFICATION` fallback in the login dialog, and added checkpoint resume to EPUB packing.
   - **CopyManga Light Novel (`copymanga_novel`)**: Aligned detail format to `epub`, accepted illustration-only volumes with header MIME fallback, and added IO retries for chapter/illustration downloads.
   - **Additional sources & download worker**: Added placeholder detection and retry for `"内容正在获取中"` (`biquge_co`), multi-wave BFS pagination for `xyuzhaiwu`, graceful VIP notices in `sfacg`/`ihuaben` details, retryable network errors for `fanqie`, checkpoint resume for `xbookcn`, NFKC title comparison for `auto_novel`, and unified `DownloadWorker` retry coverage across all chapter-packed sources.
 
@@ -37,8 +37,8 @@
 
 ## 下载
 
-- [Ciallo-Reader-v1.6.20.apk](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.20/Ciallo-Reader-v1.6.20.apk) · 31,615,394 字节
-- SHA-256 `b4c87608c475d378f135e82c6f7d35b6ac89a22d3bb567c0ab5ba09d400b2360`
+- [Ciallo-Reader-v1.6.20.apk](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.20/Ciallo-Reader-v1.6.20.apk) · 31,622,790 字节
+- SHA-256 `d2fd5a7ff3206193df39a385c7e71c857690b679da69143868e07432637e8f0f`
 - [SHA256SUMS.txt](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.20/SHA256SUMS.txt)
 
 [GitHub Release and checksums](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.20)

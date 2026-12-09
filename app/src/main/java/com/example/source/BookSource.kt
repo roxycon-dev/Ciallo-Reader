@@ -27,6 +27,13 @@ interface BookSource {
     suspend fun logout()
     suspend fun isLoggedIn(): Boolean
 
+    /** True when password login requires an interactive image captcha fetched via [fetchLoginCaptcha]. */
+    val loginRequiresCaptcha: Boolean get() = false
+
+    /** Fetch a fresh image captcha challenge for interactive login UI. */
+    suspend fun fetchLoginCaptcha(): SourceResult<LoginCaptchaChallenge> =
+        SourceResult.Error(SourceException.ParseError(tr("当前书源未提供图片验证码接口")))
+
     /** Source-provided account registration page, when available. */
     suspend fun getRegistrationUrl(): String? = null
 

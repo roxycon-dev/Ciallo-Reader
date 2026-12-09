@@ -258,6 +258,8 @@ class NovelSourceAuditFixesTest {
             override fun remove(key: String) { data.remove(key) }
         }
         val refreshCount = AtomicInteger(0)
+        val loginCalls = AtomicInteger(0)
+        val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
         val probeClient = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(500).message("No Probe").body("".toResponseBody()).build()
@@ -268,15 +270,46 @@ class NovelSourceAuditFixesTest {
             val path = req.url.encodedPath
             val auth = req.header("Authorization").orEmpty()
             when {
-                path == "/api/v1/auth/login" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                path == "/api/v1/auth/captcha" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
                     .code(200).message("OK")
                     .body(
                         JSONObject().put(
                             "data",
-                            JSONObject().put("access_token", "expired-or-first-token")
-                                .put("refresh_token", "refresh-1")
+                            JSONObject().put("captcha_id", "cap-1")
+                                .put("image", "data:image/png;base64,$samplePngBase64")
+                                .put("expires_in", 300)
                         ).toString().toResponseBody()
                     ).build()
+                path == "/api/v1/auth/login" -> {
+                    loginCalls.incrementAndGet()
+                    val buf = okio.Buffer()
+                    req.body!!.writeTo(buf)
+                    val bodyJson = JSONObject(buf.readUtf8())
+                    assertEquals("u@example.com", bodyJson.optString("email"))
+                    assertEquals("pw", bodyJson.optString("password"))
+                    assertEquals("cap-1", bodyJson.optString("captcha_id"))
+                    if (bodyJson.optString("captcha_answer") == "WRONG") {
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(400).message("Bad Request")
+                            .body(
+                                JSONObject().put("code", 400)
+                                    .put("error", "图片验证码错误，请重新输入")
+                                    .put("message", "CAPTCHA_INVALID")
+                                    .toString().toResponseBody()
+                            ).build()
+                    } else {
+                        assertEquals("AB12", bodyJson.optString("captcha_answer"))
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .body(
+                                JSONObject().put(
+                                    "data",
+                                    JSONObject().put("access_token", "expired-or-first-token")
+                                        .put("refresh_token", "refresh-1")
+                                ).toString().toResponseBody()
+                            ).build()
+                    }
+                }
                 path == "/api/v1/auth/refresh" -> {
                     refreshCount.incrementAndGet()
                     Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
@@ -312,17 +345,94 @@ class NovelSourceAuditFixesTest {
         }.build()
 
         val source = AliceSwSource(context, endpoints, client, memoryStore)
+        assertTrue(source.loginRequiresCaptcha)
         // Guest hit on chapter 4 must fail with login guidance, NOT BookNotFound, and NOT clear current endpoint.
         val err = (source.getChapterText("400") as SourceResult.Error).exception
         assertTrue("Expected ParseError with login hint, got $err", err is SourceException.ParseError)
         assertTrue(err.message.orEmpty().contains("登录"))
         assertEquals("https://alicesw1.homes", endpoints.currentBase())
 
-        // Login via email/password, trigger 401 refresh flow, and succeed reading chapter 4.
-        assertEquals(SourceResult.Success(true), source.login(LoginCredential(username = "u@example.com", password = "pw")))
+        // Missing captcha must fail locally with NEEDS_VERIFICATION before sending blind login request.
+        val missingCap = (source.login(LoginCredential(username = "u@example.com", password = "pw")) as SourceResult.Error).exception
+        assertTrue(missingCap is SourceException.LoginError)
+        assertEquals(SourceException.LoginFailureKind.NEEDS_VERIFICATION, (missingCap as SourceException.LoginError).kind)
+        assertEquals(0, loginCalls.get())
+
+        // Fetch captcha and test wrong captcha classification.
+        val challenge = value(source.fetchLoginCaptcha())
+        assertEquals("cap-1", challenge.id)
+        assertArrayEquals(Base64.decode(samplePngBase64, Base64.DEFAULT), challenge.imageBytes)
+
+        val badCap = (source.login(
+            LoginCredential(
+                username = "u@example.com",
+                password = "pw",
+                extraData = mapOf(
+                    LoginCredential.EXTRA_CAPTCHA_ID to challenge.id,
+                    LoginCredential.EXTRA_CAPTCHA_ANSWER to "WRONG"
+                )
+            )
+        ) as SourceResult.Error).exception
+        assertEquals(SourceException.LoginFailureKind.NEEDS_VERIFICATION, (badCap as SourceException.LoginError).kind)
+
+        // Login with valid lowercase/whitespace captcha normalizes to uppercase AB12, triggers 401 refresh flow, and reads chapter 4.
+        assertEquals(
+            SourceResult.Success(true),
+            source.login(
+                LoginCredential(
+                    username = "u@example.com",
+                    password = "pw",
+                    extraData = mapOf(
+                        LoginCredential.EXTRA_CAPTCHA_ID to challenge.id,
+                        LoginCredential.EXTRA_CAPTCHA_ANSWER to " ab12 "
+                    )
+                )
+            )
+        )
         assertTrue(source.isLoggedIn())
         assertEquals("登录后第4章完整正文。", value(source.getChapterText("400")))
         assertEquals(1, refreshCount.get())
+    }
+
+    @Test
+    fun allBuiltInNovelSourcesWithCaptchaFlagExposeCaptchaApiAndRejectBlindSubmit() = runBlocking {
+        context.getSharedPreferences("alicesw_route_cache", Context.MODE_PRIVATE).edit()
+            .putString("domain", "alicesw1.homes")
+            .putLong("timestamp", System.currentTimeMillis())
+            .commit()
+        val pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+        val mockClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath == "/api/v1/auth/captcha") {
+                Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(JSONObject().put("data", JSONObject().put("captcha_id", "c-contract").put("image", "data:image/png;base64,$pngB64")).toString().toResponseBody())
+                    .build()
+            } else {
+                Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(500).message("No Probe").body("".toResponseBody()).build()
+            }
+        }.build()
+        val memoryStore = object : AliceSwAuthStore {
+            private val data = ConcurrentHashMap<String, String>()
+            override fun read(key: String): String? = data[key]
+            override fun write(key: String, value: String) { data[key] = value }
+            override fun remove(key: String) { data.remove(key) }
+        }
+        val builtInNovelSources = listOf(
+            AutoNovelSource(context),
+            Wenku8LibrarySource(context),
+            IxdzsSource(context),
+            CopyMangaNovelSource(context),
+            XbookcnSource(context),
+            AliceSwSource(context, AliceSwEndpoints(context, mockClient), mockClient, memoryStore),
+        ) + PublicNovelSources.all(context) + WebNovelSources.all(context)
+
+        assertTrue(builtInNovelSources.any { it.id == "alicesw" && it.loginRequiresCaptcha })
+        for (source in builtInNovelSources.filter { it.loginRequiresCaptcha }) {
+            val fetched = source.fetchLoginCaptcha()
+            assertTrue("${source.id} declared loginRequiresCaptcha=true but fetchLoginCaptcha failed: $fetched", fetched is SourceResult.Success)
+            val err = source.login(LoginCredential(username = "a@b.com", password = "pw"))
+            assertTrue("${source.id} must reject password login without captcha", err is SourceResult.Error)
+        }
     }
 
     @Test

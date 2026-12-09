@@ -11,6 +11,7 @@ import com.example.source.ComicChapter
 import com.example.source.ComicSource
 import com.example.source.DetailLink
 import com.example.source.DownloadInfo
+import com.example.source.LoginCaptchaChallenge
 import com.example.source.LoginCredential
 import com.example.source.SearchBook
 import com.example.source.SharedHttpTransport
@@ -227,6 +228,48 @@ class AliceSwSource internal constructor(
         return DetailLink.valid("$base/books/$bookNo")
     }
 
+    override val loginRequiresCaptcha: Boolean = true
+
+    override suspend fun fetchLoginCaptcha(): SourceResult<LoginCaptchaChallenge> = withContext(Dispatchers.IO) {
+        try {
+            val base = baseUrlOrThrow()
+            val req = Request.Builder()
+                .url("$base/api/v1/auth/captcha")
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .header("Referer", "$base/")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            http.newCall(req).executeCancellable().use { response ->
+                val text = response.body?.byteStream()?.use { it.readImportBytes(256 * 1024) }
+                    ?.toString(Charsets.UTF_8).orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext SourceResult.Error(
+                        SourceException.NetworkError("获取图片验证码失败（HTTP ${response.code}）")
+                    )
+                }
+                val data = JSONObject(text).optJSONObject("data")
+                    ?: return@withContext SourceResult.Error(SourceException.ParseError("爱丽丝书屋未返回验证码数据"))
+                val captchaId = data.optString("captcha_id").trim()
+                val rawImage = data.optString("image").trim()
+                val base64Payload = rawImage.substringAfter("base64,", rawImage).trim()
+                val imageBytes = if (base64Payload.isNotEmpty()) {
+                    android.util.Base64.decode(base64Payload, android.util.Base64.DEFAULT)
+                } else ByteArray(0)
+                if (captchaId.isBlank() || imageBytes.isEmpty()) {
+                    return@withContext SourceResult.Error(SourceException.ParseError("爱丽丝书屋验证码格式无效"))
+                }
+                SourceResult.Success(LoginCaptchaChallenge(id = captchaId, imageBytes = imageBytes))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException) {
+            SourceResult.Error(e)
+        } catch (e: Exception) {
+            SourceResult.Error(SourceException.NetworkError("获取图片验证码失败，请稍后重试", e))
+        }
+    }
+
     override suspend fun login(credential: LoginCredential): SourceResult<Boolean> = withContext(Dispatchers.IO) {
         try {
             val rawCookie = credential.cookie?.trim().orEmpty()
@@ -271,10 +314,22 @@ class AliceSwSource internal constructor(
                     )
                 )
             }
+            val captchaId = credential.extraData[LoginCredential.EXTRA_CAPTCHA_ID]?.trim().orEmpty()
+            val captchaAnswer = credential.extraData[LoginCredential.EXTRA_CAPTCHA_ANSWER]?.trim().orEmpty().uppercase()
+            if (captchaId.isBlank() || captchaAnswer.isBlank()) {
+                return@withContext SourceResult.Error(
+                    SourceException.LoginError(
+                        SourceException.LoginFailureKind.NEEDS_VERIFICATION,
+                        "请输入图片验证码"
+                    )
+                )
+            }
             val base = baseUrlOrThrow()
             val payload = JSONObject()
                 .put("email", email)
                 .put("password", password)
+                .put("captcha_id", captchaId)
+                .put("captcha_answer", captchaAnswer)
                 .toString()
             val req = Request.Builder()
                 .url("$base/api/v1/auth/login")
@@ -289,7 +344,10 @@ class AliceSwSource internal constructor(
                 val json = runCatching { JSONObject(text) }.getOrNull()
                 if (!response.isSuccessful) {
                     val serverMsg = json?.optString("error")?.ifBlank { json.optString("message") }.orEmpty()
+                    val apiCode = json?.optString("message").orEmpty()
                     val kind = when {
+                        apiCode.contains("CAPTCHA", ignoreCase = true) ||
+                            serverMsg.contains("验证码") -> SourceException.LoginFailureKind.NEEDS_VERIFICATION
                         response.code == 429 -> SourceException.LoginFailureKind.RATE_LIMITED
                         response.code >= 500 -> SourceException.LoginFailureKind.SERVER_ERROR
                         else -> SourceException.LoginFailureKind.CREDENTIALS
