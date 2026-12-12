@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeLeft
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -106,6 +107,108 @@ class OnlineNovelReaderDeviceTest {
         compose.onRoot().performTouchInput { click(center) }
         compose.onNodeWithContentDescription("本章进度").assertIsDisplayed()
         compose.runOnIdle { ttsManager.release() }
+    }
+
+    @Test fun fullReaderSharesMenusAndLoadsAndRetriesTheSelectedChapter() {
+        val first = ComicChapter("100", "第一章")
+        val second = ComicChapter("300", "第二章")
+        val initial = OnlineNovelPage(first, body("旧"), 1)
+        val state = mutableStateOf(OnlineNovelChapterState(initial, first))
+        val pages = mutableStateOf(mapOf(first.id to initial))
+        val context = compose.activity.applicationContext
+        val prefs = PreferencesManager(context)
+        val mode = prefs.pageTurnMode
+        val tts = TtsManager(context)
+        var attempts = 0
+        val visited = mutableListOf<String>()
+        val marked = mutableStateOf(emptySet<String>())
+        try {
+            prefs.pageTurnMode = 4
+            compose.setContent {
+                MyApplicationTheme {
+                    OnlineBookReader(
+                        work = com.example.source.SearchBook("session", "test", "在线阅读", "作者"),
+                        catalog = listOf(first, second), state = state.value, pages = pages.value,
+                        marked = marked.value, prefs = prefs, tts = tts,
+                        load = { chapter ->
+                            if (chapter == second) {
+                                attempts++
+                                if (attempts <= 2) state.value = state.value.copy(requested = second, error = "测试断线")
+                                else {
+                                    val page = OnlineNovelPage(second, body("新"), 1)
+                                    pages.value = pages.value + (second.id to page)
+                                    state.value = OnlineNovelChapterState(page, second)
+                                }
+                            } else state.value = OnlineNovelChapterState(initial, first)
+                        },
+                        openExternal = {}, bookmark = { c, _, enabled ->
+                            marked.value = if (enabled) setOf(c.id) else emptySet()
+                        },
+                        position = { c, _, _, _, _ -> visited.add(c.id) }, continuation = null,
+                        onRecord = {}, onSession = {}, onBack = {}
+                    )
+                }
+            }
+            compose.onNodeWithText("旧段落 0", substring = true).assertIsDisplayed()
+            compose.onRoot().performTouchInput { click(center) }
+            compose.onNodeWithContentDescription("目录").assertIsDisplayed()
+            compose.onNodeWithContentDescription("书签").performClick()
+            compose.runOnIdle { assertEquals(setOf(first.id), marked.value) }
+            compose.onNodeWithContentDescription("下一章").performClick()
+            compose.onNodeWithText("测试断线", substring = true).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(1, attempts); assertTrue(second.id !in visited) }
+            compose.onNodeWithText("返回阅读").performClick()
+            compose.onNodeWithText("旧段落 0", substring = true).assertIsDisplayed()
+            compose.onRoot().performTouchInput { click(center) }
+            compose.onNodeWithContentDescription("下一章").performClick()
+            compose.onNodeWithText("重试加载").performClick()
+            compose.onNodeWithText("新段落 0", substring = true).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(3, attempts); assertTrue(second.id in visited) }
+        } finally {
+            compose.runOnIdle { tts.release() }
+            prefs.pageTurnMode = mode
+        }
+    }
+
+    @Test fun pagedOnlineReaderSwipesToNextChapterWithoutLoadingTheWholeBook() {
+        val catalog = listOf(ComicChapter("1", "第一章"), ComicChapter("2", "第二章"), ComicChapter("3", "第三章"))
+        val initial = OnlineNovelPage(catalog.first(), "第一页正文。", 1)
+        val state = mutableStateOf(OnlineNovelChapterState(initial, catalog.first()))
+        val pages = mutableStateOf(mapOf("1" to initial))
+        val context = compose.activity.applicationContext
+        val prefs = PreferencesManager(context)
+        val mode = prefs.pageTurnMode
+        val tts = TtsManager(context)
+        val requests = mutableListOf<String>()
+        val visited = mutableListOf<String>()
+        try {
+            prefs.pageTurnMode = 2
+            compose.setContent {
+                MyApplicationTheme {
+                    OnlineBookReader(
+                        work = com.example.source.SearchBook("swipe", "test", "滑动翻页", "作者"),
+                        catalog = catalog, state = state.value, pages = pages.value,
+                        marked = emptySet(), prefs = prefs, tts = tts,
+                        load = { chapter ->
+                            requests += chapter.id
+                            val page = OnlineNovelPage(chapter, "第二页正文。", 1)
+                            pages.value = pages.value + (chapter.id to page)
+                            state.value = OnlineNovelChapterState(page, chapter)
+                        },
+                        openExternal = {}, bookmark = { _, _, _ -> },
+                        position = { c, _, _, _, _ -> visited.add(c.id) }, continuation = null,
+                        onRecord = {}, onSession = {}, onBack = {}
+                    )
+                }
+            }
+            compose.waitUntil(8000) { "1" in visited }
+            compose.onRoot().performTouchInput { swipeLeft() }
+            compose.waitUntil(8000) { "2" in visited }
+            compose.runOnIdle { assertEquals(listOf("2"), requests) }
+        } finally {
+            compose.runOnIdle { tts.release() }
+            prefs.pageTurnMode = mode
+        }
     }
 
     private fun body(prefix: String): String = List(60) { "${prefix}段落 $it" }.joinToString("\n\n")

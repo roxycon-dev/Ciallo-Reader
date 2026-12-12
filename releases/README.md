@@ -1,5 +1,9 @@
 # releases
 
+**1.7.0 / 286** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.7.0) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.7.0/Ciallo-Reader-v1.7.0.apk) · [SHA-256](SHA256SUMS-v1.7.0.txt) · [发布说明](../docs/release-1.7.0-2026-12-12.md)
+
+在线小说复用离线阅读器，新增目录搜索和筛选，优化整本下载、乱码识别与章节分页处理。
+
 **1.6.21 / 285** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.21) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.21/Ciallo-Reader-v1.6.21.apk) · [SHA-256](SHA256SUMS-v1.6.21.txt) · [发布说明](../docs/release-1.6.21-2026-12-12.md)
 
 漫画整本补缺、目录排序、长图翻页、作品编号、小说下载提速和书架封面优化。

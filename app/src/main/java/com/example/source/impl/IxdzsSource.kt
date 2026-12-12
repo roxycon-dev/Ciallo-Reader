@@ -78,7 +78,7 @@ class IxdzsSource(
         suspend fun fetchOnce(): org.jsoup.nodes.Document {
             val response = http.newCall(request()).executeCancellable()
             val code = response.code
-            val html = response.use { it.readSourceText() }
+            val html = response.use { it.readNovelHtml() }
             val blocked = code !in 200..299 || SourceResponse.problem(html) != null ||
                 html.contains("<title>Loading...</title>", ignoreCase = true)
             if (!blocked) return Jsoup.parse(html, url.toString())
@@ -220,6 +220,7 @@ class IxdzsSource(
             ?: error(tr("爱下电子书未返回可读章节正文"))
         val copy = root.clone()
         copy.select("script, style, noscript, ins, iframe, .ad, .ads, h1, h2, h3").remove()
+        cleanNovelMarkup(copy)
         val parts = extractParts(copy).filterIsInstance<NovelPart.Text>()
         validateParts(parts)
         val joined = parts.joinToString("\n") { it.value }

@@ -159,6 +159,47 @@ class PublisherNovelSourceTest {
         assertTrue(dl.url.endsWith("#${WebNovelSource.EPUB_MARKER}"))
     }
 
+    @Test fun wholeEpubRetriesOnlyBrokenChapterAndKeepsQueryPagesInOrder() = runBlocking {
+        val first = java.util.concurrent.atomic.AtomicInteger()
+        val second = java.util.concurrent.atomic.AtomicInteger()
+        val source = WebNovelSource(context, WebNovelSite.SUDUGU, client { url ->
+            when (url.encodedPath) {
+                "/2157/" -> """
+                    <div class="itemtxt"><h1><a href="/2157/#dir">分页测试</a></h1></div>
+                    <div id="list"><ul><li><a href="/2157/100.html">第1章 开始</a></li>
+                    <li><a href="/2157/200.html">第2章 尾声</a></li></ul></div>"""
+                "/2157/100.html" -> when {
+                    url.queryParameter("page") == "2" -> """
+                        <div class="con"><p>接下来的文字应该紧跟第一页出现。</p></div>
+                        <a href="/2157/200.html">下一页</a>"""
+                    first.incrementAndGet() == 1 -> """<div class="con"><p>本章未完，请点击下一页</p></div>"""
+                    else -> """
+                        <div class="con"><p>第一段文字应当完整保留下来。<i class="iconfont">&#xe012;</i></p>
+                        <p>本章未完，请点击下一页</p></div><a href="?page=2">下一页</a>"""
+                }
+                "/2157/200.html" -> {
+                    second.incrementAndGet()
+                    """<div class="con"><p>这是最后一章，不能混入前一个章节的正文。</p></div>"""
+                }
+                else -> error("Unexpected $url")
+            }
+        })
+        val file = java.io.File.createTempFile("paged", ".epub", context.cacheDir)
+        try {
+            val download = value(source.getDownloadInfo("/2157/"))
+            com.example.download.WebNovelEpub.write(source, download.url, file) { _, _ -> }
+            val summary = com.example.download.GuestNovelIntegrity.epub(file)
+            assertEquals(listOf("第1章 开始", "第2章 尾声"), summary.titles)
+            assertEquals(2, first.get())
+            assertEquals(1, second.get())
+            java.util.zip.ZipFile(file).use { zip ->
+                val html = zip.getInputStream(zip.getEntry("OEBPS/chapter0.xhtml")).bufferedReader().use { it.readText() }
+                assertTrue(html.contains("第一段文字") && html.indexOf("接下来") > html.indexOf("第一段文字"))
+                assertTrue("最后一章" !in html && "本章未完" !in html && '\uE012' !in html)
+            }
+        } finally { file.delete() }
+    }
+
     @Test fun biqugeCoParsesSearchCardsCoverLastestMetaAndAllChaptersOnly() = runBlocking {
         val source = WebNovelSource(context, WebNovelSite.BIQUGE_CO, rawClient { req ->
             val path = req.url.encodedPath
@@ -289,5 +330,50 @@ class PublisherNovelSourceTest {
         val text = value(source.getChapterText("/222/222608/2.html"))
         assertEquals("祂望向雨夜的东京。", text)
         assertFalse(text.contains('\uFFFD'))
+    }
+
+    @Test fun nextPageButtonCanMeanNextChapterOrADisabledLastPage() = runBlocking {
+        val calls = mutableListOf<String>()
+        val source = WebNovelSource(context, WebNovelSite.DINGDIAN888, client { url ->
+            calls += url.encodedPath
+            when (url.encodedPath) {
+                "/zhangjie/7/123.html" -> """<div id="txt">本章开头</div>
+                    <a id="pb_next" href="#">下一页</a><a href="123_2.html">下一页</a>"""
+                "/zhangjie/7/123_2.html" -> """<div id="txt">本章结尾</div><a id="pb_next" href="124.html">下一页</a>"""
+                else -> error("不应追到下一章")
+            }
+        })
+        assertEquals("本章开头\n\n本章结尾", value(source.getChapterText("/zhangjie/7/123.html")))
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun hiddenIconsAndSparseGlyphsDoNotRejectReadableChapter() = runBlocking {
+        val paragraph = "这是书中可以阅读的普通段落。".repeat(100)
+        val source = WebNovelSource(context, WebNovelSite.BIQUGE_CO, client {
+            """<article id="article"><span style="display: none">&#57345;&#57346;&#57347;</span>
+                <i class="iconfont">&#57344;</i><p>$paragraph&#xfffd;完</p></article>"""
+        })
+        assertEquals("$paragraph\uFFFD完", value(source.getChapterText("/read/1/2.html")))
+    }
+
+    @Test fun loopsSkippedSubpagesPaywallsAndUnreadableGlyphsStillFail() = runBlocking {
+        for (markup in listOf(
+            """<a href="2_3.html">下一页</a>""", """<a href="2.html">下一页</a>""",
+            """<span class="page">1/3页</span><a href="3.html">下一页</a>""",
+            """<div class="paywall">登录</div>""", """<p>&#xfffd;&#xfffd;</p>""",
+            """<p>&#57344;&#57345;&#57346;</p>"""
+        )) {
+            val src = WebNovelSource(context, WebNovelSite.BIQUGE_CO, client {
+                """<article id="article">正文$markup</article>"""
+            })
+            assertTrue(markup, src.getChapterText("/read/1/2.html") is SourceResult.Error)
+        }
+    }
+
+    @Test fun incorrectHttpCharsetIsRecoveredWithoutReplacingValidUnicode() {
+        val html = "<article>第二章 大海与远方的回忆</article>"
+        val headers = mapOf("Content-Type" to "text/html; charset=UTF-8")
+        assertEquals(html, com.example.source.novelHtml(html.toByteArray(Charset.forName("GB18030")), headers))
+        assertEquals(html, com.example.source.novelHtml(html.toByteArray(), headers))
     }
 }

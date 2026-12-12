@@ -12,7 +12,8 @@ import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun DiscoverNovelDetails(book: SearchBook?, model: LibraryViewModel,
-    onDismiss: () -> Unit, onRead: (com.example.data.Book) -> Unit, onOpenDownloads: () -> Unit = {}) {
+    onDismiss: () -> Unit, onRead: (com.example.data.Book) -> Unit, onOpenDownloads: () -> Unit = {},
+    onOpenCatalog: ((SearchBook) -> Unit)? = null) {
     if (book == null) return
     val context = LocalContext.current
     var detail by remember(book.sourceId, book.id) { mutableStateOf(book) }
@@ -34,7 +35,9 @@ internal fun DiscoverNovelDetails(book: SearchBook?, model: LibraryViewModel,
         finally { loading = false }
     }
     LaunchedEffect(book.sourceId, book.id, state is DownloadState.Success) { local = model.localNovel(book) }
-    NovelDetailSheet(detail, sources.firstOrNull { it.id == book.sourceId }?.name.orEmpty(),
+    val source = sources.firstOrNull { it.id == book.sourceId }
+    val catalog = onOpenCatalog?.takeIf { source?.capabilities?.supportOnlineText == true }
+    NovelDetailSheet(detail, source?.name.orEmpty(),
         coil.Coil.imageLoader(context), loading, error, state, hasLocal = local != null,
         onDismiss = onDismiss, onDownload = { close ->
             close {
@@ -43,6 +46,8 @@ internal fun DiscoverNovelDetails(book: SearchBook?, model: LibraryViewModel,
             }
         },
         onRead = { local?.let(onRead) },
+        onOpenCatalog = catalog?.let { open -> { onDismiss(); open(detail) } },
+        catalogOnly = catalog != null && source?.capabilities?.supportDownload != true,
         flightKey = local?.id?.toString(),
         onPause = { model.pauseDownload(task) }, onResume = { model.resumeDownload(task) }, onCancel = { onDismiss(); onOpenDownloads() })
 }

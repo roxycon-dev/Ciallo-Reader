@@ -60,7 +60,7 @@ internal data class OnlineNovelPage(
     val chapter: ComicChapter,
     val text: String,
     val direction: Int,
-    val blocks: List<NovelChapterBlock> = emptyList(),
+    val blocks: List<NovelChapterBlock> = novelTextBlocks(text),
 )
 
 internal data class OnlineNovelChapterState(
@@ -186,6 +186,20 @@ class LibraryViewModel private constructor(
     private var novelRequestSeq = 0L
     private var novelLoadJob: Job? = null
     private var novelPrefetchJob: Job? = null
+    private val _novelPages = MutableStateFlow<Map<String, OnlineNovelPage>>(emptyMap())
+    internal val novelPages = _novelPages.asStateFlow()
+
+    private fun rememberNovelPage(page: OnlineNovelPage, active: String) {
+        val entries = LinkedHashMap(_novelPages.value)
+        entries.remove(page.chapter.id)
+        entries[page.chapter.id] = page
+        var chars = entries.values.sumOf { it.text.length }
+        while (entries.size > 6 || chars > 600_000 && entries.size > 1) {
+            val key = entries.keys.firstOrNull { it != active } ?: break
+            chars -= entries.remove(key)?.text?.length ?: 0
+        }
+        _novelPages.value = entries
+    }
 
     /** 章节页是否为文本小说模式（Legado 网文源：点击章节进入文字阅读而非图片阅读） */
     private val _comicIsTextMode = MutableStateFlow(false)
@@ -330,6 +344,7 @@ class LibraryViewModel private constructor(
         novelLoadJob?.cancel()
         novelPrefetchJob?.cancel()
         _onlineNovelChapter.value = OnlineNovelChapterState()
+        _novelPages.value = emptyMap()
         imagesRequestSeq++
         comicPrefetchJobs.values.forEach { it.cancel() }
         comicPrefetchJobs.clear()
@@ -349,7 +364,7 @@ class LibraryViewModel private constructor(
         (suspend (com.example.data.ListeningChapter) -> com.example.data.ListeningChapter?)? {
         val source = sourceManager.availableSources.value.firstOrNull { it.id == book?.sourceId } as? ComicSource
             ?: return null
-        val chapters = _comicChapters.value
+        val chapters = com.example.data.favorite.ComicReadingLogic.ordered(_comicChapters.value).map { it.chapter }
         return { previous ->
             val index = chapters.indexOfFirst { it.id == previous.chapterKey }
             val next = chapters.getOrNull(index + 1)?.takeIf { index >= 0 && !it.external }
@@ -380,25 +395,35 @@ class LibraryViewModel private constructor(
         _onlineNovelChapter.value = pending
         if (source == null) return
 
-        val chapters = _comicChapters.value
+        val chapters = com.example.data.favorite.ComicReadingLogic.ordered(_comicChapters.value).map { it.chapter }
         val index = chapters.indexOfFirst { it.id == chapter.id }
         val previousIndex = chapters.indexOfFirst { it.id == previous.page?.chapter?.id }
         val direction = if (index >= 0 && previousIndex > index) -1 else 1
         novelLoadJob = viewModelScope.launch {
             try {
-                val result = source.getChapterContent(chapter.id)
-                if (request != novelRequestSeq || _comicBook.value != book) return@launch
+                val cached = _novelPages.value[chapter.id]
+                val result = if (cached != null) SourceResult.Success(NovelChapterContent(cached.text, cached.blocks))
+                    else source.getChapterContent(chapter.id)
+                if (request != novelRequestSeq || _comicBook.value?.id != book?.id || _comicBook.value?.sourceId != book?.sourceId) return@launch
                 when (result) {
                     is SourceResult.Success -> {
-                        _onlineNovelChapter.value = pending.copy(
-                            page = OnlineNovelPage(chapter, result.data.text, direction, result.data.blocks),
-                            loading = false
-                        )
-                        // The source owns a bounded text cache. Cancel this one next-chapter
-                        // request on navigation so prefetch never blocks the selected chapter.
-                        val next = if (index >= 0) chapters.getOrNull(index + 1) else null
-                        if (source is com.example.source.impl.AutoNovelSource && next != null) {
-                            novelPrefetchJob = viewModelScope.launch(Dispatchers.IO) { source.getChapterText(next.id) }
+                        val page = OnlineNovelPage(chapter, result.data.text, direction, result.data.blocks)
+                        rememberNovelPage(page, chapter.id)
+                        _onlineNovelChapter.value = pending.copy(page = page, loading = false)
+                        // Do not visit external chapters or prefetch a second large illustrated volume.
+                        val next = chapters.getOrNull(index + 1)
+                        if (index >= 0 && next != null && !next.external && next.id !in _novelPages.value &&
+                            page.text.length < 100_000 && page.blocks.none { it.imageUrl != null }) {
+                            novelPrefetchJob = viewModelScope.launch {
+                                try {
+                                    kotlinx.coroutines.delay(350)
+                                    val ahead = withContext(Dispatchers.IO) { source.getChapterContent(next.id) }
+                                    if (request == novelRequestSeq && ahead is SourceResult.Success) {
+                                        rememberNovelPage(OnlineNovelPage(next, ahead.data.text, 1, ahead.data.blocks), chapter.id)
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { /* A speculative failure must never replace the current text. */ }
+                            }
                         }
                     }
                     is SourceResult.Error -> {
@@ -622,9 +647,10 @@ class LibraryViewModel private constructor(
                 }
                 // Enrich every comic source's search snapshot. JS reuses the loadInfo request above.
                 _comicChaptersLoading.value = false
-                if (!_comicIsTextMode.value) {
+                val isText = _comicIsTextMode.value
+                if (!isText || book.novelInfo == null) {
                     val detail = try {
-                        withTimeoutOrNull(15_000) { source.getDetail(book.id) }
+                        withTimeoutOrNull(15_000) { if (isText) novelDetail(book) else source.getDetail(book.id) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -633,7 +659,7 @@ class LibraryViewModel private constructor(
                     }
                     if (requestSeq != chaptersRequestSeq) return@launch
                     if (detail is SourceResult.Success) {
-                        _comicBook.value = book.withComicDetail(detail.data)
+                        _comicBook.value = if (isText) detail.data else book.withComicDetail(detail.data)
                     }
                 }
             } catch (e: CancellationException) {
@@ -1046,6 +1072,11 @@ class LibraryViewModel private constructor(
     }
 
     fun clearComicState() {
+        novelRequestSeq++
+        novelLoadJob?.cancel()
+        novelPrefetchJob?.cancel()
+        _novelPages.value = emptyMap()
+        _onlineNovelChapter.value = OnlineNovelChapterState()
         chaptersRequestSeq++
         imagesRequestSeq++
         comicPrefetchJobs.values.forEach { it.cancel() }

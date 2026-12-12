@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.download.DownloadState
 import com.example.i18n.tr
 
 import com.example.ui.components.openPaperPage
@@ -721,6 +722,10 @@ class MainActivity : ComponentActivity() {
                             }
                             var discoveredNovel by remember { mutableStateOf<com.example.source.SearchBook?>(null) }
                             com.example.discover.DiscoverNovelDetails(discoveredNovel, libraryViewModel,
+                                onOpenCatalog = { book ->
+                                    libraryViewModel.openComic(book)
+                                    navController.openPaperPage("comic_chapters")
+                                },
                                 onOpenDownloads = { navController.openPaperPage("downloads") },
                                 onDismiss = { discoveredNovel = null }, onRead = { book ->
                                     viewModel.selectBook(book); navController.openPaperPage("reader")
@@ -1058,7 +1063,9 @@ class MainActivity : ComponentActivity() {
                                                     homeScope.launch {
                                                         val bytes = viewModel.booksDiskBytes(list)
                                                         showUndo(
-                                                            message = "已删除 $cardCount 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）",
+                                                            message = if (list.size > cardCount)
+                                                                "已删除 $cardCount 本，含漫画 ${list.count { it.isComic }} 话（阅读进度保留）"
+                                                            else "已删除 $cardCount 本，释放 ${formatShelfBytes(bytes)}（阅读进度保留）",
                                                             onDismissed = { viewModel.commitBooksDeletionNow(token) },
                                                         ) {
                                                             viewModel.cancelBooksDeletion(token)
@@ -1716,6 +1723,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            val novelTask = if (comicIsTextMode && com.example.source.WholeBookNovelSources.contains(comicBook?.sourceId)) {
+                                val states by libraryViewModel.downloadStates.collectAsStateWithLifecycle()
+                                val local by libraryViewModel.downloadedNovelKeys.collectAsStateWithLifecycle()
+                                val id = com.example.download.DownloadManager.taskId(comicSourceId, comicId)
+                                states[id]?.takeUnless { it is DownloadState.Success && id !in local } ?: DownloadState.Idle
+                            } else null
                             ComicChaptersScreen(
                                 book = comicBook,
                                 sourceName = favoriteSourceNames.firstOrNull { it.id == comicBook?.sourceId }?.name,
@@ -1751,9 +1764,12 @@ class MainActivity : ComponentActivity() {
                                 onOpenExternalChapter = if (comicIsTextMode) ({ chapter ->
                                     openNovelChapterOnSite(chapter, chapterBrowser, comicContext)
                                 }) else null,
-                                onDownloadNovel = if (comicIsTextMode && com.example.source.WholeBookNovelSources.contains(comicBook?.sourceId)) ({
-                                    comicBook?.let { libraryViewModel.startDownload(it, "epub") }
-                                    AppToast.makeText(comicContext, tr("已请求整本下载，可在下载管理查看进度"), Toast.LENGTH_SHORT).show()
+                                novelDownloadLabel = novelTask?.takeUnless { it == DownloadState.Idle }
+                                    ?.let { com.example.library.downloadStatusLabel(it) },
+                                onDownloadNovel = if (novelTask != null) ({
+                                    if (novelTask == DownloadState.Idle) {
+                                        comicBook?.let { libraryViewModel.startDownload(it, it.format.ifBlank { "epub" }) }
+                                    } else navController.openPaperPage("downloads")
                                 }) else null,
                                 onBack = { navController.dismissPaperPage() },
                                 onRetry = { comicBook?.let { libraryViewModel.openComic(it) } },
@@ -1791,12 +1807,12 @@ class MainActivity : ComponentActivity() {
                                 progress = comicProgress,
                                 readingStateReady = readingState != null,
                                 onReadChapterAt = { chapter, page ->
-                                    startPage = page
-                                    ComicJumpState.startPage = page
                                     if (comicIsTextMode) {
                                         libraryViewModel.loadChapterText(chapter)
                                         navController.navigate(libraryDestinationRoute("novel_reader_online", librarySessionId))
                                     } else {
+                                        startPage = page
+                                        ComicJumpState.startPage = page
                                         libraryViewModel.loadChapterImages(chapter)
                                         navController.navigate(libraryDestinationRoute("comic_reader_online", librarySessionId))
                                     }
@@ -1826,7 +1842,8 @@ class MainActivity : ComponentActivity() {
                                                     title = b.title,
                                                     excludeSourceId = comicSourceId,
                                                     sources = libraryViewModel.sourceManager.availableSources.value
-                                                        .mapNotNull { it as? com.example.source.ComicSource },
+                                                        .mapNotNull { it as? com.example.source.ComicSource }
+                                                        .filter { it.capabilities.supportOnlineText == comicIsTextMode },
                                                 )
                                             migrateLoading = false
                                         }
@@ -1982,7 +1999,31 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            com.example.ui.NovelReaderScreen(
+                            val work = comicBook
+                            if (work != null && chapters.isNotEmpty() && novelChapter != null && idx >= 0) {
+                                val pages by libraryViewModel.novelPages.collectAsStateWithLifecycle()
+                                val states by remember(work.sourceId, work.id) {
+                                    viewModel.favoriteRepository.chapterStatesFlow(work.sourceId, work.id)
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
+                                androidx.compose.runtime.key(work.sourceId, work.id) {
+                                    com.example.ui.OnlineBookReader(
+                                        work, chapters, chapterState, pages,
+                                        states.filter { it.bookmarked }.map { it.chapterId }.toSet(),
+                                        viewModel.prefs, viewModel.ttsManager,
+                                        load = libraryViewModel::loadChapterText,
+                                        openExternal = { openNovelChapterOnSite(it, chapterBrowser, chapterContext) },
+                                        bookmark = { c, i, enabled -> viewModel.setChapterBookmark(work.sourceId, work.id, c.id, i, enabled) },
+                                        position = { c, i, page, count, finished ->
+                                            viewModel.saveComicProgress(work.sourceId, work.id, c.id, i, page, count,
+                                                force = finished, hasUnreadPortion = !finished)
+                                        },
+                                        continuation = remember(work.sourceId, work.id, chapters) { libraryViewModel.onlineListeningContinuation(work) },
+                                        onRecord = { viewModel.recordTime(it, work.title, work) },
+                                        onSession = { viewModel.addReadingSession(it) },
+                                        onBack = { navController.dismissPaperPage() },
+                                    )
+                                }
+                            } else com.example.ui.NovelReaderScreen(
                                 bookTitle = comicBook?.title,
                                 listeningBookKey = comicBook?.let { "online:${it.sourceId}:${it.id}" } ?: "online:$librarySessionId",
                                 ttsManager = viewModel.ttsManager,

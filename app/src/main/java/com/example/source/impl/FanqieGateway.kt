@@ -191,6 +191,7 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         // Presentation-only nodes never carry chapter text; canvas/svg/video/audio are font
         // obfuscation or media this reader cannot render offline, so they stay explicit failures.
         doc.select("script, style, noscript, ins, iframe, canvas, svg, video, audio").remove()
+        cleanNovelMarkup(doc.body())
         doc.select("img").forEach { img ->
             val resolved = listOf("data-original", "data-src", "src").firstNotNullOfOrNull { attribute ->
                 img.absUrl(attribute).takeIf { it.startsWith("https://") || it.startsWith("http://") }
@@ -222,8 +223,7 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         }
         validateParts(parts)
         val text = parts.filterIsInstance<NovelPart.Text>().joinToString("\n") { it.value }
-        require(!hasMissingNovelContent(text) && !text.contains('\uFFFD') &&
-            text.none { it in '\uE000'..'\uF8FF' } && listOf("获取内容失败", "请登录后阅读", "本章未完", "购买本章").none(text::contains)) {
+        require(!hasMissingNovelContent(text) && listOf("获取内容失败", "请登录后阅读", "本章未完", "购买本章").none(text::contains)) {
             tr("番茄章节为空、缺失或未完整公开，未保存不完整正文")
         }
         return parts

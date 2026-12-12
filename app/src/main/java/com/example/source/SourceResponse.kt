@@ -14,6 +14,25 @@ internal fun Response.readSourceText(maxBytes: Int = 2 * 1024 * 1024, fallback: 
     return SourceResponse.text(bytes, headers.toMultimap().mapValues { it.value.joinToString("; ") }, fallback)
 }
 
+/** A few mirrors send a UTF-8 HTTP header with GB18030 pages (and vice versa).
+ * Re-decode only on errors, never reinterpret an explicitly encoded replacement character. */
+internal fun Response.readNovelHtml(maxBytes: Int = 2 * 1024 * 1024): String {
+    val bytes = body?.byteStream()?.use { it.readImportBytes(maxBytes) } ?: ByteArray(0)
+    return novelHtml(bytes, headers.toMultimap().mapValues { it.value.joinToString("; ") })
+}
+
+internal fun novelHtml(bytes: ByteArray, headers: Map<String, String>): String {
+    val normal = SourceResponse.text(bytes, headers)
+    if ('\uFFFD' !in normal) return normal
+    fun strict(charset: Charset): String? = try {
+        charset.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+    } catch (_: java.nio.charset.CharacterCodingException) { null }
+    val utf = strict(Charsets.UTF_8)
+    if (utf != null) return utf
+    val gb = strict(Charset.forName("GB18030")) ?: return normal
+    return if (gb.count { it in '\u4e00'..'\u9fff' } > normal.count { it in '\u4e00'..'\u9fff' }) gb else normal
+}
+
 /** Shared by native sources and the JS HTTP bridge. Never include response bodies in errors. */
 internal object SourceResponse {
     /** Mixed HTML/JSON Accept headers belong to web adapters as well as APIs. */

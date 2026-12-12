@@ -169,7 +169,7 @@ object NovelInlineImages {
         /** 后台预解码；已在缓存或解码中的跳过。 */
         fun prewarm(paths: List<String>) {
             val generation = cacheGeneration.get()
-            paths.filter { it.isNotBlank() && get(it) == null && inflight.add(it) }
+            paths.filter { !it.startsWith("online-image:") && it.isNotBlank() && get(it) == null && inflight.add(it) }
                 .forEach { path ->
                     prewarmScope.launch {
                         try {
@@ -342,8 +342,31 @@ object NovelInlineImages {
 /**
  * 单张内嵌图片（本地文件，按显示尺寸降采样解码），点击回调 onTap。
  */
+internal val LocalOnlineImages = androidx.compose.runtime.staticCompositionLocalOf<Map<String, com.example.source.NovelChapterBlock>> { emptyMap() }
+
+@Composable
+internal fun onlineImageRequest(path: String): coil.request.ImageRequest? {
+    val image = LocalOnlineImages.current[path] ?: return null
+    val context = LocalContext.current
+    return remember(image, context) {
+        coil.request.ImageRequest.Builder(context).data(image.imageUrl).apply {
+            image.headers.forEach { (key, value) -> addHeader(key, value) }
+        }.build()
+    }
+}
+
 @Composable
 fun NovelInlineImage(path: String, onTap: () -> Unit, enabled: Boolean = true) {
+    val remote = onlineImageRequest(path)
+    if (remote != null) {
+        coil.compose.SubcomposeAsyncImage(
+            model = remote, contentDescription = tr("章节插图"), contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().then(if (enabled) Modifier.pullOutClickable { onTap() } else Modifier),
+            loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() } },
+            error = { Text(tr("图片加载失败")) },
+        )
+        return
+    }
     var decodeDone by remember(path) { mutableStateOf(false) }
     // 位图属于 path：换图（翻页时同一个组合槽位换 bind 新的 path）必须重建状态，
     // 否则会把上一张的位图留在屏幕上（极简渲染质量下的"连续插画全是第一张"）。

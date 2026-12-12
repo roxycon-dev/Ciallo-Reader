@@ -92,7 +92,8 @@ internal abstract class PublisherNovelSource(
                 require(finalUrl.isHttps && finalUrl.host in hosts) { tr("源站跳转到了其他网站") }
                 if (response.code == 404 && allowMissing) return@use finalUrl to ""
                 if (!response.isSuccessful) throw SourceException.NetworkError("$name HTTP ${response.code}")
-                val body = response.readSourceText(6 * 1024 * 1024)
+                val body = if (request.header("Accept") == "text/html") response.readNovelHtml(6 * 1024 * 1024)
+                    else response.readSourceText(6 * 1024 * 1024)
                 SourceResponse.problem(body)?.let { throw SourceException.NetworkError(it) }
                 finalUrl to body
             }

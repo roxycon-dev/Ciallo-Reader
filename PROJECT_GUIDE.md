@@ -2,10 +2,10 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-12 · 1.6.21 / 285，发布信息见第 109 章。作品编号、整本下载、目录顺序、长图分屏及封面清晰度见第 108 章。网络工具箱见第 106–107 章。
-> `app` 模块含 **529 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **248 文件 / 1485 项定义**，设备测试 **92 文件 / 307 项定义**。定义数与本轮实际执行数分开统计。
+> **校准基准** 2026-12-12 · 1.7.0 / 286，小说下载与在线阅读改动见第 110 章，正式版见第 111 章。作品编号、整本下载、目录顺序、长图分屏及封面清晰度见第 108 章。网络工具箱见第 106–107 章。
+> `app` 模块含 **531 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **248 文件 / 1491 项定义**，设备测试 **92 文件 / 309 项定义**。定义数与本轮实际执行数分开统计。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **940 个 Kotlin / Java 文件**，含测试及调试代码。第 4.37 节补齐本轮新增文件及此前未列名的条目。第 4 章保留 6 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **942 个 Kotlin / Java 文件**，含测试及调试代码。第 4.37 节补齐本轮新增文件及此前未列名的条目。第 4 章保留 6 个标注已删除的历史文件名。
 
 ***
 
@@ -56,7 +56,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.6.21 / 285**，本版修复见第 108 章 |
+| 当前版本 | **1.7.0 / 286**，本版改动及验证见第 110–111 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen |
@@ -182,7 +182,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
-| `MainActivity.kt`（2108 行） | 单 Activity 入口 + Navigation Compose | 装配五 Tab（含发现）；`LocalSharedTransitionScope` / `LocalNavAnimatedVisibilityScope` 共享转场；`ComicJumpState` 漫画跳转；在线漫画通过 `ComicReadingLogic.navigation` 统一前后章、目录、预取和进度下标；挂 `bgBackdrop` / `tabBackdrop`（按 `RenderQuality` 门控）；启动看门狗（"极致"档 20s 内连崩两次自动降档）；`installSplashScreen()` **必须在 `super.onCreate` 之前**；`LocalHapticsEnabled` / `LocalRenderQuality` 下发；标签搜索压栈独立 `library_search/{librarySession}`，详情与在线阅读继承搜索层状态；并行工作区已接入 `NavigationMotion`（待整体验收） |
+| `MainActivity.kt`（2149 行） | 单 Activity 入口 + Navigation Compose | 装配五 Tab（含发现）；`LocalSharedTransitionScope` / `LocalNavAnimatedVisibilityScope` 共享转场；`ComicJumpState` 漫画跳转；在线漫画通过 `ComicReadingLogic.navigation` 统一前后章、目录、预取和进度下标；挂 `bgBackdrop` / `tabBackdrop`（按 `RenderQuality` 门控）；启动看门狗（"极致"档 20s 内连崩两次自动降档）；`installSplashScreen()` **必须在 `super.onCreate` 之前**；`LocalHapticsEnabled` / `LocalRenderQuality` 下发；标签搜索压栈独立 `library_search/{librarySession}`，详情与在线阅读继承搜索层状态；并行工作区已接入 `NavigationMotion`（待整体验收） |
 | `MainViewModel.kt`（1236 行） | 全局状态中枢 | 主题/护眼/触觉/隐私/收藏/统计等全局状态；本地书惰性加载采用选择代校验、取消旧任务、逐章已加载集合及显式错误状态。⚠️ `init` 块必须在所有被访问属性之后（历史竞态 bug） |
 
 ### 4.2 `data/` 数据层（含子包 37 文件 / 7,851 行；2026-10-11 校准）
@@ -275,7 +275,7 @@ python novel-reader/.workbuddy/stale_check.py
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
 | `LibraryScreen.kt`（3100 行） | 书库页（**最大 UI 文件**） | `LibraryCollapsingHeader`、`UnifiedSearchField`、`SearchHistoryPanel` + `HistoryChips`/`HistoryChip`、`SourcePickerSheet`（书源选择 + 聚合选项 + `AggregateJumpSheet` 速跳）、`LibraryBookCard`、`StaggeredComicCard`（瀑布流）、`ComicDownloadGlassCard` / `ComicDownloadTaskRow`、`LibraryWelcomeScreen`、`SearchResultFavoriteButton`、`AggregateSourceHeader` / `AggregateSourceError`、`rememberCoverHeaders`；聚合已有书卡立即显示，后台补别名不再用骨架遮挡，速跳计数与显示同步；独立标签搜索页提供 `onBack` 按钮，输入与滚动位置使用导航记录下的 `rememberSaveable`；并行封面转场见 4.20 |
-| `LibraryViewModel.kt`（1450 行） | 书库 ViewModel | 漫画 / 小说聚合和单源共用分批关键词扩展；原词先发、搜索用词 StateFlow、独立在线补词开关；漫画 8 路 / 小说 4 路，Z-Library 聚合保留 55 秒预算，单源沿用传输层超时；章节、图片、下载及搜索历史功能保留；新增共享服务的导航级构造入口，各搜索层隔离搜索 / 选源 / 作品状态，根实例负责一次性服务初始化；关键词仓库、下载管理与全局偏好共享 |
+| `LibraryViewModel.kt`（1481 行） | 书库 ViewModel | 漫画 / 小说聚合和单源共用分批关键词扩展；原词先发、搜索用词 StateFlow、独立在线补词开关；漫画 8 路 / 小说 4 路，Z-Library 聚合保留 55 秒预算，单源沿用传输层超时；章节、图片、下载及搜索历史功能保留；新增共享服务的导航级构造入口，各搜索层隔离搜索 / 选源 / 作品状态，根实例负责一次性服务初始化；关键词仓库、下载管理与全局偏好共享 |
 | `ComicAggregateSearch.kt`（137 行） | 聚合 / 单源搜索调度 | 原词先排队；有界源内队列重放本地与在线新增查询，同源串行、全轮最多 6 词；逐批显示、仅同源 ID 去重；保留类型化登录 / 网络错误 |
 | `KeywordSearchPreview.kt`（177 行） | 多语言用词可视反馈 | 书源管理同款 GlassKitCard / 名称标签 / 来源及提交状态；提供者失败原因与手动重新查词；生产 Lazy 列表 / 瀑布流条目随结果滚走；展开可复制；两项开关自适应文字高度 |
 | `SourceSearchCoordinator.kt`（50 行） | 同源搜索协调 | 源内互斥，完成后 1.1 秒间隔；60 秒正结果缓存（每源最多 8 个关键词），源实例更换失效；空结果与错误不缓存，冷却不占跨站 8 路槽位 |
@@ -455,11 +455,11 @@ python novel-reader/.workbuddy/stale_check.py
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
 | `HomeScreen.kt`（2599 行） | 书架主页 | 正在阅读 → 我的书架（分类栏 + 网格）→ **我喜欢的** → 阅读统计，同一滚动容器；书架手势全收归 `ui/shelf` 宿主；`ShelfDragCover`、分享、分类/书籍操作面板。**⚠️ 主体极端长（约 1989 行）且拖拽几何与选中态强耦合，拆分风险高，历次评估均未动** |
-| `ReaderScreen.kt`（5136 行） | **文字阅读器**（最大核心文件） | 五档主题与五种翻页模式、图片命中、书签/划线/搜索/目录/TTS；章节占位仅显示加载状态，切章直接请求正文；庆祝只由主动翻到书末触发 |
+| `ReaderScreen.kt`（5090 行） | **文字阅读器**（最大核心文件） | 五档主题与五种翻页模式、图片命中、书签/划线/搜索/目录/TTS；章节占位仅显示加载状态，切章直接请求正文；庆祝只由主动翻到书末触发 |
 | `ReaderPagination.kt`（588 行） | **文字分页引擎** | 逐行估算后按独立页真实块高度复测，空间不足沿原有行/图片边界二分回退；见下方算法 |
 | `ComicReaderScreen.kt`（142 行） | 本地漫画阅读入口 | 委托 `ui/comic/ComicReaderCore` |
 | `OnlineComicReaderScreen.kt`（447 行） | 在线漫画阅读页 | `warmUpComicConnection` / `warmComicPage` 预热、`buildComicImageLoader`、统一引擎 |
-| `ComicChaptersScreen.kt`（1396 行） | 漫画章节页 | `ComicHeroHeader` 展示公开编号，目录提供整本补缺、多选和排序开关，保留阅读及下载状态。 |
+| `ComicChaptersScreen.kt`（1453 行） | 漫画及小说详情页 | 小说支持按章名、卷名或序号搜索、筛选未读和书签、长按标记、换源和查看整本下载进度。漫画 `ComicHeroHeader` 展示公开编号，目录提供整本补缺、多选和排序开关，保留阅读及下载状态。 |
 | `StatisticsScreen.kt`（835 行） | 阅读统计 | 周/月/年总览（`PeriodOverviewCard`）、`MiniStatCard`、`DayDetailSheet`、`mergeDuplicateReadingRecords`。**已修：本周无记录时把历史总时长塞进"今天"的凭空造数 bug** |
 | `SettingsTabScreen.kt`（1527 行） | 设置页 | 主题/护眼/方向/背景/字体/画质/触觉/隐私/存储/关于；`SettingsSectionHeader` / `CardTweakSlider` |
 | `AppUpdateDialog.kt`（191 行） | 全局更新弹窗与系统回调 | 确认、进度、取消 / 收起、授权 / 导出 / 浏览器兜底；根 Host 按 RESUMED 触发安装，系统结果不作为升级成功依据 |
@@ -470,7 +470,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `OnboardingScreen.kt`（257 行） | 首次启动引导 | 分页 + 徽章 |
 | `AppBackground.kt`（91 行） | 软件背景 | 主题色 / 自定义图 + 遮罩；`loadBackgroundAvgLuminance` + `adaptiveTitleColor`（按背景亮度自适应标题色） |
 | `ReadingTimerEffect.kt`（127 行） | 定时休息 | 会话结束 flush、息屏判定 |
-| `NovelReaderScreen.kt`（223 行） | 在线小说阅读页 | 段落列表 + 翻页 |
+| `NovelReaderScreen.kt`（223 行） | 在线小说兼容阅读页 | 无可用目录时回退到段落列表，有目录时使用 `OnlineBookReader.kt`。 |
 
 **文字分页算法（ReaderPagination）**：
 - **真实排版分页**：用 Compose `Paragraph`（与 `Text` 同款排版引擎）测量，每个分页点都是真实行边界，段落跨页不丢行。
@@ -600,7 +600,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 #### 4.7.10 `ui/reader/` 小说内嵌图（2 文件 / 711 行，2026-09 新增）
 
-`NovelInlineImages.kt`（462 行）：`TOKEN_REGEX` 解析正文里的图片 token、`NovelImageCache`（内存 + EPUB 原包流）、`epubImageRef` 解码 `file://...!条目` 引用、`ImageHitRegistry`、`splitIntoBlocks`（图文混排切块，`densityScale` 决定小图原尺寸上限）、`buildAnnotatedWithImages`、`displaySize`（宽度取 `min(内容宽, 原图宽 × 密度)`）。
+`NovelInlineImages.kt`（487 行）：`TOKEN_REGEX` 解析正文里的图片 token、`NovelImageCache`（内存 + EPUB 原包流）、`epubImageRef` 解码 `file://...!条目` 引用、`ImageHitRegistry`、`splitIntoBlocks`（图文混排切块，`densityScale` 决定小图原尺寸上限）、`buildAnnotatedWithImages`、`displaySize`（宽度取 `min(内容宽, 原图宽 × 密度)`）。
 `NovelImageFullscreen.kt`（249 行）：全屏查看 + `saveNovelImageToGallery`，解码失败显示明确错误；位图状态随 path 重建。
 
 #### 4.7.11 `ui/privacy/` 隐私（1 文件 / 633 行）
@@ -949,7 +949,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/main/java/com/example/source/NovelInfo.kt`（33 行） | 小说详情模型 |
 | `app/src/main/java/com/example/source/PufeiImageCacheRetry.kt`（27 行） | 扑飞图片缓存重试 |
 | `app/src/main/java/com/example/source/impl/AutoNovelSource.kt`（186 行） | 自动小说源 |
-| `app/src/main/java/com/example/source/impl/IxdzsSource.kt`（257 行） | 爱下电子书小说源（非浏览器 UA + 固定 `__cn_v` Cookie 直取，2026-11-20 实测；浏览器 UA 会被 Tengine 403） |
+| `app/src/main/java/com/example/source/impl/IxdzsSource.kt`（258 行） | 爱下电子书小说源（非浏览器 UA + 固定 `__cn_v` Cookie 直取，2026-11-20 实测；浏览器 UA 会被 Tengine 403） |
 | `app/src/main/java/com/example/source/impl/Wenku8LibrarySource.kt`（111 行） | 文库8小说源 |
 | `app/src/main/java/com/example/source/js/JsComicMetadata.kt`（109 行） | JS 漫画元数据 |
 | `app/src/main/java/com/example/ui/ComicMetadataUi.kt`（87 行） | 漫画元数据界面：标签点按搜索；SelectionContainer 长按选字复制，无自定义菜单 |
@@ -1232,7 +1232,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 文件 | 行数 | 作用 |
 | --- | --- | --- |
-| `app/src/main/java/com/example/source/SourceResponse.kt` | 75 | 远端共用响应解码、载荷校验及格式回归 |
+| `app/src/main/java/com/example/source/SourceResponse.kt` | 101 | 远端共用响应解码、载荷校验及格式回归 |
 | `app/src/main/java/com/example/source/js/JsSourcePayload.kt` | 31 | 远端共用响应解码、载荷校验及格式回归 |
 | `app/src/test/java/com/example/source/SourceResponseTest.kt` | 49 | 远端共用响应解码、载荷校验及格式回归 |
 | `app/src/test/java/com/example/source/SourceTransportFormatTest.kt` | 52 | 远端共用响应解码、载荷校验及格式回归 |
@@ -1284,7 +1284,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/main/java/com/example/source/ComicChapterTitle.kt` | 93 | 话数身份解析及离线目录排序键，后者识别连写卷章、小数、全角和分篇 |
 | `app/src/main/java/com/example/source/NovelContentChecks.kt` | 8 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
 | `app/src/main/java/com/example/source/impl/GuestNovelTransport.kt` | 21 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
-| `app/src/main/java/com/example/source/impl/PublicNovelSource.kt` | 520 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
+| `app/src/main/java/com/example/source/impl/PublicNovelSource.kt` | 538 | 工作区已有的小说下载/完整性/阅读源码或测试；本轮仅补录清单，未复验 |
 | `app/src/main/java/com/example/source/zlibrary/ZLibraryBookReference.kt` | 43 | 节点迁移时保留路径与查询；直接提取数字 id/hash，额度/频率/存储错误不切线 |
 | `app/src/main/java/com/example/source/zlibrary/ZLibraryNodeSelection.kt` | 27 | 有预算的并发节点探测，先成功返回并取消其余探针；真实页面结构识别 |
 | `app/src/main/java/com/example/transfer/ArchiveImporter.kt` | 223 | 工作区已有的设备互传源码/测试；本轮仅补录清单，未复验 |
@@ -1316,7 +1316,7 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/test/java/com/example/transfer/TransferConnectionTest.kt` | 70 | 工作区已有的设备互传源码/测试；本轮仅补录清单，未复验 |
 | `app/src/test/java/com/example/transfer/TransferUiTest.kt` | 88 | 工作区已有的设备互传源码/测试；本轮仅补录清单，未复验 |
 | `app/src/test/java/com/example/transfer/TransferWireTest.kt` | 66 | 工作区已有的设备互传源码/测试；本轮仅补录清单，未复验 |
-| `app/src/test/java/com/example/ui/ComicChapterLabelsTest.kt` | 161 | 工作区已有的书源/界面源码或测试；本轮仅补录清单，未复验 |
+| `app/src/test/java/com/example/ui/ComicChapterLabelsTest.kt` | 186 | 工作区已有的书源/界面源码或测试；本轮仅补录清单，未复验 |
 | `app/src/test/java/com/example/ui/favorite/FavoriteCoverTest.kt` | 100 | 工作区已有的收藏封面源码或测试；本轮仅补录清单，未复验 |
 
 | `app/src/test/java/com/example/source/zlibrary/ZLibraryCardMetadataTest.kt` | 30 | 搜索卡不透明书号与直链格式元数据回归，不依赖故障详情页 |
@@ -1352,7 +1352,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | `JsAccessErrorTest.kt` | 16 | 同工作区书源修复任务新增的 HTTP 451 错误分类测试（已按用户确认合入 1.4.11）；`app/src/test/java/com/example/source/js/JsAccessErrorTest.kt` |
 
-| `FanqieGateway.kt` | 153 | 并行书源修复任务：番茄网关适配（已合入 1.4.11）；`app/src/main/java/com/example/source/impl/FanqieGateway.kt` |
+| `FanqieGateway.kt` | 235 | 并行书源修复任务：番茄网关适配（已合入 1.4.11）；`app/src/main/java/com/example/source/impl/FanqieGateway.kt` |
 | `FanqieGatewayTest.kt` | 86 | 并行书源修复任务：网关解析与签名测试（已合入 1.4.11）；`app/src/test/java/com/example/source/impl/FanqieGatewayTest.kt` |
 | `GuestNovelTransportTest.kt` | 27 | 并行书源修复任务：访客源传输测试（已合入 1.4.11）；`app/src/test/java/com/example/source/impl/GuestNovelTransportTest.kt` |
 | `NovelRepairDeviceTest.kt` | 65 | 并行书源修复任务：书源设备验收（已合入 1.4.11）；`app/src/androidTest/java/com/example/source/NovelRepairDeviceTest.kt` |
@@ -1367,7 +1367,7 @@ python novel-reader/.workbuddy/stale_check.py
 | 文件（app/src 下） | 行数 | 职责 |
 | --- | ---: | --- |
 | `DiscoverPartition.kt`（`main/java/com/example/discover/DiscoverPartition.kt`） | 19 | 漫画 / 小说书源边界、独立偏好后缀、小说元数据和原有详情 / 章节路由策略 |
-| `DiscoverNovelDetails.kt`（`main/java/com/example/discover/DiscoverNovelDetails.kt`） | 42 | 发现复用小说详情、下载进度和本地阅读，成功后才刷新本地书籍状态 |
+| `DiscoverNovelDetails.kt`（`main/java/com/example/discover/DiscoverNovelDetails.kt`） | 53 | 发现复用小说详情，按源能力提供在线目录、下载进度和本地阅读入口 |
 | `HtmlNovelDiscovery.kt`（`main/java/com/example/source/impl/HtmlNovelDiscovery.kt`） | 112 | 复用源网络层，提取真实首页、推荐、分类和下一页；不猜测搜索 / 榜单接口 |
 | `NovelDiscoverTest.kt`（`test/java/com/example/discover/NovelDiscoverTest.kt`） | 124 | 独立存储 / 缓存 / 请求、静态 Legado 规则、目录身份与封面头部的 6 项回归 |
 | `UnifiedPaperPageDeviceTest.kt`（`androidTest/java/com/example/ui/UnifiedPaperPageDeviceTest.kt`） | 186 | 实际 HWUI 的完整页面、菜单到设置、内联面板及水滴分区的 4 项验收 |
@@ -1498,14 +1498,14 @@ python novel-reader/.workbuddy/stale_check.py
 | `app/src/test/java/com/example/ui/shelf/DownloadedComicShelfTest.kt` | 123 | 归并键隔离、数字和全角标题排序、卷章及分篇顺序 |
 | `app/src/androidTest/java/com/example/source/js/JsVerificationInputImeTest.kt` | 153 | 真正弹出原生和 WebView 键盘，并验证网页输入框收到了字符 |
 
-### 4.37 2026-12-12 作品编号、离线顺序、长图与封面
+### 4.37 2026-12-12 作品编号、离线顺序、长图、封面与在线小说
 
 下表的路径相对于 `app/src/<源集>/java/com/example/`。同一个文件的行数以本节为准。
 
 | 源集 | 文件 | 行数 | 主要职责 |
 | --- | --- | ---: | --- |
 | main | `data/FormattedBookText.kt` | 265 | 解析本地书籍样式，旧备份补齐新增的可空漫画字段。 |
-| main | `download/ChapterEpub.kt` | 221 | 多源共用的保序并发抓取、断点恢复、插图去重和 EPUB 写入。 |
+| main | `download/ChapterEpub.kt` | 253 | 多源共用的保序并发抓取、断点恢复、插图去重和 EPUB 写入。 |
 | main | `download/IxdzsEpub.kt` | 19 | 爱下电子书的分章 EPUB 适配器，直链 TXT 仍用原格式。 |
 | main | `download/WebNovelEpub.kt` | 21 | 网页小说分章下载适配器，保留初始多页目录快照。 |
 | main | `library/ComicDownloadCatalog.kt` | 69 | 按书源、作品和章节标识对齐本地记录，旧记录可按下载路径或唯一标题恢复。 |
@@ -1534,6 +1534,8 @@ python novel-reader/.workbuddy/stale_check.py
 | test | `library/ComicDownloadCatalogTest.kt` | 80 | 旧任务、同名分卷、损坏记录与目录变更后的进度保护。 |
 | test | `library/DownloadedCoverTest.kt` | 69 | 大图选择、原图链接、像素预算及失败回退。 |
 | test | `ui/comic/ComicLongPageTest.kt` | 59 | 行覆盖、旋转、模式切换、视口与吸附距离。 |
+| main | `source/impl/NovelPages.kt` | 68 | 清理隐藏装饰，核对同章连续分页，拒绝跳页、循环和缺失的续页。 |
+| main | `ui/OnlineBookReader.kt` | 177 | 用在线目录、章节缓存、书签和阅读位置驱动离线文字阅读器，不创建临时书籍。 |
 
 <details>
 <summary>既有文件索引补录，按源集和包分组。此处仅核对文件名和行数。</summary>
@@ -1542,12 +1544,12 @@ python novel-reader/.workbuddy/stale_check.py
 - `androidTest/java/com/example`　`ImportProvidedBackupTest.kt`（36 行）
 - `androidTest/source`　`ImportedComicSourceDeviceTest.kt`（63 行）
 - `androidTest/ui/comic`　`ComicCurlFixDeviceTest.kt`（462 行）
-- `androidTest/ui`　`CoverGalleryDeviceTest.kt`（189 行）、`EpubWritingModeDeviceTest.kt`（140 行）、`LocalNovelListeningDeviceTest.kt`（91 行）、`OnboardingWenkuDeviceTest.kt`（93 行）、`OnlineNovelReaderDeviceTest.kt`（112 行）、`ReaderAudioContinuationDeviceTest.kt`（133 行）、`ReaderListeningDataDeviceTest.kt`（208 行）、`StorageDetailDeviceTest.kt`（53 行）
+- `androidTest/ui`　`CoverGalleryDeviceTest.kt`（189 行）、`EpubWritingModeDeviceTest.kt`（140 行）、`LocalNovelListeningDeviceTest.kt`（91 行）、`OnboardingWenkuDeviceTest.kt`（93 行）、`OnlineNovelReaderDeviceTest.kt`（215 行）、`ReaderAudioContinuationDeviceTest.kt`（133 行）、`ReaderListeningDataDeviceTest.kt`（208 行）、`StorageDetailDeviceTest.kt`（53 行）
 - `main/data`　`AppUpdateAutoCheck.kt`（108 行）、`AutoBackup.kt`（101 行）、`AutoBackupStore.kt`（176 行）、`DocxBookLayout.kt`（128 行）、`EdgeVoiceProof.kt`（188 行）、`LegacyEpubLayout.kt`（120 行）、`ListeningChapter.kt`（43 行）、`MarkupBookImporter.kt`（100 行）、`MdxDictionary.kt`（164 行）、`MobiDictionary.kt`（131 行）、`NetworkSpeech.kt`（202 行）、`ReaderDictionaryStore.kt`（345 行）
 - `main/library`　`ZLibraryWebLoginDialog.kt`（263 行）
 - `main/mangatranslate`　`SystemTextTranslation.kt`（94 行）
 - `main/java/com/example`　`PendingBookDeletions.kt`（95 行）
-- `main/source/impl`　`AliceSwDiscover.kt`（170 行）、`AliceSwDiscovery.kt`（38 行）、`AliceSwEndpoints.kt`（204 行）、`PublisherNovelSource.kt`（144 行）、`QidianNovelSource.kt`（91 行）、`WebNovelSource.kt`（516 行）
+- `main/source/impl`　`AliceSwDiscover.kt`（170 行）、`AliceSwDiscovery.kt`（38 行）、`AliceSwEndpoints.kt`（204 行）、`PublisherNovelSource.kt`（145 行）、`QidianNovelSource.kt`（91 行）、`WebNovelSource.kt`（516 行）
 - `main/source/js`　`ImportedComicSources.kt`（224 行）
 - `main/source`　`SourceOrdering.kt`（20 行）
 - `main/ui`　`CardAppearanceScreen.kt`（187 行）、`ThemePaletteScreen.kt`（229 行）
@@ -1558,7 +1560,7 @@ python novel-reader/.workbuddy/stale_check.py
 - `test/data`　`AutoBackupNamingTest.kt`（50 行）、`BookFormattingTest.kt`（188 行）、`CategoryProtectionViewModelTest.kt`（57 行）、`CharsetSnifferTest.kt`（50 行）、`CredentialVaultTest.kt`（83 行）、`TtsAudioFocusTest.kt`（21 行）
 - `test/download`　`GuestNovelConcurrencyTest.kt`（138 行）、`GuestNovelThroughputTest.kt`（92 行）
 - `test/java/com/example`　`PendingBookDeletionsTest.kt`（133 行）
-- `test/source/impl`　`AliceSwDiscoverTest.kt`（95 行）、`AliceSwDiscoveryTest.kt`（47 行）、`AliceSwParserTest.kt`（152 行）、`NovelSourceAuditFixesTest.kt`（768 行）、`PublisherNovelSourceTest.kt`（293 行）、`WebNovelEndToEndTest.kt`（265 行）
+- `test/source/impl`　`AliceSwDiscoverTest.kt`（95 行）、`AliceSwDiscoveryTest.kt`（47 行）、`AliceSwParserTest.kt`（152 行）、`NovelSourceAuditFixesTest.kt`（768 行）、`PublisherNovelSourceTest.kt`（379 行）、`WebNovelEndToEndTest.kt`（265 行）
 - `test/source/network`　`NetworkErrorGuidanceTest.kt`（71 行）
 - `test/ui/comic`　`ComicCurlGlHooksTest.kt`（51 行）、`ComicCurlRectsTest.kt`（151 行）、`ComicCurlStaticLayerTest.kt`（145 行）、`ComicCurlTexturePolicyTest.kt`（26 行）、`ComicFadeCrossTest.kt`（53 行）、`ComicHoldZoomMotionTest.kt`（129 行）
 - `test/ui/components`　`GlassCardTweaksTest.kt`（88 行）
@@ -1580,7 +1582,9 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 算法 | 所在文件 | 一句话说明 |
 | --- | --- | --- |
-| 分章下载与成书 | `ChapterEpub.kt` / `GuestNovelCheckpoint.kt` | 每源共享 4 个请求名额，普通章节最多预取 8 项，大卷和插图各用 2 项窗口。下载结果按章节索引单独落盘，单个写入端按目录写入 EPUB。 |
+| 网文章节完整性 | `NovelPages.kt` / `SourceResponse.kt` | 遇到替代字符才尝试严格解码。按同源、同章、页码连续三个条件拼接，每章最多 128 页。正文按章校验，下载时仅对异常章节内容再试两次。 |
+| 在线文字阅读 | `OnlineBookReader.kt` / `LibraryViewModel.kt` / `ReaderScreen.kt` | 完整目录配合按需加载。保留最近 6 章、约 60 万字符，单个超大当前章可超限。按书源、作品、章节、阅读模式保存位置。 |
+| 分章下载与成书 | `ChapterEpub.kt` / `GuestNovelCheckpoint.kt` | PublicNovelSource 和 WebNovelSource 每源共享 6 个请求名额，其余分章源为 4 个，普通章节最多预取 12 项，大卷和插图各用 2 项窗口。下载结果按章节索引单独落盘，单个写入端按目录写入 EPUB。 |
 | 漫画目录与续读 | `ComicDownloadCatalog.kt` / `DownloadedComicShelf.kt` | 作品与章节标识用于匹配，目录位置用于排序。开启按章号排序时只移动同卷中有明确章号的条目。 |
 | 长图翻页 | `ComicLongPage.kt` / `ComicWebtoonFling.kt` | 按视口和图片比例生成有重叠的裁剪区间，同一原图共享解码。条漫吸附时单次目标为视口高度的 90%。 |
 | 下载封面 | `DownloadedCover.kt` / `ShelfCoverRequest.kt` | 保留更清晰的有效原图，封面显示按设备密度预留 35% 余量，近处目标上限为 640×1000，远处为 208×360。 |
@@ -1848,6 +1852,8 @@ adb logcat -b crash
 - **改提示文案**：统一走 `AppToast`（不要再用 `Toast.makeText`）；错误语义用 `AppSnackKind.ERROR`，其余中性。
 
 ### 6.4 工程约定与已知陷阱（**改代码前必读**）
+
+- 网站可能把下一章标成“下一页”。分页需要核实章节标识和目标页码，单个装饰图标不能代表正文加密。预取结果不能改变当前章节、续读位置或已读状态。
 
 - 作品号、章节 ID 和章节顺序是独立字段。章节号在下一卷可能从 1 重启。并发下载不能按完成时间、数据库自增 ID 或最近阅读时间确定下一话。
 - 一张长图可以占整章。原图已是最后一页时，还需检查分屏索引或纵向剩余距离，避免续读跳章。增强缓存的长宽比只用于布局，区域解码使用原图尺寸。
@@ -5654,3 +5660,45 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 
 - 项目配置的本地代理未运行时可对发布命令单独使用直连。发布前确认远端主分支与标签状态，发布时先在草稿中核对两个附件的长度和摘要。
+
+## 110. 第一百一十六轮执行（2026-12-12，小说下载、在线目录与阅读器）
+
+### 已落地
+
+- 网页正文清理隐藏节点和图标，对声明编码与实际内容不一致的页面尝试 UTF-8 和 GB18030。分章合并后再校验缺字比例，仍拒绝密集异常字形、缺页、空章和已识别的访问限制。
+- 公开网页源识别连续的下划线页码及 page、p 查询参数。区分同章分页与链接到下一章的“下一页”，保留源站目录顺序。网络层负责短暂连接或服务错误，成书层只重试疑似残缺的章节。公共网页源并发上限增至 6，普通章节预取窗口增至 12。
+- 发现和书库都可按书源能力进入在线目录。小说详情补全分类、状态、简介和最近更新，可查章名、卷名、序号，按未读或书签筛选，长按标记，换到另一小说源。整本下载按钮显示任务状态，点击已有任务进入下载管理。
+- 正常在线阅读复用离线文字阅读器，按章加载并预取相邻正文，支持排版、翻页、书签、标注、查词和听书。章节书签和已读状态与目录共用，浏览位置按滚动或分页分别保存。隐身时不记录自动位置。在线插图用内部标识映射到请求，正文中的图片标记按文字处理。
+- 书架删除合集仍处理当前分类内该合集的全部下载，提示增加漫画话数，可撤销。目录内单话删除仍只删所选话。
+
+### 未做
+
+- 版本号保留 1.6.21 / 285，未发布新的正式版。调试包使用独立包名。未逐站验证真实书目，搜索结果可能只提供目录、试读或外部链接。
+- 在线正文查找范围为当前章或已加载章节。缺失目录时仍有兼容阅读页。真实损坏、权限限制、源站缺章不会作为完整 EPUB 入库。
+
+### 踩到的坑
+
+- 分页控件的文案无法区分下一页和下一章，必须核对目标。公开源的传输重试与章节内容重试需分开，防止多次嵌套等待。
+- 切章错误页要收起阅读菜单并停用正文触控，否则可能拦截返回和重试。预取更新不能重新执行初次位置恢复。
+- 模拟器混合长测中途退出，改用独立测试设备分组复测。测速时避免并行启动模拟器。
+
+### 验证结果
+
+- 62 个 JVM 测试类共 458 项，457 项通过，1 项需显式开启的线上 40 本书测试跳过。整本 EPUB 样例覆盖首章首次缺页、重试、顺序及防串章。模拟 200 章耗时 2803 毫秒，串行延迟下限 12000 毫秒，峰值 6 个并发请求。
+- Android 15 模拟器上阅读、听书及下载面板 12 项通过，书架排序与单章删除 3 项通过。ARM64 调试包构建、签名及 16 KB 对齐检查通过。
+
+## 111. 第一百一十七轮执行（2026-12-12，正式版 1.7.0）
+
+### 已落地
+
+- 正式版本号 1.7.0（286），包含第 110 章的小说下载、详情页、在线阅读器和书架删除提示改动。中英文 README、CHANGELOG、发布索引及[更新说明](docs/release-1.7.0-2026-12-12.md)同步更新。
+- ARM64 正式包共 31,651,082 字节，沿用原包名与签名证书。APK 签名、16 KB 对齐和 ZIP 完整性检查通过。SHA-256 为 `8058023b21559e4e002e057fcd9af7f99274cd0032875322a76e6a02850ff6d7`。
+- 升版后执行 17 个测试类的 125 项回归，全部通过。覆盖应用内更新、数据库迁移、小说下载与恢复、在线阅读导航和漫画合集。
+
+### 未做
+
+- 最低系统要求仍为 Android 7.0。APK 仅随 GitHub Release 分发，源码仓库保留发布说明与校验文件，不包含签名私钥和构建缓存。
+
+### 踩到的坑
+
+- Git 直连偶发超时。经 GitHub API 发布时先核对远端主分支和标签，写入源码后比对文件树及提交，再核对两个 Release 附件的长度和 SHA-256。

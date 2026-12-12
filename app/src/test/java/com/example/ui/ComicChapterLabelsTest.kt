@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import com.example.data.favorite.ComicProgressEntity
 import com.example.source.ComicChapter
 import com.example.source.SearchBook
@@ -157,5 +158,29 @@ class ComicChapterLabelsTest {
         compose.onNodeWithText("已选 1 话").assertIsDisplayed()
         compose.onNodeWithText("下载 1 话 · 约 2.0 MB").performClick()
         compose.runOnIdle { assertEquals(listOf("eligible"), requested) }
+    }
+    @Test fun novelCatalogCanFilterBookmarksAndSearchByVolume() {
+        compose.setContent {
+            MyApplicationTheme {
+                ComicChaptersScreen(
+                    book = SearchBook("novel", "alicesw", "小说测试", "作者", novelInfo =
+                        com.example.source.NovelInfo(status = "连载中", synopsis = "在线目录的简介")),
+                    chapters = listOf(ComicChapter("a", "曙光", volume = "第一卷"), ComicChapter("b", "归途", volume = "第二卷")),
+                    loading = false, error = null, downloadingChapters = emptySet(), textMode = true,
+                    downloadProgress = emptyMap(), pausedChapters = emptySet(),
+                    bookmarkedChapterIds = setOf("b"),
+                    onBack = {}, onRetry = {}, onChapterClick = {}, onDownloadChapter = {},
+                    onDownloadAll = {}, onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
+                )
+            }
+        }
+        compose.onNodeWithText("在线目录的简介").assertIsDisplayed()
+        compose.onNodeWithText("书签").performClick()
+        compose.onNodeWithText("曙光").assertDoesNotExist()
+        compose.onNodeWithText("归途").assertIsDisplayed()
+        compose.onNodeWithText("全部").performClick()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("第一卷")
+        compose.onNodeWithText("曙光").assertIsDisplayed()
+        compose.onNodeWithText("归途").assertDoesNotExist()
     }
 }

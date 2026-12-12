@@ -8,9 +8,6 @@ import com.example.source.js.JsSourceProxy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.delay
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -57,10 +54,9 @@ class PublicNovelSource(
 ) : ComicSource, UpdatableNovelSource {
     override val id = site.sourceId
     override val name = site.label
-    // Chapter APIs are used to assemble the EPUB. Expose offline reading, which preserves
-    // illustrations, rather than advertising the plain-text preview as a complete reader.
+    // The reader and EPUB writer share the same text and illustration extraction.
     override suspend fun getCoverHeaders(url: String) = mapOf("Referer" to baseUrl.toString())
-    override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = site == PublicNovelSite.FANQIE)
+    override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = true)
     internal val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
@@ -91,17 +87,8 @@ class PublicNovelSource(
     }
     override suspend fun getShareUrl(bookId: String) = bookUrl(bookId).toString()
 
-    internal suspend fun page(url: HttpUrl): Document {
-        repeat(3) { attempt ->
-            try { return pageOnce(url) }
-            catch (e: java.io.IOException) {
-                currentCoroutineContext().ensureActive()
-                if (attempt == 2) throw e
-                delay((attempt + 1) * 1000L)
-            }
-        }
-        error("源站读取失败")
-    }
+    internal suspend fun page(url: HttpUrl): Document = guestNovelIoRetry { pageOnce(url) }
+
     private suspend fun pageOnce(url: HttpUrl, userAgent: String = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36"): Document = withContext(Dispatchers.IO) {
         val hosts = setOf(baseUrl.host) + when (site) {
             PublicNovelSite.IHUABEN -> setOf("so.ihuaben.com")
@@ -112,11 +99,13 @@ class PublicNovelSource(
         val request = Request.Builder().url(url).header("User-Agent", userAgent)
             .header("Referer", baseUrl.toString()).header("Accept", "text/html").build()
         http.newCall(request).executeCancellable().use { response ->
+            if (response.code == 408 || response.code == 429 || response.code in 500..599) {
+                throw SourceException.NetworkError("$name HTTP ${response.code}")
+            }
             require(response.isSuccessful) { "$name 暂时无法免登录访问（HTTP ${response.code}）" }
             require(response.request.url.host in hosts) { tr("源站跳转到了其他网站") }
-            val html = response.readSourceText(6 * 1024 * 1024)
+            val html = response.readNovelHtml(6 * 1024 * 1024)
             SourceResponse.problem(html)?.let { error(it) }
-            require(!html.contains('\uFFFD')) { tr("源站文字编码异常，未导入不完整文本") }
             val doc = Jsoup.parse(html, url.toString())
             require(!doc.title().contains("找不到") && !doc.title().contains("Redirecting", true)) { tr("源站未返回小说页面") }
             doc
@@ -405,8 +394,23 @@ class PublicNovelSource(
 
     internal suspend fun chapterParts(chapterId: String): List<NovelPart> {
         if (site == PublicNovelSite.FANQIE) return fanqie.parts(chapterId)
-        val url = chapterId.toHttpUrl()
-        val doc = page(url)
+        val first = chapterId.toHttpUrl()
+        var url = first
+        val all = mutableListOf<NovelPart>()
+        for (number in 1..128) {
+            val doc = page(url)
+            val next = nextNovelPage(doc, url, first, number)
+            all += publicPageParts(doc, next != null)
+            if (next == null) {
+                validateParts(all)
+                return all
+            }
+            url = next
+        }
+        error("章节分页过多，请打开在线目录核对")
+    }
+
+    private fun publicPageParts(doc: Document, continues: Boolean): List<NovelPart> {
         val root = doc.selectFirst(when (site) {
             PublicNovelSite.CZBOOKS -> ".content"
             PublicNovelSite.IHUABEN -> "#contentsource[data-ssr-read=true]"
@@ -421,23 +425,32 @@ class PublicNovelSource(
         require(copy.select("canvas, video, audio").isEmpty()) { tr("章节包含尚不支持的正文格式，未生成残缺下载") }
         val hadSvg = copy.select("svg").isNotEmpty()
         if (hadSvg) copy.select("svg").remove()
-        val parts = extractParts(copy)
+        cleanNovelMarkup(copy)
+        val parts = extractParts(copy).filterNot {
+            continues && it is NovelPart.Text && continuationNotice.matches(it.value)
+        }
         require(!hadSvg || parts.any { it is NovelPart.Text && it.value.isNotBlank() }) {
             tr("章节包含尚不支持的正文格式，未生成残缺下载")
         }
-        validateParts(parts)
+        require(parts.isNotEmpty()) { tr("源站章节为空") }
         // Do not silently accept a teaser in place of a chapter.
         val text = parts.filterIsInstance<NovelPart.Text>().joinToString("\n") { it.value }
         require(!hasMissingNovelContent(text) && listOf("请登录后阅读", "請登入後閱讀", "购买本章", "購買本章", "本章未完").none { text.contains(it) }) {
             "章节未完整公开，下载已停止"
         }
-        require(doc.select("a[href]").none { a ->
-            (a.text().trim() in setOf("下一頁", "下一页", "继续阅读", "繼續閱讀")) &&
-                a.absUrl("href").let { target -> target.contains(url.encodedPath.substringBeforeLast('/') + "/") &&
-                    Regex("_[0-9]+\\.html(?:$|[?#])").containsMatchIn(target) }
-        }) { "检测到分页正文，未将不完整章节保存为完成" }
         return parts
     }
+    override suspend fun getChapterContent(chapterId: String) = result {
+        val parts = chapterParts(chapterId)
+        val blocks = parts.map { part ->
+            when (part) {
+                is NovelPart.Text -> NovelChapterBlock(text = part.value, isHeading = part.isHeading)
+                is NovelPart.Image -> NovelChapterBlock(imageUrl = part.url, headers = mapOf("Referer" to baseUrl.toString()))
+            }
+        }
+        NovelChapterContent(parts.filterIsInstance<NovelPart.Text>().joinToString("\n\n") { it.value }, blocks)
+    }
+
     override suspend fun getChapterText(chapterId: String) = result {
         chapterParts(chapterId).joinToString("\n\n") { when (it) {
             is NovelPart.Text -> it.value
@@ -512,9 +525,14 @@ internal fun extractParts(root: Element): List<NovelPart> {
 
 internal fun validateParts(parts: List<NovelPart>) {
     require(parts.isNotEmpty()) { tr("源站章节为空") }
-    parts.filterIsInstance<NovelPart.Text>().forEach { part ->
-        require(part.value.none { it == '\uFFFD' || it == '\u0000' || it in '\uE000'..'\uF8FF' || (it.code < 32 && !it.isWhitespace()) }) {
-            "正文包含乱码或加密字形，未保存损坏文本"
-        }
+    val body = parts.filterIsInstance<NovelPart.Text>().joinToString("\n") { it.value }
+    require(body.none { it.code < 32 && !it.isWhitespace() }) { "正文包含无效控制字符" }
+    // Use the same per-chapter missing-character budget as the EPUB verifier.
+    val missing = body.count { it == '\uFFFD' }
+    val privateGlyphs = body.count { it in '\uE000'..'\uF8FF' }
+    require(missing <= body.length / 1000 && "\uFFFD\uFFFD" !in body &&
+        (privateGlyphs == 0 || (privateGlyphs <= maxOf(1, body.length / 1000) &&
+            body.count(Char::isLetterOrDigit) >= 16))) {
+        "本章存在大量缺字或无法识别的字形，请重试或更换书源"
     }
 }

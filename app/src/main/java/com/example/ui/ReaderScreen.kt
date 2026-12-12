@@ -349,7 +349,11 @@ fun ReaderScreen(
     onSessionEnd: (ReadingSession) -> Unit = {},
     onCheckNovelUpdate: (() -> Unit)? = null,
     listeningContinuation: ((Boolean) -> (suspend (ListeningChapter) -> ListeningChapter?)?)? = null,
-    onAddRangeHighlight: ((Int, Int, Int, Int, String, String, Boolean) -> Unit)? = null
+    onAddRangeHighlight: ((Int, Int, Int, Int, String, String, Boolean) -> Unit)? = null,
+    onlineBookKey: String? = null,
+    onlineChapterKeys: List<String>? = null,
+    onOnlinePosition: ((Int, Int, Int, Boolean) -> Unit)? = null,
+    onReturnToLoaded: (() -> Int)? = null,
 
 ) {
 
@@ -410,6 +414,9 @@ fun ReaderScreen(
 
     var showBars by remember { mutableStateOf(false) }
     val chrome = rememberWenkuReaderChrome(showBars)
+    LaunchedEffect(readerLoadError) {
+        if (readerLoadError != null) showBars = false
+    }
 
 
 
@@ -434,7 +441,8 @@ fun ReaderScreen(
     fullscreenNovelImage?.let { imgPath ->
         NovelImageFullscreenViewer(
             path = imgPath,
-            onDismiss = { fullscreenNovelImage = null }
+            onDismiss = { fullscreenNovelImage = null },
+            request = com.example.ui.reader.onlineImageRequest(imgPath)
         )
     }
 
@@ -468,7 +476,9 @@ fun ReaderScreen(
     val touchZones = if (previewTouchActive) previewTouchZones else savedTouchZones
 
 
-    var currentCharOffset by remember { mutableIntStateOf(0) }
+    var currentCharOffset by remember { mutableIntStateOf(
+        if (onlineBookKey != null && prefs.pageTurnMode != PageTurnType.SCROLL.id) book?.scrollOffset ?: 0 else 0
+    ) }
 
 
 
@@ -566,7 +576,9 @@ fun ReaderScreen(
 
     val currentChapter = chapters.getOrNull(currentChapterIndex)
 
-    val scrollState = rememberScrollState()
+    val scrollState = rememberScrollState(
+        initial = if (onlineBookKey != null && isScrollMode) book?.scrollOffset ?: 0 else 0
+    )
 
 
 
@@ -808,9 +820,9 @@ fun ReaderScreen(
 
     ReadingTimerEffect(
 
-        bookId = book?.id,
+        bookId = book?.id.takeIf { onlineBookKey == null },
 
-        bookTitle = currentChapter?.title ?: bookTitle,
+        bookTitle = if (onlineBookKey != null) bookTitle else currentChapter?.title ?: bookTitle,
 
         onFlush = { seconds -> onRecordTime(seconds) },
 
@@ -832,9 +844,10 @@ fun ReaderScreen(
 
 
 
-    LaunchedEffect(book, chapters) {
+    // Online positions are initialized once. Prefetch and cache eviction must never rewind reading.
+    LaunchedEffect(book, if (onlineBookKey == null) chapters else null) {
 
-        if (book != null && chapters.isNotEmpty() && book.scrollOffset > 0) {
+        if (onlineBookKey == null && book != null && chapters.isNotEmpty() && book.scrollOffset > 0) {
 
             if (currentChapterIndex == book.currentChapterIndex) {
 
@@ -1494,18 +1507,35 @@ fun ReaderScreen(
             }
 
             val listening by ttsManager.state.collectAsState()
-            val listeningBookKey = "local:${book?.id ?: bookTitle}"
+            val listeningBookKey = onlineBookKey ?: "local:${book?.id ?: bookTitle}"
+            val listeningChapterKey = onlineChapterKeys?.getOrNull(currentChapterIndex) ?: currentChapterIndex.toString()
+            val reportOnline by rememberUpdatedState(onOnlinePosition)
+            if (onlineBookKey != null && currentChapterIndex in loadedChapterIndices &&
+                contentReady && readerLoadError == null && (isScrollMode || pagesList.isNotEmpty())) {
+                val visibleIndex = currentChapterIndex
+                val screen = if (isScrollMode) 0 else activeSubPageIndex
+                val screens = if (isScrollMode) 0 else pagesList.size
+                LaunchedEffect(visibleIndex, screen, screens, isScrollMode) {
+                    if (isScrollMode) {
+                        snapshotFlow { Triple(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) }
+                            .collect { (offset, limit, moving) ->
+                                if (limit < Int.MAX_VALUE && !moving)
+                                    reportOnline?.invoke(visibleIndex, offset, limit + 1, offset == limit)
+                            }
+                    } else reportOnline?.invoke(visibleIndex, screen, screens, screen == screens - 1)
+                }
+            }
             val ownsListening = listening.chapter?.bookKey == listeningBookKey
             val isTtsPlaying = ownsListening && (listening.playing || listening.preparing)
             val listeningChapter by remember(listeningBookKey, currentChapterIndex, currentChapter?.title, formattedContent) {
                 val title = currentChapter?.title.orEmpty()
-                val chapterKey = currentChapterIndex.toString()
+                val chapterKey = listeningChapterKey
                 lazy {
                     ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent))
                 }
             }
             val spoken = listening.chapter?.takeIf {
-                ownsListening && it.chapterKey == currentChapterIndex.toString()
+                ownsListening && it.chapterKey == listeningChapterKey
             }?.paragraphs?.getOrNull(listening.paragraph)
             val listeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }
             val listeningHighlightColor = textColor.copy(alpha = .15f)
@@ -1559,8 +1589,8 @@ fun ReaderScreen(
                 val previous = observedListeningChapter
                 val next = listening.chapter?.chapterKey?.takeIf { ownsListening }
                 observedListeningChapter = next
-                val index = next?.toIntOrNull() ?: return@LaunchedEffect
-                if (textSelection == null && previous == currentChapterIndex.toString() &&
+                val index = onlineChapterKeys?.indexOf(next) ?: next?.toIntOrNull() ?: return@LaunchedEffect
+                if (textSelection == null && previous == listeningChapterKey &&
                     index != currentChapterIndex && index in chapters.indices) {
                     currentChapterIndex = index
                     currentCharOffset = 0
@@ -1571,7 +1601,7 @@ fun ReaderScreen(
             LaunchedEffect(listening.completion) {
                 val finished = listening.chapter ?: return@LaunchedEffect
                 if (!ownsListening || !ttsManager.awaitingChapter(finished)) return@LaunchedEffect
-                if (finished.chapterKey == currentChapterIndex.toString() && currentChapterIndex < chapters.lastIndex) {
+                if (finished.chapterKey == listeningChapterKey && currentChapterIndex < chapters.lastIndex) {
                     pendingListeningChapter = currentChapterIndex + 1
                     currentChapterIndex++
                     currentCharOffset = 0
@@ -1960,7 +1990,15 @@ fun ReaderScreen(
                 ) {
                     Text("章节加载失败：$readerLoadError", color = textColor)
                     Spacer(Modifier.height(DesignTokens.SpaceLg))
-                    PullOutButton(onClick = onRetryLoad) { Text(com.example.i18n.AppLocale.t("重试加载")) }
+                    PullOutButton(onClick = onRetryLoad) {
+                        Text(if (readerLoadError == "此章节需要在源站阅读") tr("在源站阅读") else tr("重试加载"))
+                    }
+                    if (onReturnToLoaded != null) {
+                        PullOutButton(onClick = {
+                            val previous = onReturnToLoaded()
+                            if (previous in chapters.indices) currentChapterIndex = previous else onBack()
+                        }) { Text(tr("返回阅读")) }
+                    }
                 }
             } else if (readerLoading || chapters.isEmpty() ||
                 (book?.isComic == false && currentChapterIndex !in loadedChapterIndices) ||
@@ -3201,7 +3239,7 @@ fun ReaderScreen(
 
 
 
-        if (showBars) {
+        if (showBars && readerLoadError == null) {
             // Outside taps dismiss controls without tinting or changing the reading paper.
             Box(
                 Modifier.fillMaxSize().pointerInput(Unit) {
@@ -3446,6 +3484,7 @@ fun ReaderScreen(
                                 onClick = {
                                     if (currentChapterIndex > 0) {
                                         currentChapterIndex--
+                                        currentCharOffset = 0
                                         scope.launch { scrollState.scrollTo(0) }
                                     }
                                 }
@@ -3484,6 +3523,7 @@ fun ReaderScreen(
                                 onClick = {
                                     if (currentChapterIndex < chapters.lastIndex) {
                                         currentChapterIndex++
+                                        currentCharOffset = 0
                                         scope.launch { scrollState.scrollTo(0) }
                                     }
                                 }
@@ -3628,6 +3668,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 showReturnChip = true
 
                                 currentChapterIndex = index
+                                currentCharOffset = 0
 
                                 scope.launch { scrollState.scrollTo(0) }
 
@@ -4094,7 +4135,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     // 跳转的 LaunchedEffect 放在 BoxWithConstraints 作用域内（那里才能读到 pagesList / updateSubPage）。
 
     if (showSearchDialog) {
-        var searchScope by remember { mutableIntStateOf(1) }
+        var searchScope by remember { mutableIntStateOf(if (onlineBookKey == null) 1 else 0) }
         var chapterQuery by remember { mutableStateOf("") }
         val chapterMatches by produceState<List<SearchResultItem>?>(null, currentChapter, chapterQuery) {
             value = null
@@ -4129,7 +4170,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                     AppIconButton(Icons.Filled.Close, tr("关闭查找"), onClick = close)
                 }
                 SegmentedPillSelector(
-                    options = listOf(0 to tr("章内查找"), 1 to tr("整书查找")),
+                    options = listOf(0 to tr("章内查找"), 1 to if (onlineBookKey == null) tr("整书查找") else tr("已加载章节")),
                     selected = searchScope,
                     onSelect = {
                         focusManager.clearFocus()

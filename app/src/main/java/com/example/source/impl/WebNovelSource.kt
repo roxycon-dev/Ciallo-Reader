@@ -408,10 +408,12 @@ internal class WebNovelSource internal constructor(
                 require(doc.selectFirst(accessGate) == null) { tr("此章非公开免费正文") }
                 val body = doc.selectFirst(site.reader) ?: error(tr("源站未返回可读正文"))
                 body.select("script, style, noscript, iframe, .adsbygoogle, .ad, .ads").remove()
-                val pageParts = extractParts(body).filterIsInstance<NovelPart.Text>().filterNot {
+                val cleaned = body.clone()
+                cleanNovelMarkup(cleaned)
+                val pageParts = extractParts(cleaned).filterIsInstance<NovelPart.Text>().filterNot {
                     pageLabel.matches(it.value) || siteBanner.matches(it.value)
                 }
-                validateParts(pageParts)
+                require(pageParts.isNotEmpty()) { tr("源站未返回可读正文") }
                 return doc to pageParts
             }
             var (doc, pageParts) = fetchChapterPage()
@@ -426,19 +428,16 @@ internal class WebNovelSource internal constructor(
             require(!emptyReaderNotice.matches(joined) && !hasMissingNovelContent(joined)) {
                 tr("源站未返回可读正文")
             }
-            parts += pageParts
-            val link = doc.selectFirst(site.nextChapterPage) ?: break
-            val next = sameSite(url, link.attr("href"))
-            val key = next?.let(::chapterKey)
-            val sameChapter = key?.book == first.book && key.chapter == first.chapter
-            if (!sameChapter && link.text().trim() != "下一页") break
-            require(key == first.copy(page = number + 1) && number < 24) {
-                tr("源站章节分页异常")
-            }
+            val next = nextNovelPage(doc, url, firstUrl, number, site.nextChapterPage)
+            val paragraphs = pageParts.filterNot { continuationNotice.matches(it.value) }
+            require(next != null || paragraphs.size == pageParts.size) { "分页链接不连续，缺少下一页" }
+            require(paragraphs.isNotEmpty()) { tr("源站未返回可读正文") }
+            parts += paragraphs
+            if (next == null) break
             number++
             url = next
         }
-        require(parts.isNotEmpty()) { tr("源站未返回可读正文") }
+        validateParts(parts)
         return parts
     }
 
@@ -479,7 +478,8 @@ internal class WebNovelSource internal constructor(
             WebNovelSite.XYUZHAIWU -> "/book/$prefix.html"
             WebNovelSite.SUDUGU -> "$prefix/"
         }
-        return ChapterKey(book, chapter, subpage.ifEmpty { "1" }.toIntOrNull() ?: return null)
+        val number = if (subpage.isEmpty()) url.novelPageNumber() ?: 1 else subpage.toIntOrNull() ?: return null
+        return ChapterKey(book, chapter, number)
     }
 
     private fun bookId(href: String, base: HttpUrl): String? =

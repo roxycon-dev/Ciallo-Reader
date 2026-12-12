@@ -64,8 +64,8 @@ internal fun <T> SourceResult<T>.downloadValue(): T = when (this) {
 
 /** All chapter-based sources use one checkpoint, one ordering decision and one EPUB writer. */
 internal object ChapterEpub {
-    const val CONCURRENCY = 4
-    const val WINDOW = 8
+    const val CONCURRENCY = 6
+    const val WINDOW = 12
     // OkHttp's dispatcher does not limit synchronous execute() calls. Share the cap across books.
     private val gates = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
 
@@ -125,7 +125,14 @@ internal object ChapterEpub {
         val toc = catalog()
         val checkpoint = GuestNovelCheckpoint(target, source.id, downloadUrl, toc)
         val restored = checkpoint.completedChapters.coerceAtMost(toc.size)
-        val permits = gates.getOrPut(source.id) { Semaphore(CONCURRENCY) }
+        // Leave authenticated APIs at four. Plain HTML sources benefit from a deeper window
+        // while a slow, multi-page chapter is blocking the sequential ZIP writer.
+        val parallelism = when (source) {
+            is com.example.source.impl.WebNovelSource -> CONCURRENCY
+            is com.example.source.impl.PublicNovelSource -> CONCURRENCY
+            else -> 4
+        }
+        val permits = gates.getOrPut(source.id) { Semaphore(parallelism) }
         val records = JSONArray()
         val assets = linkedMapOf<String, Pair<String, String>>()
         val imageRecords = JSONArray()
@@ -152,7 +159,7 @@ internal object ChapterEpub {
                 text("META-INF/container.xml", """<?xml version="1.0" encoding="utf-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
                 toc.consumeInOrder(if (largeVolumes) 2 else WINDOW, permits, fetch = { index, chapter ->
                     val cached = if (checkpoint.hasChapter(index)) checkpoint.chapter(index) else null
-                    cached ?: fetch(chapter.id).also { parts ->
+                    cached ?: fetchNovelChapter(index, chapter, fetch).also { parts ->
                         require(parts.any { it is NovelPart.Image || it is NovelPart.Text && it.value.isNotBlank() }) {
                             "第 ${index + 1} 章正文为空，未生成缺章电子书"
                         }
@@ -203,6 +210,31 @@ internal object ChapterEpub {
         } finally {
             if (!complete) target.delete()
         }
+    }
+
+    private suspend fun fetchNovelChapter(
+        index: Int, chapter: ComicChapter, fetch: suspend (String) -> List<NovelPart>,
+    ): List<NovelPart> {
+        // Retry only the affected entry. Permanent failures must not be cached as successful.
+        repeat(3) { attempt ->
+            try {
+                return fetch(chapter.id).also { com.example.source.impl.validateParts(it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                val reason = e.message.orEmpty()
+                // Network retries belong to the transport. Only retry incomplete chapter content here.
+                val transient = listOf("正在获取中", "未返回可读正文", "分页链接不连续", "章节为空", "大量缺字")
+                    .any(reason::contains)
+                if (!transient || attempt == 2) {
+                    if (e is java.io.IOException || e is com.example.source.SourceException.NetworkError) throw e
+                    throw IllegalStateException("目录第 ${index + 1} 项「${chapter.title.take(28)}」：$reason", e)
+                }
+                kotlinx.coroutines.delay(300L * (attempt + 1))
+            }
+        }
+        error("章节重试失败")
     }
 
     private fun writeIndex(
