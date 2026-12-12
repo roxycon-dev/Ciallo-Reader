@@ -1387,6 +1387,15 @@ private val EN: Map<String, String> = mapOf(
     // ── 书架 / 阅读 ────────────────────────────────────────────
     "已在书架 · 离线阅读" to "On your shelf · offline",
     "打开书架里的小说" to "Open a novel from your shelf",
+    "长图分屏翻页" to "Page through tall images",
+    "选择“适应宽度”或“铺满”时，长图逐屏翻动，相邻两屏略有重叠。" to "With Fit width or Fill, turn through tall images one screen at a time with a small overlap.",
+    "连续阅读可上下滑动。使用翻页动画时，请切到单页并开启长图分屏翻页。" to "Scroll vertically here. For page animations, switch to single page and enable paging through tall images.",
+    "按章号排序" to "Sort by chapter number",
+    "下次下载时，同卷内按章号排列，无章号的章节保留原位" to "Next download sorts numbered chapters within each volume and keeps other chapters in place.",
+    "下次下载时沿用源站目录顺序" to "Next download follows the source order.",
+    "书架目录按同卷章号排列，无章号的章节保留原位" to "Sort numbered chapters within each volume and keep other chapters in place.",
+    "书架目录沿用源站顺序" to "The bookshelf follows the source order.",
+    "仅下载缺少的章节，跳过已下载、下载中、已暂停和站外章节。" to "Downloads missing chapters only. Skips completed, active, paused and external chapters.",
     "整本下载到书架" to "Download the whole book",
     "查看详情 · 整本下载" to "View details · download all",
     "适应宽度" to "Fit width",
@@ -2038,7 +2047,7 @@ private val EN: Map<String, String> = mapOf(
     "纵向无缝拼接，保持自由滚动。" to "Stitches pages vertically for free scrolling.",
     "纵向阅读长图，可保留页间距并选择磁吸。" to
         "Reads long images vertically, with optional page gaps and snapping.",
-    "每次显示一页；宽度适配可平移查看长页。" to "One page at a time; fit-width pans through long pages.",
+    "每次显示一页，轻触或滑动翻页。" to "Show one page at a time. Tap or swipe to turn the page.",
     "滚动模式固定适应宽度" to "Scroll mode always fits the width",
     "铺满显示区域，图像比例会改变。" to "Fills the viewport; the aspect ratio changes.",
     "在基础适配上叠加缩放系数，可保存常用档位。" to

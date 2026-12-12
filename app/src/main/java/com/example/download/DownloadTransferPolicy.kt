@@ -1,6 +1,17 @@
 package com.example.download
 
 import com.example.i18n.tr
+import java.security.MessageDigest
+
+internal fun downloadSha256(bytes: ByteArray): String {
+    val hex = "0123456789abcdef"
+    return buildString(64) {
+        for (byte in MessageDigest.getInstance("SHA-256").digest(bytes)) {
+            val n = byte.toInt() and 255
+            append(hex[n ushr 4]).append(hex[n and 15])
+        }
+    }
+}
 
 /** HTTP byte ranges must describe exactly the requested tail of the same representation. */
 internal object DownloadTransferPolicy {

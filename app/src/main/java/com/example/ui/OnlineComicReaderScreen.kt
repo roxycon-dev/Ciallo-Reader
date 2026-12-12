@@ -73,10 +73,10 @@ fun OnlineComicReaderScreen(
      * 翻页回调（章节内页序号 0 起）：在线阅读同样记录阅读进度 ——
      * 未收藏、未下载的漫画也照常置灰已读章节。调用方做防抖。
      */
-    onPageChanged: (pageIndex: Int, totalPages: Int) -> Unit = { _, _ -> },
+    onPageChanged: (pageIndex: Int, totalPages: Int, hasUnreadPortion: Boolean) -> Unit = { _, _, _ -> },
     /** 起始页：「继续阅读 · 第12话 · 第8页」精确回到上次位置 */
     initialPage: Int = 0,
-    onFlushProgress: (Int, Int) -> Unit = { _, _ -> },
+    onFlushProgress: (Int, Int, Boolean) -> Unit = { _, _, _ -> },
     /** 神回上下文（null = 该场景不启用神回；由 MainActivity 用 sourceId::comicId 组装） */
     godContext: com.example.god.GodMomentContext? = null,
     onGodMomentSaved: ((com.example.god.GodMomentEntity) -> Unit)? = null,
@@ -162,14 +162,19 @@ fun OnlineComicReaderScreen(
                     }
                 }
                 // 神回：当前读到的页（封面默认选中它）+ 页面引用（页面选择器用）
-                var currentPageIndex by remember(imageUrls) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
+                var currentPageIndex by remember(bookKey, currentChapterIndex, imageUrls) {
+                    mutableIntStateOf(initialPage.coerceAtLeast(0))
+                }
+                var hasUnreadPortion by remember(bookKey, currentChapterIndex, imageUrls) {
+                    androidx.compose.runtime.mutableStateOf(true)
+                }
                 val readerLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                 DisposableEffect(bookKey, currentChapterIndex, readerLifecycle, pages) {
                     val flushProgress = onFlushProgress
                     var reported = false
                     fun flush() {
                         if (!reported) {
-                            flushProgress(currentPageIndex.coerceIn(0, pages.lastIndex), pages.size)
+                            flushProgress(currentPageIndex.coerceIn(0, pages.lastIndex), pages.size, hasUnreadPortion)
                             reported = true
                         }
                     }
@@ -212,9 +217,10 @@ fun OnlineComicReaderScreen(
                         chapterNavLabel = "章",
                         remoteImageLoader = imageLoader,
                         onExit = onBack,
-                        onPageChanged = { raw, _ ->
+                        onPagePosition = { raw, unread ->
                             currentPageIndex = raw.coerceAtLeast(0)
-                            onPageChanged(currentPageIndex, pages.size)
+                            hasUnreadPortion = unread
+                            onPageChanged(currentPageIndex, pages.size, unread)
                         },
                         onGodMoment = godBinding.onOpenCurrent,
                     )

@@ -83,6 +83,7 @@ object ComicLocalImporter {
         resolveHeaders: (suspend (String) -> Map<String, String>)? = null,
         concurrency: Int = 3,
         coverHeaders: (suspend (String) -> Map<String, String>)? = null,
+        catalogIndex: Int? = null,
     ): Result<Book> = withContext(Dispatchers.IO) {
         var comicDir: File? = null
         var pendingCover: File? = null
@@ -115,7 +116,7 @@ object ComicLocalImporter {
                 coroutineContext.ensureActive()
                 val url = imageUrls[index]
                 val stamp = File(chapterDir, "page_${index + 1}.url")
-                val identity = java.security.MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+                val identity = com.example.download.downloadSha256(url.toByteArray())
                 val filePrefix = String.format("img_%04d.", index + 1)
                 val existing = if (stamp.isFile && stamp.readText() == identity) {
                     existingPageFiles[filePrefix.removeSuffix(".")]?.firstOrNull { file ->
@@ -287,14 +288,10 @@ object ComicLocalImporter {
             if (sourceCover == null) firstPage.copyTo(coverFile, overwrite = true)
             else coverFile.writeBytes(sourceCover)
 
-            val cleanTitle = "${book.title} · ${chapter.title}"
-                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                .trim()
-                .take(120)
-                .ifBlank { book.title }
-
+            // A completed download is not a reading session. Keep these identical until first open.
+            val added = System.currentTimeMillis()
             val newBook = Book(
-                title = cleanTitle,
+                title = ComicDownloadCatalog.title(book, chapter),
                 author = book.author.ifBlank { "漫画" },
                 filePath = chapterDir.absolutePath,
                 coverUri = coverFile.absolutePath,
@@ -303,6 +300,13 @@ object ComicLocalImporter {
                 // 记录来源：让书架里的这本书能反查到「我喜欢的」在线条目
                 sourceId = book.sourceId.ifBlank { null },
                 comicId = book.id.ifBlank { null },
+                comicChapterId = chapter.id,
+                comicChapterIndex = catalogIndex,
+                comicVolume = chapter.volume,
+                comicChapterTitle = chapter.title,
+                comicWorkTitle = book.title,
+                addedTime = added,
+                lastReadTime = added,
             )
             val inserted = withContext(NonCancellable) {
                 com.example.data.ContentMutationGate.mutex.lock()

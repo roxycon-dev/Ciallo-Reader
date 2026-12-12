@@ -115,8 +115,6 @@ val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { nu
 /** 跨路由传递「继续阅读」的起始页（章节页 → 在线阅读器）。 */
 private object ComicJumpState {
     var startPage: Int = 0
-    /** 最近一次翻到的页（退出阅读器时强制保存用） */
-    var lastPage: Int = -1
 }
 val LocalNavAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
@@ -1606,27 +1604,8 @@ class MainActivity : ComponentActivity() {
                             val comicFavorite = comicFavoriteKeys.contains("$comicSourceId::$comicId")
                             val comicFavoriteCategories by viewModel.favoriteCategories.collectAsStateWithLifecycle()
                             val allBooksForChapters by viewModel.allBooks.collectAsStateWithLifecycle()
-                            // 已下载章节：本地章节书由 ComicLocalImporter 落库，
-                            // 书名 = "{漫画标题} · {章节名}"（经文件名非法字符清洗 + 120 字截断）。
-                            // 判定必须圈定同一部漫画：优先 sourceId+comicId 精确匹配；
-                            // 旧版本下载的书没记来源，回退到书名相等。此前的全库 contains
-                            // 模糊匹配会把别的书里同名的章节（"第1话"满地都是）误判成已下载。
                             val downloadedChapterIds = remember(comicBook, comicChapters, allBooksForChapters) {
-                                val comicTitle = comicBook?.title.orEmpty()
-                                fun sanitize(s: String) = s
-                                    .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                                    .trim()
-                                    .take(120)
-                                comicChapters.filter { ch ->
-                                    if (comicTitle.isBlank()) return@filter false
-                                    val expected = sanitize("$comicTitle · ${ch.title}")
-                                    allBooksForChapters.any { b ->
-                                        b.isComic && b.title == expected && (
-                                            (b.sourceId == comicSourceId && b.comicId == comicId) ||
-                                                (b.sourceId.isNullOrBlank() && b.comicId.isNullOrBlank())
-                                            )
-                                    }
-                                }.map { it.id }.toSet()
+                                com.example.library.ComicDownloadCatalog.downloadedIds(comicBook, comicChapters, allBooksForChapters)
                             }
                             /** 继续阅读 / 点击章节时的起始页 */
                             var startPage by rememberSaveable { mutableIntStateOf(0) }
@@ -1790,10 +1769,8 @@ class MainActivity : ComponentActivity() {
                                 onDownloadChapter = { chapter ->
                                     comicBook?.let { libraryViewModel.downloadComicChapter(it, chapter) }
                                 },
-                                onDownloadAll = {
-                                    comicChapters.forEach { chapter ->
-                                        comicBook?.let { libraryViewModel.downloadComicChapter(it, chapter) }
-                                    }
+                                onDownloadAll = { selected ->
+                                    comicBook?.let { libraryViewModel.downloadComicChapters(it, selected) }
                                 },
                                 /* ── 喜欢 / 阅读进度（三态解耦） ── */
                                 favorite = comicFavorite,
@@ -1910,24 +1887,8 @@ class MainActivity : ComponentActivity() {
                                 onSessionEnd = { session ->
                                     viewModel.addReadingSession(session)
                                 },
-                                onBack = {
-                                    // 退出阅读器：强制落库一次（防抖窗口里未提交的页码不能丢）
-                                    val ch = activeChapter
-                                    comicBook?.let { b ->
-                                        if (ch != null && ComicJumpState.lastPage >= 0) {
-                                            viewModel.saveComicProgress(
-                                                sourceId = b.sourceId,
-                                                comicId = b.id,
-                                                chapterId = ch.id,
-                                                chapterIndex = comicChaptersList.indexOfFirst { it.id == ch.id },
-                                                pageIndex = ComicJumpState.lastPage,
-                                                pageCount = images.size,
-                                                force = true,
-                                            )
-                                        }
-                                    }
-                                    navController.dismissPaperPage()
-                                },
+                                // OnlineComicReaderScreen flushes the page and its remaining portion on disposal.
+                                onBack = { navController.dismissPaperPage() },
                                 onRetry = { activeChapter?.let { libraryViewModel.loadChapterImages(it) } },
                                 bookKey = comicBook?.let { "online_${it.sourceId}_${it.id}" },
                                 bookTitle = comicBook?.title,
@@ -1942,9 +1903,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 // 翻页即记录进度（防抖 400ms 落库；退出时强制保存一次）
-                                onPageChanged = { page, total ->
+                                onPageChanged = { page, total, unread ->
                                     val ch = activeChapter ?: return@OnlineComicReaderScreen
-                                    ComicJumpState.lastPage = page
                                     // 读到章尾自动预取下一章（对齐 Mihon/Kotatsu）：
                                     // 剩 3 页时开始拉下一章图片列表 + 预热前两页
                                     if (!renderQuality.minimal && total - page <= 3) {
@@ -1959,6 +1919,7 @@ class MainActivity : ComponentActivity() {
                                             chapterIndex = idx,
                                             pageIndex = page,
                                             pageCount = total,
+                                            hasUnreadPortion = unread,
                                         )
                                     }
                                 },
@@ -1966,8 +1927,9 @@ class MainActivity : ComponentActivity() {
                                     val b = comicBook
                                     val ch = activeChapter
                                     val index = activeChapterIdx
-                                    { page: Int, count: Int ->
-                                        if (b != null && ch != null) viewModel.saveComicProgress(b.sourceId, b.id, ch.id, index, page, count, force = true)
+                                    { page: Int, count: Int, unread: Boolean ->
+                                        if (b != null && ch != null) viewModel.saveComicProgress(b.sourceId, b.id, ch.id, index,
+                                            page, count, force = true, hasUnreadPortion = unread)
                                     }
                                 },
                                 initialPage = ComicJumpState.startPage,

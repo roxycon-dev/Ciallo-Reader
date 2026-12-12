@@ -132,6 +132,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         val temp = File(downloads, "${finalFile.nameWithoutExtension}.tmp")
         val resume = File(downloads, "${finalFile.nameWithoutExtension}.resume")
         var total = task.totalBytes
+        var coverJob: Deferred<com.example.library.DownloadedCover.Encoded?>? = null
         try {
             val secrets=com.example.data.EncryptedSecretStore(applicationContext)
             val savedHeaders=secrets.read("download:$taskId")?.let { JSONObject(it) } ?: JSONObject()
@@ -146,71 +147,52 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     if (isChapterPackedNovel(task.sourceId)) maxOf(temp.length(), task.downloadedBytes) else temp.length(), total, null)
                 // Failed imports can be retried from the completed file without consuming another download.
                 val metadata = runCatching { JSONObject(resume.readText()) }.getOrNull()
-                var guestIntegrityChecked = false
+                val novelStore = NovelDownloadStore(context)
+                val novel = novelStore.pending(taskId)?.takeIf {
+                    com.example.source.WholeBookNovelSources.contains(task.sourceId) && it.book.sourceId == task.sourceId &&
+                        it.book.id == DownloadManager.originalBookId(task.id, task.sourceId)
+                }
+                // Overlap the optional cover request with the transfer instead of adding its
+                // entire network latency after parsing. Never pass book-download credentials.
+                val remoteCover = async {
+                    com.example.library.DownloadedCover.fetch(context, novel?.book?.cover, task.sourceId, task.coverUrl)
+                }
+                coverJob = remoteCover
+                var validatedBeforeRename = false
                 if (!(finalFile.isFile && metadata?.optString("url") == task.downloadUrl && metadata.optBoolean("complete"))) {
                     val publicNovel = com.example.source.impl.PublicNovelSources.create(context, task.sourceId)
                     val webNovel = if (publicNovel == null) com.example.source.impl.WebNovelSources.create(context, task.sourceId) else null
-                    if (publicNovel != null) {
+                    if (isChapterPackedNovel(task.sourceId) && !(task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID && format == "txt")) {
                         require(format == "epub") { tr("此源整本下载格式为 EPUB") }
-                        GuestNovelEpub.write(publicNovel, task.downloadUrl, temp) { completed, count ->
+                        var lastUi = 0L
+                        var lastDb = 0L
+                        val progress: suspend (Int, Int) -> Unit = { completed, count ->
                             currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            // Checkpoints are durable per chapter. Avoid waking every Room observer for each ZIP entry.
+                            if (lastUi == 0L || now - lastUi >= 200L || completed == count) {
+                                val fraction = completed.toFloat() / count
+                                val bytes = temp.length()
+                                lastUi = now
+                                DownloadProgressBroadcaster.updateState(taskId, DownloadState.Downloading(bytes, 0L, fraction))
+                                if (lastDb == 0L || now - lastDb >= 1500L || completed == count) {
+                                    lastDb = now
+                                    dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, bytes, 0L, null, progress = fraction)
+                                }
+                            }
                         }
-                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
-                    } else if (webNovel != null) {
-                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
-                        WebNovelEpub.write(webNovel, task.downloadUrl, temp) { completed, count ->
-                            currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
-                        }
-                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
-                    } else if (task.sourceId == com.example.source.impl.XbookcnSource.SOURCE_ID) {
-                        // 书阁没有整本文件，逐章抓取后本地打包；原 PublicNovel 分支保持不变。
-                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
-                        XbookcnEpub.write(
-                            com.example.source.impl.XbookcnSource(context), task.downloadUrl, temp
-                        ) { completed, count ->
-                            currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
-                        }
-                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
-                    } else if (task.sourceId == com.example.source.impl.AliceSwSource.SOURCE_ID) {
-                        // 爱丽丝书屋同样没有整本文件：逐章抓取后在本地打包 EPUB。
-                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
-                        AliceSwEpub.write(
-                            com.example.source.impl.AliceSwSource(context), task.downloadUrl, temp
-                        ) { completed, count ->
-                            currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
-                        }
-                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
-                    } else if (task.sourceId == com.example.source.impl.CopyMangaNovelSource.SOURCE_ID) {
-                        require(format == "epub") { tr("此源整本下载格式为 EPUB") }
-                        CopyMangaNovelEpub.write(
-                            com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp
-                        ) { completed, count ->
-                            currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
-                        }
-                        resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
-                    } else if (task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID && format == "epub") {
-                        IxdzsEpub.write(
-                            com.example.source.impl.IxdzsSource(context), task.downloadUrl, temp
-                        ) { completed, count ->
-                            currentCoroutineContext().ensureActive()
-                            DownloadProgressBroadcaster.updateState(taskId,
-                                DownloadState.Downloading(temp.length(), 0L, completed.toFloat() / count))
-                            dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, temp.length(), 0L, null, progress=completed.toFloat()/count)
+                        when {
+                            publicNovel != null -> GuestNovelEpub.write(publicNovel, task.downloadUrl, temp, novel, progress)
+                            webNovel != null -> WebNovelEpub.write(webNovel, task.downloadUrl, temp, novel, progress)
+                            task.sourceId == com.example.source.impl.XbookcnSource.SOURCE_ID ->
+                                XbookcnEpub.write(com.example.source.impl.XbookcnSource(context), task.downloadUrl, temp, novel, progress)
+                            task.sourceId == com.example.source.impl.AliceSwSource.SOURCE_ID ->
+                                AliceSwEpub.write(com.example.source.impl.AliceSwSource(context), task.downloadUrl, temp, novel, progress)
+                            task.sourceId == com.example.source.impl.CopyMangaNovelSource.SOURCE_ID ->
+                                CopyMangaNovelEpub.write(com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp, novel, progress)
+                            task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID ->
+                                IxdzsEpub.write(com.example.source.impl.IxdzsSource(context), task.downloadUrl, temp, novel, progress)
+                            else -> error(tr("小说下载标识无效"))
                         }
                         resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
                     } else {
@@ -273,7 +255,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                             }
                             require(total <= 0 || downloads.usableSpace >= total - offset + 16L * 1024 * 1024) { tr("存储空间不足，请清理后重试") }
                             // Truncate before replacing metadata: a crash cannot pair an old prefix with a new validator.
-                            FileOutputStream(temp, append).use { out ->
+                            FileOutputStream(temp, append).buffered(128 * 1024).use { out ->
                                 val nextValidator = DownloadTransferPolicy.validator(response.header("ETag"), response.header("Last-Modified"))
                                 resume.writeText(JSONObject().put("url", task.downloadUrl).put("validator", nextValidator ?: "")
                                     .put("total", total).put("complete", false).toString())
@@ -287,6 +269,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                                         val read = input.read(buffer)
                                         if (read < 0) break
                                         out.write(buffer, 0, read)
+                                        // Make the first bytes durable even if the server stalls on the next read.
+                                        if (downloaded == offset) out.flush()
                                         downloaded += read
                                         require(total <= 0 || downloaded <= total) { tr("下载数据超过声明长度") }
                                         val now = android.os.SystemClock.elapsedRealtime()
@@ -296,6 +280,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                                                 if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f))
                                         }
                                         if (now - lastDb >= 2000) {
+                                            out.flush()
                                             lastDb = now
                                             dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING, downloaded, total, null)
                                         }
@@ -329,7 +314,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     require(integrity.valid) { integrity.htmlErrorHint ?: "下载文件格式校验失败" }
                     val actualFormat = integrity.actualFormat ?: format
                     verifyGuestNovel(temp, task.sourceId, actualFormat, task.downloadUrl)
-                    guestIntegrityChecked = true
+                    validatedBeforeRename = true
                     val actualFile = File(downloads, "${finalFile.nameWithoutExtension}.$actualFormat")
                     check(!actualFile.exists() || actualFile.delete()) { "无法替换旧下载文件" }
                     check(temp.renameTo(actualFile)) { "无法保存下载文件" }
@@ -340,14 +325,12 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 }
                 var latest = dao.getTaskById(taskId) ?: error("下载任务已取消")
                 val file = File(latest.filePath)
-                val integrity = DownloadFileValidator.validateFileIntegrity(file, latest.format)
-                require(integrity.valid) { tr("下载文件损坏，请重新下载") }
-                latest = latest.copy(format = integrity.actualFormat ?: latest.format)
-                if (!guestIntegrityChecked) verifyGuestNovel(file, task.sourceId, latest.format, task.downloadUrl)
-                val novelStore = NovelDownloadStore(context)
-                val novel = novelStore.pending(taskId)?.takeIf {
-                    com.example.source.WholeBookNovelSources.contains(task.sourceId) && it.book.sourceId == task.sourceId &&
-                        it.book.id == DownloadManager.originalBookId(task.id, task.sourceId)
+                if (!validatedBeforeRename) {
+                    // An already completed file may have changed while the worker was stopped.
+                    val integrity = DownloadFileValidator.validateFileIntegrity(file, latest.format)
+                    require(integrity.valid) { tr("下载文件损坏，请重新下载") }
+                    latest = latest.copy(format = integrity.actualFormat ?: latest.format)
+                    verifyGuestNovel(file, task.sourceId, latest.format, task.downloadUrl)
                 }
                 val repository = BookRepository(context, db.bookDao(), db)
                 val imported = if (novel != null) {
@@ -374,10 +357,11 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     DownloadManager.originalBookId(task.id, task.sourceId)).getOrThrow()
                 val currentCover = imported.coverUri?.takeUnless { it.startsWith("http") }
                     ?.let { File(it.removePrefix("file://")) }
-                val remoteCover = novel?.book?.cover ?: latest.coverUrl
                 // Once import commits, finish bookkeeping even if pause arrives at that boundary.
                 withContext(NonCancellable) {
-                    val betterCover = com.example.library.DownloadedCover.betterImage(context, remoteCover, currentCover, latest.sourceId)
+                    val betterCover = try {
+                        remoteCover.await()?.betterThan(currentCover)
+                    } catch (_: CancellationException) { null }
                     if (betterCover != null) {
                         val folder = File(context.filesDir, "download_covers").apply { mkdirs() }
                         val cover = File(folder, "${java.util.UUID.randomUUID()}.img")
@@ -473,6 +457,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 DownloadProgressBroadcaster.updateState(taskId, DownloadState.Error(message))
             }
             Result.failure()
+        } finally {
+            coverJob?.cancel()
         }
     }
 

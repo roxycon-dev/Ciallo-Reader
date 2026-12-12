@@ -29,6 +29,15 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE sourceId = :sourceId AND comicId = :resourceId LIMIT 1")
     suspend fun getBookBySourceResource(sourceId: String, resourceId: String): Book?
 
+    @Query("SELECT * FROM books WHERE contentType = 'COMIC' AND sourceId = :sourceId AND comicId = :comicId")
+    suspend fun downloadedComicChapters(sourceId: String, comicId: String): List<Book>
+
+    @Query("""UPDATE books SET comicChapterId = :chapterId, comicChapterIndex = :chapterIndex,
+        comicVolume = :volume, comicChapterTitle = :chapterTitle, comicWorkTitle = :workTitle
+        WHERE id = :id AND filePath = :path AND contentType = 'COMIC'""")
+    suspend fun updateComicCatalog(id: Int, path: String, chapterId: String, chapterIndex: Int,
+        volume: String?, chapterTitle: String, workTitle: String)
+
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun getBookById(id: Int): Book?
 
@@ -261,7 +270,7 @@ data class AniListTitleEntity(
 
 @Database(
     entities = [Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
-    version = 15,
+    version = 16,
     exportSchema = true
 )
 @TypeConverters(com.example.download.DownloadTypeConverters::class)
@@ -275,6 +284,44 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN comicChapterId TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN comicChapterIndex INTEGER")
+                db.execSQL("ALTER TABLE books ADD COLUMN comicVolume TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN comicChapterTitle TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN comicWorkTitle TEXT")
+                // The previous download history contains the original title and order even if
+                // the local filename was truncated. Match by path, source and work, never by title.
+                data class SavedChapter(val id: Int, val book: org.json.JSONObject, val chapter: org.json.JSONObject)
+                val groups = mutableMapOf<Pair<String, String>, MutableList<SavedChapter>>()
+                db.query("""SELECT b.id, b.sourceId, b.comicId, d.downloadUrl FROM books b
+                    JOIN download_tasks d ON d.filePath = b.filePath AND d.sourceId = b.sourceId
+                    WHERE b.contentType = 'COMIC' AND d.format = 'comic'""").use { rows ->
+                    while (rows.moveToNext()) {
+                        val task = runCatching { org.json.JSONObject(rows.getString(3)) }.getOrNull() ?: continue
+                        val book = task.optJSONObject("book") ?: continue
+                        if (book.optString("id") != rows.getString(2) || book.optString("sourceId") != rows.getString(1)) continue
+                        val chapter = task.optJSONObject("chapter") ?: continue
+                        if (chapter.optString("id").isBlank()) continue
+                        groups.getOrPut(rows.getString(1) to rows.getString(2)) { mutableListOf() }
+                            .add(SavedChapter(rows.getInt(0), book, chapter))
+                    }
+                }
+                for (group in groups.values) {
+                    val orders = group.map { it.chapter.optDouble("order") }
+                    // Ties (especially all-zero orders) cannot be resolved from completion times.
+                    val reliable = orders.all { it.isFinite() } && orders.distinct().size == group.size
+                    group.sortedBy { it.chapter.optDouble("order") }.forEachIndexed { index, (id, book, chapter) ->
+                        db.execSQL("""UPDATE books SET comicChapterId=?, comicChapterIndex=?, comicVolume=?,
+                            comicChapterTitle=?, comicWorkTitle=? WHERE id=?""", arrayOf(
+                            chapter.getString("id"), index.takeIf { reliable }, chapter.optString("volume").ifBlank { null },
+                            chapter.optString("title").ifBlank { null }, book.optString("title").ifBlank { null }, id))
+                    }
+                }
+            }
+        }
 
         val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -554,7 +601,7 @@ abstract class AppDatabase : RoomDatabase() {
                         LegacyDatabaseMigration(3), LegacyDatabaseMigration(4),
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                         MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
                     )
                     
                     .addCallback(object : RoomDatabase.Callback() {

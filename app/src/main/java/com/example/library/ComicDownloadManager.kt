@@ -23,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class ComicDownloadStatus { DOWNLOADING, PAUSED, FAILED, SUCCESS }
 data class ComicDownloadTask(val chapterId: String, val book: SearchBook, val chapter: ComicChapter,
-    val status: ComicDownloadStatus, val progress: Float = 0f, val error: String? = null)
+    val status: ComicDownloadStatus, val progress: Float = 0f, val error: String? = null,
+    val catalogIndex: Int? = null)
 
 /** Durable descriptors + unique WorkManager jobs, with source-qualified identities. */
 object ComicDownloadManager {
@@ -39,21 +40,23 @@ object ComicDownloadManager {
     private val lastSave = ConcurrentHashMap<String, Long>()
     fun taskId(book: SearchBook, chapterId: String): String = "comic:${book.sourceId.length}:${book.sourceId}${book.id.length}:${book.id}$chapterId"
     private fun workName(id: String) = "comic_download_$id"
-    internal fun directory(context: Context, id: String): File {
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
-        return File(context.filesDir, "comics_$hash")
-    }
+    internal fun directoryName(id: String) = "comics_" + com.example.download.downloadSha256(id.toByteArray())
+    internal fun directory(context: Context, id: String) = File(context.filesDir, directoryName(id))
     fun initialize(context: Context) { scope.launch { load(context.applicationContext) } }
     internal suspend fun awaitInitialized(context: Context) = withContext(Dispatchers.IO) { load(context.applicationContext) }
     private fun load(context: Context) = synchronized(stateLock) {
         if (app != null) return@synchronized
         val f = android.util.AtomicFile(File(context.filesDir, "comic_download_tasks.json"))
+        var fromLegacy = false
         val restored = runCatching {
             val rows = runBlocking(Dispatchers.IO) { AppDatabase.getDatabase(context).downloadTaskDao().getAllTasksSync().filter { it.format == "comic" } }
             if (rows.isNotEmpty()) {
-                return@runCatching rows.associate { row -> row.id to decode(JSONObject(row.downloadUrl)) }
+                val tasks = restoreRows(rows)
+                if (tasks.size != rows.size) _message.value = tr("下载任务记录读取失败，原记录已保留")
+                return@runCatching tasks
             }
             if (!f.baseFile.exists()) emptyMap() else {
+                fromLegacy = true
                 require(f.baseFile.length() <= 4 * 1024 * 1024)
                 val a = JSONArray(f.openRead().bufferedReader().use { it.readText() })
                 (0 until a.length()).associate { i ->
@@ -70,8 +73,14 @@ object ComicDownloadManager {
         }.getOrElse { _message.value = com.example.i18n.tr("下载任务记录读取失败，原记录已保留"); throw it }
         app = context
         _tasks.value = restored
-        persist()
-        if (f.baseFile.exists()) f.delete()
+        if (fromLegacy) {
+            try { persist(restored.keys) } catch (e: Exception) {
+                app = null
+                _tasks.value = emptyMap()
+                throw e
+            }
+            f.delete()
+        }
         scope.launch { operations.withLock {
             val work = WorkManager.getInstance(context)
             for ((id, task) in restored) {
@@ -85,44 +94,58 @@ object ComicDownloadManager {
             }
         } }
     }
-    private fun persist() {
-        val context = app ?: return
-        val descriptors = _tasks.value.mapValues { (_, t) ->
-            JSONObject().put("book",JSONObject().put("id",t.book.id).put("sourceId",t.book.sourceId).put("title",t.book.title)
-                .put("author",t.book.author).put("cover",t.book.cover ?: "").put("format",t.book.format))
-                .put("chapter",JSONObject().put("id",t.chapter.id).put("title",t.chapter.title).put("volume",t.chapter.volume ?: "").put("order",t.chapter.order))
-                .put("status",t.status.name).put("progress",t.progress).put("error",t.error ?: "").toString()
+
+    /** One malformed descriptor must not disable every other book in a large queue. */
+    internal fun restoreRows(rows: List<DownloadTaskEntity>): Map<String, ComicDownloadTask> = buildMap {
+        for (row in rows) {
+            val task = try { decode(JSONObject(row.downloadUrl)) } catch (_: Exception) { continue }
+            if (row.id == taskId(task.book, task.chapterId) && task.book.sourceId == row.sourceId) put(row.id, task)
         }
-        // All callers run on IO. The write commits before a worker reports success.
-        runBlocking(Dispatchers.IO) {
+    }
+    /** Write only changed rows. Re-encoding the entire queue per page makes a batch quadratic. */
+    private fun persist(ids: Collection<String>) {
+        val context = app ?: return
+        val snapshot = _tasks.value
+        runBlocking {
             val db = AppDatabase.getDatabase(context)
             db.withTransaction {
                 val dao = db.downloadTaskDao()
-                val ids = _tasks.value.keys
-                val saved=dao.getAllTasksSync().filter { it.format == "comic" }.associateBy { it.id }
-                saved.values.filter { it.id !in ids }.forEach { dao.deleteTaskById(it.id) }
-                _tasks.value.forEach { (id, t) ->
-                    val status = when (t.status) {
+                for (id in ids) {
+                    val task = snapshot[id]
+                    if (task == null) {
+                        dao.deleteTaskById(id)
+                        continue
+                    }
+                    val status = when (task.status) {
                         ComicDownloadStatus.DOWNLOADING -> DownloadStatus.DOWNLOADING
                         ComicDownloadStatus.PAUSED -> DownloadStatus.PAUSED
                         ComicDownloadStatus.FAILED -> DownloadStatus.FAILED
                         ComicDownloadStatus.SUCCESS -> DownloadStatus.COMPLETED
                     }
-                    val descriptor = descriptors.getValue(id)
-                    val row=DownloadTaskEntity(id, t.book.sourceId, t.book.title, t.book.author,
-                        t.book.cover, descriptor, "comic", status, 0, 0,
-                        directory(context,id).absolutePath, t.error, progress=t.progress)
-                    if(saved[id]?.copy(updatedAt=row.updatedAt) != row) dao.insertOrUpdate(row)
+                    dao.insertOrUpdate(DownloadTaskEntity(id, task.book.sourceId, task.book.title, task.book.author,
+                        task.book.cover, encode(task).toString(), "comic", status, 0, 0,
+                        directory(context, id).absolutePath, task.error, progress = task.progress))
                 }
             }
         }
     }
-    private fun decode(o: JSONObject): ComicDownloadTask {
+
+    internal fun encode(t: ComicDownloadTask): JSONObject =
+        JSONObject().put("book", JSONObject().put("id", t.book.id).put("sourceId", t.book.sourceId)
+            .put("title", t.book.title).put("author", t.book.author).put("cover", t.book.cover ?: "").put("format", t.book.format))
+            .put("chapter", JSONObject().put("id", t.chapter.id).put("title", t.chapter.title)
+                .put("volume", t.chapter.volume ?: "").put("order", t.chapter.order).put("catalogIndex", t.catalogIndex))
+            .put("status", t.status.name).put("progress", t.progress).put("error", t.error ?: "")
+
+    internal fun decode(o: JSONObject): ComicDownloadTask {
         val b=o.getJSONObject("book"); val c=o.getJSONObject("chapter")
         return ComicDownloadTask(c.getString("id"), SearchBook(id=b.getString("id"),sourceId=b.getString("sourceId"),title=b.getString("title"),
             author=b.optString("author"),cover=b.optString("cover").takeIf { it.isNotBlank() },format=b.optString("format","comic")),
             ComicChapter(c.getString("id"),c.getString("title"),c.optString("volume").takeIf { it.isNotBlank() },c.optDouble("order",0.0).toFloat()),
-            ComicDownloadStatus.valueOf(o.getString("status")),o.optDouble("progress",0.0).toFloat(),o.optString("error").takeIf { it.isNotBlank() })
+            ComicDownloadStatus.valueOf(o.getString("status")),
+            o.optDouble("progress",0.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
+            o.optString("error").takeIf { it.isNotBlank() },
+            c.optInt("catalogIndex", -1).takeIf { it >= 0 })
     }
 
     internal fun task(context: Context,id:String): ComicDownloadTask? { load(context); return _tasks.value[id] }
@@ -131,21 +154,64 @@ object ComicDownloadManager {
         if (old.status != ComicDownloadStatus.DOWNLOADING) return@synchronized
         _tasks.value = _tasks.value + (id to transform(old))
         val now = android.os.SystemClock.elapsedRealtime()
-        if (immediate || now - (lastSave[id] ?: 0) >= 2000) { persist(); lastSave[id]=now }
+        if (immediate || now - (lastSave[id] ?: 0) >= 2000) { persist(listOf(id)); lastSave[id]=now }
     }
-    fun start(app: Application,database:AppDatabase,book:SearchBook,chapter:ComicChapter,source:ComicSource) {
-        sources[book.sourceId]=source
-        scope.launch { load(app); operations.withLock {
-            val id=taskId(book,chapter.id)
-            val work=WorkManager.getInstance(app)
-            if (work.getWorkInfosForUniqueWork(workName(id)).get().any { !it.state.isFinished }) return@withLock
-            synchronized(stateLock) {
-                _tasks.value = _tasks.value + (id to ComicDownloadTask(chapter.id,book,chapter,ComicDownloadStatus.DOWNLOADING,_tasks.value[id]?.progress ?: 0f))
-                persist()
+    fun start(app: Application, database: AppDatabase, book: SearchBook, chapter: ComicChapter,
+        source: ComicSource, catalog: List<ComicChapter> = emptyList()) =
+        startBatch(app, database, book, listOf(chapter), source, catalog, resumePaused = true)
+
+    internal fun startBatch(
+        app: Application, database: AppDatabase, book: SearchBook, chapters: List<ComicChapter>,
+        source: ComicSource, catalog: List<ComicChapter>, resumePaused: Boolean = false,
+    ) {
+        sources[book.sourceId] = source
+        scope.launch {
+            load(app)
+            val positions = ComicDownloadCatalog.indices(catalog)
+            val requested = chapters.filterNot { it.external }.distinctBy { it.id }
+                .sortedBy { positions[it.id] ?: Int.MAX_VALUE }
+            val queued = operations.withLock {
+                val saved = database.bookDao().downloadedComicChapters(book.sourceId, book.id)
+                val done = ComicDownloadCatalog.downloadedIds(book, catalog.ifEmpty { requested }, saved)
+                val paths = saved.mapTo(hashSetOf()) { it.filePath }
+                synchronized(stateLock) {
+                    val previous = _tasks.value
+                    val additions = linkedMapOf<String, ComicDownloadTask>()
+                    for (chapter in requested) {
+                        if (chapter.id in done) continue
+                        val id = taskId(book, chapter.id)
+                        val old = previous[id]
+                        if (old?.status == ComicDownloadStatus.DOWNLOADING ||
+                            !resumePaused && old?.status == ComicDownloadStatus.PAUSED ||
+                            directory(app, id).absolutePath in paths) continue
+                        additions[id] = ComicDownloadTask(chapter.id, book, chapter, ComicDownloadStatus.DOWNLOADING,
+                            progress = old?.takeUnless { it.status == ComicDownloadStatus.SUCCESS }?.progress ?: 0f,
+                            catalogIndex = positions[chapter.id] ?: old?.catalogIndex)
+                    }
+                    if (additions.isNotEmpty()) {
+                        _tasks.value = previous + additions
+                        try { persist(additions.keys) } catch (e: Exception) {
+                            _tasks.value = previous
+                            throw e
+                        }
+                    }
+                    additions.keys
+                }
             }
-            enqueue(work, id)
-        } }
+            val work = WorkManager.getInstance(app)
+            // Let pause/cancel interleave with scheduling a large catalogue. KEEP also protects double taps.
+            for (id in queued) operations.withLock {
+                if (_tasks.value[id]?.status != ComicDownloadStatus.DOWNLOADING) return@withLock
+                try {
+                    enqueue(work, id)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    update(id) { it.copy(status = ComicDownloadStatus.PAUSED, error = tr("后台任务恢复失败，请手动继续")) }
+                }
+            }
+        }
     }
+
     private fun enqueue(work: WorkManager, id: String) {
         val request = OneTimeWorkRequestBuilder<ComicDownloadWorker>()
             .setInputData(workDataOf("task_id" to id))
@@ -159,7 +225,7 @@ object ComicDownloadManager {
         val context=app ?: return@withLock
         synchronized(stateLock) {
             val old=_tasks.value[id] ?: return@synchronized
-            if (old.status==ComicDownloadStatus.DOWNLOADING) { _tasks.value=_tasks.value+(id to old.copy(status=ComicDownloadStatus.PAUSED)); persist() }
+            if (old.status==ComicDownloadStatus.DOWNLOADING) { _tasks.value=_tasks.value+(id to old.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)) }
         }
         WorkManager.getInstance(context).cancelUniqueWork(workName(id)).result.get()
         DownloadWorker.withTaskLock(id) { }
@@ -179,7 +245,7 @@ object ComicDownloadManager {
                 val previous = _tasks.value
                 _tasks.value = previous - id
                 try {
-                    persist()
+                    persist(listOf(id))
                     lastSave.remove(id)
                 } catch (failure: Exception) {
                     _tasks.value = previous
@@ -190,7 +256,7 @@ object ComicDownloadManager {
         }
     } } }
     private fun pauseState(id:String) = synchronized(stateLock) {
-        _tasks.value[id]?.let { _tasks.value=_tasks.value+(id to it.copy(status=ComicDownloadStatus.PAUSED)); persist() }
+        _tasks.value[id]?.let { _tasks.value=_tasks.value+(id to it.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)) }
     }
     internal suspend fun source(context:Context,id:String):ComicSource? {
         if (com.example.source.js.ImportedComicSources.isImportedId(id)) {

@@ -97,13 +97,13 @@ fun ComicReaderScreen(
         currentPage = { currentPageIndex },
     )
 
-    // 连续阅读：书架漫画按最近阅读排序，定位相邻两本
-    val (prevBook, nextBook) = remember(book.id, libraryBooks) {
-        val comics = libraryBooks.filter { it.isComic }
-            .sortedByDescending { it.lastReadTime }
-        val idx = comics.indexOfFirst { it.id == book.id }
-        if (idx >= 0) (comicOrNull(comics, idx - 1) to comicOrNull(comics, idx + 1))
-        else null to null
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val series = !book.sourceId.isNullOrBlank() && !book.comicId.isNullOrBlank()
+    val (prevBook, nextBook) = remember(book.id, book.category, libraryBooks) {
+        val byNumber = series && com.example.source.DownloadChapterOrder.byNumber(
+            context, book.sourceId.orEmpty(), book.comicId.orEmpty()
+        )
+        com.example.ui.shelf.localComicNeighbours(book, libraryBooks, byNumber)
     }
 
     // 引擎每次翻页已保存真实进度；无需 dispose 兜底（旧兜底会用过期 initialPage 覆盖进度）
@@ -122,7 +122,7 @@ fun ComicReaderScreen(
             onJumpToChapter = null,
             onPrevChapter = prevBook?.let { pb -> { onOpenBook?.invoke(pb) } },
             onNextChapter = nextBook?.let { nb -> { onOpenBook?.invoke(nb) } },
-            chapterNavLabel = "本",
+            chapterNavLabel = if (series) "话" else "本",
             onPageChanged = { raw, isFinished ->
                 currentPageIndex = raw
                 onUpdateProgress(book.id, raw, 0, isFinished)
@@ -140,6 +140,3 @@ fun ComicReaderScreen(
     )
     }
 }
-
-private fun comicOrNull(books: List<Book>, idx: Int): Book? =
-    if (idx in books.indices) books[idx] else null

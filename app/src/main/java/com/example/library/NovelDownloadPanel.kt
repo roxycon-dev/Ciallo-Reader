@@ -112,6 +112,8 @@ private data class TransferRow(
     val chapter: String? = null,
     val localCover: String? = null,
     val isComic: Boolean = false,
+    val catalogIndex: Int? = null,
+    val chapterOrder: Float? = null,
 )
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -168,9 +170,14 @@ internal fun NovelDownloadPanel(
                     ComicDownloadStatus.FAILED -> DownloadState.Error(task.error ?: "下载失败")
                     ComicDownloadStatus.SUCCESS -> DownloadState.Success("")
                 }
-                add(TransferRow(id, id, task.book, state, task.chapter.title, localCovers[id], isComic = true))
+                add(TransferRow(id, id, task.book, state, task.chapter.title, localCovers[id], isComic = true,
+                    catalogIndex = task.catalogIndex, chapterOrder = task.chapter.order))
             }
-        }.sortedWith(compareBy<TransferRow> { it.state is DownloadState.Success }.thenBy { it.key })
+        }.sortedWith(compareBy<TransferRow> { it.state is DownloadState.Success }
+            .thenBy { it.book.sourceId }.thenBy { it.book.id }
+            .thenBy(nullsLast()) { it.catalogIndex }.thenBy { it.chapterOrder }
+            .thenComparator { a, b -> com.example.data.ComicParser.naturalOrderCompare(a.chapter.orEmpty(), b.chapter.orEmpty()) }
+            .thenBy { it.key })
     }
     val keys = remember(rows) { rows.map { it.key } }
     val selected = selection.value.toSet().intersect(keys.toSet())

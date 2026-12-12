@@ -57,6 +57,7 @@ import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import com.example.download.DownloadState
+import com.example.download.DownloadWorker
 import com.example.source.SearchBook
 import com.example.ui.theme.luminance
 
@@ -358,6 +359,11 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                         WenkuTextButton(tr("查看在线目录"), { close(onOpenCatalog) }, Modifier.fillMaxWidth(),
                             selected = true, enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
                     } else {
+                        if (DownloadWorker.isChapterPackedNovel(book.sourceId) &&
+                            state !is DownloadState.Downloading && state !is DownloadState.Pending &&
+                            state !is DownloadState.Paused && !(state is DownloadState.Success && hasLocal)) {
+                            DownloadOrderSwitch(book.sourceId, book.id, novel = true)
+                        }
                         when (state) {
                         DownloadState.Pending, is DownloadState.Downloading -> {
                             val transfer = state as? DownloadState.Downloading
@@ -443,6 +449,14 @@ fun NovelUpdateSheet(update: LibraryViewModel.NovelUpdate, state: DownloadState,
                         info.updatedAt?.let { Text("更新于 $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         info.chapterCount?.let { Text("源站目录 $it 章", fontSize = 12.sp) }
                         info.notice?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                    update.remote?.let { remote ->
+                        if (DownloadWorker.isChapterPackedNovel(remote.sourceId) &&
+                            state !is DownloadState.Downloading && state !is DownloadState.Pending &&
+                            state !is DownloadState.Paused &&
+                            (state !is DownloadState.Success || state.path == update.local.filePath.removePrefix("file://"))) {
+                            DownloadOrderSwitch(remote.sourceId, remote.id, novel = true)
+                        }
                     }
                     Text(tr("整本新版验证成功后替换，保留阅读位置、书签和笔记。"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     when (state) {

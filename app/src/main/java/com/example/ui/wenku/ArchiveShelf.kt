@@ -61,7 +61,6 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,7 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
-import coil.request.ImageRequest
+import com.example.ui.shelf.ShelfCoverPixels
 import com.example.data.Book
 import com.example.ui.components.pullOutClickable
 import kotlinx.coroutines.launch
@@ -190,7 +189,6 @@ fun ArchiveShelf(
     val a11y = rememberWenkuAccessibility()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val painters = shelfBooks.map { rememberShelfPainter(it, context) }
     val volumes = remember(shelfBooks) { shelfBooks.mapIndexed { index, book -> ShelfVolume.of(index, book) } }
     val covers = remember { ShelfCoverStore() }
     val scene = remember { ShelfScenePainter() }
@@ -251,54 +249,42 @@ fun ArchiveShelf(
     // Reference rowHeight keeps a 60dp ink band below the shelf; inside this app that band
     // pushes the caption under the dock, so the drawing box keeps the 10px shadow tail plus 12dp.
     val rowHeight = with(density) { (metrics.baseYPx + metrics.bodyPx + 12f * density.density).toDp() }
-        val coverStates = painters.map { (it as? AsyncImagePainter)?.state }
-        val coverReady = coverStates.map { it is AsyncImagePainter.State.Success }
-        // 封面贴图 = 封面面本身的比例（cover × body），满版裁切，不留纸边。
-        val bitmapWidth = metrics.coverPx.roundToInt().coerceIn(64, 288)
-        val bitmapHeight = (bitmapWidth * metrics.bodyPx / metrics.coverPx).roundToInt().coerceIn(64, 512)
         val warm = remember(activeIndex, shelfBooks.size, metrics) { shelfWarmWindow(activeIndex, shelfBooks.size, metrics) }
-        // 封面每本只光栅化一次（Painter -> ImageBitmap），draw 阶段只做矩阵贴图。
-        // 没有封面的书在这里生成一张印刷风封面（同一张图给 3D 书 + 飞行动画 + 阅读器落点），
-        // 之后再也不会出现"打开时变成纯黑一块"。
-        // 每帧最多补几本：一次性把 18 本都光栅化会在切书那一帧掉十几毫秒，
-        // 分批补完既不掉帧，也不会出现"某本书没有封面"的中间态（见 shelfWarmWindow）。
+        val nearPixels = ShelfCoverPixels.forDisplay(metrics.coverPx, metrics.bodyPx)
+        val farPixels = ShelfCoverPixels.forDisplay(metrics.coverPx, metrics.bodyPx, distant = true)
+        // Only the focused book and its two neighbours on either side show a large cover face.
+        // Keep a small texture for distant spines and promote it as it reaches the centre.
+        val generation = coverGeneration
+        val targets = warm.mapIndexed { rank, index ->
+            val book = shelfBooks[index]
+            val pixels = if (rank < 5) nearPixels else farPixels
+            val source = ShelfCoverSource(book.coverUri, book.isCoverValid, book.title, book.author, colors.isDark)
+            val painter = androidx.compose.runtime.key(book.id, source, pixels) {
+                if (covers.ready(book.id, source, pixels)) null else rememberShelfPainter(book, context, pixels)
+            }
+            ShelfCoverTarget(book, source, pixels, painter?.takeIf { it.state is AsyncImagePainter.State.Success })
+        }
         SideEffect {
             val portrait = Density(density.density)
+            covers.retain(targets)
             var budget = COVER_RASTER_BUDGET
-            var changed = false
-            for (index in warm) {
-                val book = shelfBooks[index]
-                if (covers.get(book.id) != null && !covers.isPlaceholder(book.id)) continue
+            for ((book, source, pixels, painter) in targets) {
                 if (budget <= 0) break
-                val ready = coverReady.getOrElse(index) { false }
-                val raster = if (ready) {
-                    rasterizeShelfCover(painters.getOrNull(index), bitmapWidth, bitmapHeight, portrait)
-                } else null
+                if (covers.ready(book.id, source, pixels)) continue
+                val raster = rasterizeShelfCover(painter, pixels.width, pixels.height, portrait)
                 if (raster != null) {
-                    covers.put(book.id, raster)
-                    changed = true
+                    covers.put(book.id, source, raster)
                     budget--
-                } else if (covers.get(book.id) == null) {
-                    // 解码还没回来：先给一张生成封面顶上，真封面到达后由上面的分支替换。
-                    covers.put(
-                        book.id,
-                        generateShelfCover(
-                            title = book.title,
-                            author = book.author,
-                            tag = if (book.isComic) "COMIC" else "TXT",
-                            dark = colors.isDark,
-                            widthPx = bitmapWidth,
-                            heightPx = bitmapHeight,
-                            density = portrait
-                        ),
-                        placeholder = true
-                    )
-                    changed = true
+                } else if (covers.get(book.id) == null || covers.placeholderNeedsResize(book.id, pixels)) {
+                    covers.put(book.id, source, generateShelfCover(
+                        title = book.title, author = book.author,
+                        tag = if (book.isComic) "COMIC" else "TXT",
+                        dark = colors.isDark, widthPx = pixels.width, heightPx = pixels.height, density = portrait
+                    ), placeholder = true)
                     budget--
                 }
             }
-            // 补到东西就 +1：组合重跑一轮，接着补下一批（每轮最多 COVER_RASTER_BUDGET 本）。
-            if (changed) coverGeneration++
+            if (budget < COVER_RASTER_BUDGET) coverGeneration = generation + 1
         }
 
         val center = metrics.startXPx + metrics.pullPx * METRICS_DEPTH_X
@@ -719,7 +705,7 @@ private fun ShelfStepButton(
 }
 
 @Composable
-private fun rememberShelfPainter(book: Book, context: android.content.Context): Painter? {
+private fun rememberShelfPainter(book: Book, context: android.content.Context, pixels: ShelfCoverPixels): AsyncImagePainter? {
     val model = remember(book.coverUri, book.isCoverValid) {
         val uri = book.coverUri
         when {
@@ -738,14 +724,7 @@ private fun rememberShelfPainter(book: Book, context: android.content.Context): 
         }
     }
     if (model == null) return null
-    val request = remember(model, book.id) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(256)
-            .allowHardware(false)
-            .crossfade(false)
-            .build()
-    }
+    val request = remember(model, pixels, context) { pixels.request(context, model) }
     return rememberAsyncImagePainter(request)
 }
 
@@ -1032,31 +1011,50 @@ private class ShelfVolume private constructor(
  * 每本书一张"封面面像素"：真实封面按封面比例中心裁切，或由 [generateShelfCover]
  * 生成。3D 书、飞行贴图、阅读器落点共用同一张，颜色与纸质不会三处不一致。
  */
-private class ShelfCoverStore(private val capacity: Int = 64) {
-    private val entries = LinkedHashMap<Int, ImageBitmap>(16, .75f, true)
-    private val tints = HashMap<Int, Int>()
-    private val placeholders = HashSet<Int>()
+private data class ShelfCoverSource(
+    val uri: String?, val valid: Boolean, val title: String, val author: String, val dark: Boolean,
+)
 
-    fun get(bookId: Int): ImageBitmap? = entries[bookId]
+private data class ShelfCoverTarget(
+    val book: Book, val source: ShelfCoverSource, val pixels: ShelfCoverPixels, val painter: AsyncImagePainter?,
+)
 
-    /** true = 当前这张是生成的兜底封面，真封面解码完成后要顶掉它。 */
-    fun isPlaceholder(bookId: Int): Boolean = placeholders.contains(bookId)
+private class ShelfCoverStore {
+    private data class Entry(val source: ShelfCoverSource, val image: ImageBitmap, val tint: Int, val placeholder: Boolean)
+    private val entries = HashMap<Int, Entry>()
 
-    /** 书脊包裹色：取封面左侧竖带的平均色；生成封面同样适用。 */
-    fun tintOf(bookId: Int): Int? = tints[bookId]
+    fun get(bookId: Int): ImageBitmap? = entries[bookId]?.image
+    fun tintOf(bookId: Int): Int? = entries[bookId]?.tint
 
-    fun put(bookId: Int, image: ImageBitmap, placeholder: Boolean = false) {
-        entries[bookId] = image
-        if (placeholder) placeholders.add(bookId) else placeholders.remove(bookId)
-        tints[bookId] = dominantEdgeColor(image)
-        while (entries.size > capacity) {
-            val iterator = entries.entries.iterator()
-            if (!iterator.hasNext()) break
-            val eldest = iterator.next()
-            placeholders.remove(eldest.key)
-            tints.remove(eldest.key)
-            iterator.remove()
+    fun ready(id: Int, source: ShelfCoverSource, pixels: ShelfCoverPixels): Boolean {
+        val entry = entries[id] ?: return false
+        return !entry.placeholder && entry.source == source &&
+            entry.image.width >= pixels.width && entry.image.height >= pixels.height
+    }
+
+    fun placeholderNeedsResize(id: Int, pixels: ShelfCoverPixels): Boolean =
+        entries[id]?.let { it.placeholder && (it.image.width < pixels.width || it.image.height < pixels.height) } == true
+
+    fun retain(targets: List<ShelfCoverTarget>) {
+        val visible = targets.associateBy { it.book.id }
+        val iterator = entries.iterator()
+        while (iterator.hasNext()) {
+            val (id, entry) = iterator.next()
+            val target = visible[id]
+            if (target == null || entry.source != target.source) {
+                iterator.remove()
+            } else if (entry.image.width > target.pixels.width * 1.3f) {
+                // A book has just moved from the focus window to the spine-only area.
+                val image = android.graphics.Bitmap.createScaledBitmap(
+                    entry.image.asAndroidBitmap(), target.pixels.width, target.pixels.height, true
+                ).asImageBitmap()
+                entries[id] = entry.copy(image = image)
+            }
         }
+    }
+
+    fun put(bookId: Int, source: ShelfCoverSource, image: ImageBitmap, placeholder: Boolean = false) {
+        entries[bookId] = Entry(source, image, dominantEdgeColor(image), placeholder)
     }
 }
 

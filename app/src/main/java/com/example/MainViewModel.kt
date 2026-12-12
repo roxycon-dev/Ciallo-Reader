@@ -260,6 +260,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pageIndex: Int,
         pageCount: Int,
         force: Boolean = false,
+        hasUnreadPortion: Boolean = false,
     ) {
         if (sourceId.isBlank() || comicId.isBlank() || chapterId.isBlank()) return
         progressSaveJob?.cancel()
@@ -271,6 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 chapterIndex = chapterIndex,
                 pageIndex = pageIndex,
                 pageCount = pageCount,
+                hasUnreadPortion = hasUnreadPortion,
             )
         }
         if (force) {

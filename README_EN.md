@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.6.20.1 release notes (284)](docs/release-1.6.20.1-2026-12-09.md) · Corrects AliceSw authentication to JWT Bearer (browser cookies rejected, paste-token login, proactive refresh before the 2-hour expiry) while retaining the 1.6.20 zoomed 3D edge-swipe page turning and 14-source download/catalog fixes.
+[1.6.21 release notes (285)](docs/release-1.6.21-2026-12-12.md) · Download missing episodes in one go, sort chapters per book, and swipe through tall images one screen at a time. This release also speeds up chapter downloads, restores comic IDs and improves shelf cover quality.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 

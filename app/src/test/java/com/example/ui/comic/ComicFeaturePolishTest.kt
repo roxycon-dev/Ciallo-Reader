@@ -21,7 +21,7 @@ class ComicFeaturePolishTest {
 
     @Test fun everySettingHasAPersistedKeyAndRoundTripsTogether() {
         val config = ComicReaderConfig(mode = ComicMode.DOUBLE, direction = ComicDirection.LTR,
-            webtoonSnap = false, fit = ComicFit.CUSTOM, customFitBase = ComicFit.FIT_HEIGHT,
+            webtoonSnap = false, paginateLongImages = false, fit = ComicFit.CUSTOM, customFitBase = ComicFit.FIT_HEIGHT,
             customFitScale = 1.75f, pageSpacingDp = 22f, doubleGapDp = 18f, doubleFirstAlone = true,
             doubleAlign = ComicDoubleAlign.BOTTOM, doubleShiftXDp = -12f, doubleShiftYDp = 17f,
             doubleTapZoom = false, longPressZoom = false, zoomWhileTurn = true, bookRotation = 270,
@@ -37,9 +37,12 @@ class ComicFeaturePolishTest {
             gestureLongPressPanel = true, volumeKeyTurn = false, showThumbPreview = false,
             hideSystemBars = false, translationEnabled = true, translationLang = "ko",
             translationTextScale = 1.3f, translationEngine = "ai")
+            .withTouchZones(listOf(com.example.ui.reader.TouchZone(id = "long-page-zone")))
         val fields = ComicReaderConfig::class.java.declaredFields
             .filterNot { Modifier.isStatic(it.modifiers) || it.isSynthetic }.map { it.name }.toSet()
-        assertEquals(fields, config.toJson().keys().asSequence().toSet())
+        // The temporary active zones are persisted under touchZoneProfiles for each reader mode.
+        assertEquals(fields - "touchZones", config.toJson().keys().asSequence().toSet())
+        assertEquals(config.zonesForCurrentMode(), ComicReaderConfig.fromJson(config.toJson()).zonesForCurrentMode())
         assertEquals(config, ComicReaderConfig.fromJson(config.toJson()))
         val store = ComicSettingsStore(context)
         store.saveBookConfig("all-functions", config)

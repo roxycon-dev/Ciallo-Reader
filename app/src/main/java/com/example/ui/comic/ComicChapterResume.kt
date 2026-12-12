@@ -7,8 +7,10 @@ internal data class ComicChapterResume(
     val page: Int = 0,
     val scrollPage: Int = -1,
     val scrollOffset: Int = 0,
+    val sliceProgress: Float = 0f,
 ) {
     fun toJson(): JSONObject = JSONObject().put("page", page).put("scrollPage", scrollPage).put("scrollOffset", scrollOffset)
+        .put("sliceProgress", sliceProgress)
 
     fun startPage(requested: Int, count: Int, vertical: Boolean): Int =
         (if (requested == Int.MAX_VALUE) count - 1
@@ -21,6 +23,7 @@ internal data class ComicChapterResume(
             json.optInt("page", 0).coerceAtLeast(0),
             json.optInt("scrollPage", -1).coerceAtLeast(-1),
             json.optInt("scrollOffset", 0).coerceAtLeast(0),
+            json.optDouble("sliceProgress", 0.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
         )
     }
 }

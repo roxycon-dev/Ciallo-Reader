@@ -69,6 +69,48 @@ class DownloadedComicShelfTest {
         assertEquals(listOf(1, 2, 3, 4), sortShelfBooksByTitle(books).map { it.id })
     }
 
+    @Test
+    fun sourceOrderSurvivesReverseCompletionAndOptionalNumberSortKeepsExtrasAndVolumes() {
+        val titles = listOf("序", "第10话", "插曲", "第2话", "第3话", "第1话")
+        val books = titles.mapIndexed { index, title ->
+            chapter(6 - index, "截断").copy(comicChapterIndex = index, comicChapterTitle = title,
+                comicWorkTitle = "书 · 名", comicVolume = if (index < 4) "上" else "下",
+                coverUri = "file://$index").apply { isCoverValid = true }
+        }
+        val entry = downloadedComicShelfEntries(books.reversed()).single()
+        assertEquals("书 · 名", entry.card.title)
+        assertEquals("file://0", entry.card.coverUri)
+        assertEquals(titles, entry.orderedChapters().map(entry::chapterTitle))
+        assertEquals(listOf("序", "第2话", "插曲", "第10话", "第1话", "第3话"),
+            entry.orderedChapters(true).map(entry::chapterTitle))
+        assertEquals(titles, entry.orderedChapters().map(entry::chapterTitle))
+    }
+
+    @Test fun nextChapterUsesTheDisplayedOrderEvenAfterTheReadingTimestampsChange() {
+        val first = chapter(3, "第2话").copy(comicChapterIndex = 0)
+        val second = chapter(1, "第1话").copy(comicChapterIndex = 1, lastReadTime = 999L)
+        val third = chapter(2, "第3话").copy(comicChapterIndex = 2)
+        val books = listOf(third, first, second, chapter(4, "第1话").copy(category = "locked"),
+            chapter(5, "其它").copy(comicId = "different"))
+        assertEquals(first to third, localComicNeighbours(second, books, false))
+        assertEquals(null to first, localComicNeighbours(second, books, true))
+        assertEquals(second to third, localComicNeighbours(first, books, true))
+        assertEquals(second to null, localComicNeighbours(third, books, false))
+    }
+
+    @Test fun continueReadingPrefersActualProgressOverTheLastWorkerToFinish() {
+        val first = chapter(3, "第2话").copy(comicChapterIndex = 0, addedTime = 3)
+        val second = chapter(1, "第1话").copy(comicChapterIndex = 1, addedTime = 1)
+        val last = chapter(4, "第3话").copy(comicChapterIndex = 2, addedTime = 4)
+        fun series(middle: Book) = downloadedComicShelfEntries(listOf(last, middle, first)).single()
+        assertEquals(first, series(second).readingTarget(false))
+        assertEquals(second, series(second).readingTarget(true))
+        val read = second.copy(lastReadTime = 2, currentChapterIndex = 5)
+        assertEquals(read, series(read).readingTarget(false))
+        assertEquals(last, series(read.copy(isFinished = true)).readingTarget(false))
+        assertEquals(first, series(read.copy(isFinished = true)).readingTarget(true))
+    }
+
     private fun chapter(id: Int, title: String) = Book(
         id = id,
         title = "漫画名 · $title",

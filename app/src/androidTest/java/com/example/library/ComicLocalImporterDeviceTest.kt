@@ -15,12 +15,96 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 @RunWith(AndroidJUnit4::class)
 class ComicLocalImporterDeviceTest {
+    @Test fun reorderedRepliesKeepPageOrderAndTheFullCover() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val root = File(context.cacheDir, "ordered-import-${UUID.randomUUID()}").apply { mkdirs() }
+        fun png(w: Int, h: Int, color: Int): ByteArray {
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+            return try {
+                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            } finally { bitmap.recycle() }
+        }
+        val pages = listOf(Color.RED, Color.GREEN, Color.BLUE).map { png(96, 144, it) }
+        val coverBytes = png(900, 1350, Color.MAGENTA)
+        val requests = AtomicInteger()
+        val secondReturned = CountDownLatch(1)
+        val completed = Collections.synchronizedList(mutableListOf<Int>())
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val base = "http://127.0.0.1:${server.localPort}"
+        val responder = thread {
+            val handlers = mutableListOf<Thread>()
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                handlers += thread {
+                    socket.use {
+                        socket.soTimeout = 5_000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val req = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        val file = req.firstOrNull()?.substringAfter(" /")?.substringBefore(".png") ?: return@use
+                        val page = file.toIntOrNull()
+                        val bytes = when {
+                            page != null -> {
+                                if (page == 0) secondReturned.await(5, TimeUnit.SECONDS)
+                                completed.add(page)
+                                pages[page]
+                            }
+                            file == "cover" && req.any { h -> h.equals("X-Cover: yes", true) } -> {
+                                requests.incrementAndGet()
+                                coverBytes
+                            }
+                            else -> byteArrayOf()
+                        }
+                        val header = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: max-age=60\r\n" +
+                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
+                        if (page == 1) secondReturned.countDown()
+                    }
+                }
+            }
+            handlers.forEach { it.join(10_000) }
+        }
+        val covers = mutableListOf<File>()
+        try {
+            val book = SearchBook("book", "fixture", "测试", "作者", cover = "$base/cover.png")
+            for (index in listOf(9, 1)) {
+                val chapter = ComicChapter("opaque-$index", "第 ${index + 1} 话", "第二卷")
+                val result = ComicLocalImporter.importChapter(
+                    context, db.bookDao(), book, chapter, pages.indices.map { "$base/$it.png" },
+                    targetDir = File(root, "$index"), catalogIndex = index,
+                    coverHeaders = { mapOf("X-Cover" to "yes") }, onProgress = {}
+                ).getOrThrow()
+                val cover = File(requireNotNull(result.coverUri)).also(covers::add)
+                assertArrayEquals(coverBytes, cover.readBytes())
+                assertEquals(chapter.id, result.comicChapterId)
+                assertEquals(chapter.volume, result.comicVolume)
+                assertEquals(index, result.comicChapterIndex)
+                val stored = db.bookDao().getChaptersListForBook(result.id)
+                assertEquals(3, stored.size)
+                stored.forEachIndexed { i, item -> assertArrayEquals(pages[i], File(item.content).readBytes()) }
+            }
+            assertTrue("The first request was deliberately delayed", completed.indexOf(1) < completed.indexOf(0))
+            assertEquals("One cover download for both chapters", 1, requests.get())
+        } finally {
+            server.close()
+            responder.join(15_000)
+            db.close()
+            covers.forEach { it.delete() }
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun resolvedHeadersAndChangedExtensionSurviveResume() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()

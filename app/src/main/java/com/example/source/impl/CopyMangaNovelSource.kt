@@ -339,7 +339,7 @@ internal object CopyMangaNovelParser {
                 volume = "分卷目录",
                 order = item.optInt("index", index).toFloat(),
             )
-        }
+        }.sortedBy { it.order }
 
     fun volume(results: JSONObject, bookId: String, fallbackVolumeId: String): CopyMangaVolume {
         val volume = results.optJSONObject("volume") ?: results

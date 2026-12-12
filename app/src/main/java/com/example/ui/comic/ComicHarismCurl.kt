@@ -1060,6 +1060,14 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         if (srcs.isEmpty()) {
             return bmp
         }
+        slots.singleOrNull()?.slice?.let { region ->
+            // Match the idle Compose layer exactly. Each curl texture samples its own rows
+            // from the shared page, including when the next screen is the same source image.
+            val src = srcs.single()
+            canvas.drawBitmap(src, region.rect(src.width, src.height),
+                RectF(0f, 0f, bw.toFloat(), bh.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+            return bmp
+        }
         val gap = if (srcs.size == 2) cfg.doubleGapDp * density else 0f
         // 位置修正（第 24 条）：与 Compose 双页渲染同源——平移量不乘缩放，
         // 直接作用于合成坐标系（density 换算 px），Y 修正平移整体排版基线
@@ -1433,7 +1441,7 @@ internal fun curlPageRects(
         )
         leftRect to rightRect
     } else {
-        val srcs = slots.take(2).mapNotNull { intrinsicOf(it) }
+        val srcs = slots.take(2).mapNotNull { slot -> intrinsicOf(slot)?.let(slot::displaySize) }
         if (srcs.isEmpty()) return null
         val gap = if (srcs.size == 2) config.doubleGapDp * density else 0f
         val totalW = srcs.fold(0f) { acc, s -> acc + s.width }
@@ -1444,7 +1452,8 @@ internal fun curlPageRects(
         } else {
             fittedSize(
                 Size(totalW, maxH), Size((containerW - gap).coerceAtLeast(1f), containerH),
-                config.fit, config.customFitScale, config.customFitBase,
+                if (slots.singleOrNull()?.slice != null) ComicFit.FIT_PAGE else config.fit,
+                config.customFitScale, config.customFitBase,
             ).let { Size(it.width + gap, it.height) }
         }
         if (fitted.width <= 0f || fitted.height <= 0f) return null
@@ -1506,7 +1515,7 @@ internal fun curlStaticPlacements(
     val entries = ordered.mapNotNull { slot ->
         // 按对象身份定位原槽位；data class 相等不等于同一槽位
         val index = slots.indexOfFirst { it === slot }
-        intrinsicOf(slot)?.let { index to it }
+        intrinsicOf(slot)?.let { index to slot.displaySize(it) }
     }
     if (entries.isEmpty()) return emptyList()
     val area = rects.second
@@ -2487,9 +2496,10 @@ internal fun ComicCurlStaticLayer(
             placements.forEach { placement ->
                 val bmp = currentBitmap(placement.slotIndex) ?: return@forEach
                 val r = placement.rect
-                val rawIndex = spread?.slots?.getOrNull(placement.slotIndex)?.rawIndex ?: 0
+                val slot = spread?.slots?.getOrNull(placement.slotIndex) ?: return@forEach
+                val rawIndex = slot.rawIndex
                 androidx.compose.foundation.Image(
-                    bitmap = bmp.asImageBitmap(),
+                    painter = remember(slot, bmp) { slot.painter(bmp.asImageBitmap()) },
                     contentDescription = com.example.i18n.pageOf("${rawIndex + 1}"),
                     modifier = Modifier
                         .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }

@@ -7,7 +7,6 @@ import com.example.source.impl.validateParts
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 
 /** Durable chapter boundaries, separate from the incomplete EPUB which is never imported. */
 internal class GuestNovelCheckpoint(target: File, sourceId: String, downloadUrl: String, toc: List<ComicChapter>) {
@@ -50,7 +49,7 @@ internal class GuestNovelCheckpoint(target: File, sourceId: String, downloadUrl:
         (0 until rows.length()).map { i ->
             val row = rows.getJSONObject(i)
             when (row.getString("type")) {
-                "text" -> NovelPart.Text(row.getString("value"))
+                "text" -> NovelPart.Text(row.getString("value"), row.optBoolean("heading"))
                 "image" -> NovelPart.Image(row.getString("value"))
                 else -> error("断点格式无效")
             }
@@ -59,8 +58,17 @@ internal class GuestNovelCheckpoint(target: File, sourceId: String, downloadUrl:
 
     fun saveChapter(index: Int, parts: List<NovelPart>) {
         val payload = JSONArray().apply {
-            parts.forEach { part -> put(JSONObject().put("type", if (part is NovelPart.Text) "text" else "image")
-                .put("value", when (part) { is NovelPart.Text -> part.value; is NovelPart.Image -> part.url })) }
+            parts.forEach { part ->
+                val row = JSONObject()
+                when (part) {
+                    is NovelPart.Text -> {
+                        row.put("type", "text").put("value", part.value)
+                        if (part.isHeading) row.put("heading", true)
+                    }
+                    is NovelPart.Image -> row.put("type", "image").put("value", part.url)
+                }
+                put(row)
+            }
         }.toString()
         write(File(directory, "chapter$index.json"), JSONObject().put("payload", payload)
             .put("sha256", hash(payload.toByteArray(Charsets.UTF_8))).toString().toByteArray(Charsets.UTF_8))
@@ -86,8 +94,7 @@ internal class GuestNovelCheckpoint(target: File, sourceId: String, downloadUrl:
     companion object {
         private fun directory(target: File) = File(target.parentFile, "${target.nameWithoutExtension}.chapters")
         fun clear(target: File) { directory(target).deleteRecursively() }
-        private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+        private fun hash(bytes: ByteArray) = downloadSha256(bytes)
         private fun read(file: File): ByteArray? = runCatching { AtomicFile(file).openRead().use { it.readBytes() } }.getOrNull()
         private fun write(file: File, bytes: ByteArray) {
             val atomic = AtomicFile(file)

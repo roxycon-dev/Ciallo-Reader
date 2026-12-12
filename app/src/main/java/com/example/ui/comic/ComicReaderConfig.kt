@@ -19,6 +19,7 @@ data class ComicReaderConfig(
     val direction: ComicDirection = ComicDirection.RTL,
     /** 条漫模式磁吸到页边界（第 6/7 条：可关闭；无缝滚动恒无磁吸） */
     val webtoonSnap: Boolean = true,
+    val paginateLongImages: Boolean = true,
     /** -1 retains the existing automatic look-ahead for the selected reading mode. */
     val imagePreloadCount: Int = -1,
 
@@ -166,6 +167,7 @@ data class ComicReaderConfig(
         put("mode", mode.name)
         put("direction", direction.name)
         put("webtoonSnap", webtoonSnap)
+        put("paginateLongImages", paginateLongImages)
         put("imagePreloadCount", imagePreloadCount)
         put("fit", fit.name)
         put("customFitBase", customFitBase.name)
@@ -248,6 +250,7 @@ data class ComicReaderConfig(
                 mode = safe("mode", ComicMode.SINGLE, ComicMode.entries.toTypedArray()),
                 direction = safe("direction", ComicDirection.RTL, ComicDirection.entries.toTypedArray()),
                 webtoonSnap = json.optBoolean("webtoonSnap", true),
+                paginateLongImages = json.optBoolean("paginateLongImages", true),
                 imagePreloadCount = json.optInt("imagePreloadCount", -1),
                 fit = safe("fit", ComicFit.FIT_WIDTH, ComicFit.entries.toTypedArray()),
                 customFitBase = safe("customFitBase", ComicFit.FIT_PAGE, ComicFit.entries.toTypedArray()),

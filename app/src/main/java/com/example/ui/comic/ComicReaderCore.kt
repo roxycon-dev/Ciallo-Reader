@@ -213,6 +213,7 @@ fun ComicReaderCore(
     onNextChapter: (() -> Unit)? = null,
     chapterNavLabel: String = com.example.i18n.tr("章节"),
     onPageChanged: (rawPage: Int, isFinished: Boolean) -> Unit = { _, _ -> },
+    onPagePosition: (rawPage: Int, hasUnreadPortion: Boolean) -> Unit = { _, _ -> },
     remoteImageLoader: ImageLoader? = null,
     /** 工具栏神回入口；未提供时不显示。 */
     onGodMoment: (() -> Unit)? = null,
@@ -381,7 +382,7 @@ fun ComicReaderCore(
     }
 
     // 尺寸到达防抖合批（在线逐页到达时避免整布局每页重建）
-    val sizeUpdates = remember(loader) { loader.sizes.debounce(120) }
+    val sizeUpdates = remember(loader) { loader.layoutSizes.debounce(120) }
     val sizes by sizeUpdates.produceState0(emptyMap())
     // 本地页批量预取原始尺寸（宽页拆分判定需要；顺序探测避免抢占 CPU）
     LaunchedEffect(pages) {
@@ -392,9 +393,11 @@ fun ComicReaderCore(
 
     // 垂直模式忽略临时合页（垂直单项只渲染单槽，合页会导致丢页）
     val layoutBookState = if (verticalMode) bookState.copy(mergeAnchors = emptySet()) else bookState
+    val viewport = touchViewport?.let { SizeI(it.width.roundToInt(), it.height.roundToInt()) }
     val layout = remember(config.mode, config.direction, config.doubleFirstAlone, config.splitWide,
-        config.splitReverse, config.splitPosition, pages, sizes, layoutBookState.mergeAnchors) {
-        ComicPageLayout.build(pages, sizes, config, layoutBookState)
+        config.splitReverse, config.splitPosition, pages, sizes, layoutBookState.mergeAnchors,
+        config.paginateLongImages, config.fit, config.bookRotation, bookState.pageRotations, viewport) {
+        ComicPageLayout.build(pages, sizes, config, layoutBookState, viewport)
     }
 
     /* ── 当前位置：布局重建时保持原始页（而非 spread 索引） ── */
@@ -409,8 +412,17 @@ fun ComicReaderCore(
         (savedResume ?: ComicChapterResume(page = legacy)).startPage(initialPage, pages.size, verticalMode)
     }
     var lastRawPage by remember(bookKey, chapterSig) { mutableIntStateOf(startRaw) }
-    var currentSpread by remember(bookKey, chapterSig) {
-        mutableIntStateOf(layout.spreadOfRawPage(startRaw))
+    var lastSlice by remember(bookKey, chapterSig) {
+        mutableFloatStateOf(when {
+            initialPage == Int.MAX_VALUE -> 1f
+            savedResume?.page == startRaw -> savedResume.sliceProgress
+            else -> 0f
+        })
+    }
+    // Size discovery can add screens before the current raw page. Restore both coordinates
+    // synchronously, before a pager or the progress collector can observe a stale spread index.
+    var currentSpread by remember(bookKey, chapterSig, layout) {
+        mutableIntStateOf(layout.spreadOfRawPage(lastRawPage, lastSlice))
     }
     val resumeLifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(bookKey, chapterSig, resumeLifecycle) {
@@ -423,23 +435,32 @@ fun ComicReaderCore(
         resumeLifecycle.addObserver(observer)
         onDispose { resumeLifecycle.removeObserver(observer); flush() }
     }
-    LaunchedEffect(layout) {
-        // 直接以记录的原始页为准（spread 索引在布局变化后语义不同）
-        currentSpread = layout.spreadOfRawPage(lastRawPage).coerceIn(0, (layout.spreadCount - 1).coerceAtLeast(0))
-    }
-
     val spreadCount = layout.spreadCount
     val currentSpreadData = layout.spreads.getOrNull(currentSpread)
+    val currentSlice = currentSpreadData?.slots?.singleOrNull()?.slice
     val currentPageNum = (currentSpreadData?.firstRawIndex ?: 0) + 1
     val totalPages = pages.size
 
-    // 进度持久化（页变化即保存；仅内存写盘由调用方决定）
-    LaunchedEffect(currentSpread, layout) {
+    val scrollMetrics = remember(pages, config.mode) { mutableStateOf<ComicScrollMetrics?>(null) }
+    val scrollAtEnd by remember(scrollMetrics) { derivedStateOf { scrollMetrics.value?.canScrollForward == false } }
+    // A single long image can be the entire chapter. Do not mark it read while its size is
+    // still being resolved, on the first slice, or while there is still room to scroll.
+    val awaitingSize = (verticalMode || (config.paginateLongImages &&
+        (config.mode == ComicMode.SINGLE || config.mode == ComicMode.MAGNETIC) &&
+        (config.fit == ComicFit.FIT_WIDTH || config.fit == ComicFit.FILL))) &&
+        currentSpreadData?.slots?.singleOrNull()?.let { it.ref.id !in sizes } == true
+    val hasUnreadPortion = awaitingSize || (verticalMode && currentPageNum == totalPages && !scrollAtEnd) ||
+        (currentSlice != null && currentSlice.index < currentSlice.count - 1)
+    LaunchedEffect(currentSpread, layout, hasUnreadPortion) {
         val raw = layout.spreads.getOrNull(currentSpread)?.firstRawIndex ?: return@LaunchedEffect
+        val slice = layout.spreads[currentSpread].slots.singleOrNull()?.slice
+        if (raw != lastRawPage) lastSlice = 0f
+        if (slice != null) lastSlice = slice.progress
         lastRawPage = raw
-        resume = resume.copy(page = raw)
+        resume = resume.copy(page = raw, sliceProgress = lastSlice)
         if (bookKey != null && chapterSig != null) store.saveChapterResume(bookKey, chapterSig, resume)
-        onPageChanged(raw, raw >= totalPages - 1)
+        onPageChanged(raw, raw >= totalPages - 1 && !hasUnreadPortion)
+        onPagePosition(raw, hasUnreadPortion)
         // debug 探针信标：交互矩阵脚本用 logcat 瞬时读取当前页（比 uiautomator 稳定）
         if (com.example.BuildConfig.DEBUG) {
             android.util.Log.d("ComicProbePage", "raw=${raw + 1}")
@@ -462,7 +483,6 @@ fun ComicReaderCore(
     val readerResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val autoReadingActive = autoRead && !panelShown && readerResumed && !showTouchEditor
     // 条漫与无缝模式共用滚动位置；页码仍跟随最可见项。
-    val scrollMetrics = remember(pages, config.mode) { mutableStateOf<ComicScrollMetrics?>(null) }
     var scrollJump by remember(pages, config.mode) { mutableStateOf<Pair<Int, Float>?>(null) }
     var scrollJumpAnimated by remember(pages, config.mode) { mutableStateOf(false) }
     val latestExit by rememberUpdatedState(onExit)
@@ -520,10 +540,18 @@ fun ComicReaderCore(
     /* ── 手势回调（点按区方向感知） ── */
     var listTapSize by remember { mutableStateOf(Size(1f, 1f)) }
 
-    /* ── 音量键翻页（第 28 条）：仅本阅读器存活期间接管；方向感知 ── */
-    val latestVolumeTurn by rememberUpdatedState<(Boolean) -> Unit> { next ->
-        if (next) goNext() else goPrev()
+    fun turnZonePage(next: Boolean) {
+        if (verticalMode) {
+            val metrics = scrollMetrics.value ?: return
+            if (if (next) metrics.canScrollForward else metrics.canScrollBackward) {
+                scrollJumpAnimated = true
+                scrollJump = ((scrollJump?.first ?: 0) + 1) to metrics.pageFraction(next)
+            } else navigateChapter(next)
+        } else if (next) goNext() else goPrev()
     }
+
+    /* ── 音量键翻页（第 28 条）：仅本阅读器存活期间接管；方向感知 ── */
+    val latestVolumeTurn by rememberUpdatedState<(Boolean) -> Unit> { next -> turnZonePage(next) }
     DisposableEffect(config.volumeKeyTurn, config.direction, panelShown, readerResumed) {
         if (config.volumeKeyTurn && !panelShown && readerResumed) {
             ComicVolumeKeyBridge.handler = { isUp, isDownAction ->
@@ -541,15 +569,6 @@ fun ComicReaderCore(
         onDispose {
             if (ComicVolumeKeyBridge.handler != null) ComicVolumeKeyBridge.handler = null
         }
-    }
-    fun turnZonePage(next: Boolean) {
-        if (verticalMode) {
-            val metrics = scrollMetrics.value ?: return
-            if (if (next) metrics.canScrollForward else metrics.canScrollBackward) {
-                scrollJumpAnimated = true
-                scrollJump = ((scrollJump?.first ?: 0) + 1) to metrics.pageFraction(next)
-            } else navigateChapter(next)
-        } else if (next) goNext() else goPrev()
     }
     val gestureCallbacks = ComicGestureCallbacks(
         onZoneAction = { action ->
@@ -869,6 +888,7 @@ fun ComicReaderCore(
         title = title,
         chapterTitle = chapterTitle,
         currentPage = currentPageNum,
+        currentSlice = currentSlice,
         totalPages = totalPages,
         spreadCount = spreadCount,
         currentSpread = currentSpread,
@@ -910,8 +930,8 @@ fun ComicReaderCore(
         onJumpToRawPage = { raw ->
             currentSpread = layout.spreadOfRawPage(raw.coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
         },
-        onGoPrev = { goPrev() },
-        onGoNext = { goNext() },
+        onGoPrev = { turnZonePage(false) },
+        onGoNext = { turnZonePage(true) },
         autoRead = autoRead,
         onAutoReadToggle = { autoRead = !autoRead },
         continuousFractionSource = { if (verticalMode) scrollMetrics.value?.fraction ?: 0f else -1f },
@@ -1200,6 +1220,7 @@ private fun ComicPagedReader(
     }
 
     val pagerState = rememberPagerState(initialPage = currentSpread) { layout.spreadCount }
+    var pagerLayout by remember { mutableStateOf(layout) }
     // Prefetched chapter switches keep this pager alive but replace the parent's
     // page state. The long-lived collector must report to the current chapter.
     val latestOnSpreadChanged by rememberUpdatedState(onSpreadChanged)
@@ -1216,8 +1237,11 @@ private fun ComicPagedReader(
                 latestOnSpreadChanged(settled)
             }
     }
-    LaunchedEffect(currentSpread) {
-        if (pagerState.settledPage != currentSpread && !pagerState.isScrollInProgress) {
+    LaunchedEffect(currentSpread, layout) {
+        if (pagerLayout != layout) {
+            pagerLayout = layout
+            if (pagerState.settledPage != currentSpread) pagerState.scrollToPage(currentSpread)
+        } else if (pagerState.settledPage != currentSpread && !pagerState.isScrollInProgress) {
             // 大跨度（目录/进度条跳转、设置变更锚点恢复）：瞬切，不逐页动画
             //（动画滚过数十页既慢于 200ms 要求、又造成"跳变串场"观感）
             if (abs(currentSpread - pagerState.settledPage) > 1) {
@@ -1745,13 +1769,12 @@ private fun ComicVerticalList(
         else listState.scrollToItem(target.index, target.offset)
     }
 
-    // 条漫磁吸（第 6/7 条）：SnapFlingBehavior 官方 item-snap——松手连续衰减滚动
-    // 至最近页边界对齐（速度自然衰减，无"到阈值硬切"）；无缝滚动保持自由 fling
-    val snapFling = if (strategy.snapToPage) {
-        androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(
-            lazyListState = listState,
-        )
-    } else androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
+    // Ordinary items snap to a page. Tall items snap within the image. Continuous mode stays free.
+    val stripFling = if (strategy.snapToPage) {
+        val normal = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(lazyListState = listState)
+        remember(listState, density.density, normal) { ComicWebtoonFling(listState, density.density, normal) }
+    } else null
+    val snapFling = stripFling ?: androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
 
     val chapterEdge = Modifier.fillMaxSize().comicChapterEdgeSwipe(
         enabled = true,
@@ -1780,7 +1803,10 @@ private fun ComicVerticalList(
                 .touchZoneGestures(config.touchZones, { comicTurnTravel(it, density.density) }, gestureCallbacks.onZoneAction,
                     vertical = true, taps = false, zoomed = { zoomState.scale > 1.01f },
                     nativePageDrag = true, swipesWithChrome = true)
-                .comicVerticalGestures(zoomState, config, gestureCallbacks) { verticalTouchActive = it }
+                .comicVerticalGestures(zoomState, config, gestureCallbacks) { active ->
+                    verticalTouchActive = active
+                    if (active) stripFling?.start()
+                }
                 .zoomableWithScroll(zoomState = zoomState, onTap = onTap,
                     enableOneFingerZoom = config.doubleTapZoom,
                     onDoubleTap = if (config.doubleTapZoom) ({ position -> zoomState.toggleScale(2.5f, position) }) else null),
@@ -1915,7 +1941,9 @@ fun ComicSpreadCell(
         }
     }
 
-    LaunchedEffect(zoomState.isZoomed) { onZoomChanged?.invoke(zoomState.isZoomed) }
+    LaunchedEffect(isCurrentPage, zoomState.isZoomed) {
+        if (isCurrentPage) onZoomChanged?.invoke(zoomState.isZoomed)
+    }
 
     // 镜像容器内的局部坐标还原为物理坐标（点按区方向语义不被镜像破坏）
     val physicalCallbacks = if (mirrorX) {
@@ -2072,28 +2100,29 @@ internal fun SinglePageContent(
         // 不再等 LaunchedEffect 下一拍赋值（那一拍 = 闪烁帧）。
         val ready = state as? PageBitmapState.Ready
         val imageBitmap = ready?.bitmap?.asImageBitmap()
-        val intrinsic = ready?.let { Size(it.bitmap.width.toFloat(), it.bitmap.height.toFloat()) } ?: Size.Zero
+        val intrinsic = ready?.let { slot.displaySize(Size(it.bitmap.width.toFloat(), it.bitmap.height.toFloat())) } ?: Size.Zero
+        val pageFit = if (slot.slice != null) ComicFit.FIT_PAGE else config.fit
         val cacheKey = "${slot.ref.id}|${slot.half}|${config.imagePipelineFingerprint()}|" +
             "r${((config.bookRotation + (bookState.pageRotations[slot.ref.id] ?: 0)) % 360 + 360) % 360}"
 
         // effect 键含 isCurrentPage：页晋升为当前时位图早已 Ready 也会补喂主色；
         // 非当前页（相邻预取组合）不喂——防止覆盖当前页色调（第 25 条）
-        LaunchedEffect(state, isCurrentPage) {
+        LaunchedEffect(state, isCurrentPage, slot) {
             if (state is PageBitmapState.Ready) {
                 val bmp = (state as PageBitmapState.Ready).bitmap
                 // 1:1 档基准用「原始文件像素」（loader.sizes 记录、未 capEdge）——
                 // cap 到 2800 的位图会让大扫描图的 1:1 档算出偏低值被丢弃，双击循环缺档
                 val rawSize = loader.sizes.value[slot.ref.id]
                 zoomState.intrinsicSize = if (rawSize != null && rawSize.width > 0 && rawSize.height > 0) {
-                    Size(rawSize.width.toFloat(), rawSize.height.toFloat())
+                    slot.displaySize(Size(rawSize.width.toFloat(), rawSize.height.toFloat()))
                 } else intrinsic
                 if (isCurrentPage) onBitmapShown(bmp)
             }
         }
         // 适配尺寸在组合期同步求值（SideEffect 帧前落值）：容器尺寸变化（旋转屏幕/
         // 分栏）后首帧即用新值——旧 LaunchedEffect 写法晚一帧，旋转瞬间显示残影错位
-        val fittedNow = remember(container, config.fit, config.customFitScale, config.customFitBase, intrinsic) {
-            fittedSize(intrinsic, container, config.fit, config.customFitScale, config.customFitBase)
+        val fittedNow = remember(container, pageFit, config.customFitScale, config.customFitBase, intrinsic) {
+            fittedSize(intrinsic, container, pageFit, config.customFitScale, config.customFitBase)
         }
         androidx.compose.runtime.SideEffect {
             if (intrinsic != Size.Zero) zoomState.contentSize = fittedNow
@@ -2104,8 +2133,8 @@ internal fun SinglePageContent(
         // 坐标空间：intrinsic 是处理后位图（capEdge 2800），decodeRegion 是原始文件像素——
         // 用 loader.sizes 的原始尺寸换算；且仅在管线无处理（无裁边/拆片/旋转/调色）时启用，
         // 保证 hiRes 内容与底层视觉一致。
-        var hiRes by remember(slot.ref.id) { mutableStateOf<ImageBitmap?>(null) }
-        var hiResRect by remember(slot.ref.id) { mutableStateOf(RectF()) }
+        var hiRes by remember(slot, cacheKey) { mutableStateOf<ImageBitmap?>(null) }
+        var hiResRect by remember(slot, cacheKey) { mutableStateOf(RectF()) }
         val regionSizes by loader.sizes.collectAsStateWithLifecycle()
         val geoForRegion = ComicImagePipeline.Geometry(
             half = slot.half,
@@ -2118,7 +2147,7 @@ internal fun SinglePageContent(
         // 触发改用 snapshotFlow + 空闲等待：offset bucket 只在「手势与松手动画全部结束后」
         // 才真正发起解码——修复旧版 LaunchedEffect 键含 offsetBucket 时，fling 每移动
         // 48px 就重启 effect 导致的连环重解码风暴（decodeRegion 不可取消，纯烧 CPU）
-        LaunchedEffect(cacheKey, intrinsic) {
+        LaunchedEffect(cacheKey, intrinsic, slot, isCurrentPage, container, pipelineIdle) {
             snapshotFlow {
                 Triple(
                     zoomState.gestureEpoch,
@@ -2127,7 +2156,7 @@ internal fun SinglePageContent(
                 )
             }.distinctUntilChanged().collectLatest {
                 val local = slot.ref as? ComicPageRef.Local
-                if (local == null || !pipelineIdle || intrinsic == Size.Zero) return@collectLatest
+                if (local == null || !isCurrentPage || !pipelineIdle || intrinsic == Size.Zero) return@collectLatest
                 // 等待手势与松手动画（fling/回弹）全部结束：
                 // releaseAnimating 是 snapshot 可观察的——fling/settle 结束时它翻转为
                 // false 会唤醒这里（releaseJob 的 Job 引用本身不可观察）
@@ -2139,8 +2168,10 @@ internal fun SinglePageContent(
                 val fitScale = if (intrinsic.width > 0f) zoomState.contentSize.width / intrinsic.width else 1f
                 val downsample = if (rawSize.width > 0) intrinsic.width / rawSize.width.toFloat() else 1f
                 val dispPerOrig = fitScale * zoomState.scale * downsample
-                if (dispPerOrig < 1.15f) return@collectLatest
-                if (rawSize.width <= intrinsic.width && rawSize.height <= intrinsic.height) {
+                if (dispPerOrig < 1.15f && (slot.slice == null || fitScale * zoomState.scale <= 1.05f)) return@collectLatest
+                val sliceStart = slot.slice?.start(rawSize.height) ?: 0
+                val sliceHeight = (slot.slice?.end(rawSize.height) ?: rawSize.height) - sliceStart
+                if (rawSize.width <= intrinsic.width && sliceHeight <= intrinsic.height) {
                     hiRes = null // 原图未降采样，重解码无收益
                     return@collectLatest
                 }
@@ -2149,7 +2180,7 @@ internal fun SinglePageContent(
                 // visibleIntrinsicRect 返回的 rect 直接就是原始坐标，不再乘换算比；
                 // 处理后位图（overlay 定位基准）的换算只发生在 hiResRect 记录处
                 val sx = rawSize.width / intrinsic.width
-                val sy = rawSize.height / intrinsic.height
+                val sy = sliceHeight / intrinsic.height
                 // 外扩 12% 缓冲，平移小幅抖动不重复解码
                 val padX = rect.width() * 0.12f
                 val padY = rect.height() * 0.12f
@@ -2157,9 +2188,10 @@ internal fun SinglePageContent(
                     (rect.left - padX).coerceAtLeast(0f),
                     (rect.top - padY).coerceAtLeast(0f),
                     (rect.right + padX).coerceAtMost(rawSize.width.toFloat()),
-                    (rect.bottom + padY).coerceAtMost(rawSize.height.toFloat()),
+                    (rect.bottom + padY).coerceAtMost(sliceHeight.toFloat()),
                 )
-                val bmp = loader.decodeRegion(local, expanded, cacheTag = cacheKey)
+                val sourceRect = RectF(expanded).apply { offset(0f, sliceStart.toFloat()) }
+                val bmp = loader.decodeRegion(local, sourceRect, cacheTag = cacheKey)
                 if (bmp != null) {
                     hiRes = bmp.asImageBitmap()
                     // 记录处理后台坐标（overlay 定位用），内容严格对应 expanded 区域
@@ -2171,11 +2203,11 @@ internal fun SinglePageContent(
             }
         }
 
-        ZoomableImageLayer(zoomState, config.fit, fallbackSize = fittedNow) {
+        ZoomableImageLayer(zoomState, pageFit, fallbackSize = fittedNow) {
             Box(Modifier.fillMaxSize()) {
                 imageBitmap?.let {
                     androidx.compose.foundation.Image(
-                        bitmap = it,
+                        painter = remember(slot, it) { slot.painter(it) },
                         contentDescription = com.example.i18n.pageOf("${slot.rawIndex + 1}"),
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.FillBounds

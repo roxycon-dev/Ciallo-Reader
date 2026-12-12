@@ -602,6 +602,17 @@ class LibraryViewModel private constructor(
                 when (result) {
                     is SourceResult.Success -> {
                         _comicChapters.value = result.data
+                        if (!_comicIsTextMode.value) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                try {
+                                    ComicDownloadCatalog.reconcile(database, book, result.data)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Log.w("ComicDetail", "Could not update offline chapter positions", e)
+                                }
+                            }
+                        }
                         database.favoriteDao().updateSourceHealth(book.sourceId, book.id, true)
                         if (result.data.isEmpty()) _comicChaptersError.value = com.example.i18n.tr("暂无可用章节")
                     }
@@ -762,7 +773,21 @@ class LibraryViewModel private constructor(
             ).show()
             return
         }
-        ComicDownloadManager.start(getApplication(), database, book, chapter, source)
+        ComicDownloadManager.start(getApplication(), database, book, chapter, source, catalogFor(book))
+    }
+
+    private fun catalogFor(book: SearchBook): List<ComicChapter> {
+        val current = _comicBook.value
+        return if (current?.sourceId == book.sourceId && current.id == book.id) _comicChapters.value else emptyList()
+    }
+
+    fun downloadComicChapters(book: SearchBook, chapters: List<ComicChapter>) {
+        val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId } as? ComicSource
+        if (source == null) {
+            AppToast.makeText(getApplication(), tr("当前书源不支持漫画"), android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        ComicDownloadManager.startBatch(getApplication(), database, book, chapters, source, catalogFor(book))
     }
 
     fun retryComicChapter(book: SearchBook, chapter: ComicChapter) {
@@ -1254,13 +1279,21 @@ class LibraryViewModel private constructor(
         _pendingFormats.value = emptyList()
     }
 
+    private data class RecentDetail(val book: SearchBook, val searchCover: String?, val at: Long)
+    @Volatile private var lastNovelDetail: RecentDetail? = null
+
     private fun downloadBook(book: SearchBook, source: BookSource, format: String?, replaceNovel: Boolean = false) {
         val key = DownloadManager.taskId(book.sourceId, book.id)
         preparations.update { it + (key to DownloadPreparation(book)) }
         downloadJobs[key] = downloadScope.launch {
             try {
-            val snapshot = if (WholeBookNovelSources.contains(book.sourceId) && !replaceNovel) {
-                (source.getDetail(book.id) as? SourceResult.Success)?.data ?: book
+            // A freshly opened detail sheet already holds the metadata needed for this task.
+            // Search cards, retries with incomplete data and stale sheets still fetch a fresh snapshot.
+            val detailed = lastNovelDetail?.takeIf {
+                it.book == book && android.os.SystemClock.elapsedRealtime() - it.at in 0..60_000L
+            }
+            val snapshot = if (WholeBookNovelSources.contains(book.sourceId) && !replaceNovel && detailed == null) {
+                (novelDetail(book) as? SourceResult.Success)?.data ?: book
             } else book
             when (val result = if (source is ZLibrarySource) source.getDownloadInfo(book, format)
                 else source.getDownloadInfo(book.id, preferredFormat = format)) {
@@ -1279,7 +1312,7 @@ class LibraryViewModel private constructor(
                         sourceId = book.sourceId,
                         downloadUrl = result.data.url,
                         format = finalFormat,
-                        coverUrl = snapshot.cover,
+                        coverUrl = detailed?.searchCover ?: book.cover ?: snapshot.cover,
                         novelSnapshot = snapshot.takeIf { WholeBookNovelSources.contains(it.sourceId) },
                         replaceExistingNovel = replaceNovel
                     )
@@ -1321,7 +1354,9 @@ class LibraryViewModel private constructor(
                 cover = result.data.cover ?: book.cover, language = result.data.language ?: book.language,
                 size = result.data.size ?: book.size, description = result.data.description ?: book.description,
                 eapiId = result.data.eapiId ?: book.eapiId, eapiHash = result.data.eapiHash ?: book.eapiHash,
-                novelInfo = result.data.novelInfo ?: book.novelInfo))
+                novelInfo = result.data.novelInfo ?: book.novelInfo).also { full ->
+                lastNovelDetail = RecentDetail(full, book.cover, android.os.SystemClock.elapsedRealtime())
+            })
         }
     }
 

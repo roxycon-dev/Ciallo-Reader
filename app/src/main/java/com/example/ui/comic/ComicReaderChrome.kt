@@ -185,6 +185,7 @@ fun ComicReaderChrome(
     title: String,
     chapterTitle: String?,
     currentPage: Int,
+    currentSlice: ComicPageSlice? = null,
     totalPages: Int,
     spreadCount: Int,
     currentSpread: Int,
@@ -253,7 +254,7 @@ fun ComicReaderChrome(
         Box(Modifier.onSizeChanged { onBottomBarHeightChanged(it.height) }) {
             ComicBottomBar(
                 chrome = chrome, visible = visible,
-                currentPage = currentPage, totalPages = totalPages,
+                currentPage = currentPage, currentSlice = currentSlice, totalPages = totalPages,
                 spreadCount = spreadCount, currentSpread = currentSpread,
                 config = config,
                 onThumbPreview = { raw, fraction ->
@@ -512,6 +513,7 @@ private fun ComicBottomBar(
     chrome: State<Float>,
     visible: Boolean,
     currentPage: Int,
+    currentSlice: ComicPageSlice?,
     totalPages: Int,
     spreadCount: Int,
     currentSpread: Int,
@@ -556,7 +558,9 @@ private fun ComicBottomBar(
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("$currentPage / $totalPages", color = TextPrimary, fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Bold)
+                val pageText = if (currentSlice == null) "$currentPage / $totalPages"
+                    else "$currentPage / $totalPages · ${currentSlice.index + 1}/${currentSlice.count}"
+                Text(pageText, color = TextPrimary, fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Bold)
                 WenkuReaderProgressSlider(
                     value = if (dragging) dragTarget else sliderValue,
                     label = com.example.i18n.AppLocale.t("阅读进度"),
@@ -583,7 +587,11 @@ private fun ComicBottomBar(
                     valueRange = sliderRange,
                     modifier = Modifier.weight(1f)
                 )
-                val percent = if (fraction in 0f..1f) fraction else currentPage.toFloat() / totalPages.coerceAtLeast(1)
+                val percent = when {
+                    fraction in 0f..1f -> fraction
+                    currentSlice != null -> (currentPage - 1 + (currentSlice.index + 1f) / currentSlice.count) / totalPages.coerceAtLeast(1)
+                    else -> currentPage.toFloat() / totalPages.coerceAtLeast(1)
+                }
                 Text("· ${(percent * 100).toInt()}%", color = TextSecondary, fontSize = DesignTokens.TypeCaption)
             }
         }

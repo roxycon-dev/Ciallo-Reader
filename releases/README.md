@@ -1,5 +1,9 @@
 # releases
 
+**1.6.21 / 285** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.21) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.21/Ciallo-Reader-v1.6.21.apk) · [SHA-256](SHA256SUMS-v1.6.21.txt) · [发布说明](../docs/release-1.6.21-2026-12-12.md)
+
+漫画整本补缺、目录排序、长图翻页、作品编号、小说下载提速和书架封面优化。
+
 **1.6.20.1 / 284** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.6.20.1) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.6.20.1/Ciallo-Reader-v1.6.20.1.apk) · [SHA-256](SHA256SUMS-v1.6.20.1.txt) · [发布说明](../docs/release-1.6.20.1-2026-12-09.md)
 
 爱丽丝书屋登录改为 JWT Bearer 鉴权（拒收浏览器 Cookie、支持粘贴 Token 与 2 小时过期前主动续期）。

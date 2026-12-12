@@ -78,6 +78,58 @@ class ComicChapterLabelsTest {
         compose.onNodeWithText("目录").assertIsDisplayed()
     }
 
+    @Test fun jmNumberFromOldLinkAndWholeDownloadKeepSourceOrderWhileViewingDescending() {
+        val batches = mutableListOf<List<String>>()
+        compose.setContent {
+            MyApplicationTheme {
+                ComicChaptersScreen(
+                    book = SearchBook("https://example.test/album/123456", "js_jm", "示例", "测试作者"),
+                    chapters = listOf(
+                        ComicChapter("a", "完结篇", order = 12f),
+                        ComicChapter("z", "序章", order = 1f),
+                        ComicChapter("external", "链接", order = 4f, external = true),
+                        ComicChapter("paused", "已暂停", order = 5f),
+                        ComicChapter("busy", "下载中", order = 7f),
+                        ComicChapter("saved", "已保存", order = 8f),
+                    ),
+                    loading = false, error = null, downloadingChapters = setOf("busy"),
+                    downloadProgress = emptyMap(), pausedChapters = setOf("paused"),
+                    downloadedChapterIds = setOf("saved"),
+                    onBack = {}, onRetry = {}, onChapterClick = {}, onDownloadChapter = {},
+                    onDownloadAll = { batch -> batches.add(batch.map { it.id }) },
+                    onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
+                )
+            }
+        }
+        compose.onNodeWithText("JM123456").assertIsDisplayed()
+        compose.onNodeWithText("正序").performClick()
+        compose.onNodeWithText("整本下载").performClick()
+        compose.runOnIdle { assertEquals(0, batches.size) }
+        compose.onNodeWithText("下载 2 话 · 约 4.0 MB").performClick()
+        compose.waitUntil(5000) { batches.isNotEmpty() }
+        compose.runOnIdle { assertEquals(listOf(listOf("z", "a")), batches) }
+    }
+
+    @Test fun publicNumberFromCustomDetailLinkIsOnlyShownForComics() {
+        val textMode = mutableStateOf(false)
+        compose.setContent {
+            MyApplicationTheme {
+                ComicChaptersScreen(
+                    book = SearchBook("https://example.test/gallery/00173/", "json_custom", "示例", "作者"),
+                    chapters = listOf(ComicChapter("1", "序章")), textMode = textMode.value,
+                    loading = false, error = null, downloadingChapters = emptySet(),
+                    downloadProgress = emptyMap(), pausedChapters = emptySet(),
+                    onBack = {}, onRetry = {}, onChapterClick = {}, onDownloadChapter = {},
+                    onDownloadAll = {}, onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
+                )
+            }
+        }
+        compose.onNodeWithText("编号：00173").assertIsDisplayed()
+        compose.runOnIdle { textMode.value = true }
+        compose.onNodeWithText("小说").assertIsDisplayed()
+        compose.onNodeWithText("编号：00173").assertDoesNotExist()
+    }
+
     @Test fun selectAllDownloadsOnlyEligibleChapters() {
         val requested = mutableListOf<String>()
         compose.setContent {
@@ -94,8 +146,8 @@ class ComicChapterLabelsTest {
                     downloadProgress = emptyMap(), pausedChapters = setOf("paused"),
                     downloadedChapterIds = setOf("cached"),
                     onBack = {}, onRetry = {}, onChapterClick = {},
-                    onDownloadChapter = { requested.add(it.id) },
-                    onDownloadAll = {}, onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
+                    onDownloadChapter = { error("Multi-select must submit one batch") },
+                    onDownloadAll = { batch -> requested.addAll(batch.map { it.id }) }, onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
                 )
             }
         }

@@ -4,6 +4,7 @@ import com.example.i18n.tr
 
 import com.example.source.ComicChapter
 import com.example.source.ComicChapterTitle
+import com.example.source.hasVolumeLocalOrder
 
 /**
  * 漫画阅读顺序 / 续读定位 / 章节状态的**纯函数**集合（无 Android 依赖、可单测）。
@@ -40,10 +41,14 @@ object ComicReadingLogic {
     fun ordered(chapters: List<ComicChapter>): List<OrderedChapter> {
         val hasSourceOrder = chapters.any { it.order.isFinite() && it.order != 0f }
         val decorated = chapters.mapIndexed { index, chapter -> index to chapter }
-        val sorted = decorated.sortedWith(
-            compareBy<Pair<Int, ComicChapter>> { orderKey(it.second, it.first, hasSourceOrder) }
-                .thenBy { it.first }
-        )
+        val comparator = compareBy<Pair<Int, ComicChapter>> { orderKey(it.second, it.first, hasSourceOrder) }
+            .thenBy { it.first }
+        val sorted = if (hasSourceOrder && chapters.hasVolumeLocalOrder()) {
+            // Keep unrelated editions and extras in the source's slots when positions restart.
+            val volumes = decorated.groupBy { it.second.volume?.trim().orEmpty() }
+                .mapValues { (_, rows) -> rows.sortedWith(comparator).iterator() }
+            decorated.map { volumes.getValue(it.second.volume?.trim().orEmpty()).next() }
+        } else decorated.sortedWith(comparator)
         return sorted.mapIndexed { order, (rawIndex, chapter) ->
             OrderedChapter(
                 rawIndex = rawIndex,
@@ -147,7 +152,9 @@ object ComicReadingLogic {
             return if (firstUnread != null) ContinueTarget.Next(firstUnread.order) else ContinueTarget.UpToDate
         }
         val lastState = states[lastId] ?: ChapterReadState.UNREAD
-        val finishedByPage = isFinished(progress.lastPageIndex, progress.lastPageCount)
+        // READING carries information the raw page number cannot express (a partly read strip).
+        val finishedByPage = lastState != ChapterReadState.READING &&
+            isFinished(progress.lastPageIndex, progress.lastPageCount)
         return when {
             lastState == ChapterReadState.READ || finishedByPage -> {
                 val next = seq.getOrNull(lastOrder + 1)

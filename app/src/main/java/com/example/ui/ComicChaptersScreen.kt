@@ -85,6 +85,9 @@ import com.example.source.SearchBook
 import com.example.source.isKnownComicAuthor
 import com.example.ui.components.AppIconButton
 import com.example.library.DownloadGlyph
+import com.example.library.DownloadOrderSwitch
+import com.example.ui.components.paperDismiss
+import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.favorite.BookmarkRibbon
 import com.example.ui.favorite.FavoriteHeartIcon
 import com.example.ui.favorite.SourceUnavailableBanner
@@ -141,7 +144,7 @@ fun ComicChaptersScreen(
     onRetry: () -> Unit,
     onChapterClick: (ComicChapter) -> Unit,
     onDownloadChapter: (ComicChapter) -> Unit,
-    onDownloadAll: () -> Unit,
+    onDownloadAll: (List<ComicChapter>) -> Unit,
     onPauseDownload: (ComicChapter) -> Unit,
     onResumeDownload: (ComicChapter) -> Unit,
     onCancelDownload: (ComicChapter) -> Unit,
@@ -200,7 +203,7 @@ fun ComicChaptersScreen(
             val chapter = row.chapter
             !chapter.external && chapter.id !in downloadedChapterIds &&
                 chapter.id !in downloadingChapters && chapter.id !in pausedChapters
-        }
+        }.distinctBy { it.chapter.id }
     }
     val selectableIds = remember(selectableChapters) { selectableChapters.map { it.chapter.id }.toSet() }
     val displayChapters = remember(ordered, sortDesc) {
@@ -302,6 +305,23 @@ fun ComicChaptersScreen(
         exitSelection()
     }
 
+    var confirmAll by rememberSaveable(workKey) { mutableStateOf(false) }
+    if (confirmAll && !textMode && book != null) {
+        WenkuActionSheet(tr("整本下载到书架"), onDismiss = { confirmAll = false }) {
+            Text(book.title, style = MaterialTheme.typography.titleMedium)
+            Text(tr("仅下载缺少的章节，跳过已下载、下载中、已暂停和站外章节。"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val count = selectableChapters.size
+            val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
+            WenkuTextButton(
+                com.example.i18n.downloadChapters(count, size),
+                onClick = paperDismiss { onDownloadAll(selectableChapters.map { it.chapter }) },
+                modifier = Modifier.fillMaxWidth(), enabled = count > 0, selected = true,
+                wenkuSymbol = WenkuSymbol.Download,
+            )
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -365,8 +385,8 @@ fun ComicChaptersScreen(
                     WenkuTextButton(
                         if (count == 0) tr("选择要下载的章节") else com.example.i18n.downloadChapters(count, "$size"),
                         onClick = {
-                            selectableChapters.filter { it.chapter.id in effectiveSelection }
-                                .forEach { onDownloadChapter(it.chapter) }
+                            val selected = effectiveSelection.toHashSet()
+                            onDownloadAll(selectableChapters.map { it.chapter }.filter { it.id in selected })
                             exitSelection()
                         },
                         modifier = Modifier.fillMaxWidth().navigationBarsPadding()
@@ -528,10 +548,16 @@ fun ComicChaptersScreen(
                                         WenkuTextButton(tr("整本下载"), onDownloadNovel, compact = true, wenkuSymbol = WenkuSymbol.Download)
                                     }
                                     if (!textMode) {
+                                        WenkuTextButton(tr("整本下载"), { confirmAll = true }, compact = true,
+                                            enabled = selectableIds.isNotEmpty(), wenkuSymbol = WenkuSymbol.Download)
                                         WenkuTextButton(tr("多选"), { selectionMode = true }, compact = true,
                                             selected = selectionMode, enabled = selectableIds.isNotEmpty(),
                                             wenkuSymbol = WenkuSymbol.Selected)
                                     }
+                                }
+                                if (book != null && ordered.size > 1 && (!textMode || (onDownloadNovel != null &&
+                                        com.example.download.DownloadWorker.isChapterPackedNovel(book.sourceId)))) {
+                                    DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
                                 }
                                 AnimatedVisibility(
                                     visible = selectionMode && !textMode,
@@ -1284,12 +1310,14 @@ private fun ComicHeroHeader(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
-                        book.comicId?.trim()?.takeIf { it.isNotEmpty() }?.let { comicId ->
+                        remember(book, textMode) {
+                            if (textMode) null else com.example.source.js.ComicNumber.display(book)
+                        }?.let { comicId ->
                             Text(
-                                text = com.example.i18n.comicIdLabel(comicId),
+                                text = if (book.sourceId == "js_jm") "JM$comicId" else com.example.i18n.comicIdLabel(comicId),
                                 modifier = Modifier.comicSearchActions("作品编号", comicId, onTextClick),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.ink,
                             )
                         }
                     }

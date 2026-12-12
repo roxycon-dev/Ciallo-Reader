@@ -29,7 +29,7 @@ class AppDatabaseMigrationTest {
             restoreDownloadTableV13(sql)
             sql.version = 12
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val book=upgraded.bookDao().getAllBooksSync().single()
@@ -82,7 +82,7 @@ class AppDatabaseMigrationTest {
 
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15)
+                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -102,7 +102,60 @@ class AppDatabaseMigrationTest {
             context.deleteDatabase(name)
         }
     }
+    @Test
+    fun versionFifteenKeepsProgressAndRecoversOrderOnlyFromMatchingDownloads() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "m15-${System.nanoTime()}.db"
+        try {
+            val seed = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
+            val chapters = listOf("late" to 10, "early" to 2, "broken" to 3, "other" to 1)
+            for ((id, order) in chapters) {
+                val path = "/books/$id"
+                seed.bookDao().insertBook(Book(title = "旧名字", filePath = path, scrollOffset = 567,
+                    sourceId = "s", comicId = "w", contentType = "COMIC"))
+                val work = if (id == "other") "different" else "w"
+                val descriptor = if (id == "broken") "not json" else
+                    """{"book":{"id":"$work","sourceId":"s","title":"作品"},"chapter":{"id":"$id","title":"章节$id","volume":"第三卷","order":$order}}"""
+                seed.downloadTaskDao().insertOrUpdate(com.example.download.DownloadTaskEntity(id, "s", "作品",
+                    "", null, descriptor, "comic", com.example.download.DownloadStatus.COMPLETED, filePath = path))
+            }
+            val sql = seed.openHelper.writableDatabase
+            restoreBooksV15(sql)
+            sql.version = 15
+            seed.close()
+            val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                .addMigrations(AppDatabase.MIGRATION_15_16)
+                .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
+            try {
+                val saved = upgraded.bookDao().downloadedComicChapters("s", "w").associateBy { it.filePath }
+                assertEquals(4, saved.size)
+                assertEquals(567, saved.getValue("/books/late").scrollOffset)
+                assertEquals(1, saved.getValue("/books/late").comicChapterIndex)
+                assertEquals(0, saved.getValue("/books/early").comicChapterIndex)
+                assertEquals("作品", saved.getValue("/books/early").comicWorkTitle)
+                assertEquals("章节late", saved.getValue("/books/late").comicChapterTitle)
+                assertEquals("第三卷", saved.getValue("/books/late").comicVolume)
+                assertEquals(null, saved.getValue("/books/broken").comicChapterId)
+                assertEquals(null, saved.getValue("/books/other").comicChapterId)
+            } finally { upgraded.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    private fun restoreBooksV15(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE books RENAME TO new_books")
+        db.execSQL("""CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL,
+            author TEXT NOT NULL, filePath TEXT NOT NULL, coverUri TEXT, category TEXT NOT NULL,
+            currentChapterIndex INTEGER NOT NULL, scrollOffset INTEGER NOT NULL, isFinished INTEGER NOT NULL,
+            totalChapters INTEGER NOT NULL, contentType TEXT NOT NULL, addedTime INTEGER NOT NULL,
+            lastReadTime INTEGER NOT NULL, sourceId TEXT, comicId TEXT)""")
+        db.execSQL("""INSERT INTO books SELECT id,title,author,filePath,coverUri,category,currentChapterIndex,
+            scrollOffset,isFinished,totalChapters,contentType,addedTime,lastReadTime,sourceId,comicId FROM new_books""")
+        db.execSQL("DROP TABLE new_books")
+    }
+
     private fun restoreReaderTablesV14(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        restoreBooksV15(db)
         db.execSQL("ALTER TABLE chapters RENAME TO chapters_from_v15")
         db.execSQL("CREATE TABLE chapters (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, bookId INTEGER NOT NULL, chapterOrder INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, startCharIndex INTEGER NOT NULL, endCharIndex INTEGER NOT NULL)")
         db.execSQL("INSERT INTO chapters SELECT id, bookId, chapterOrder, title, content, startCharIndex, endCharIndex FROM chapters_from_v15")
@@ -135,7 +188,7 @@ class AppDatabaseMigrationTest {
             restoreDownloadTableV13(sql)
             sql.version = 13
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 assertEquals(.5f,upgraded.downloadTaskDao().getTaskById("active")!!.progress)

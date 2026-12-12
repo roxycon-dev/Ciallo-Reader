@@ -31,8 +31,10 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
             val task=ComicDownloadManager.task(applicationContext,key) ?: return@withTaskLock Result.failure()
             if(task.status!=ComicDownloadStatus.DOWNLOADING) return@withTaskLock Result.success()
             try {
-                setForeground(getForegroundInfo())
                 slots.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    if (ComicDownloadManager.task(applicationContext, key)?.status != ComicDownloadStatus.DOWNLOADING) return@withPermit
+                    setForeground(getForegroundInfo())
                     val dao=AppDatabase.getDatabase(applicationContext).bookDao()
                     val dir=ComicDownloadManager.directory(applicationContext,key)
                     if(dao.getBookByFilePath(dir.absolutePath)==null) {
@@ -44,7 +46,7 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                         ComicLocalImporter.importChapter(applicationContext,dao,task.book,task.chapter,images,
                             headers=source.getChapterImageHeaders(task.chapter.id,images),targetDir=dir,
                             resolveImage={ source.resolveChapterImage(it) },resolveHeaders={ source.getResolvedHeaders(it) },concurrency=3,
-                            coverHeaders={ source.getCoverHeaders(it) },
+                            coverHeaders={ source.getCoverHeaders(it) }, catalogIndex=task.catalogIndex,
                             onProgress={ progress -> ComicDownloadManager.update(key,false) { it.copy(progress=progress) } }).getOrThrow()
                     }
                     withContext(NonCancellable) {

@@ -39,6 +39,7 @@ data class ComicSlot(
     val ref: ComicPageRef,
     val rawIndex: Int,
     val half: ComicSplitHalf = ComicSplitHalf.FULL,
+    val slice: ComicPageSlice? = null,
 )
 
 /** 一个跨页：1 或 2 个槽位（slots 为阅读顺序） */
@@ -57,7 +58,12 @@ data class ComicLayout(
 ) {
     val spreadCount: Int get() = spreads.size
 
-    fun spreadOfRawPage(raw: Int): Int = rawToSpread[raw] ?: 0
+    fun spreadOfRawPage(raw: Int, sliceProgress: Float = 0f): Int {
+        val first = rawToSpread[raw] ?: return 0
+        val slice = spreads.getOrNull(first)?.slots?.singleOrNull()?.slice ?: return first
+        val fraction = sliceProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        return first + kotlin.math.round(fraction * (slice.count - 1)).toInt()
+    }
 
     fun spreadIndexOf(raw: Int): Int = spreads.indexOfFirst { s -> s.slots.any { it.rawIndex == raw } }
         .takeIf { it >= 0 } ?: 0
@@ -193,6 +199,7 @@ object ComicPageLayout {
         sizes: Map<String, SizeI>,
         config: ComicReaderConfig,
         bookState: ComicBookState = ComicBookState(),
+        viewport: SizeI? = null,
     ): ComicLayout {
         if (pages.isEmpty()) return ComicLayout(emptyList(), emptyMap())
         val rtl = config.direction == ComicDirection.RTL
@@ -210,7 +217,17 @@ object ComicPageLayout {
             val size = sizes[page.id]
             val isWide = isWidePage(size)
             val anchorMerged = idx in merges || idx - 1 in merges
-            if (config.splitWide && isWide && !anchorMerged) {
+            val slices = if (!anchorMerged && config.paginateLongImages &&
+                (config.mode == ComicMode.SINGLE || config.mode == ComicMode.MAGNETIC) &&
+                (config.fit == ComicFit.FIT_WIDTH || config.fit == ComicFit.FILL)) {
+                ComicPageSlice.plan(size, viewport, config.bookRotation + (bookState.pageRotations[page.id] ?: 0))
+            } else emptyList()
+            if (slices.isNotEmpty()) {
+                slices.forEach { slice ->
+                    val unit = Unit(ComicSlot(page, idx, slice = slice), fromSplit = true, wideFull = false)
+                    rawGroups.add(RawUnitGroup(idx, listOf(unit)))
+                }
+            } else if (config.splitWide && isWide && !anchorMerged) {
                 // 拆分顺序：默认 RTL 先右半边；splitReverse 反转手动纠正扫描顺序。
                 // 拆分半页各自成组，参与后续配对/合页流程。
                 val rightFirst = if (config.splitReverse) !rtl else rtl

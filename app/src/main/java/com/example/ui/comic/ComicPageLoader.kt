@@ -69,6 +69,12 @@ class ComicPageLoader(
     /** 页 id → 原始内在尺寸（未处理），Compose 可观察 */
     private val _sizes = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SizeI>>(emptyMap())
     val sizes: kotlinx.coroutines.flow.StateFlow<Map<String, SizeI>> = _sizes
+    // A processed cache hit has an aspect ratio even when the remote original isn't resident.
+    // Keep hints out of sizes so region decoders and source-size labels only see real dimensions.
+    private val cachedAspects = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SizeI>>(emptyMap())
+    internal val layoutSizes = kotlinx.coroutines.flow.combine(sizes, cachedAspects) { raw, hints ->
+        if (hints.isEmpty()) raw else hints + raw
+    }
     private val sizeMap = ConcurrentHashMap<String, SizeI>()
 
     private val cacheBaseBytes = if (minimal) 12 shl 20 else (Runtime.getRuntime().maxMemory() / CACHE_FRACTION)
@@ -439,6 +445,12 @@ class ComicPageLoader(
                         withContext(Dispatchers.IO) { diskCache.read(cacheKey) }?.let { fromDisk ->
                             // Processed dimensions may be enlarged, cropped or half a spread.
                             // They must never masquerade as the original file's dimensions.
+                            if (ref is ComicPageRef.Remote && geo.half == ComicSplitHalf.FULL &&
+                                !sizeMap.containsKey(ref.id)) {
+                                val hint = if (geo.rotationDeg % 180 == 0) SizeI(fromDisk.width, fromDisk.height)
+                                    else SizeI(fromDisk.height, fromDisk.width)
+                                cachedAspects.update { it + (ref.id to hint) }
+                            }
                             cache.put(cacheKey, fromDisk)
                             return@run fromDisk
                         }

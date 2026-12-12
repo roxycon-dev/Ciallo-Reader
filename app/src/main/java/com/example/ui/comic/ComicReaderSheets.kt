@@ -664,7 +664,7 @@ private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
     PanelSectionCard(tr("阅读模式"), Icons.Filled.AutoStories) {
         ModeGrid(config.mode) { m -> update { c -> c.copy(mode = m) } }
         PanelHint(when (config.mode) {
-            ComicMode.SINGLE -> tr("每次显示一页；宽度适配可平移查看长页。")
+            ComicMode.SINGLE -> tr("每次显示一页，轻触或滑动翻页。")
             ComicMode.DOUBLE -> tr("横向配对显示；跨页扫描图保持独占，封面可单独显示。")
             ComicMode.WEBTOON -> tr("纵向阅读长图，可保留页间距并选择磁吸。")
             ComicMode.CONTINUOUS -> tr("纵向无缝拼接，保持自由滚动。")
@@ -687,8 +687,13 @@ private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
         ) { i -> update { it.copy(pageAnim = ComicPageAnim.entries[i]) } }
         if (!curlEngineActive(config.pageAnim, config.direction, config.mode) && config.pageAnim == ComicPageAnim.CURL)
             PanelHint(tr("仿真翻页需横向分页"))
-        if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS)
-            PanelHint(tr("翻页动画仅用于分页"))
+        if (config.mode == ComicMode.SINGLE || config.mode == ComicMode.MAGNETIC) {
+            SwitchRow(tr("长图分屏翻页"), tr("选择“适应宽度”或“铺满”时，长图逐屏翻动，相邻两屏略有重叠。"), config.paginateLongImages) { enabled ->
+                update { it.copy(paginateLongImages = enabled) }
+            }
+        } else if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) {
+            PanelHint(tr("连续阅读可上下滑动。使用翻页动画时，请切到单页并开启长图分屏翻页。"))
+        }
     }
     // 第 6/7 条：条漫模式磁吸到页边界（可关闭）；无缝滚动恒无磁吸且强制 0 间距
     if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) {

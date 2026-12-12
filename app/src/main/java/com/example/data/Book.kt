@@ -37,6 +37,12 @@ data class Book(
      */
     val sourceId: String? = null,
     val comicId: String? = null,
+    /** Downloaded comic chapters keep their identity even after the task history is cleared. */
+    val comicChapterId: String? = null,
+    val comicChapterIndex: Int? = null,
+    val comicVolume: String? = null,
+    val comicChapterTitle: String? = null,
+    val comicWorkTitle: String? = null,
 ) {
     val isComic: Boolean
         get() = contentType == "COMIC"

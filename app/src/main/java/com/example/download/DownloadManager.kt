@@ -177,7 +177,8 @@ class DownloadManager(private val context: Context) {
 
             if (com.example.source.WholeBookNovelSources.contains(request.sourceId)) {
                 request.novelSnapshot?.takeIf { it.sourceId == request.sourceId && it.id == request.bookId }?.let {
-                    NovelDownloadStore(context).prepare(id, it, replaceNovel)
+                    NovelDownloadStore(context).prepare(id, it, replaceNovel,
+                        com.example.source.DownloadChapterOrder.byNumber(context, it.sourceId, it.id))
                 }
             }
             taskDao.insertOrUpdate(task)

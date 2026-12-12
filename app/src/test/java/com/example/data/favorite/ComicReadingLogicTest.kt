@@ -14,6 +14,19 @@ class ComicReadingLogicTest {
     private fun ch(id: String, title: String, order: Float = 0f) =
         ComicChapter(id = id, title = title, order = order)
 
+    @Test fun sourceOrderCanRestartWithoutInterleavingDifferentVolumes() {
+        val chapters = listOf(
+            ComicChapter("a2", "上", "第一卷", 2f), ComicChapter("a1", "下", "第一卷", 1f),
+            ComicChapter("extra", "番外"), ComicChapter("b2", "上", "第二卷", 2f),
+            ComicChapter("b1", "下", "第二卷", 1f)
+        )
+        val ids = listOf("a1", "a2", "extra", "b1", "b2")
+        assertEquals(ids, ComicReadingLogic.ordered(chapters).map { it.chapter.id })
+        val js = com.example.source.js.JsChapterOrder.normalize(chapters, "fixture", true)
+        assertEquals(ids, js.map { it.id })
+        assertEquals("b1", ComicReadingLogic.navigation(js, "extra").next?.id)
+    }
+
     @Test
     fun `ordered 把倒序列表归一化成阅读顺序`() {
         val chapters = listOf(
@@ -87,6 +100,17 @@ class ComicReadingLogicTest {
         assertTrue(target is ComicReadingLogic.ContinueTarget.Next)
         assertEquals(2, (target as ComicReadingLogic.ContinueTarget.Next).chapterIndex)
         assertEquals("c5", ComicReadingLogic.ordered(chapters)[target.chapterIndex].chapter.id)
+    }
+
+    @Test
+    fun partiallyReadSingleImageIsResumedEvenThoughItIsTheLastRawPage() {
+        val chapters = listOf(ch("c1", "长图", 1f), ch("c2", "后续", 2f))
+        val progress = ComicProgressEntity(sourceId = "s", comicId = "c", lastChapterId = "c1",
+            lastChapterIndex = 0, lastPageIndex = 0, lastPageCount = 1)
+        assertTrue(ComicReadingLogic.resolveContinue(chapters, mapOf("c1" to ChapterReadState.READING),
+            progress) is ComicReadingLogic.ContinueTarget.Resume)
+        assertTrue(ComicReadingLogic.resolveContinue(chapters, mapOf("c1" to ChapterReadState.READ),
+            progress) is ComicReadingLogic.ContinueTarget.Next)
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.example.source.js
 
 import com.example.source.ComicChapter
 import com.example.source.ComicChapterTitle
+import com.example.source.hasVolumeLocalOrder
 import java.math.BigDecimal
 import java.text.Normalizer
 
@@ -18,16 +19,19 @@ internal object JsChapterOrder {
     ): List<ComicChapter> {
         if (chapters.isEmpty()) return chapters
         // Metadata really supplied by the source takes priority over numbers in its titles.
-        if (hasExplicitOrder && chapters.all { it.order.isFinite() } &&
-            chapters.map { it.order }.distinct().size > 1) {
-            return chapters.sortedBy { it.order }
-        }
+        val hasOrder = hasExplicitOrder && chapters.all { it.order.isFinite() } &&
+            chapters.any { it.order != chapters.first().order }
+        if (hasOrder && !chapters.hasVolumeLocalOrder()) return chapters.sortedBy { it.order }
 
         val defaultDescending = sourceKey.removePrefix("js_").lowercase() == "manhuaren"
         fun groupKey(chapter: ComicChapter) = chapter.volume?.trim()?.ifBlank { null }
         val groups = chapters.groupBy(::groupKey)
         val sequences = groups.mapValues { (_, group) ->
-            if (descending(group) ?: defaultDescending) reverseBlocks(group) else group
+            when {
+                hasOrder -> group.sortedBy { it.order }
+                descending(group) ?: defaultDescending -> reverseBlocks(group)
+                else -> group
+            }
         }
 
         // Only explicitly numbered, contiguous volumes may change their group order.

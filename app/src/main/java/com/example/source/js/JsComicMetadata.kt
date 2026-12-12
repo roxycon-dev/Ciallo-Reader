@@ -8,6 +8,41 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 
+/** A public gallery number is separate from the opaque key used for requests and progress. */
+internal object ComicNumber {
+    private val plain = Regex("""#?([0-9]{1,20})""")
+    private val jm = Regex("""(?i)JM[\s#:_-]*([0-9]{1,20})""")
+    private val gallery = Regex("""(?i)(?:^|/)(?:g|gallery|galleries|album)/([0-9]{1,20})(?=/|\.html?$|$)""")
+    private val aid = Regex("""(?i)(?:^|[-/])aid-([0-9]{1,20})(?=[.-]|$)""")
+    private val query = Regex("""(?i)(?:^|[?&])(?:album|album_id|gid|aid)=([0-9]{1,20})(?=[&#]|$)""")
+    private val eh = Regex("""([0-9]{1,20})[/_:|-][a-zA-Z0-9]+/?""")
+    private val hitomi = Regex("""[-/]([0-9]{1,20})\.html?$""")
+    private val numericPath = Regex("""/([0-9]{1,20})/?$""")
+
+    fun extract(sourceId: String, raw: String?): String? {
+        val key = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2048 } ?: return null
+        val source = sourceId.removePrefix("js_")
+        val path = key.substringBefore('?').substringBefore('#')
+        val match = plain.matchEntire(key)
+            ?: when (source) {
+                "jm" -> jm.matchEntire(key)
+                "ehentai" -> eh.matchEntire(path)
+                "hitomi" -> hitomi.find(path)
+                "wnacg" -> aid.find(path)
+                else -> null
+            }
+            ?: gallery.find(path) ?: query.find(key) ?: numericPath.find(path)
+        return match?.groupValues?.get(1)
+    }
+
+    /** Old favorites and custom comic rules may only have the public detail URL. */
+    fun display(book: SearchBook): String? {
+        val explicit = if (book.sourceId.startsWith("js_")) extract(book.sourceId, book.comicId)
+            else book.comicId?.trim()?.takeIf(String::isNotEmpty)
+        return explicit ?: extract(book.sourceId, book.id)
+    }
+}
+
 /** Venera sources use strings, arrays, or category-keyed tag objects. Never treat a subtitle as an author. */
 internal object JsComicMetadata {
     private fun values(value: Any?): List<String> = when (value) {
@@ -48,11 +83,17 @@ internal object JsComicMetadata {
             sourceId = sourceId,
             title = values(data.opt("title")).firstOrNull().orEmpty(),
             author = authors.joinToString("、"),
-            cover = values(data.opt("cover")).firstOrNull(),
+            cover = listOf("originalCover", "coverOriginal", "coverLarge", "full_image_path")
+                .firstNotNullOfOrNull { field -> values(data.opt(field)).firstOrNull {
+                    it.startsWith("https://") || it.startsWith("http://")
+                } } ?: values(data.opt("cover")).firstOrNull(),
             description = values(data.opt("description")).firstOrNull()?.let { raw ->
                 Jsoup.parse(raw.replace(Regex("(?i)<br\\s*/?>"), "\n")).wholeText().trim()
             },
             format = "漫画",
+            comicId = ComicNumber.extract(sourceId, bookId)
+                ?: listOf("id", "comicId", "album_id", "gid", "aid", "url", "shareUrl")
+                    .firstNotNullOfOrNull { ComicNumber.extract(sourceId, data.optString(it)) },
             language = values(data.opt("language")).firstOrNull() ?: category("language", "语言", "語言").firstOrNull(),
             comicInfo = ComicInfo(
                 alternateTitles = aliases,

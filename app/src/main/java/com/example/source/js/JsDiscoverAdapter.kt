@@ -53,7 +53,7 @@ internal object JsDiscoverAdapter {
                 (updated == null || updated < start || updated > now)) return@mapNotNull null
             val tags = metadata.comicInfo?.tags.orEmpty() + listOfNotNull(text("contentRating").takeIf { it in setOf("erotica", "pornographic") })
             DiscoverEntry(
-                book = metadata.copy(title = title, comicId = id, comicInfo = metadata.comicInfo?.copy(tags = tags.distinct())),
+                book = metadata.copy(title = title, comicInfo = metadata.comicInfo?.copy(tags = tags.distinct())),
                 updatedAt = updated, latestChapter = text("latestChapter", "lastChapter"),
                 discussions = number("discussions", "commentCount")?.takeIf { it >= 0 },
                 clicks = number("clicks", "viewCount", "readCount")?.takeIf { it >= 0 },

@@ -206,14 +206,10 @@ class AliceSwSource internal constructor(
     override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> = result {
         val id = requireBookId(bookId)
         val base = baseUrlOrThrow()
-        val title = when (val detail = getDetail(id)) {
-            is SourceResult.Success -> detail.data.title
-            is SourceResult.Error -> id
-        }
-        val fileName = title.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { id }
+        // The download request already carries the display title. Resolving this marker needs no detail request.
         DownloadInfo(
             url = "$base/ciallo-epub/$id#$EPUB_MARKER",
-            fileName = "$fileName.epub",
+            fileName = "$id.epub",
             format = "epub",
             referer = "$base/"
         )

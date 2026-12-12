@@ -214,8 +214,9 @@ class FavoriteRepository(
         chapterIndex: Int,
         pageIndex: Int,
         pageCount: Int,
+        hasUnreadPortion: Boolean = false,
     ) {
-        val finished = ComicReadingLogic.isFinished(pageIndex, pageCount)
+        val finished = !hasUnreadPortion && ComicReadingLogic.isFinished(pageIndex, pageCount)
         dao.upsertProgress(
             ComicProgressEntity(
                 sourceId = sourceId,

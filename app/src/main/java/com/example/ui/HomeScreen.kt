@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import com.example.ui.shelf.ShelfCoverPixels
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -230,15 +231,6 @@ fun HomeScreen(
     val animatedVisibilityScope = com.example.LocalNavAnimatedVisibilityScope.current
     val streakDays by streakDaysFlow.collectAsStateWithLifecycle()
 
-    val currentlyReading = remember(books) {
-        val result = if (books.isEmpty()) {
-            Book(id = -1, title = "Empty", filePath = "")
-        } else {
-            books.maxByOrNull { it.lastReadTime } ?: books.first()
-        }
-        result
-    }
-
     val shelfContext = LocalContext.current
     val shelfPrefs = remember(shelfContext) { com.example.data.PreferencesManager(shelfContext) }
     var use3dShelf by remember(shelfPrefs) { mutableStateOf(shelfPrefs.shelfUses3dView) }
@@ -353,6 +345,17 @@ fun HomeScreen(
     SideEffect { shelfMotion.hideBooks = selectedCategoryLocked; shelfMotion.hideFavorites = favoritesLocked }
 
     val downloadedComics = remember(books) { downloadedComicShelfEntries(books).associateBy { it.card.id } }
+    var orderRevision by remember { mutableIntStateOf(0) }
+    val currentlyReading = remember(books, downloadedComics, orderRevision) {
+        val latest = books.maxByOrNull { it.lastReadTime } ?: Book(id = -1, title = "Empty", filePath = "")
+        val series = downloadedComics.values.firstOrNull {
+            it.key.category == latest.category && it.key.sourceId == latest.sourceId &&
+                it.key.comicId == latest.comicId && latest.isComic
+        }
+        series?.readingTarget(com.example.source.DownloadChapterOrder.byNumber(
+            context, series.key.sourceId, series.key.comicId
+        )) ?: latest
+    }
     val shelfCards = remember(books, downloadedComics) {
         val cardsByChapterId = buildMap {
             downloadedComics.values.forEach { entry ->
@@ -368,8 +371,14 @@ fun HomeScreen(
         downloadedComics[key.toIntOrNull()]?.chapters?.map { it.id.toString() } ?: listOf(key)
     }
     fun booksForCards(keys: Collection<String>): List<Book> {
-        val ids = bookIdsForCards(keys).toHashSet()
-        return books.filter { it.id.toString() in ids }
+        val byId = books.associateBy { it.id }
+        return keys.flatMap { key ->
+            val id = key.toIntOrNull()
+            val entry = downloadedComics[id]
+            if (entry == null) listOfNotNull(byId[id]) else entry.orderedChapters(
+                com.example.source.DownloadChapterOrder.byNumber(context, entry.key.sourceId, entry.key.comicId)
+            )
+        }.distinctBy { it.id }
     }
     var chapterPickerKey by remember { mutableStateOf<DownloadedComicShelfKey?>(null) }
     fun openShelfCard(book: Book) {
@@ -383,7 +392,10 @@ fun HomeScreen(
         if (chapterEntry == null) chapterPickerKey = null
     }
     chapterEntry?.let { entry ->
-        val chapters = remember(entry) { entry.orderedChapters() }
+        var byNumber by remember(entry.key) {
+            mutableStateOf(com.example.source.DownloadChapterOrder.byNumber(context, entry.key.sourceId, entry.key.comicId))
+        }
+        val chapters = remember(entry, byNumber) { entry.orderedChapters(byNumber) }
         var deleteChapterId by remember(entry.key) { mutableStateOf<Int?>(null) }
         com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { chapterPickerKey = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -396,15 +408,23 @@ fun HomeScreen(
                         wenkuSymbol = WenkuSymbol.Close,
                     )
                 }
+                if (chapters.size > 1 && entry.hasCatalogOrder) {
+                    com.example.library.DownloadOrderSwitch(entry.key.sourceId, entry.key.comicId) {
+                        byNumber = it
+                        orderRevision++
+                    }
+                }
                 LazyColumn(
                     Modifier.fillMaxWidth().wenkuPagePart(1)
                         .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp),
                 ) {
                     items(chapters, key = { it.id }) { book ->
                         val title = entry.chapterTitle(book)
+                        val subtitle = listOfNotNull(book.comicVolume?.takeIf { it.isNotBlank() },
+                            str.t("已读完").takeIf { book.isFinished }).joinToString(" · ")
                         ListItem(
                             headlineContent = { Text(title) },
-                            supportingContent = if (book.isFinished) ({ Text(str.t("已读完")) }) else null,
+                            supportingContent = if (subtitle.isNotEmpty()) ({ Text(subtitle) }) else null,
                             trailingContent = {
                                 AppIconButton(
                                     Icons.Filled.Delete,
@@ -1025,6 +1045,12 @@ fun HomeScreen(
                             // 多设备一致：按宽度自适应列数（手机3列 / 折叠展开与小平板4列 / 宽平板最多6列），
                             // 不再只有 3/4 两档——宽屏拉伸大卡片的问题源头
                             val cols = ((screenWidthDp + 24) / 150).coerceIn(3, 6)
+                            val coverDensity = androidx.compose.ui.platform.LocalDensity.current
+                            val cardWidth = with(coverDensity) {
+                                (shelfWidth - shelfSidePadding * 2 - 12.dp * (cols - 1)).toPx() / cols
+                            }
+                            val cardPixels = ShelfCoverPixels.forDisplay(cardWidth, cardWidth / .72f)
+                            val heroPixels = with(coverDensity) { ShelfCoverPixels.forDisplay(110.dp.toPx(), 155.dp.toPx()) }
 
                             // 第七轮第 6.3 条：Herostr.t("正在阅读")卡片同样是内容泄漏面——
                             // 其书籍所在分类处于锁定态时整卡隐藏（PIN 解锁后恢复）
@@ -1092,13 +1118,8 @@ fun HomeScreen(
                                     val heroHasValidCover = heroCoverData != null
 
                                     val context = androidx.compose.ui.platform.LocalContext.current
-                                    val heroImageRequest = remember(currentlyReading.coverUri, heroCoverData) {
-                                        if (heroCoverData == null) null else {
-                                            coil.request.ImageRequest.Builder(context)
-                                                .data(heroCoverData)
-                                                .crossfade(true)
-                                                .build()
-                                        }
+                                    val heroImageRequest = remember(heroCoverData, heroPixels, context) {
+                                        heroCoverData?.let { heroPixels.request(context, it, crossfade = true) }
                                     }
 
                                     Column {
@@ -1143,6 +1164,7 @@ fun HomeScreen(
                                                     if (heroHasValidCover && heroImageRequest != null) {
                                                         AsyncImage(
                                                             model = heroImageRequest,
+                                                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                                                             contentDescription = currentlyReading.title,
                                                             modifier = Modifier.fillMaxSize(),
                                                             contentScale = ContentScale.Crop
@@ -1221,10 +1243,12 @@ fun HomeScreen(
                                                     Spacer(modifier = Modifier.height(14.dp))
 
                                                     // Calculate progress percentage safely
-                                                    val progressPercent = if (currentlyReading.totalChapters > 0) {
-                                                        (currentlyReading.currentChapterIndex * 100) / currentlyReading.totalChapters
-                                                    } else {
-                                                        32 // Beautiful fallback progress
+                                                    val progressPercent = when {
+                                                        currentlyReading.isFinished -> 100
+                                                        currentlyReading.totalChapters > 0 ->
+                                                            ((currentlyReading.currentChapterIndex * 100L) / currentlyReading.totalChapters)
+                                                                .coerceIn(0L, 100L).toInt()
+                                                        else -> 0
                                                     }
 
                                                     Row(
@@ -1487,16 +1511,8 @@ fun HomeScreen(
                                         val hasValidCover = coverData != null
 
                                         val context = androidx.compose.ui.platform.LocalContext.current
-                                        val imageRequest = remember(book.coverUri, coverData) {
-                                            if (coverData == null) null else {
-                                                coil.request.ImageRequest.Builder(context)
-                                                    .data(coverData)
-                                                    // 封面飞行的贴图要把这张 drawable 光栅化成
-                                                    // 软件位图；硬件位图画不进软件 Canvas，这里直接要软件位图。
-                                                    .allowHardware(false)
-                                                    .crossfade(true)
-                                                    .build()
-                                            }
+                                        val imageRequest = remember(coverData, cardPixels, context) {
+                                            coverData?.let { cardPixels.request(context, it, crossfade = true) }
                                         }
 
                                         // 手势全部由 ShelfSelectionHost 处理（长按 / 连选 / 拖拽 / 点击）。
@@ -1616,7 +1632,10 @@ fun HomeScreen(
                                                     // cover_arrival.dart: one 420ms plane reveal for the decoded frame.
                                                     // The wrapper now draws content untouched until `ready`, so a missing
                                                     // state signal costs the animation, never the cover itself.
-                                                    val coverPainter = coil.compose.rememberAsyncImagePainter(model = imageRequest)
+                                                    val coverPainter = coil.compose.rememberAsyncImagePainter(
+                                                        model = imageRequest, contentScale = ContentScale.Crop,
+                                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+                                                    )
                                                     // R14：把这张已解码的封面登记成飞行贴图（一次光栅化），
                                                     // 点击时 WenkuFlightBridge.begin 直接取用，不在点击路径上解码。
                                                     com.example.ui.wenku.WenkuCoverSnapshot(

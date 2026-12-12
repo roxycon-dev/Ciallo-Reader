@@ -118,19 +118,43 @@ internal object AliceSwParser {
         return parsed.book
     }
 
-    /** /api/v1/books/{id}/chapters 的 data 数组 → 目录；顺序即阅读顺序。 */
+    private val chapterId = Regex("""\d{1,15}""")
+
+    /** chapter_no is an opaque lookup key. Explicit ordering may restart in each volume. */
     fun chaptersFromApi(json: JSONObject, sourceId: String): List<ComicChapter> {
         val arr = json.optJSONArray("data") ?: return emptyList()
-        val chapters = mutableListOf<ComicChapter>()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val no = item.optString("chapter_no").trim()
-            if (no.isEmpty()) continue
-            val title = (item.optString("display_title").ifBlank { item.optString("title") })
-                .trim().ifBlank { "第 ${chapters.size + 1} 节" }
-            chapters += ComicChapter(id = no, title = title, order = (chapters.size + 1).toFloat())
+        val rows = (0 until arr.length()).map { i ->
+            val row = arr.optJSONObject(i)
+            if (row == null || !chapterId.matches(row.optString("chapter_no").trim())) {
+                throw SourceException.ParseError("爱丽丝书屋目录第 ${i + 1} 项缺少有效章节编号，请稍后重试")
+            }
+            row
+        }.distinctBy { it.getString("chapter_no").trim() }
+        fun volume(row: JSONObject) = row.optString("volume_id", "").trim()
+            .takeUnless { it.isEmpty() || it == "null" } ?: row.optString("volume_name", "").trim()
+        fun sorted(group: List<JSONObject>): List<JSONObject>? {
+            for (key in listOf("sort_order", "chapter_number", "display_number")) {
+                val numbers = group.map { it.optDouble(key, Double.NaN) }
+                if (numbers.all { it.isFinite() && it >= 0 } && numbers.distinct().size == group.size) {
+                    return group.sortedBy { it.getDouble(key) }
+                }
+            }
+            return null
         }
-        return chapters.distinctBy { it.id }
+        val groups = rows.groupBy(::volume)
+        val ordered = sorted(rows) ?: run {
+            val iterators = groups.mapValues { (_, rowsInVolume) -> (sorted(rowsInVolume) ?: rowsInVolume).iterator() }
+            rows.map { iterators.getValue(volume(it)).next() }
+        }
+        val volumeNumbers = ordered.map(::volume).distinct().withIndex().associate { it.value to it.index + 1 }
+        return ordered.mapIndexed { i, item ->
+            val title = item.optString("display_title", "").ifBlank { item.optString("title", "") }
+                .trim().ifBlank { "第 ${i + 1} 节" }
+            ComicChapter(id = item.getString("chapter_no").trim(), title = title, order = (i + 1).toFloat(),
+                volume = if (groups.size > 1) item.optString("volume_name", "").ifBlank {
+                    "第 ${volumeNumbers.getValue(volume(item))} 卷"
+                } else null)
+        }
     }
 
     /** /api/v1/chapters/{no} 的 data.content（\n 分段）→ 阅读器正文（\n\n 分段）。 */

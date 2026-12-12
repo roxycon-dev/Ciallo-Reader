@@ -27,6 +27,7 @@ import com.example.data.Chapter
 import com.example.data.CategoryEntity
 import com.example.data.DEFAULT_CATEGORY
 import com.example.data.PreferencesManager
+import com.example.source.DownloadChapterOrder
 import com.example.ui.HomeScreen
 import com.example.ui.comic.*
 import com.example.ui.components.LocalRenderQuality
@@ -46,12 +47,16 @@ import java.util.concurrent.atomic.AtomicInteger
 class Reader127InteractionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
 
+    @Test fun offlineChapterPickerDeletesOnlyTheConfirmedChapterAndStaysOpen() = checkChapterPicker(false)
+
+    @Test fun switchingChapterOrderOnTheShelfIsReversibleAndPersistent() = checkChapterPicker(true)
+
     @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-    @Test fun offlineChapterPickerDeletesOnlyTheConfirmedChapterAndStaysOpen() {
+    private fun checkChapterPicker(hasCatalog: Boolean) {
         val title = "离线漫画排序测试"
-        val books = listOf(119, 11, 2).map { number ->
+        val books = listOf(119, 11, 2).mapIndexed { index, number ->
             Book(id = number, title = "$title · 第${number}章", filePath = "comics_$number", contentType = "COMIC",
-                sourceId = "fixture", comicId = "series")
+                sourceId = "fixture", comicId = "series", comicChapterIndex = index.takeIf { hasCatalog })
         }
         val readTime = MutableStateFlow(0L)
         val streak = MutableStateFlow(0)
@@ -65,7 +70,9 @@ class Reader127InteractionDeviceTest {
                 hapticCount.incrementAndGet()
             }
         }
+        val previousOrder = DownloadChapterOrder.byNumber(compose.activity, "fixture", "series")
         try {
+            DownloadChapterOrder.setByNumber(compose.activity, "fixture", "series", false)
             preferences.shelfUses3dView = true
             compose.setContent {
                 MyApplicationTheme {
@@ -92,9 +99,21 @@ class Reader127InteractionDeviceTest {
                     }
                 }
             }
-            compose.onNodeWithText(title).performClick()
+            compose.onNodeWithText(title).performScrollTo().assertIsDisplayed().performClick()
             val nodes = listOf("第2章", "第11章", "第119章").map { compose.onNodeWithText(it) }
             compose.waitUntil(5_000) { nodes.all { it.isDisplayed() } }
+            if (hasCatalog) {
+                fun orderedIds() = nodes.indices.sortedBy { nodes[it].getUnclippedBoundsInRoot().top }
+                val toggle = compose.onNodeWithText("按章号排序")
+                assertEquals(listOf(2, 1, 0), orderedIds())
+                toggle.performClick()
+                compose.waitUntil(5_000) { orderedIds() == listOf(0, 1, 2) }
+                assertTrue(DownloadChapterOrder.byNumber(compose.activity, "fixture", "series"))
+                toggle.performClick()
+                compose.waitUntil(5_000) { orderedIds() == listOf(2, 1, 0) }
+                assertFalse(DownloadChapterOrder.byNumber(compose.activity, "fixture", "series"))
+                return
+            }
             val heights = nodes.map { it.assertIsDisplayed().getUnclippedBoundsInRoot().top }
             assertTrue(heights[0] < heights[1] && heights[1] < heights[2])
             val removeFirst = compose.onNodeWithContentDescription("删除「第2章」的下载")
@@ -124,6 +143,7 @@ class Reader127InteractionDeviceTest {
             nodes[1].performTouchInput { click() }
             compose.waitUntil(5_000) { opened.value == books[1] }
         } finally {
+            DownloadChapterOrder.setByNumber(compose.activity, "fixture", "series", previousOrder)
             preferences.shelfUses3dView = previousShelfMode
         }
     }

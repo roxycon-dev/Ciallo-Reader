@@ -331,7 +331,7 @@ class JsComicSource(
                         cover = coverUrl(c.optString("cover")),
                         description = c.optString("description", "").ifBlank { null },
                         language = c.optString("language", "").ifBlank { null },
-                        comicId = extractComicId(c),
+                        comicId = metadata.comicId,
                         format = "漫画",
                         comicInfo = metadata.comicInfo,
                     )
@@ -357,11 +357,13 @@ class JsComicSource(
     /**
      * 号码牌直达：部分漫画源的搜索接口对纯数字 ID 无结果（原 App 里这类输入会直接跳转到
      * 漫画页面），这里用 comic.loadInfo 按号牌直接加载详情并作为单条搜索结果返回，
-     * 点开即进入漫画页。仅当关键词是纯数字号牌（可带 # 前缀，1~15 位）时尝试一次；
+     * 点开即进入漫画页。仅当关键词是数字号牌（可带 # 前缀，禁漫也接受 JM 前缀）时尝试一次；
      * 失败或源不支持则返回 null，维持原有搜索结果——正常关键词搜索永远不会走到这里。
      */
     private suspend fun numericIdFallback(keyword: String): SearchBook? {
-        val numericId = keyword.trim().removePrefix("#")
+        val numericId = keyword.trim().removePrefix("#").let {
+            if (sourceKey == "jm" && it.startsWith("jm", true)) it.drop(2).trim() else it
+        }
         if (!numericId.matches(Regex("\\d{1,15}"))) return null
         return try {
             val obj = callJs("src.comic.loadInfo.call(src, ${q(numericId)})") ?: return null
@@ -371,17 +373,8 @@ class JsComicSource(
             if (title.isBlank()) return null
             rememberShareUrl(numericId, data)
             Log.i("JsComic[$sourceKey]", "号码牌直达命中: $numericId → $title")
-            SearchBook(
-                id = numericId,
-                sourceId = id,
-                title = title,
-                author = JsComicMetadata.book(data, id, numericId).author,
-                cover = coverUrl(data.optString("cover")),
-                description = data.optString("description").ifBlank { null },
-                comicId = numericId,
-                format = "漫画",
-                comicInfo = JsComicMetadata.book(data, id, numericId).comicInfo,
-            )
+            val metadata = JsComicMetadata.book(data, id, numericId)
+            metadata.copy(title = title, cover = coverUrl(metadata.cover.orEmpty()), comicId = numericId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -923,21 +916,6 @@ class JsComicSource(
         return hits.distinct().joinToString("、")
     }
 
-    /** 提取作品编号（jm 号 / ehentai gid / nhentai id 等），方便用户按号码搜索。 */
-    private fun extractComicId(c: JSONObject): String? {
-        val id = c.optString("id").trim()
-        if (id.isBlank()) return null
-        val patterns = listOf(
-            Regex("""/g/(\d+)/"""),
-            Regex("""album[=/](\d+)"""),
-            Regex("""/(\d+)/?$""")
-        )
-        for (re in patterns) {
-            re.find(id)?.groupValues?.getOrNull(1)?.let { return it }
-        }
-        if (id.all(Char::isDigit)) return id
-        return null
-    }
 }
 
 /** 缓存 Venera 运行时脚本，避免每个源重复读 assets。 */

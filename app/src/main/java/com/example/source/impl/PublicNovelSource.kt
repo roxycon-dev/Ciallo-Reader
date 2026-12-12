@@ -470,7 +470,7 @@ class PublicNovelSource(
 }
 
 internal sealed class NovelPart {
-    data class Text(val value: String) : NovelPart()
+    data class Text(val value: String, val isHeading: Boolean = false) : NovelPart()
     data class Image(val url: String) : NovelPart()
 }
 

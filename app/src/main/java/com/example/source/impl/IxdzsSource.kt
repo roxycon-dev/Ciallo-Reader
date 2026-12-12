@@ -196,12 +196,12 @@ class IxdzsSource(
                     id = chapterId,
                     title = title,
                     volume = currentVolume,
-                    order = chapters.size.toFloat()
+                    order = orderNum.toFloat()
                 )
             )
         }
         require(chapters.size in 1..30_000) { tr("爱下电子书章节目录为空或数量异常") }
-        return chapters.values.toList()
+        return chapters.values.sortedBy { it.order }
     }
 
     internal suspend fun chapterParts(chapterId: String): List<NovelPart> {
