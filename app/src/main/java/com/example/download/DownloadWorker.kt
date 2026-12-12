@@ -152,6 +152,16 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     com.example.source.WholeBookNovelSources.contains(task.sourceId) && it.book.sourceId == task.sourceId &&
                         it.book.id == DownloadManager.originalBookId(task.id, task.sourceId)
                 }
+                val autoChapters = task.sourceId == "auto_novel" && novel?.chapterIds != null
+                val packed = format == "epub" && (isChapterPackedNovel(task.sourceId) || autoChapters)
+                val prior = if (packed && novel?.chapterIds != null) {
+                    db.bookDao().getBookBySourceResource(task.sourceId, novel.book.id)?.let { book ->
+                        Uri.parse(book.filePath).path?.let { File(it) }?.takeIf {
+                            it.isFile && it.canonicalFile.parentFile == downloads.canonicalFile && it != finalFile
+                        }
+                    }
+                } else null
+                val plan = novel?.copy(previous = prior, keepReadable = true)
                 // Overlap the optional cover request with the transfer instead of adding its
                 // entire network latency after parsing. Never pass book-download credentials.
                 val remoteCover = async {
@@ -162,7 +172,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 if (!(finalFile.isFile && metadata?.optString("url") == task.downloadUrl && metadata.optBoolean("complete"))) {
                     val publicNovel = com.example.source.impl.PublicNovelSources.create(context, task.sourceId)
                     val webNovel = if (publicNovel == null) com.example.source.impl.WebNovelSources.create(context, task.sourceId) else null
-                    if (isChapterPackedNovel(task.sourceId) && !(task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID && format == "txt")) {
+                    if (packed) {
                         require(format == "epub") { tr("此源整本下载格式为 EPUB") }
                         var lastUi = 0L
                         var lastDb = 0L
@@ -182,16 +192,21 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                             }
                         }
                         when {
-                            publicNovel != null -> GuestNovelEpub.write(publicNovel, task.downloadUrl, temp, novel, progress)
-                            webNovel != null -> WebNovelEpub.write(webNovel, task.downloadUrl, temp, novel, progress)
+                            autoChapters -> {
+                                val source = com.example.source.impl.AutoNovelSource(context)
+                                ChapterEpub.write(source, requireNotNull(plan).book.id, task.downloadUrl, temp, plan, progress,
+                                    fetch = { chapter -> source.getChapterContent(chapter).downloadValue().asNovelParts() })
+                            }
+                            publicNovel != null -> GuestNovelEpub.write(publicNovel, task.downloadUrl, temp, plan, progress)
+                            webNovel != null -> WebNovelEpub.write(webNovel, task.downloadUrl, temp, plan, progress)
                             task.sourceId == com.example.source.impl.XbookcnSource.SOURCE_ID ->
-                                XbookcnEpub.write(com.example.source.impl.XbookcnSource(context), task.downloadUrl, temp, novel, progress)
+                                XbookcnEpub.write(com.example.source.impl.XbookcnSource(context), task.downloadUrl, temp, plan, progress)
                             task.sourceId == com.example.source.impl.AliceSwSource.SOURCE_ID ->
-                                AliceSwEpub.write(com.example.source.impl.AliceSwSource(context), task.downloadUrl, temp, novel, progress)
+                                AliceSwEpub.write(com.example.source.impl.AliceSwSource(context), task.downloadUrl, temp, plan, progress)
                             task.sourceId == com.example.source.impl.CopyMangaNovelSource.SOURCE_ID ->
-                                CopyMangaNovelEpub.write(com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp, novel, progress)
+                                CopyMangaNovelEpub.write(com.example.source.impl.CopyMangaNovelSource(context), task.downloadUrl, temp, plan, progress)
                             task.sourceId == com.example.source.impl.IxdzsSource.SOURCE_ID ->
-                                IxdzsEpub.write(com.example.source.impl.IxdzsSource(context), task.downloadUrl, temp, novel, progress)
+                                IxdzsEpub.write(com.example.source.impl.IxdzsSource(context), task.downloadUrl, temp, plan, progress)
                             else -> error(tr("小说下载标识无效"))
                         }
                         resume.writeText(JSONObject().put("url", task.downloadUrl).put("complete", false).toString())
@@ -313,7 +328,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     val integrity = DownloadFileValidator.validateFileIntegrity(temp, format)
                     require(integrity.valid) { integrity.htmlErrorHint ?: "下载文件格式校验失败" }
                     val actualFormat = integrity.actualFormat ?: format
-                    verifyGuestNovel(temp, task.sourceId, actualFormat, task.downloadUrl)
+                    verifyGuestNovel(temp, task.sourceId, actualFormat, task.downloadUrl, packed)
                     validatedBeforeRename = true
                     val actualFile = File(downloads, "${finalFile.nameWithoutExtension}.$actualFormat")
                     check(!actualFile.exists() || actualFile.delete()) { "无法替换旧下载文件" }
@@ -330,8 +345,17 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     val integrity = DownloadFileValidator.validateFileIntegrity(file, latest.format)
                     require(integrity.valid) { tr("下载文件损坏，请重新下载") }
                     latest = latest.copy(format = integrity.actualFormat ?: latest.format)
-                    verifyGuestNovel(file, task.sourceId, latest.format, task.downloadUrl)
+                    verifyGuestNovel(file, task.sourceId, latest.format, task.downloadUrl, packed)
                 }
+                val notice = if (packed && novel != null) {
+                    NovelArchive.open(file, task.sourceId, novel.book.id).use { archive ->
+                        when {
+                            archive.missing > 0 -> "已保存 ${archive.ids.size} 章，缺 ${archive.missing} 章，可在目录补下"
+                            novel.chapterIds != null -> "已保存 ${archive.ids.size} 章"
+                            else -> null
+                        }
+                    }
+                } else null
                 val repository = BookRepository(context, db.bookDao(), db)
                 val imported = if (novel != null) {
                     val baseline = novelStore.baseline(novel.book.sourceId, novel.book.id)?.novelInfo
@@ -371,13 +395,19 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                         }.onFailure { cover.delete() }
                     }
                     if (novel != null) novelStore.imported(taskId)
+                    // The replacement has committed. Only retire an unreferenced app-owned EPUB.
+                    if (prior != null && imported.filePath == Uri.fromFile(file).toString() && prior.extension == "epub") {
+                        runCatching {
+                            if (db.bookDao().getBookByFilePath(Uri.fromFile(prior).toString()) == null) prior.delete()
+                        }
+                    }
                     db.withTransaction {
-                        dao.insertOrUpdate(latest.copy(status = DownloadStatus.COMPLETED, errorMessage = null,
+                        dao.insertOrUpdate(latest.copy(status = DownloadStatus.COMPLETED, errorMessage = notice,
                             downloadedBytes = file.length(), totalBytes = file.length(), progress=1f))
                     }
                     secrets.remove("download:$taskId")
                     GuestNovelCheckpoint.clear(temp)
-                    DownloadProgressBroadcaster.updateState(taskId, DownloadState.Success(file.absolutePath))
+                    DownloadProgressBroadcaster.updateState(taskId, DownloadState.Success(file.absolutePath, notice))
                 }
                 Result.success()
             }
@@ -493,11 +523,11 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         return guarded.newCall(request).executeCancellable().use { block(it) }
     }
 
-    private suspend fun verifyGuestNovel(file: File, sourceId: String, format: String, downloadUrl: String) {
+    private suspend fun verifyGuestNovel(file: File, sourceId: String, format: String, downloadUrl: String, packed: Boolean) {
         if (!com.example.source.WholeBookNovelSources.contains(sourceId)) return
         if (format == "epub") {
-            val summary = GuestNovelIntegrity.epub(file)
-            if (sourceId == "auto_novel") {
+            val summary = GuestNovelIntegrity.epub(file, chapterPacked = packed)
+            if (sourceId == "auto_novel" && !packed) {
                 val path = downloadUrl.toHttpUrl().pathSegments
                 require(path.size >= 5 && path[0] == "api" && path[1] == "novel" && path[4] == "file") { tr("Novelia 下载地址异常") }
                 val toc = when (val result = com.example.source.impl.AutoNovelSource(context).getChapters(path[2] + "/" + path[3])) {

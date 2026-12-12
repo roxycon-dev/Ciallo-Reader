@@ -258,7 +258,7 @@ internal object AliceSwParser {
                 wordCount = wordCount,
                 tags = tags,
                 translation = "中文",
-                notice = "正文免登录公开；整本下载会逐章抓取并复核目录，任何一章失败都不会标记完成。"
+                notice = "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"
             )
         )
     }

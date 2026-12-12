@@ -89,7 +89,7 @@ class DownloadManager(private val context: Context) {
                         )
                     } else if (task.status == DownloadStatus.COMPLETED) {
                         // History belongs to the download center, independently of shelf ownership.
-                        DownloadProgressBroadcaster.updateState(task.id, DownloadState.Success(task.filePath))
+                        DownloadProgressBroadcaster.updateState(task.id, DownloadState.Success(task.filePath, task.errorMessage))
                     }
             }
             }
@@ -122,7 +122,7 @@ class DownloadManager(private val context: Context) {
                     if (stillOnShelf) {
                         DownloadProgressBroadcaster.updateState(
                             id,
-                            DownloadState.Success(existing.filePath)
+                            DownloadState.Success(existing.filePath, existing.errorMessage)
                         )
                         return@launch
                     }
@@ -178,7 +178,7 @@ class DownloadManager(private val context: Context) {
             if (com.example.source.WholeBookNovelSources.contains(request.sourceId)) {
                 request.novelSnapshot?.takeIf { it.sourceId == request.sourceId && it.id == request.bookId }?.let {
                     NovelDownloadStore(context).prepare(id, it, replaceNovel,
-                        com.example.source.DownloadChapterOrder.byNumber(context, it.sourceId, it.id))
+                        com.example.source.DownloadChapterOrder.byNumber(context, it.sourceId, it.id), request.chapterIds)
                 }
             }
             taskDao.insertOrUpdate(task)

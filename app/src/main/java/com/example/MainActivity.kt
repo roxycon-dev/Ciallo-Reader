@@ -1723,11 +1723,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            val novelTask = if (comicIsTextMode && com.example.source.WholeBookNovelSources.contains(comicBook?.sourceId)) {
-                                val states by libraryViewModel.downloadStates.collectAsStateWithLifecycle()
-                                val local by libraryViewModel.downloadedNovelKeys.collectAsStateWithLifecycle()
-                                val id = com.example.download.DownloadManager.taskId(comicSourceId, comicId)
-                                states[id]?.takeUnless { it is DownloadState.Success && id !in local } ?: DownloadState.Idle
+                            val novelDownloads = if (comicIsTextMode && com.example.source.WholeBookNovelSources.contains(comicSourceId)) {
+                                androidx.compose.runtime.key(comicReadingKey) {
+                                    com.example.library.rememberNovelDownloads(libraryViewModel, comicSourceId, comicId,
+                                        comicChapters, allBooksForChapters.firstOrNull {
+                                            !it.isComic && it.sourceId == comicSourceId && it.comicId == comicId
+                                        })
+                                }
                             } else null
                             ComicChaptersScreen(
                                 book = comicBook,
@@ -1757,20 +1759,17 @@ class MainActivity : ComponentActivity() {
                                         ).show()
                                     }
                                 },
-                                downloadingChapters = comicDownloading,
-                                downloadProgress = comicDownloadProgress,
-                                pausedChapters = comicPaused,
+                                downloadingChapters = novelDownloads?.running ?: comicDownloading,
+                                downloadProgress = novelDownloads?.progress ?: comicDownloadProgress,
+                                pausedChapters = novelDownloads?.paused ?: comicPaused,
                                 textMode = comicIsTextMode,
                                 onOpenExternalChapter = if (comicIsTextMode) ({ chapter ->
                                     openNovelChapterOnSite(chapter, chapterBrowser, comicContext)
                                 }) else null,
-                                novelDownloadLabel = novelTask?.takeUnless { it == DownloadState.Idle }
+                                chapterDownloads = !comicIsTextMode || novelDownloads != null,
+                                downloadStatus = novelDownloads?.state?.takeUnless { it == DownloadState.Idle }
                                     ?.let { com.example.library.downloadStatusLabel(it) },
-                                onDownloadNovel = if (novelTask != null) ({
-                                    if (novelTask == DownloadState.Idle) {
-                                        comicBook?.let { libraryViewModel.startDownload(it, it.format.ifBlank { "epub" }) }
-                                    } else navController.openPaperPage("downloads")
-                                }) else null,
+                                onOpenDownloads = { navController.openPaperPage("downloads") },
                                 onBack = { navController.dismissPaperPage() },
                                 onRetry = { comicBook?.let { libraryViewModel.openComic(it) } },
                                 onChapterClick = { chapter ->
@@ -1783,10 +1782,16 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDownloadChapter = { chapter ->
-                                    comicBook?.let { libraryViewModel.downloadComicChapter(it, chapter) }
+                                    comicBook?.let {
+                                        if (comicIsTextMode) libraryViewModel.downloadNovelChapters(it, listOf(chapter))
+                                        else libraryViewModel.downloadComicChapter(it, chapter)
+                                    }
                                 },
                                 onDownloadAll = { selected ->
-                                    comicBook?.let { libraryViewModel.downloadComicChapters(it, selected) }
+                                    comicBook?.let {
+                                        if (comicIsTextMode) libraryViewModel.downloadNovelChapters(it, selected)
+                                        else libraryViewModel.downloadComicChapters(it, selected)
+                                    }
                                 },
                                 /* ── 喜欢 / 阅读进度（三态解耦） ── */
                                 favorite = comicFavorite,
@@ -1803,7 +1808,7 @@ class MainActivity : ComponentActivity() {
                                     ).show()
                                 },
                                 chapterStates = chapterReadStates,
-                                downloadedChapterIds = downloadedChapterIds,
+                                downloadedChapterIds = novelDownloads?.downloaded ?: downloadedChapterIds,
                                 progress = comicProgress,
                                 readingStateReady = readingState != null,
                                 onReadChapterAt = { chapter, page ->
@@ -1859,13 +1864,20 @@ class MainActivity : ComponentActivity() {
                                 godMomentsReady = godMomentsReady,
                                 godFocusChapterId = godFocusChapterId,
                                 onPauseDownload = { chapter ->
-                                    libraryViewModel.pauseComicChapter(chapter.id)
+                                    if (novelDownloads != null && chapter.id in novelDownloads.queued)
+                                        libraryViewModel.cancelWaitingChapter(novelDownloads.task, chapter.id)
+                                    else if (novelDownloads != null) libraryViewModel.pauseDownload(novelDownloads.task)
+                                    else libraryViewModel.pauseComicChapter(chapter.id)
                                 },
                                 onResumeDownload = { chapter ->
-                                    comicBook?.let { libraryViewModel.downloadComicChapter(it, chapter) }
+                                    if (novelDownloads != null) libraryViewModel.resumeDownload(novelDownloads.task)
+                                    else comicBook?.let { libraryViewModel.downloadComicChapter(it, chapter) }
                                 },
                                 onCancelDownload = { chapter ->
-                                    libraryViewModel.cancelComicChapter(chapter.id)
+                                    if (novelDownloads != null && chapter.id in novelDownloads.queued)
+                                        libraryViewModel.cancelWaitingChapter(novelDownloads.task, chapter.id)
+                                    else if (novelDownloads != null) libraryViewModel.cancelDownload(novelDownloads.task)
+                                    else libraryViewModel.cancelComicChapter(chapter.id)
                                 }
                             )
                         } }

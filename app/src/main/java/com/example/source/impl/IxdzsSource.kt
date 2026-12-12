@@ -114,7 +114,7 @@ class IxdzsSource(
                     wordCount = info.selectFirst(".nsize")?.text(), latestChapter = latest.removePrefix("最新:").takeIf(String::isNotBlank),
                     updatedAt = updated.removePrefix("更新:").takeIf(String::isNotBlank),
                     tags = doc.select(".tags a").map { it.text() }, translation = "中文网文",
-                    notice = "支持在线阅读与主站逐章打包 EPUB 离线下载，任一章抓取失败不会导入残缺电子书。"))
+                    notice = "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"))
             Detail(SystemClock.elapsedRealtime(), book).also { cache.put(bookId, it) }
         }
     }

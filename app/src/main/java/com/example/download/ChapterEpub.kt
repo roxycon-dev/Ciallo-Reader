@@ -62,6 +62,15 @@ internal fun <T> SourceResult<T>.downloadValue(): T = when (this) {
     is SourceResult.Error -> throw exception
 }
 
+internal fun com.example.source.NovelChapterContent.asNovelParts(): List<NovelPart> =
+    blocks.ifEmpty { com.example.source.novelTextBlocks(text) }.mapNotNull { block ->
+        when {
+            !block.imageUrl.isNullOrBlank() -> NovelPart.Image(block.imageUrl)
+            block.text.isNotBlank() -> NovelPart.Text(block.text, block.isHeading)
+            else -> null
+        }
+    }
+
 /** All chapter-based sources use one checkpoint, one ordering decision and one EPUB writer. */
 internal object ChapterEpub {
     const val CONCURRENCY = 6
@@ -122,110 +131,180 @@ internal object ChapterEpub {
                 DownloadChapterOrder.sort(chapters, ComicChapter::title, ComicChapter::volume)
             } else chapters
         }
-        val toc = catalog()
-        val checkpoint = GuestNovelCheckpoint(target, source.id, downloadUrl, toc)
-        val restored = checkpoint.completedChapters.coerceAtMost(toc.size)
-        // Leave authenticated APIs at four. Plain HTML sources benefit from a deeper window
-        // while a slow, multi-page chapter is blocking the sequential ZIP writer.
-        val parallelism = when (source) {
-            is com.example.source.impl.WebNovelSource -> CONCURRENCY
-            is com.example.source.impl.PublicNovelSource -> CONCURRENCY
-            else -> 4
-        }
-        val permits = gates.getOrPut(source.id) { Semaphore(parallelism) }
-        val records = JSONArray()
-        val assets = linkedMapOf<String, Pair<String, String>>()
-        val imageRecords = JSONArray()
-        var complete = false
-        try {
-            progress(restored, toc.size)
-            ZipOutputStream(target.outputStream().buffered(64 * 1024)).use { zip ->
-                fun entry(name: String, bytes: ByteArray, stored: Boolean = false) {
-                    val item = ZipEntry(name)
-                    if (stored) {
-                        item.method = ZipEntry.STORED
-                        item.size = bytes.size.toLong()
-                        item.compressedSize = item.size
-                        item.crc = CRC32().apply { update(bytes) }.value
-                    }
-                    zip.putNextEntry(item)
-                    zip.write(bytes)
-                    zip.closeEntry()
-                }
-                fun text(name: String, value: String) = entry(name, value.toByteArray(Charsets.UTF_8))
-
-                zip.setLevel(java.util.zip.Deflater.BEST_SPEED)
-                entry("mimetype", "application/epub+zip".toByteArray(), true)
-                text("META-INF/container.xml", """<?xml version="1.0" encoding="utf-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
-                toc.consumeInOrder(if (largeVolumes) 2 else WINDOW, permits, fetch = { index, chapter ->
-                    val cached = if (checkpoint.hasChapter(index)) checkpoint.chapter(index) else null
-                    cached ?: fetchNovelChapter(index, chapter, fetch).also { parts ->
-                        require(parts.any { it is NovelPart.Image || it is NovelPart.Text && it.value.isNotBlank() }) {
-                            "第 ${index + 1} 章正文为空，未生成缺章电子书"
-                        }
-                        checkpoint.saveChapter(index, parts)
-                    }
-                }) { index, chapter, parts ->
-                    val images = parts.filterIsInstance<NovelPart.Image>()
-                    val needed = images.map { it.url }.distinct().filterNot(assets::containsKey)
-                    if (needed.isNotEmpty()) {
-                        val load = requireNotNull(illustration) { tr("插图地址不可用") }
-                        needed.consumeInOrder(2, permits, fetch = { _, url ->
-                            checkpoint.image(url) ?: image(load(chapter.id, url)).also { checkpoint.saveImage(url, it) }
-                        }) { _, url, img ->
-                            val path = "Images/${assets.size}.${img.extension}"
-                            entry("OEBPS/$path", img.bytes, stored = true)
-                            imageRecords.put(JSONObject().put("url", url).put("path", path).put("sha256", downloadSha256(img.bytes)))
-                            assets[url] = path to img.mime
-                        }
-                    }
-                    val body = buildString {
-                        for (part in parts) when (part) {
-                            is NovelPart.Text -> {
-                                val tag = if (part.isHeading) "h2" else "p"
-                                append('<').append(tag).append('>').append(xml(part.value)).append("</").append(tag).append('>')
-                            }
-                            is NovelPart.Image -> append("<p><img src=\"").append(assets.getValue(part.url).first).append("\" alt=\"插图\"/></p>")
-                        }
-                    }
-                    val title = xml(chapter.title)
-                    text("OEBPS/chapter$index.xhtml", """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>$title</title></head><body><h1>$title</h1>$body</body></html>""")
-                    val plain = parts.filterIsInstance<NovelPart.Text>().joinToString("\n\n") { it.value }
-                    records.put(JSONObject().put("url", chapter.id).put("title", chapter.title)
-                        .put("textSha256", downloadSha256(plain.toByteArray(Charsets.UTF_8))).put("characters", plain.length)
-                        .put("paragraphs", parts.size - images.size).put("images", images.size))
-                    progress(maxOf(restored, index + 1), toc.size)
-                }
-                if (verifyCatalog) {
-                    val latest = catalog()
-                    require(toc.size == latest.size && toc.indices.all { toc[it].id == latest[it].id && toc[it].title == latest[it].title }) {
-                        tr("下载期间源站目录变化，请重试；未导入旧目录的残缺书籍")
-                    }
-                }
-                writeIndex(::text, book, id, toc, assets)
-                text("META-INF/ciallo-source.json", JSONObject().put("sourceId", source.id).put("bookId", id)
-                    .put("chapters", records).put("images", imageRecords).put("complete", true).toString())
+        val directory = catalog()
+        val previous = snapshot?.previous?.let { NovelArchive.open(it, source.id, id) }
+        previous.use {
+            val selected = snapshot?.chapterIds
+            val required = previous?.ids.orEmpty()
+            val toc = if (selected == null) directory else directory.filter {
+                it.id in required || (it.id in selected && !it.external)
             }
-            complete = true
-        } finally {
-            if (!complete) target.delete()
+            val ids = toc.mapTo(hashSetOf()) { it.id }
+            require(ids.isNotEmpty() && ids.size == toc.size && ids.containsAll(required) &&
+                (selected == null || ids.containsAll(selected))) { "目录已变化，请刷新目录后重试，书架原书已保留" }
+            val written = mutableListOf<ComicChapter>()
+            val firstFailure = java.util.concurrent.atomic.AtomicReference<Exception?>()
+            fun skip(chapter: ComicChapter, e: Exception) {
+                val contentIssue = e is IllegalArgumentException || e is IllegalStateException ||
+                    e is com.example.source.SourceException.ParseError ||
+                    (e is com.example.source.SourceException.NetworkError &&
+                        Regex("HTTP (404|410)").containsMatchIn(e.message.orEmpty()))
+                if (!contentIssue || snapshot?.keepReadable != true || chapter.id in required ||
+                    e is kotlinx.coroutines.CancellationException) throw e
+                firstFailure.compareAndSet(null, e)
+            }
+            val checkpoint = GuestNovelCheckpoint(target, source.id, downloadUrl, toc)
+            val restored = checkpoint.completedChapters.coerceAtMost(toc.size)
+            // Leave authenticated APIs at four. Plain HTML sources benefit from a deeper window
+            // while a slow, multi-page chapter is blocking the sequential ZIP writer.
+            val parallelism = when (source) {
+                is com.example.source.impl.WebNovelSource -> CONCURRENCY
+                is com.example.source.impl.PublicNovelSource -> CONCURRENCY
+                else -> 4
+            }
+            val permits = gates.getOrPut(source.id) { Semaphore(parallelism) }
+            val records = JSONArray()
+            val assets = linkedMapOf<String, Pair<String, String>>()
+            val imageRecords = JSONArray()
+            var complete = false
+            try {
+                progress(restored, toc.size)
+                ZipOutputStream(target.outputStream().buffered(64 * 1024)).use { zip ->
+                    fun entry(name: String, bytes: ByteArray, stored: Boolean = false) {
+                        val item = ZipEntry(name)
+                        if (stored) {
+                            item.method = ZipEntry.STORED
+                            item.size = bytes.size.toLong()
+                            item.compressedSize = item.size
+                            item.crc = CRC32().apply { update(bytes) }.value
+                        }
+                        zip.putNextEntry(item)
+                        zip.write(bytes)
+                        zip.closeEntry()
+                    }
+                    fun text(name: String, value: String) = entry(name, value.toByteArray(Charsets.UTF_8))
+
+                    zip.setLevel(java.util.zip.Deflater.BEST_SPEED)
+                    entry("mimetype", "application/epub+zip".toByteArray(), true)
+                    text("META-INF/container.xml", """<?xml version="1.0" encoding="utf-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+                    toc.consumeInOrder(if (largeVolumes) 2 else WINDOW, permits, fetch = { index, chapter ->
+                        val cached = if (checkpoint.hasChapter(index)) checkpoint.chapter(index) else null
+                        cached ?: previous?.chapter(chapter.id) ?: run {
+                            val parts = try {
+                                fetchNovelChapter(index, chapter, fetch, source)
+                            } catch (e: Exception) {
+                                currentCoroutineContext().ensureActive()
+                                skip(chapter, e)
+                                return@consumeInOrder null
+                            }
+                            checkpoint.saveChapter(index, parts)
+                            parts
+                        }
+                    }) { index, chapter, parts ->
+                        if (parts == null) {
+                            progress(maxOf(restored, index + 1), toc.size)
+                            return@consumeInOrder
+                        }
+                        val images = parts.filterIsInstance<NovelPart.Image>()
+                        val needed = images.map { it.url }.distinct().filterNot(assets::containsKey)
+                        if (needed.isNotEmpty()) {
+                            val load = requireNotNull(illustration) { tr("插图地址不可用") }
+                            var unavailable = false
+                            needed.consumeInOrder(2, permits, fetch = { _, url ->
+                                checkpoint.image(url) ?: run {
+                                    val img = try {
+                                        image(previous?.image(url) ?: load(chapter.id, url))
+                                    } catch (e: Exception) {
+                                        currentCoroutineContext().ensureActive()
+                                        skip(chapter, e)
+                                        return@run null
+                                    }
+                                    checkpoint.saveImage(url, img)
+                                    img
+                                }
+                            }) imageResult@{ _, url, img ->
+                                if (img == null) {
+                                    unavailable = true
+                                    return@imageResult
+                                }
+                                val path = "Images/${assets.size}.${img.extension}"
+                                entry("OEBPS/$path", img.bytes, stored = true)
+                                imageRecords.put(JSONObject().put("url", url).put("path", path).put("sha256", downloadSha256(img.bytes)))
+                                assets[url] = path to img.mime
+                            }
+                            if (unavailable) {
+                                progress(maxOf(restored, index + 1), toc.size)
+                                return@consumeInOrder
+                            }
+                        }
+                        val body = buildString {
+                            for (part in parts) when (part) {
+                                is NovelPart.Text -> {
+                                    val tag = if (part.isHeading) "h2" else "p"
+                                    append('<').append(tag).append('>').append(xml(part.value)).append("</").append(tag).append('>')
+                                }
+                                is NovelPart.Image -> append("<p><img src=\"").append(assets.getValue(part.url).first).append("\" alt=\"插图\"/></p>")
+                            }
+                        }
+                        val title = xml(chapter.title)
+                        val number = written.size
+                        written += chapter
+                        text("OEBPS/chapter$number.xhtml", """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>$title</title></head><body><h1>$title</h1>$body</body></html>""")
+                        val plain = parts.filterIsInstance<NovelPart.Text>().joinToString("\n\n") { it.value }
+                        records.put(JSONObject().put("url", chapter.id).put("title", chapter.title)
+                            .put("textSha256", downloadSha256(plain.toByteArray(Charsets.UTF_8))).put("characters", plain.length)
+                            .put("paragraphs", parts.size - images.size).put("images", images.size))
+                        progress(maxOf(restored, index + 1), toc.size)
+                    }
+                    if (written.isEmpty() || (firstFailure.get() != null && written.size == required.size)) {
+                        throw firstFailure.get() ?: IllegalStateException("未获得可保存的章节")
+                    }
+                    // The in-app worker uses the initial snapshot. A new chapter published during
+                    // the download can be added later without invalidating the whole transfer.
+                    if (verifyCatalog && snapshot?.keepReadable != true) {
+                        val latest = catalog()
+                        require(toc.size == latest.size && toc.indices.all { toc[it].id == latest[it].id && toc[it].title == latest[it].title }) {
+                            tr("下载期间源站目录变化，请重试；未导入旧目录的残缺书籍")
+                        }
+                    }
+                    writeIndex(::text, book, id, written, assets)
+                    text("META-INF/ciallo-source.json", JSONObject().put("sourceId", source.id).put("bookId", id)
+                        .put("chapters", records).put("images", imageRecords)
+                        .put("missingCount", toc.size - written.size)
+                        .put("complete", written.size == directory.size).toString())
+                }
+                complete = true
+            } finally {
+                if (!complete) target.delete()
+            }
         }
     }
 
     private suspend fun fetchNovelChapter(
-        index: Int, chapter: ComicChapter, fetch: suspend (String) -> List<NovelPart>,
+        index: Int, chapter: ComicChapter, fetch: suspend (String) -> List<NovelPart>, source: ComicSource,
     ): List<NovelPart> {
         // Retry only the affected entry. Permanent failures must not be cached as successful.
         repeat(3) { attempt ->
             try {
-                return fetch(chapter.id).also { com.example.source.impl.validateParts(it) }
+                val parts = if (attempt == 0) fetch(chapter.id) else {
+                    source.getChapterContent(chapter.id).downloadValue().asNovelParts()
+                }
+                com.example.source.impl.validateParts(parts)
+                require(parts.any { it is NovelPart.Image || it is NovelPart.Text && it.value.isNotBlank() }) {
+                    "源站章节为空"
+                }
+                require(parts.none { it is NovelPart.Text && it.value.length < 100 &&
+                    com.example.source.hasMissingNovelContent(it.value) }) { "源站未返回可读正文" }
+                return parts
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (e is com.example.source.SourceException.LoginRequired ||
+                    e is com.example.source.SourceException.LoginError) throw e
                 val reason = e.message.orEmpty()
                 // Network retries belong to the transport. Only retry incomplete chapter content here.
-                val transient = listOf("正在获取中", "未返回可读正文", "分页链接不连续", "章节为空", "大量缺字")
+                val transient = listOf("正在获取中", "未返回可读正文", "分页链接不连续", "章节为空", "大量缺字", "未找到章节正文", "未返回可读章节")
                     .any(reason::contains)
                 if (!transient || attempt == 2) {
                     if (e is java.io.IOException || e is com.example.source.SourceException.NetworkError) throw e

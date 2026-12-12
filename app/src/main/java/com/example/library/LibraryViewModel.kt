@@ -21,6 +21,7 @@ import com.example.source.zlibrary.guessFileFormatFromUrl
 import com.example.source.storage.SharedPreferencesSourceStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -1123,7 +1124,7 @@ class LibraryViewModel private constructor(
     private val _uiState = MutableStateFlow<LibraryUiState>(LibraryUiState.Empty)
     val uiState: StateFlow<LibraryUiState> = _uiState
 
-    data class DownloadPreparation(val book: SearchBook, val state: DownloadState = DownloadState.Pending)
+    data class DownloadPreparation(val book: SearchBook, val state: DownloadState = DownloadState.Pending, val selected: Set<String>? = null)
     private val preparations: MutableStateFlow<Map<String, DownloadPreparation>> = sharedLibrary?.preparations ?: MutableStateFlow(emptyMap())
     private val downloadJobs: MutableMap<String, Job> = sharedLibrary?.downloadJobs ?: mutableMapOf()
     val preparingDownloads = preparations.asStateFlow()
@@ -1139,7 +1140,7 @@ class LibraryViewModel private constructor(
         tasks.associate { task ->
             DownloadManager.taskId(task.sourceId, DownloadManager.originalBookId(task.id, task.sourceId)) to
                 (states[task.id]?.takeIf { task.status == com.example.download.DownloadStatus.DOWNLOADING && it is DownloadState.Downloading } ?: when (task.status) {
-                    com.example.download.DownloadStatus.COMPLETED -> DownloadState.Success(task.filePath)
+                    com.example.download.DownloadStatus.COMPLETED -> DownloadState.Success(task.filePath, task.errorMessage)
                     com.example.download.DownloadStatus.DOWNLOADING -> DownloadState.Downloading(task.downloadedBytes, task.totalBytes,
                         task.progress)
                     com.example.download.DownloadStatus.PAUSED -> DownloadState.Paused(task.downloadedBytes, task.totalBytes)
@@ -1288,6 +1289,53 @@ class LibraryViewModel private constructor(
         }
     }
 
+    // One book owns one EPUB. Coalesce consecutive taps while the current batch is importing.
+    internal val waitingNovelChapters: MutableStateFlow<Map<String, Set<String>>> =
+        sharedLibrary?.waitingNovelChapters ?: MutableStateFlow(emptyMap())
+    private val waitingJobs: MutableMap<String, Job> = sharedLibrary?.waitingJobs ?: mutableMapOf()
+
+    fun downloadNovelChapters(book: SearchBook, chapters: List<ComicChapter>) {
+        val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId } ?: return
+        if (!WholeBookNovelSources.contains(book.sourceId) || !source.capabilities.supportDownload) return
+        val ids = chapters.filterNot { it.external }.mapTo(linkedSetOf()) { it.id }
+        if (ids.isEmpty()) return
+        val key = DownloadManager.taskId(book.sourceId, book.id)
+        waitingNovelChapters.update { it + (key to (it[key].orEmpty() + ids)) }
+        if (waitingJobs[key]?.isActive == true) return
+        waitingJobs[key] = downloadScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(200)
+                val state = downloadStates.first { ledger ->
+                    val current = ledger[key]
+                    current != DownloadState.Pending && current !is DownloadState.Downloading && current !is DownloadState.Paused
+                }[key]
+                val batch = waitingNovelChapters.value[key].orEmpty()
+                if (batch.isEmpty()) break
+                waitingNovelChapters.update { it - key }
+                downloadBook(book, source, "epub", replaceNovel = true, chapterIds = batch)
+                downloadJobs[key]?.join()
+                if (preparations.value[key]?.state is DownloadState.Error) {
+                    waitingNovelChapters.update { it - key }
+                    break
+                }
+                // Let Room observe the replacement, even if the last task was already completed.
+                downloadStates.first { ledger ->
+                    val next = ledger[key]
+                    next == null || next is DownloadState.Error || next is DownloadState.Success && next != state
+                }
+                if (waitingNovelChapters.value[key].isNullOrEmpty()) break
+            }
+            waitingJobs.remove(key)
+        }
+    }
+
+    fun cancelWaitingChapter(task: String, chapter: String) {
+        waitingNovelChapters.update { map ->
+            val rest = map[task].orEmpty() - chapter
+            if (rest.isEmpty()) map - task else map + (task to rest)
+        }
+    }
+
     /** 用户选定格式后下载（格式为空表示用默认格式）。 */
     fun startDownload(book: SearchBook, format: String?) {
         _formatPickerBook.value = null
@@ -1313,9 +1361,10 @@ class LibraryViewModel private constructor(
     private data class RecentDetail(val book: SearchBook, val searchCover: String?, val at: Long)
     @Volatile private var lastNovelDetail: RecentDetail? = null
 
-    private fun downloadBook(book: SearchBook, source: BookSource, format: String?, replaceNovel: Boolean = false) {
+    private fun downloadBook(book: SearchBook, source: BookSource, format: String?, replaceNovel: Boolean = false,
+        chapterIds: Set<String>? = null) {
         val key = DownloadManager.taskId(book.sourceId, book.id)
-        preparations.update { it + (key to DownloadPreparation(book)) }
+        preparations.update { it + (key to DownloadPreparation(book, selected = chapterIds)) }
         downloadJobs[key] = downloadScope.launch {
             try {
             // A freshly opened detail sheet already holds the metadata needed for this task.
@@ -1345,7 +1394,7 @@ class LibraryViewModel private constructor(
                         format = finalFormat,
                         coverUrl = detailed?.searchCover ?: book.cover ?: snapshot.cover,
                         novelSnapshot = snapshot.takeIf { WholeBookNovelSources.contains(it.sourceId) },
-                        replaceExistingNovel = replaceNovel
+                        replaceExistingNovel = replaceNovel, chapterIds = chapterIds
                     )
                     val enqueue = downloadManager.enqueueDownload(request, result.data.referer, result.data.headers)
                     try {
@@ -1470,6 +1519,8 @@ class LibraryViewModel private constructor(
         val task = allDownloadTasks.value.firstOrNull { it.id == bookId }
         val key = task?.let { DownloadManager.taskId(it.sourceId, DownloadManager.originalBookId(it.id, it.sourceId)) }
             ?: bookId
+        waitingJobs.remove(key)?.cancel()
+        waitingNovelChapters.update { it - key }
         val removing = downloadJobs.remove(key)
         removing?.cancel()
         preparations.update { it - key }

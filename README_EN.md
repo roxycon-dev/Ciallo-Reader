@@ -18,7 +18,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.7.0 release notes (286)](docs/release-1.7.0-2026-12-12.md) · Online novels now use the offline reader’s typography and page turns. Search and filter chapters, track downloads, and retry incomplete chapters.
+[1.7.1 release notes (287)](docs/release-1.7.1-2026-12-12.md) · Download one chapter or long-press to select several. If a chapter is unreadable, you can save the others and fill gaps later.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)
 
@@ -53,6 +53,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 </table>
 
 - **Read online**　Open the online chapter list to search by chapter title, volume, or number. Filter for unread or bookmarked chapters. Long-press a chapter to mark it as read or unread. The reader loads text on demand and can search the current chapter or all loaded chapters.
+- **Chapter downloads**　For supported novels, tap the download icon beside a chapter or long-press to select several. Filter the online chapter list to see what’s missing. Downloading the whole book fills gaps in the existing shelf copy and keeps chapters in order.
 - Keep supported headings, bold, italic, underline, strikethrough, superscript, and subscript. EPUB also reads linked in-book CSS, cover art, chapter lists, illustrations, and writing direction. Markdown and HTML open as rendered text.
 - Follow the book’s writing mode or select horizontal or vertical text per book. Vertical reading supports both column directions, illustrations, and saved progress.
 - Set typeface, font size, character and line spacing, margins, brightness, and reader theme. Choose page curl, cover, slide, fade, or scroll. Use adjustable touch zones, break reminders, bookmarks, chapter navigation, and chapter or whole-book search.

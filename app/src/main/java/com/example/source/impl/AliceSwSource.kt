@@ -57,7 +57,7 @@ private class EncryptedAliceSwAuthStore(context: Context) : AliceSwAuthStore {
  * alicesw.quest 等）只用于发现新域名，探活时会被明确排除。
  *
  * 该源没有整本文件可下，整本下载走 [com.example.download.AliceSwEpub]：逐章抓正文在
- * 本地打包 EPUB，任一章失败即整体作废（与书阁同一套约定）。
+ * 本地按目录打包 EPUB，已下载的章节可以从书架复用。
  */
 class AliceSwSource internal constructor(
     context: Context,

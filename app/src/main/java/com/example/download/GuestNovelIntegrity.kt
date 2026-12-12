@@ -21,7 +21,7 @@ internal object GuestNovelIntegrity {
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
 
-    fun epub(file: File): EpubSummary = ZipFile(file).use { zip ->
+    fun epub(file: File, chapterPacked: Boolean = false): EpubSummary = ZipFile(file).use { zip ->
         val entries = zip.entries().asSequence().toList()
         require(entries.size in 1..30_000 && entries.map { it.name }.distinct().size == entries.size) { tr("EPUB 条目缺失或重复") }
         var expanded = 0L
@@ -68,11 +68,13 @@ internal object GuestNovelIntegrity {
             // isolated replacement characters in the source text based on chapter
             // length, without accumulating a rejection threshold across the book.
             val missing = text.count { it == '\uFFFD' }
-            require(missing <= text.length / 1_000 && "\uFFFD\uFFFD" !in text) {
+            if (!chapterPacked) require(missing <= text.length / 1_000 && "\uFFFD\uFFFD" !in text) {
                 "EPUB 正文包含大量缺字或乱码"
             }
             replacementCharacters += missing
-            require(!com.example.source.hasMissingNovelContent(text)) { tr("源站 EPUB 含缺失正文或缺译章节") }
+            // Locally assembled pages were checked before writing, without titles, navigation
+            // or whitespace normalization. A quoted error message is not a missing chapter.
+            if (!chapterPacked) require(!com.example.source.hasMissingNovelContent(text)) { tr("源站 EPUB 含缺失正文或缺译章节") }
             chinese += text.count { it in '\u4e00'..'\u9fff' }
             val images = body.select("img[src],image[href],image[xlink:href]")
             require(text.isNotBlank() || images.isNotEmpty()) { tr("EPUB 含空白章节") }
@@ -92,7 +94,7 @@ internal object GuestNovelIntegrity {
                 titles += doc.selectFirst("h1,h2,h3")?.text().orEmpty().ifBlank { doc.title() }
             }
         }
-        require(chinese > 20) { tr("未发现足够的中文正文，未导入空书或错误语言文件") }
+        require(chapterPacked || chinese > 20) { tr("未发现足够的中文正文，未导入空书或错误语言文件") }
         EpubSummary(titles, imageCount, replacementCharacters)
     }
 

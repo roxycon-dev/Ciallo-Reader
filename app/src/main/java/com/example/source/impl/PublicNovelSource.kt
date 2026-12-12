@@ -174,7 +174,7 @@ class PublicNovelSource(
                 })?.text().orEmpty(),
                 cover = if (site == PublicNovelSite.IHUABEN) null else card.selectFirst("img[src]")?.absUrl("src"), format = "epub", language = "中文",
                 novelInfo = NovelInfo(latestChapter = card.selectFirst(".novel-item-newest-chapter a")?.text(),
-                    status = card.selectFirst(".novel-item-state")?.text(), translation = "中文", notice = "免登录公开正文；下载会核对全部目录，任何一章失败均不会标为完成。"))
+                    status = card.selectFirst(".novel-item-state")?.text(), translation = "中文", notice = "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"))
         }.distinctBy { it.id }
     }
 
@@ -261,7 +261,7 @@ class PublicNovelSource(
                 chapterCount = toc.size.takeIf { it > 0 },
                 latestChapter = toc.lastOrNull()?.title,
                 translation = "中文",
-                notice = vipNotice ?: "整本下载包含源站本次公开目录的全部章节；源站缺章或更新滞后无法由客户端补齐。"))
+                notice = vipNotice ?: "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"))
     }
     override suspend fun getChapters(bookId: String) = result { chapters(bookId) }
     internal suspend fun chapters(bookId: String): List<ComicChapter> {
@@ -523,16 +523,16 @@ internal fun extractParts(root: Element): List<NovelPart> {
     return parts
 }
 
+private val consecutiveDamage = Regex("""[\uFFFD\uE000-\uF8FF]{2}""")
+
 internal fun validateParts(parts: List<NovelPart>) {
     require(parts.isNotEmpty()) { tr("源站章节为空") }
     val body = parts.filterIsInstance<NovelPart.Text>().joinToString("\n") { it.value }
     require(body.none { it.code < 32 && !it.isWhitespace() }) { "正文包含无效控制字符" }
-    // Use the same per-chapter missing-character budget as the EPUB verifier.
-    val missing = body.count { it == '\uFFFD' }
-    val privateGlyphs = body.count { it in '\uE000'..'\uF8FF' }
-    require(missing <= body.length / 1000 && "\uFFFD\uFFFD" !in body &&
-        (privateGlyphs == 0 || (privateGlyphs <= maxOf(1, body.length / 1000) &&
-            body.count(Char::isLetterOrDigit) >= 16))) {
+    // A single missing glyph in otherwise readable text should not reject the entire book.
+    val damaged = body.count { it == '\uFFFD' || it in '\uE000'..'\uF8FF' }
+    require(damaged == 0 || (damaged <= maxOf(1, body.length / 200) &&
+        body.count(Char::isLetterOrDigit) >= 16 && !consecutiveDamage.containsMatchIn(body))) {
         "本章存在大量缺字或无法识别的字形，请重试或更换书源"
     }
 }

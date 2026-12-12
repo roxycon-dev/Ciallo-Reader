@@ -10,20 +10,32 @@ import org.json.JSONObject
 /** Separate from Z-Library credentials and reader preferences. Baselines advance only after import. */
 class NovelDownloadStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("whole_book_novel_downloads", Context.MODE_PRIVATE)
-    data class Pending(val book: SearchBook, val replace: Boolean, val byNumber: Boolean = false)
+    data class Pending(
+        val book: SearchBook, val replace: Boolean, val byNumber: Boolean = false,
+        val chapterIds: Set<String>? = null,
+        // Only the worker may supply an existing, app-owned file.
+        val previous: java.io.File? = null, val keepReadable: Boolean = false,
+    )
     private fun key(source: String, id: String) = "book:$source:$id"
 
-    fun prepare(taskId: String, book: SearchBook, replace: Boolean, byNumber: Boolean = false) {
+    fun prepare(taskId: String, book: SearchBook, replace: Boolean, byNumber: Boolean = false, chapterIds: Set<String>? = null) {
         require(WholeBookNovelSources.contains(book.sourceId))
         check(prefs.edit().putString("pending:$taskId", encode(book).put("replace", replace)
-            .put("byNumber", byNumber).toString()).commit())
+            .put("byNumber", byNumber).put("selection", chapterIds?.let { JSONArray(it.toList()) })
+            .toString()).commit())
     }
     fun discard(taskId: String) {
         prefs.edit().remove("pending:$taskId").apply()
     }
 
     fun pending(taskId: String): Pending? = prefs.getString("pending:$taskId", null)?.let {
-        runCatching { val json = JSONObject(it); Pending(decode(json), json.optBoolean("replace"), json.optBoolean("byNumber")) }.getOrNull()
+        runCatching {
+            val json = JSONObject(it)
+            val ids = json.optJSONArray("selection")?.let { list ->
+                (0 until list.length()).mapTo(linkedSetOf()) { index -> list.getString(index) }
+            }
+            Pending(decode(json), json.optBoolean("replace"), json.optBoolean("byNumber"), ids)
+        }.getOrNull()
     }
     fun baseline(source: String, id: String): SearchBook? = prefs.getString(key(source, id), null)?.let {
         runCatching { decode(JSONObject(it)) }.getOrNull()

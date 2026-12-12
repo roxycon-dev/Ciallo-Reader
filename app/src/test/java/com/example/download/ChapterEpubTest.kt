@@ -218,4 +218,104 @@ class ChapterEpubTest {
             n
         }) { index, _, value -> assertEquals(index, value) }
     }
+
+    @Test fun selectionKeepsGoodChaptersAndRepairsOnlyTheMissingOneInOrder() = runBlocking {
+        val toc = listOf(ComicChapter("a", "第一章"), ComicChapter("b", "第二章"), ComicChapter("c", "第三章"))
+        val source = object : ComicSource by AliceSwSource(context) {
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(toc)
+            override suspend fun getChapterContent(chapterId: String) =
+                SourceResult.Success(com.example.source.NovelChapterContent("坏\uFFFD\uFFFD"))
+        }
+        val book = SearchBook("test", source.id, "书名", "作者")
+        val initial = File.createTempFile("initial", ".epub", context.cacheDir)
+        val repaired = File.createTempFile("repair", ".epub", context.cacheDir)
+        val store = NovelDownloadStore(context)
+        val ids = setOf("c", "b", "a")
+        store.prepare("selected", book, true, chapterIds = ids)
+        val plan = store.pending("selected")!!.copy(keepReadable = true)
+        assertEquals(ids, plan.chapterIds)
+        try {
+            ChapterEpub.write(source, book.id, "test://selection", initial, plan, { _, _ -> }, { id ->
+                listOf(NovelPart.Text(if (id == "b") "坏\uFFFD\uFFFD" else "这是一段可以在线顺畅阅读的小说正文，包含单个替代字符\uFFFD和符号<&> $id"))
+            })
+            NovelArchive.open(initial, source.id, book.id).use {
+                assertEquals(setOf("a", "c"), it.ids)
+                assertEquals(1, it.missing)
+                assertTrue((it.chapter("c")!!.single() as NovelPart.Text).value.endsWith("<&> c"))
+            }
+            assertEquals(listOf("第一章", "第三章"), GuestNovelIntegrity.epub(initial, true).titles)
+            val calls = Collections.synchronizedList(mutableListOf<String>())
+            ChapterEpub.write(source, book.id, "test://selection", repaired,
+                plan.copy(chapterIds = setOf("b"), previous = initial), { _, _ -> }, { id ->
+                    calls += id
+                    listOf(NovelPart.Text("补下的正文"))
+                })
+            assertEquals(listOf("b"), calls)
+            assertEquals(toc.map { it.title }, GuestNovelIntegrity.epub(repaired, true).titles)
+            NovelArchive.open(repaired, source.id, book.id).use { assertEquals(0, it.missing) }
+            val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.AppDatabase::class.java)
+                .allowMainThreadQueries().build()
+            try {
+                val dao = db.bookDao()
+                val repo = com.example.data.BookRepository(context, dao, db)
+                val original = repo.importDownloadedNovel(android.net.Uri.fromFile(initial), book, true).getOrThrow()
+                assertEquals(2, original.totalChapters)
+                dao.updateBook(original.copy(currentChapterIndex = 1))
+                val updated = repo.importDownloadedNovel(android.net.Uri.fromFile(repaired), book, true).getOrThrow()
+                assertEquals(original.id, updated.id)
+                assertEquals(2, updated.currentChapterIndex)
+                assertEquals(toc.map { it.title }, dao.getChaptersListForBook(original.id).map { it.title })
+                assertEquals(1, dao.getAllBooksSync().size)
+            } finally { db.close() }
+        } finally {
+            store.discard("selected")
+            for (f in listOf(initial, repaired)) { GuestNovelCheckpoint.clear(f); f.delete() }
+        }
+    }
+
+    @Test fun selectedShortChapterCanUseOnlineTextWithoutLoadingTheRest() = runBlocking {
+        val source = object : ComicSource by AliceSwSource(context) {
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(
+                listOf(ComicChapter("one", "序"), ComicChapter("two", "终")))
+            override suspend fun getChapterContent(chapterId: String) =
+                SourceResult.Success(com.example.source.NovelChapterContent("完。"))
+        }
+        val book = SearchBook("test", source.id, "测试", "作者")
+        val plan = NovelDownloadStore.Pending(book, true, chapterIds = setOf("two"), keepReadable = true)
+        val target = File.createTempFile("single", ".epub", context.cacheDir)
+        try {
+            ChapterEpub.write(source, book.id, "test://one", target, plan, { _, _ -> }, { id ->
+                assertEquals("two", id)
+                error("分页链接不连续")
+            })
+            assertEquals(listOf("终"), GuestNovelIntegrity.epub(target, true).titles)
+        } finally { GuestNovelCheckpoint.clear(target); target.delete() }
+    }
+
+    @Test fun corruptIllustrationCanBeRepairedButCancellationAndNetworkFailureNeverCommit() = runBlocking {
+        val source = object : ComicSource by AliceSwSource(context) {
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(
+                listOf(ComicChapter("one", "序言"), ComicChapter("two", "插图")))
+        }
+        val book = SearchBook("img", source.id, "测试", "作者")
+        val plan = NovelDownloadStore.Pending(book, true, keepReadable = true)
+        suspend fun write(err: Exception?, target: File) {
+            ChapterEpub.write(source, book.id, "test://images", target, plan, { _, _ -> },
+                fetch = { if (it == "one") listOf(NovelPart.Text("第一章可读"))
+                    else listOf(NovelPart.Image("https://fixture.invalid/invalid.png")) },
+                illustration = { _, _ -> if (err != null) throw err else byteArrayOf(1, 2, 3) })
+        }
+        val file = File.createTempFile("image-failure", ".epub", context.cacheDir)
+        try {
+            for (err in listOf(CancellationException("stop"), java.io.IOException("disconnected"),
+                com.example.source.SourceException.LoginRequired)) {
+                val failed = runCatching { write(err, file) }.exceptionOrNull()
+                assertEquals(err.javaClass, failed?.javaClass)
+                assertFalse(file.exists())
+            }
+            write(null, file)
+            assertEquals(listOf("序言"), GuestNovelIntegrity.epub(file, true).titles)
+            NovelArchive.open(file, source.id, book.id).use { assertEquals(1, it.missing) }
+        } finally { GuestNovelCheckpoint.clear(file); file.delete() }
+    }
 }

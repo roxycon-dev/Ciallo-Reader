@@ -9,5 +9,6 @@ data class DownloadRequest(
     val format: String,
     val coverUrl: String? = null,
     val novelSnapshot: com.example.source.SearchBook? = null,
-    val replaceExistingNovel: Boolean = false
+    val replaceExistingNovel: Boolean = false,
+    val chapterIds: Set<String>? = null
 )

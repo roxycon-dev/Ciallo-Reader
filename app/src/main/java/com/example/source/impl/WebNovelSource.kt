@@ -511,6 +511,6 @@ internal class WebNovelSource internal constructor(
 
     companion object {
         internal const val EPUB_MARKER = "ciallo-web-epub-v1"
-        private const val NOTICE_TEXT = "支持在线阅读与整本 EPUB 离线下载；章节逐章校验保存，任一章失败均不会导入残缺书籍。"
+        private const val NOTICE_TEXT = "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"
     }
 }

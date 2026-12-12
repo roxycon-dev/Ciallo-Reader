@@ -59,7 +59,7 @@ internal fun downloadStatusLabel(state: DownloadState): String = when (state) {
     is DownloadState.Downloading -> if (state.progress >= 1f) tr("校验入库…")
         else if (state.totalBytes > 0 || state.progress > 0) "${tr("下载中")} · ${(state.progress * 100).toInt()}%" else tr("下载中")
     is DownloadState.Paused -> tr("已暂停")
-    is DownloadState.Success -> tr("已完成 · 已存入书架")
+    is DownloadState.Success -> state.notice ?: tr("已完成 · 已存入书架")
     is DownloadState.Error -> tr("下载失败")
     DownloadState.Idle -> tr("等待下载")
 }
@@ -149,7 +149,7 @@ internal fun NovelDownloadPanel(
                 val originalId = DownloadManager.originalBookId(task.id, task.sourceId)
                 val id = DownloadManager.taskId(task.sourceId, originalId)
                 val state = states[id] ?: when (task.status) {
-                    DownloadStatus.COMPLETED -> DownloadState.Success(task.filePath)
+                    DownloadStatus.COMPLETED -> DownloadState.Success(task.filePath, task.errorMessage)
                     DownloadStatus.FAILED -> DownloadState.Error(task.errorMessage ?: "下载失败")
                     DownloadStatus.PAUSED -> DownloadState.Paused(task.downloadedBytes, task.totalBytes)
                     DownloadStatus.DOWNLOADING -> DownloadState.Downloading(task.downloadedBytes, task.totalBytes, task.progress)
@@ -395,7 +395,7 @@ private fun DownloadTaskRow(
                 if (subtitle.isNotEmpty()) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 val status = when {
-                    state is DownloadState.Success -> tr("已完成")
+                    state is DownloadState.Success -> state.notice ?: tr("已完成")
                     state is DownloadState.Error -> DownloadWorker.failureMessage(state.message)
                     else -> downloadStatusLabel(state)
                 }

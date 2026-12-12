@@ -5,6 +5,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performTextInput
 import com.example.data.favorite.ComicProgressEntity
 import com.example.source.ComicChapter
@@ -182,5 +185,36 @@ class ComicChapterLabelsTest {
         compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("第一卷")
         compose.onNodeWithText("曙光").assertIsDisplayed()
         compose.onNodeWithText("归途").assertDoesNotExist()
+    }
+
+    @Test fun novelUsesTheSameRowDownloadLongPressAndBatchSelectionAsComics() {
+        val requested = mutableListOf<List<String>>()
+        compose.setContent {
+            MyApplicationTheme {
+                ComicChaptersScreen(
+                    book = SearchBook("book", "alicesw", "在线小说", "作者"),
+                    chapters = listOf(ComicChapter("a", "晨光"), ComicChapter("b", "午后"), ComicChapter("c", "黄昏")),
+                    loading = false, error = null, downloadingChapters = emptySet(), textMode = true,
+                    downloadProgress = emptyMap(), pausedChapters = emptySet(), downloadedChapterIds = setOf("b"),
+                    onBack = {}, onRetry = {}, onChapterClick = {},
+                    onDownloadChapter = { requested += listOf(it.id) },
+                    onDownloadAll = { batch -> requested += batch.map { it.id } },
+                    onPauseDownload = {}, onResumeDownload = {}, onCancelDownload = {},
+                )
+            }
+        }
+        compose.onNodeWithText("未下载").performClick()
+        compose.onNodeWithText("午后").assertDoesNotExist()
+        compose.onAllNodesWithContentDescription("下载")[0].performClick()
+        compose.runOnIdle { assertEquals(listOf(listOf("a")), requested) }
+        compose.onNodeWithText("晨光").performTouchInput { longClick() }
+        compose.onNodeWithText("已选 1 章").assertIsDisplayed()
+        compose.onNodeWithText("全选").performClick()
+        compose.onNodeWithText("下载 2 章").performClick()
+        compose.runOnIdle { assertEquals(listOf("a", "c"), requested.last()) }
+        compose.onNodeWithText("整本下载").performClick()
+        compose.onNodeWithText("整本下载到书架").assertIsDisplayed()
+        compose.onNodeWithText("下载 2 章").performClick()
+        compose.runOnIdle { assertEquals(3, requested.size) }
     }
 }

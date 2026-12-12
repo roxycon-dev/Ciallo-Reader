@@ -15,6 +15,6 @@ sealed class DownloadState {
         val downloadedBytes: Long,
         val totalBytes: Long
     ) : DownloadState()
-    data class Success(val path: String) : DownloadState()
+    data class Success(val path: String, val notice: String? = null) : DownloadState()
     data class Error(val message: String) : DownloadState()
 }

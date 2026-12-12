@@ -148,10 +148,10 @@ fun ComicChaptersScreen(
     onPauseDownload: (ComicChapter) -> Unit,
     onResumeDownload: (ComicChapter) -> Unit,
     onCancelDownload: (ComicChapter) -> Unit,
-    /** 文本小说模式：隐藏图片下载/多选 UI，章节点击直接阅读正文 */
     textMode: Boolean = false,
-    onDownloadNovel: (() -> Unit)? = null,
-    novelDownloadLabel: String? = null,
+    chapterDownloads: Boolean = true,
+    downloadStatus: String? = null,
+    onOpenDownloads: () -> Unit = {},
     favorite: Boolean = false,
     /** 无来源的书不能被喜欢 → 置灰并说明原因 */
     favoriteEnabled: Boolean = true,
@@ -199,27 +199,28 @@ fun ComicChaptersScreen(
     val workKey = book?.let { "${it.sourceId}:${it.id}" }
     var sortDesc by rememberSaveable(workKey) { mutableStateOf(false) }
     var initialPositionHandled by rememberSaveable(workKey) { mutableStateOf(false) }
-    val selectableChapters = remember(ordered, downloadedChapterIds, downloadingChapters, pausedChapters) {
+    val unit = if (textMode) "章" else "话"
+    val selectableChapters = remember(chapterDownloads, ordered, downloadedChapterIds, downloadingChapters, pausedChapters) {
         ordered.filter { row ->
             val chapter = row.chapter
-            !chapter.external && chapter.id !in downloadedChapterIds &&
+            chapterDownloads && !chapter.external && chapter.id !in downloadedChapterIds &&
                 chapter.id !in downloadingChapters && chapter.id !in pausedChapters
         }.distinctBy { it.chapter.id }
     }
     val selectableIds = remember(selectableChapters) { selectableChapters.map { it.chapter.id }.toSet() }
     var query by rememberSaveable(workKey) { mutableStateOf("") }
     var filter by rememberSaveable(workKey) { mutableStateOf(0) }
-    var actionId by remember(workKey) { mutableStateOf<String?>(null) }
-    val displayChapters = remember(ordered, sortDesc, textMode, query, filter, stateOnly, bookmarkedChapterIds) {
+    val displayChapters = remember(ordered, sortDesc, query, filter, stateOnly, bookmarkedChapterIds, downloadedChapterIds) {
         val sorted = if (sortDesc) ordered.asReversed() else ordered
         val needle = query.trim()
-        if (!textMode || (needle.isEmpty() && filter == 0)) sorted else sorted.filter { row ->
+        if (needle.isEmpty() && filter == 0) sorted else sorted.filter { row ->
             val c = row.chapter
             val matches = c.title.contains(needle, true) || c.volume.orEmpty().contains(needle, true) ||
                 (row.order + 1).toString() == needle
             matches && when (filter) {
                 1 -> (stateOnly[c.id] ?: ChapterReadState.UNREAD) == ChapterReadState.UNREAD
                 2 -> c.id in bookmarkedChapterIds
+                3 -> !c.external && c.id !in downloadedChapterIds
                 else -> true
             }
         }
@@ -234,7 +235,10 @@ fun ComicChaptersScreen(
     var selectionMode by rememberSaveable(workKey) { mutableStateOf(false) }
     var selectedChapterIds by rememberSaveable(workKey) { mutableStateOf(ArrayList<String>()) }
     val effectiveSelection = selectedChapterIds.filter { it in selectableIds }
-    val allSelected = selectableIds.isNotEmpty() && effectiveSelection.size == selectableIds.size
+    val visibleIds = remember(displayChapters, selectableIds) {
+        displayChapters.map { it.chapter.id }.filterTo(linkedSetOf()) { it in selectableIds }
+    }
+    val allSelected = visibleIds.isNotEmpty() && effectiveSelection.toSet().containsAll(visibleIds)
     fun replaceSelection(ids: Collection<String>) {
         selectedChapterIds = ArrayList(ids)
     }
@@ -316,26 +320,12 @@ fun ComicChaptersScreen(
 
     // ⚠️ 多选模式下按返回：先退出多选回到详情页，而不是把整个详情页关掉
     //（用户实测：长按进多选后按返回直接关了页面）。
-    androidx.activity.compose.BackHandler(enabled = selectionMode && !textMode) {
+    androidx.activity.compose.BackHandler(enabled = selectionMode) {
         exitSelection()
     }
 
     var confirmAll by rememberSaveable(workKey) { mutableStateOf(false) }
-    if (textMode && actionId != null) ordered.firstOrNull { it.chapter.id == actionId }?.let { row ->
-        val c = row.chapter
-        val read = stateOnly[c.id] == ChapterReadState.READ
-        WenkuActionSheet(c.title, onDismiss = { actionId = null }) {
-            if (onSetChapterBookmark != null) {
-                val marked = c.id in bookmarkedChapterIds
-                WenkuTextButton(if (marked) tr("取消书签") else tr("添加书签"),
-                    paperDismiss { onSetChapterBookmark(c.id, row.order, !marked) }, Modifier.fillMaxWidth())
-            }
-            WenkuTextButton(if (read) tr("标为未读") else tr("标为已读"),
-                paperDismiss { onMarkChapterRead(c, row.order, !read) }, Modifier.fillMaxWidth())
-            WenkuTextButton(tr("标记至本章已读"), paperDismiss { onMarkReadUpTo(c, row.order) }, Modifier.fillMaxWidth())
-        }
-    }
-    if (confirmAll && !textMode && book != null) {
+    if (confirmAll && chapterDownloads && book != null) {
         WenkuActionSheet(tr("整本下载到书架"), onDismiss = { confirmAll = false }) {
             Text(book.title, style = MaterialTheme.typography.titleMedium)
             Text(tr("仅下载缺少的章节，跳过已下载、下载中、已暂停和站外章节。"),
@@ -343,7 +333,7 @@ fun ComicChaptersScreen(
             val count = selectableChapters.size
             val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
             WenkuTextButton(
-                com.example.i18n.downloadChapters(count, size),
+                if (textMode) "下载 $count 章" else com.example.i18n.downloadChapters(count, size),
                 onClick = paperDismiss { onDownloadAll(selectableChapters.map { it.chapter }) },
                 modifier = Modifier.fillMaxWidth(), enabled = count > 0, selected = true,
                 wenkuSymbol = WenkuSymbol.Download,
@@ -355,7 +345,7 @@ fun ComicChaptersScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             AnimatedContent(
-                targetState = selectionMode && !textMode,
+                targetState = selectionMode,
                 transitionSpec = {
                     if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
                     else fadeIn(tween(175, delayMillis = 110)) togetherWith fadeOut(tween(110))
@@ -372,7 +362,7 @@ fun ComicChaptersScreen(
                     title = {
                         Column(Modifier.wenkuPagePart(), horizontalAlignment = Alignment.CenterHorizontally) {
                             if (selecting) {
-                                Text("已选 ${effectiveSelection.size} 话", style = MaterialTheme.typography.titleSmall)
+                                Text("已选 ${effectiveSelection.size} $unit", style = MaterialTheme.typography.titleSmall)
                             } else {
                                 Text(
                                     if (textMode) tr("小说详情") else tr("漫画详情"),
@@ -385,12 +375,12 @@ fun ComicChaptersScreen(
                         }
                     },
                     actions = {
-                        if (textMode) WenkuTextButton(tr("换源"), onChangeSource, compact = true, wenkuSymbol = WenkuSymbol.Branch)
+                        if (!selecting) WenkuTextButton(tr("换源"), onChangeSource, compact = true, wenkuSymbol = WenkuSymbol.Branch)
                         if (selecting) {
                             WenkuTextButton(
                                 if (allSelected) tr("取消全选") else tr("全选"),
-                                onClick = { replaceSelection(if (allSelected) emptySet() else selectableIds) },
-                                compact = true, selected = allSelected, enabled = selectableIds.isNotEmpty(),
+                                onClick = { replaceSelection(if (allSelected) effectiveSelection - visibleIds else effectiveSelection.toSet() + visibleIds) },
+                                compact = true, selected = allSelected, enabled = visibleIds.isNotEmpty(),
                                 wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.Circle,
                             )
                         }
@@ -400,7 +390,7 @@ fun ComicChaptersScreen(
         },
         bottomBar = {
             AnimatedContent(
-                targetState = selectionMode && !textMode,
+                targetState = selectionMode,
                 transitionSpec = {
                     if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
                     else fadeIn(tween(175, delayMillis = 110)) togetherWith fadeOut(tween(110))
@@ -413,7 +403,7 @@ fun ComicChaptersScreen(
                     val count = effectiveSelection.size
                     val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
                     WenkuTextButton(
-                        if (count == 0) tr("选择要下载的章节") else com.example.i18n.downloadChapters(count, "$size"),
+                        if (count == 0) tr("选择要下载的章节") else if (textMode) "下载 $count 章" else com.example.i18n.downloadChapters(count, "$size"),
                         onClick = {
                             val selected = effectiveSelection.toHashSet()
                             onDownloadAll(selectableChapters.map { it.chapter }.filter { it.id in selected })
@@ -449,7 +439,7 @@ fun ComicChaptersScreen(
                         Spacer(Modifier.width(8.dp))
                         WenkuPillButton(
                             text = buildString {
-                                append(when { siteChapter != null -> tr("在源站阅读"); textMode && progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
+                                append(when { siteChapter != null -> tr("在源站阅读"); progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
                                 append(" · ")
                                 if (cont != null) {
                                     append(if (textMode) cont.first.title else com.example.source.ComicChapterTitle.label(cont.first.title))
@@ -531,7 +521,6 @@ fun ComicChaptersScreen(
                         item(key = "info") {
                             Text(
                                 text = buildAnnotatedString {
-                                    val unit = if (textMode) "章" else "话"
                                     append("${sourceName ?: book?.sourceId.orEmpty()} · 当前源共 ${chapters.size} $unit · ")
                                     withStyle(
                                         androidx.compose.ui.text.SpanStyle(
@@ -575,10 +564,7 @@ fun ComicChaptersScreen(
                                         },
                                         enabled = ordered.isNotEmpty(), compact = true, wenkuSymbol = WenkuSymbol.Down,
                                     )
-                                    if (textMode && onDownloadNovel != null) {
-                                        WenkuTextButton(novelDownloadLabel ?: tr("整本下载"), onDownloadNovel, compact = true, wenkuSymbol = WenkuSymbol.Download)
-                                    }
-                                    if (!textMode) {
+                                    if (chapterDownloads) {
                                         WenkuTextButton(tr("整本下载"), { confirmAll = true }, compact = true,
                                             enabled = selectableIds.isNotEmpty(), wenkuSymbol = WenkuSymbol.Download)
                                         WenkuTextButton(tr("多选"), { selectionMode = true }, compact = true,
@@ -586,37 +572,52 @@ fun ComicChaptersScreen(
                                             wenkuSymbol = WenkuSymbol.Selected)
                                     }
                                 }
-                                if (textMode && ordered.size > 1) {
+                                if (downloadStatus != null) {
+                                    WenkuTextButton(downloadStatus, onOpenDownloads, compact = true, wenkuSymbol = WenkuSymbol.Download)
+                                }
+                                if (ordered.size > 1) {
                                     com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
                                         Modifier.fillMaxWidth())
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf(tr("全部"), tr("未读"), tr("书签")).forEachIndexed { i, label ->
+                                        listOfNotNull(tr("全部"), tr("未读"), tr("书签"), if (chapterDownloads) tr("未下载") else null).forEachIndexed { i, label ->
                                             WenkuTextButton(label, { filter = i }, compact = true, selected = filter == i)
                                         }
                                     }
                                     if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (book != null && ordered.size > 1 && (!textMode || (onDownloadNovel != null &&
-                                        com.example.download.DownloadWorker.isChapterPackedNovel(book.sourceId)))) {
+                                if (book != null && ordered.size > 1 && chapterDownloads) {
                                     DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
                                 }
                                 AnimatedVisibility(
-                                    visible = selectionMode && !textMode,
+                                    visible = selectionMode,
                                     enter = if (reduceMotion) EnterTransition.None else expandVertically(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) + fadeIn(),
                                     exit = if (reduceMotion) ExitTransition.None else shrinkVertically(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) + fadeOut(),
                                 ) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        effectiveSelection.singleOrNull()?.let { id ->
+                                            ordered.firstOrNull { it.chapter.id == id }?.let { row ->
+                                                val read = stateOnly[id] == ChapterReadState.READ
+                                                WenkuTextButton(if (read) tr("标为未读") else tr("标为已读"), {
+                                                    onMarkChapterRead(row.chapter, row.order, !read)
+                                                    exitSelection()
+                                                }, compact = true)
+                                                WenkuTextButton(tr("标记至本章已读"), {
+                                                    onMarkReadUpTo(row.chapter, row.order)
+                                                    exitSelection()
+                                                }, compact = true)
+                                            }
+                                        }
                                         WenkuTextButton(tr("选未读"), {
-                                            replaceSelection(selectableChapters.filter {
+                                            replaceSelection(selectableChapters.filter { it.chapter.id in visibleIds &&
                                                 chapterStates[it.chapter.id]?.state != ChapterReadState.READ
                                             }.map { it.chapter.id })
                                         }, compact = true, wenkuSymbol = WenkuSymbol.Book)
-                                        WenkuTextButton(tr("选后 10 话"), {
-                                            replaceSelection(ordered.takeLast(10).map { it.chapter.id }.filter { it in selectableIds })
+                                        WenkuTextButton(if (textMode) tr("选后 10 章") else tr("选后 10 话"), {
+                                            replaceSelection(ordered.map { it.chapter.id }.filter { it in visibleIds }.takeLast(10))
                                         }, compact = true, wenkuSymbol = WenkuSymbol.Down)
                                         WenkuTextButton(tr("反选"), {
-                                            replaceSelection(selectableIds - selectedChapterIds.toSet())
+                                            replaceSelection((effectiveSelection - visibleIds) + (visibleIds - effectiveSelection.toSet()))
                                         }, compact = true, wenkuSymbol = WenkuSymbol.Sync)
                                     }
                                 }
@@ -631,11 +632,11 @@ fun ComicChaptersScreen(
                                 highlighted = highlightId == g.chapterId,
                                 modifier = Modifier.wenkuPagePart(index + 4)
                                     .then(if (reduceMotion) Modifier else Modifier.animateItem()),
-                                selecting = selectionMode && !textMode,
+                                selecting = selectionMode,
                                 checked = g.chapterId in effectiveSelection,
                                 canSelect = g.chapterId in selectableIds,
                                 onOpen = {
-                                    if (selectionMode && !textMode) {
+                                    if (selectionMode) {
                                         toggleChapter(g.chapterId)
                                     } else {
                                         val oc = ordered.firstOrNull { it.chapter.id == g.chapterId }
@@ -682,10 +683,10 @@ fun ComicChaptersScreen(
                                 onResume = { onResumeDownload(chapter) },
                                 onCancel = { onCancelDownload(chapter) },
                                 downloadProgress = downloadProgress[chapter.id] ?: 0f,
-                                external = chapter.external,
+                                external = chapter.external || !chapterDownloads,
                                 opensOnWebsite = chapter.external && chapter.externalUrl != null && onOpenExternalChapter != null,
                                 highlighted = highlightId == chapter.id,
-                                selecting = selectionMode && !textMode,
+                                selecting = selectionMode,
                                 checked = chapter.id in effectiveSelection,
                                 textMode = textMode,
                                 bookmarked = chapter.id in bookmarkedChapterIds,
@@ -696,7 +697,7 @@ fun ComicChaptersScreen(
                                     false
                                 },
                                 onClick = {
-                                    if (selectionMode && !textMode) {
+                                    if (selectionMode) {
                                         toggleChapter(chapter.id)
                                     } else if (chapter.external) {
                                         if (onOpenExternalChapter != null && chapter.externalUrl != null) {
@@ -724,7 +725,7 @@ fun ComicChaptersScreen(
                                 },
                                 onLongPress = {
                                     // 长按普通章节 = 进入多选并自动选中该话（顶栏随之切换）
-                                    if (textMode) actionId = chapter.id else if (chapter.id in selectableIds) {
+                                    if (chapter.id in selectableIds) {
                                         selectionMode = true
                                         if (chapter.id !in selectedChapterIds) toggleChapter(chapter.id)
                                     }
@@ -984,7 +985,7 @@ private fun ChapterCardSpec(
             ) {
                 when {
                     selecting -> if (canSelect) CheckCircleSpec(checked = checked)
-                    external || textMode -> WenkuIcon(WenkuSymbol.Forward, size = 18.dp, tint = textMuted)
+                    external -> WenkuIcon(WenkuSymbol.Forward, size = 18.dp, tint = textMuted)
                     else -> {
                         val running = downloading && !paused && !downloaded
                         val label = when {
@@ -1279,7 +1280,7 @@ private fun ComicHeroHeader(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                 .background(colors.panel)
         ) {
-            if (!textMode && !book.cover.isNullOrBlank()) {
+            if (!book.cover.isNullOrBlank()) {
                 AsyncImage(
                     model = book.cover,
                     contentDescription = null,
@@ -1418,7 +1419,7 @@ private fun ComicHeroHeader(
                     onClick = { descriptionExpanded = !descriptionExpanded }, compact = true,
                     wenkuSymbol = if (descriptionExpanded) WenkuSymbol.Up else WenkuSymbol.Down)
             }
-        } else if (!textMode) {
+        } else {
             Text(tr("源站暂未提供简介"), modifier = Modifier.padding(top = 12.dp),
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
