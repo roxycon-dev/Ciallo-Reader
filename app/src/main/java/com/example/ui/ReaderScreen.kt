@@ -3247,11 +3247,11 @@ fun ReaderScreen(
                                                     PullOutDropdownMenuItem(
                                                         text = { Text(com.example.i18n.AppLocale.t("全文搜索")) },
                                                         leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperOpen { isAutoScrolling = false; showSearchDialog = true }
+                                                        onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; isAutoScrolling = false; showSearchDialog = true }
                                                     )
                                                     PullOutDropdownMenuItem(
                                                         text = { Text(tr("词典查词")) },
-                                                        leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
+                                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
                                                         onClick = com.example.ui.components.paperOpen {
                                                             showReaderMoreMenu = false
                                                             isAutoScrolling = false
@@ -3278,11 +3278,6 @@ fun ReaderScreen(
                                                                 if (isAutoScrolling && isTtsPlaying) ttsManager.pause()
                                                             }
                                                         }
-                                                    )
-                                                    PullOutDropdownMenuItem(
-                                                        text = { Text(com.example.i18n.AppLocale.t("排版设置")) },
-                                                        leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; showSettingsSheet = true }
                                                     )
                                                 }
                                             }

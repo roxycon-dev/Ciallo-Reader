@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.7.2.1 release notes (289)](docs/release-1.7.2.1-2026-12-14.md) · Search and dictionary now use distinct icons, and text selection is configured only in the reader.
+
 [1.7.1 release notes (287)](docs/release-1.7.1-2026-12-12.md) · Download one chapter or long-press to select several. If a chapter is unreadable, you can save the others and fill gaps later.
 
 [Discovery and shelf](#discovery-and-shelf) · [Novels and ebooks](#novels-and-ebooks) · [Listening and annotations](#listening-dictionaries-and-annotations) · [Manga](#manga) · [Stats and appearance](#stats-and-appearance) · [Built-in sources](#built-in-sources) · [Backups and transfers](#backups-and-device-transfer) · [Getting started](#getting-started)

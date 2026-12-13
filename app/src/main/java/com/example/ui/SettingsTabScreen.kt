@@ -552,13 +552,6 @@ fun SettingsTabScreen(
                 item(key = "reading_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("02", "READING", str.t("阅读与交互"))
                 }
-                item(key = "settings-reader-selection") {
-                    SettingsGroup {
-                        GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                            com.example.ui.reader.ReaderSelectionControls(prefs, Modifier.padding(16.dp))
-                        }
-                    }
-                }
                 item(key = "settings-屏幕方向") {
                     SettingsGroup {
                         GlassCard(

@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.7.2.1 更新说明（289）](docs/release-1.7.2.1-2026-12-14.md)：区分全文搜索与查词图标，精简阅读器菜单，选段设置只留在阅读器内。
+
 [1.7.2 更新说明（288）](docs/release-1.7.2-2026-12-14.md)：小说长按选段、缩页分流，选段支持独立开关和时长设置。
 
 [1.7.1 更新说明（287）](docs/release-1.7.1-2026-12-12.md) · 小说在线目录支持单章下载、长按多选和整本补缺。个别章节有问题时，先保存其余可读章节。

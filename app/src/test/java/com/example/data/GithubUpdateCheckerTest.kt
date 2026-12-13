@@ -33,6 +33,12 @@ class GithubUpdateCheckerTest {
         }
     }
 
+    @Test fun fourPartPatchUpgradesFromBaseVersion() = runBlocking {
+        val result = checker { 200 to """{"tag_name":"v1.7.2.1","draft":false,"prerelease":false}""" }
+            .check("1.7.2")
+        assertEquals("https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.7.2.1", result.releaseUrl)
+    }
+
     @Test fun newVersionLinksToItsExactOfficialRelease() = runBlocking {
         val result=checker { request ->
             assertTrue(request.header("User-Agent")!!.startsWith("Ciallo-Reader/"))
