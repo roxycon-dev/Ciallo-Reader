@@ -73,7 +73,7 @@ internal class LiquidSegmentView(context: Context) : View(context) {
         val reductionChanged = reduceMotion != reduced
         reduceMotion = reduced
         if (countChanged || physics.count == 0) resizePhysics(selected)
-        if (textureChanged) rebuildTextures()
+        if (textureChanged || colorChanged) rebuildTextures()
         if (colorChanged) invalidate()
         if (selectedId != selected || countChanged) {
             selectedId = selected
@@ -106,20 +106,21 @@ internal class LiquidSegmentView(context: Context) : View(context) {
             glyphBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8)
         }
         val background = trackBitmap ?: return
+        val shadow = inkColor and 0x00ffffff
         val glyphs = glyphBitmap ?: return
         background.eraseColor(baseColor); glyphs.eraseColor(Color.TRANSPARENT)
         val c = Canvas(background)
         val h = height.toFloat(); val w = width.toFloat()
         paint.shader = LinearGradient(0f, 0f, 0f, h,
-            intArrayOf(if (dark) 0x56000000 else 0x2b825a50, if (dark) 0x0dffffff else 0x12825a50),
+            intArrayOf(if (dark) 0x56000000 else (shadow or 0x21000000), if (dark) 0x0dffffff else (shadow or 0x0c000000)),
             null, Shader.TileMode.CLAMP)
         c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
         // Inset shadow is baked once, clipped to the groove; bottom lip is baked too.
         c.save(); heart.reset(); heart.addRoundRect(0f, 0f, w, h, h / 2, h / 2, Path.Direction.CW); c.clipPath(heart)
         paint.shader = LinearGradient(0f, 0f, 0f, 8f * scale,
-            if (dark) 0x66000000 else 0x38702319, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            if (dark) 0x66000000 else (shadow or 0x28000000), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, 8f * scale, paint)
-        paint.shader = null; paint.color = if (dark) 0x1affffff else 0x286e463c
+        paint.shader = null; paint.color = if (dark) 0x1affffff else (shadow or 0x20000000)
         for (i in 1 until options.size) {
             val x = (4f + physics.slotWidth * i) * scale
             c.drawRect(x - .5f * scale, h * .32f, x + .5f * scale, h * .68f, paint)
@@ -317,6 +318,7 @@ internal class LiquidSegmentView(context: Context) : View(context) {
             val paletteKey = (accent.toLong() shl 32) or (ink.toLong() and 0xffffffffL)
             if (palette != paletteKey || lastSecondary != secondary) {
                 shader.setFloatUniform("accent", Color.red(accent) / 255f, Color.green(accent) / 255f, Color.blue(accent) / 255f)
+                shader.setFloatUniform("shadowTint", Color.red(ink) / 510f, Color.green(ink) / 510f, Color.blue(ink) / 510f)
                 shader.setFloatUniform("ink", Color.red(ink) / 255f, Color.green(ink) / 255f, Color.blue(ink) / 255f)
                 shader.setFloatUniform("glow", (Color.red(accent) * .75f + Color.red(secondary) * .25f) / 255f,
                     (Color.green(accent) * .75f + Color.green(secondary) * .25f) / 255f,

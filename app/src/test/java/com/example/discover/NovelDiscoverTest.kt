@@ -25,7 +25,7 @@ class NovelDiscoverTest {
     private val models = mutableListOf<DiscoverViewModel>()
     @Before fun setup() {
         Dispatchers.setMain(dispatcher)
-        DiscoverPartition.entries.forEach { p -> val s = DiscoverStore(context, p); s.prefs.edit().clear().putBoolean("cache", false).commit(); s.cache.edit().clear().commit() }
+        DiscoverPartition.entries.forEach { p -> val s = DiscoverStore(context, p); s.prefs.edit().clear().putBoolean("cache", false).commit(); s.clearCache() }
     }
     @After fun cleanup() { models.forEach { it.viewModelScope.cancel() }; Dispatchers.resetMain() }
     private fun model(manager: SourceManager, p: DiscoverPartition) = DiscoverViewModel(manager, DiscoverStore(context, p), p).also(models::add)

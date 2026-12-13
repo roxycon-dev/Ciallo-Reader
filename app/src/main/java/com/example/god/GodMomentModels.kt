@@ -302,25 +302,6 @@ fun godPageHeaders(headers: Map<String, String>, referer: String?): Map<String, 
     }
 
 /**
- * 跨路由打开神回编辑窗口的信标（进程内一次性）。
- * 排行榜 / 设置页把要编辑的实体放进来 → navigate("god_editor") → 路由读走并清空。
- */
-object GodMomentEditTarget {
-    @Volatile
-    var entity: GodMomentEntity? = null
-}
-
-/**
- * 排行榜 → 书籍详情页的跳转信标（进程内一次性）。
- * 从排行榜点条目时写入 chapterId，详情页进入后读取并滚动定位 + 金色高亮脉冲，
- * 读完即清空（避免二次进入误触发）。
- */
-object GodMomentJumpState {
-    @Volatile
-    var chapterId: String? = null
-}
-
-/**
  * 排行榜 → 设置页「神回设置」分区的跳转信标（进程内一次性）。
  * 陈列方式按钮点击时置位；设置页进入后读取并动画滚动到神回分区，读完即清空。
  */

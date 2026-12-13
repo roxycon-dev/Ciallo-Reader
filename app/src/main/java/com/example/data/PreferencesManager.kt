@@ -13,6 +13,10 @@ class PreferencesManager(context: Context) {
         get() = prefs.getBoolean("multi_language_online_lookup", true)
         set(value) = prefs.edit().putBoolean("multi_language_online_lookup", value).apply()
 
+    var onlineFontSize: Float
+        get() = prefs.getFloat("online_font_size", 17f).coerceIn(12f, 26f)
+        set(value) = prefs.edit().putFloat("online_font_size", value).apply()
+
     var fontSize: Float
         get() = prefs.getFloat("font_size", 18f)
         set(value) = prefs.edit().putFloat("font_size", value).apply()
@@ -51,6 +55,26 @@ class PreferencesManager(context: Context) {
     var fontFamilyIndex: Int
         get() = prefs.getInt("font_family_index", 0)
         set(value) = prefs.edit().putInt("font_family_index", value).apply()
+
+    /** A zero delay follows the system's long-press accessibility setting. */
+    var readerSelectionEnabled: Boolean
+        get() = prefs.getBoolean("reader_selection_enabled", true)
+        set(value) = prefs.edit().putBoolean("reader_selection_enabled", value).apply()
+
+    var readerSelectionHoldMs: Int
+        get() = normalizeSelectionHoldMs(prefs.getInt("reader_selection_hold_ms", 0))
+        set(value) = prefs.edit().putInt("reader_selection_hold_ms", normalizeSelectionHoldMs(value)).apply()
+
+    private fun normalizeSelectionHoldMs(value: Int): Int =
+        if (value <= 0) 0 else value.coerceIn(250, 2000)
+
+    internal fun observeReaderSelection(onChange: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "reader_selection_enabled" || key == "reader_selection_hold_ms") onChange()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     var pageTurnMode: Int
         get() = prefs.getInt("page_turn_mode", 0) // 0: 3D仿真, 1: 覆盖, 2: 平移, 3: 渐变, 4: 滚动

@@ -40,7 +40,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Debug-only, self-driven real input. No Espresso/Compose-test runtime enters the measured process. */
-@androidx.annotation.RequiresApi(31)
 class MotionResourceProbeActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val bounds = HashMap<String, Rect>()
@@ -69,6 +68,11 @@ class MotionResourceProbeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // GPU_DURATION and DEADLINE are not available on API 24–30.
+        if (android.os.Build.VERSION.SDK_INT < 31) {
+            finish()
+            return
+        }
         coldWall = SystemClock.elapsedRealtimeNanos()
         coldCpu = Debug.threadCpuTimeNanos()
         coldProcessCpu = android.os.Process.getElapsedCpuTime()
@@ -200,7 +204,7 @@ class MotionResourceProbeActivity : ComponentActivity() {
         startCpu = Debug.threadCpuTimeNanos()
         startProcessCpu = android.os.Process.getElapsedCpuTime()
         startWall = SystemClock.elapsedRealtimeNanos()
-        Trace.beginAsyncSection("motion_cpu_gpu_measured", 42)
+        if (android.os.Build.VERSION.SDK_INT >= 31) Trace.beginAsyncSection("motion_cpu_gpu_measured", 42)
         measuring.set(true)
         scheduleSequence(SystemClock.uptimeMillis() + 50)
         handler.postDelayed(::finishMeasure, 4300)
@@ -208,7 +212,7 @@ class MotionResourceProbeActivity : ComponentActivity() {
 
     private fun finishMeasure() {
         measuring.set(false)
-        Trace.endAsyncSection("motion_cpu_gpu_measured", 42)
+        if (android.os.Build.VERSION.SDK_INT >= 31) Trace.endAsyncSection("motion_cpu_gpu_measured", 42)
         val cpu = Debug.threadCpuTimeNanos() - startCpu
         val processCpu = android.os.Process.getElapsedCpuTime() - startProcessCpu
         val wall = SystemClock.elapsedRealtimeNanos() - startWall

@@ -1,5 +1,12 @@
 package com.example.ui
 
+import com.example.i18n.readerPluralResource
+import com.example.i18n.readerStringResource
+import com.example.ui.wenku.shelfFormat
+import com.example.ui.wenku.EditorialCover
+import androidx.compose.ui.semantics.heading
+import com.example.ui.shelf.shelfActions
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.i18n.tr
 
 import com.example.ui.wenku.wenkuPagePart
@@ -211,6 +218,8 @@ fun HomeScreen(
     favoriteCategories: List<String> = emptyList(),
     /** 隐私模式里的开关：为 true 时「我喜欢的」需先验证 PIN 才显示内容 */
     favoritesProtected: Boolean = false,
+    favoritesUnlocked: Boolean = false,
+    onUnlockFavorites: suspend (String) -> Boolean = { false },
     onVerifyPrivacyPin: (suspend (String) -> Boolean)? = null,
     onAddFavoriteCategory: (String) -> Unit = {},
     onRenameFavoriteCategory: (String, String) -> Unit = { _, _ -> },
@@ -225,10 +234,8 @@ fun HomeScreen(
     // 那个滑条一调大，书架上的书就会变得过于圆润。飞行动画的起点/落点也用同一个值，
     // 保证首帧与卡片严丝合缝。
     val shelfCardRadius = 14.dp
-    val sharedTransitionScope = com.example.LocalSharedTransitionScope.current
     val reduceMotion = LocalReduceMotion.current
     val shelfMotion = com.example.ui.shelf.rememberShelfMotionState()
-    val animatedVisibilityScope = com.example.LocalNavAnimatedVisibilityScope.current
     val streakDays by streakDaysFlow.collectAsStateWithLifecycle()
 
     val shelfContext = LocalContext.current
@@ -278,13 +285,11 @@ fun HomeScreen(
     var protectionRemovalId by remember { mutableStateOf<Int?>(null) }
 
     /* ── 「我喜欢的」板块：与「我的书架」平行，同一页往下滚即是 ── */
-    var favoriteCategory by remember { mutableStateOf(com.example.ui.favorite.ALL_FAV_CATEGORY) }
-    /** 隐私：本进程内是否已验证过 PIN（与受保护分类同一套密码） */
-    var favoritesUnlocked by remember { mutableStateOf(false) }
+    var favoriteCategory by rememberSaveable { mutableStateOf(com.example.ui.favorite.ALL_FAV_CATEGORY) }
     var favoritesPinFor by remember { mutableStateOf(false) }
     // 只在隐私模式整体开启时才上锁：否则关掉隐私模式后这里会永远要求验证、又验证不过
     val favoritesLocked = favoritesProtected && privacyModeEnabled && !favoritesUnlocked
-    var favoriteSort by remember { mutableStateOf(com.example.ui.favorite.FavoriteSort.RECENT_FAVORITE) }
+    var favoriteSort by rememberSaveable { mutableStateOf(com.example.ui.favorite.FavoriteSort.RECENT_FAVORITE) }
     var favoriteRefreshing by remember { mutableStateOf(false) }
     /** 多选 / 拖拽状态机（书架书籍：长按进入 → 滑动连选 → 再长按拖到分类或 ♡） */
     val shelfSelection = com.example.ui.shelf.rememberShelfSelectionState()
@@ -458,7 +463,7 @@ fun HomeScreen(
     }
 
     // 书架排序：0=默认导入顺序 1=按标题 A-Z 2=最近阅读优先
-    var sortBy by remember { mutableIntStateOf(0) }
+    var sortBy by rememberSaveable { mutableIntStateOf(0) }
     // library_reflow.dart: keep every card anchored to its previous rect for one 420ms pass.
     // The clock is a plain float state so `begin()` can snapshot synchronously at 0 before the
     // order changes; the animation writes it in a coroutine.
@@ -518,7 +523,7 @@ fun HomeScreen(
             val fav = item.favorite
             val cover = fav.localThumbPath ?: fav.coverUrl
             com.example.data.Book(
-                id = -(kotlin.math.abs(item.key.hashCode()) + 1),
+                id = item.key.hashCode() or Int.MIN_VALUE,
                 title = fav.title,
                 author = fav.author.ifBlank { str.t("未知作者") },
                 filePath = "",
@@ -526,7 +531,8 @@ fun HomeScreen(
                 contentType = "COMIC",
                 totalChapters = item.downloadedChapters,
                 lastReadTime = item.progress?.lastReadAt ?: fav.favoritedAt,
-            ).apply { isCoverValid = fav.localThumbPath != null }
+                isCoverValid = fav.localThumbPath != null,
+            )
         }
     }
     val favById = remember(favSorted) { favShelfBooks.zip(favSorted).associate { it.first.id to it.second } }
@@ -699,8 +705,8 @@ fun HomeScreen(
     if (favoritesPinFor) {
         com.example.ui.privacy.PrivacyPinOverlay(
             mode = com.example.ui.privacy.PinEntryMode.VERIFY,
-            onPinVerified = { pin -> onVerifyPrivacyPin?.invoke(pin) ?: false },
-            onAccepted = { favoritesUnlocked = true },
+            onPinVerified = onUnlockFavorites,
+            onAccepted = { favoritesPinFor = false },
             onDismiss = { favoritesPinFor = false },
         )
     }
@@ -996,7 +1002,11 @@ fun HomeScreen(
                         // 「我喜欢的」是并列板块：即使书架一本本地书都没有，只要还有收藏，
                         // 也得把整页（含收藏板块）渲染出来 —— 只有两边都空才走整页空态。
                         if (books.isEmpty() && favoriteItems.isEmpty()) {
-                            // EXQUISITE EMPTY STATE
+                            Text(
+                                str.t("我的书架"),
+                                modifier = Modifier.padding(horizontal = shelfSidePadding).semantics { heading() },
+                                style = MaterialTheme.typography.titleLarge,
+                            )
                             var isVisible by remember { mutableStateOf(false) }
                             LaunchedEffect(Unit) {
                                 isVisible = true
@@ -1185,29 +1195,7 @@ fun HomeScreen(
                                                                 )
                                                         )
                                                     } else {
-                                                        Column(
-                                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                                            verticalArrangement = Arrangement.Center,
-                                                            modifier = Modifier.padding(12.dp)
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Filled.AutoAwesome,
-                                                                contentDescription = null,
-                                                                tint = MintGold,
-                                                                modifier = Modifier.size(24.dp)
-                                                            )
-                                                            Spacer(modifier = Modifier.height(10.dp))
-                                                            Text(
-                                                                text = currentlyReading.title,
-                                                                fontSize = 12.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = Color.White,
-                                                                maxLines = 3,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                textAlign = TextAlign.Center,
-                                                                lineHeight = 16.sp
-                                                            )
-                                                        }
+                                                        EditorialCover(currentlyReading.title, currentlyReading.author, currentlyReading.shelfFormat())
                                                     }
 
                                                     // Decorative spine overlay on top of everything
@@ -1291,7 +1279,7 @@ fun HomeScreen(
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ShelfRegionHeading(
                                             "01", "PERSONAL COLLECTION", str.t("我的书架"),
-                                            str.books(sortedBooks.size),
+                                            readerPluralResource(R.plurals.shelf_book_count, sortedBooks.size, sortedBooks.size),
                                         ) {
                                             ShelfViewControl(use3dShelf) {
                                                 use3dShelf = !use3dShelf
@@ -1338,6 +1326,13 @@ fun HomeScreen(
                                                 emphasized = false,
                                                 wenkuSymbol = com.example.ui.wenku.WenkuSymbol.FolderAdd
                                             ) { showAddCategoryDialog = true }
+                                            if (!selectedCategoryLocked && sortedBooks.isNotEmpty() &&
+                                                shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE) {
+                                                HomeActionChip(Icons.Filled.MoreVert, readerStringResource(R.string.shelf_manage), false,
+                                                    com.example.ui.wenku.WenkuSymbol.More) {
+                                                    shelfSelection.beginManaging(sortedBooks.first().id.toString())
+                                                }
+                                            }
                                         }
 
                                         // 第七轮第 5.2/6.1 条：分类 Tab——可横向滚动的真实分类列表
@@ -1407,6 +1402,8 @@ fun HomeScreen(
                                             modifier = Modifier.fillMaxWidth().wenkuReveal(0),
                                             scopeKey = "shelf:$selectedCategory",
                                             downloadedComicIds = downloadedComics.keys,
+                                            onManage = { shelfSelection.enterSelection(it.id.toString()) },
+                                            onShowAll = { use3dShelf = false; shelfPrefs.shelfUses3dView = false },
                                         )
                                     }
                                 }
@@ -1579,7 +1576,8 @@ fun HomeScreen(
                                                         scaleY = scaleAnim * selectedScale * pressScale
                                                         alpha = dimAlpha
                                                     }
-                                                    .then(itemBounds(book.id.toString())),
+                                                    .then(itemBounds(book.id.toString()))
+                                                    .shelfActions(shelfSelection, book.id.toString(), book.title) { openShelfCard(book) },
                                                 horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
                                             val isThemeDark = com.example.ui.theme.LocalAppDarkTheme.current
@@ -1671,37 +1669,7 @@ fun HomeScreen(
                                                             )
                                                     )
                                                 } else {
-                                                    Column(
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.SpaceBetween,
-                                                        modifier = Modifier.fillMaxHeight().padding(8.dp)
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Filled.MenuBook,
-                                                            contentDescription = null,
-                                                            tint = MintPrimary.copy(alpha = 0.6f),
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                            
-                                                        Text(
-                                                            text = book.title,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 3,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            textAlign = TextAlign.Center,
-                                                            lineHeight = 14.sp,
-                                                            modifier = Modifier.padding(horizontal = 4.dp)
-                                                        )
-
-                                                        Text(
-                                                            text = if (book.isComic) tr("漫画") else "TXT",
-                                                            fontSize = 9.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (book.isComic) Color(0xFFFF6B6B) else MintGold.copy(alpha = 0.8f)
-                                                        )
-                                                    }
+                                                    EditorialCover(book.title, book.author, book.shelfFormat())
                                                 }
 
                                                 // Cover Spine shadow overlay on top of everything
@@ -1819,7 +1787,7 @@ fun HomeScreen(
                                             val isDownloadedComic = book.id in downloadedComics
                                             if (isDownloadedComic || (book.totalChapters > 0 && book.currentChapterIndex > 0 && !book.isFinished)) {
                                                 Text(
-                                                    text = if (isDownloadedComic) str.downloadedChapterCount(book.totalChapters)
+                                                    text = if (isDownloadedComic) readerPluralResource(R.plurals.shelf_chapter_count, book.totalChapters, book.totalChapters)
                                                         else "${book.currentChapterIndex}/${book.totalChapters} 章",
                                                     fontSize = 9.sp,
                                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
@@ -1846,7 +1814,7 @@ fun HomeScreen(
                                 ) {
                                     ShelfRegionHeading(
                                         "02", "FAVOURITE COLLECTION", str.t("我喜欢的"),
-                                        if (favoritesLocked) str.t("已锁定") else str.books(favSorted.size),
+                                        if (favoritesLocked) str.t("已锁定") else readerPluralResource(R.plurals.shelf_book_count, favSorted.size, favSorted.size),
                                     ) {
                                         if (!favoritesLocked && favoriteItems.isNotEmpty()) {
                                             ShelfViewControl(use3dFavorites) {
@@ -1989,7 +1957,13 @@ fun HomeScreen(
                                         books = favShelfBooks,
                                         onBookClick = { picked -> favById[picked.id]?.let(onOpenFavorite) },
                                         modifier = Modifier.fillMaxWidth().wenkuReveal(0),
-                                        scopeKey = "favorites"
+                                        scopeKey = "favorites",
+                                        onManage = { book ->
+                                            favById[book.id]?.let {
+                                                shelfSelection.enterSelection(com.example.ui.shelf.favShelfKey(it.key))
+                                            }
+                                        },
+                                        onShowAll = { use3dFavorites = false; shelfPrefs.favoritesUse3dView = false }
                                     )
                                 }
                             } else {
@@ -2008,7 +1982,8 @@ fun HomeScreen(
                                                 placementSpec = if (reduceMotion || shelfSelection.phase == com.example.ui.shelf.ShelfPhase.DRAGGING) null else AppMotion.reorder(),
                                                 fadeOutSpec = if (reduceMotion || favoritesLocked) null else tween(150),
                                             )
-                                            .shelfCapture(shelfMotion, favKey).then(itemBounds(favKey)),
+                                            .shelfCapture(shelfMotion, favKey).then(itemBounds(favKey))
+                                                    .shelfActions(shelfSelection, favKey, item.favorite.title) { onOpenFavorite(item) },
                                         coverModifier = shelfSelection.coverBoundsModifier(favKey),
                                         selected = favSelected,
                                         // 勾选框按**板块**判定（与书架卡片同一套规则）：
@@ -2035,7 +2010,7 @@ fun HomeScreen(
                                     // 改用全 App 统一的下发值
                                     Column(modifier = Modifier.padding(bottom = LocalAppBottomInset.current)) {
                                         Text(
-                                            text = str.t("阅读统计"),
+                                            text = readerStringResource(R.string.reading_stats),
                                             fontSize = 20.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = adaptiveTitleColor(),

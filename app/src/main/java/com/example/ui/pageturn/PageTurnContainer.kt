@@ -20,7 +20,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -67,7 +66,6 @@ import kotlin.math.abs
  * （纸浆把墨迹透过来那种质感），而不是一块空纸板上飘着鬼影。
  * 纸张色调与柱面明暗仍叠在它**上面**，所以纸面的温润质感和柱面立体感不受影响。
  */
-private const val BACKSIDE_CONTENT_ALPHA = 0.88f
 
 /** 展示文案在读取时翻译：枚举在类加载期初始化，构造期翻译会把语言冻住。 */
 enum class PageTurnType(val id: Int, private val rawTitle: String, private val rawDescription: String) {
@@ -98,7 +96,7 @@ fun PageTurnContainer(
     // 点击位置命中正文插图时回调（返回 true=已打开全屏，宿主跳过翻页分派）
     onImageTapAt: ((androidx.compose.ui.geometry.Offset) -> Boolean)? = null,
     pageKey: Any = Unit,
-    /** 中间区域长按 1s：触发串珠快速翻页（PageScrubberOverlay）。 */
+    /** 长按空白区域，或关闭选段后长按正文：触发串珠快速翻页（PageScrubberOverlay）。 */
     onLongPressCenter: (() -> Unit)? = null,
     /** 菜单（顶/底栏）打开时不再响应点击翻页/切章，避免“想关菜单却切了章”。 */
     menuVisible: Boolean = false,
@@ -123,31 +121,36 @@ fun PageTurnContainer(
         PageTurnType.SCROLL -> 0
     }
     var touchOrigin by remember { mutableStateOf(Offset.Zero) }
-    val zoneModifier = Modifier.onGloballyPositioned { touchOrigin = it.positionInWindow(); touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }.touchZoneGestures(touchBinding.zones, { if (minimalMode) minimalDistance else it * .15f }, touchBinding.onAction,
-        enabled = pageTurnMode != PageTurnType.SCROLL.id,
-        menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true }, onLongPress = onLongPressCenter,
-        defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) })
-    if (com.example.ui.components.LocalRenderQuality.current.minimal) {
-        var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    if (minimalMode) {
         val next by rememberUpdatedState(onNextPage)
         val previous by rememberUpdatedState(onPrevPage)
-        val center by rememberUpdatedState(onClickCenter)
-        val left by rememberUpdatedState(onClickLeft)
-        val right by rememberUpdatedState(onClickRight)
-        val imageTap by rememberUpdatedState(onImageTapAt)
         val menu by rememberUpdatedState(menuVisible)
-        Box(modifier.then(zoneModifier).fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
-            .pointerInput(pageKey, touchBinding.zones) {
-                if (touchBinding.zones != null) return@pointerInput
-                detectTapGestures { point ->
-                    com.example.ui.components.recordPaperTouch(point + origin, density)
-                    if (menu) center()
-                    else if (imageTap?.invoke(point + origin) != true) {
-                        when { point.x < size.width / 3f -> left(); point.x > size.width * 2f / 3f -> right(); else -> center() }
+        // Minimal rendering still uses the same long-press owner as the animated modes.
+        // Keep its original 48 dp drag threshold and left / centre / right tap callbacks.
+        val defaultZones = touchBinding.zones == null
+        Box(modifier.fillMaxSize()
+            .onGloballyPositioned {
+                touchOrigin = it.positionInWindow()
+                touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, Size(it.size.width.toFloat(), it.size.height.toFloat())))
+            }
+            .touchZoneGestures(
+                zones = touchBinding.zones.orEmpty(),
+                defaultDistance = { minimalDistance },
+                onAction = { action ->
+                    if (!defaultZones) touchBinding.onAction(action)
+                    else when (action) {
+                        TouchAction.PREVIOUS -> onClickLeft()
+                        TouchAction.NEXT -> onClickRight()
+                        else -> onClickCenter()
                     }
-                }
-            }.pointerInput(pageKey, touchBinding.zones) {
-                if (touchBinding.zones != null) return@pointerInput
+                },
+                enabled = pageTurnMode != PageTurnType.SCROLL.id,
+                menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true },
+                onLongPress = onLongPressCenter, nativePageDrag = defaultZones, prioritizeChildTap = defaultZones,
+                defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) }
+            )
+            .pointerInput(pageKey, touchBinding.zones, pageTurnMode) {
+                if (!defaultZones || pageTurnMode == PageTurnType.SCROLL.id) return@pointerInput
                 var distance = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { distance = 0f }, onDragCancel = { distance = 0f },
@@ -158,6 +161,7 @@ fun PageTurnContainer(
     }
     val paper = rememberPaperPalette(paperColor)
     val coroutineScope = rememberCoroutineScope()
+    val hold = com.example.ui.reader.LocalReaderHold.current
     val haptic = LocalHapticFeedback.current
 
     // Stable animatables across page turns - never recreate/destroy on pageKey change
@@ -210,7 +214,7 @@ fun PageTurnContainer(
             .fillMaxSize()
             .clipToBounds()
             .onGloballyPositioned { containerOffsetInWindow = it.positionInWindow() }
-            .pointerInput(pageTurnMode, touchBinding.zones) {
+            .pointerInput(hold, pageTurnMode, touchBinding.zones) {
                 // 滚动阅读模式：手势完全交给阅读器自身的滚动容器处理，
                 // 这里不再拦截点击/拖拽，避免“下滑误触菜单/误切章节”。
                 if (mode == PageTurnType.SCROLL) {
@@ -233,16 +237,17 @@ fun PageTurnContainer(
                     var totalX = 0f
                     var totalY = 0f
                     var isDrag = false
+                    var chargedDuringDrag = false
                     var activeMode = 0 // 0: uncommitted, 1: horizontal page turn, 2: pull-down bookmark
                     var longPressFired = false
                     var tapConsumedByChild = false
 
                     val touchSlop = viewConfiguration.touchSlop
                     val screenWidth = size.width.toFloat()
-                    // 长按触发区扩展到整个页面：任意位置静置 1s 均可唤出串珠快速翻页
+                    // 正文按下时预留给选段，空白区域的缩页计时不依赖自定义选段时长。
                     var longPressArmed = customZones == null
                     var lastUptime = down.uptimeMillis
-                    val longPressDeadline = down.uptimeMillis + 1000L
+                    val longPressDeadline = down.uptimeMillis + com.example.ui.reader.scrubHoldMillis(viewConfiguration.longPressTimeoutMillis)
 
                     while (true) {
                         val event = if (longPressArmed) {
@@ -253,12 +258,14 @@ fun PageTurnContainer(
                             awaitPointerEvent()
                         }
                         if (event == null) {
-                            // 中间区域静置 1s：触发串珠快速翻页
+                            // 长按无选段预留的区域：触发串珠快速翻页
                             longPressArmed = false
-                            if (!isDrag && !latestMenuVisible) {
+                            if (!isDrag && !latestMenuVisible && hold?.textReserved(down) != true) {
                                 longPressFired = true
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnLongPressCenter?.invoke()
+                                latestOnLongPressCenter?.takeIf { hold?.claim(down) != false }?.let { showScrubber ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showScrubber()
+                                }
                                 // 吞掉余下事件直到抬起：防止遮罩出现前底层误翻页
                                 while (true) {
                                     val drain = awaitPointerEvent()
@@ -274,8 +281,12 @@ fun PageTurnContainer(
                         val currentChange = event.changes.firstOrNull { it.id == down.id } ?: break
                         releasePosition = currentChange.position
                         velocity.addPosition(currentChange.uptimeMillis, currentChange.position)
-                        if (event.changes.count { it.pressed } > 1 || currentChange.isConsumed) { cancelled = true; break }
+                        if (event.changes.count { it.pressed } > 1 || currentChange.isConsumed || hold?.claimed(down) == true) { cancelled = true; break }
                         if (!currentChange.pressed) {
+                            if (!isDrag && hold?.ignorePendingRelease(down, currentChange.uptimeMillis, viewConfiguration.longPressTimeoutMillis) == true) {
+                                cancelled = true
+                                break
+                            }
                             // up 已被子层（正文内嵌图片的 clickable 等）消费：
                             // 该次触摸属于内容交互（如打开图片全屏），不再分派翻页/菜单
                             tapConsumedByChild = currentChange.isConsumed
@@ -309,6 +320,9 @@ fun PageTurnContainer(
                             } else if (activeMode == 2) {
                                 val rawY = totalY.coerceAtLeast(0f)
                                 val dampedPx = (rawY * 0.5f).coerceIn(0f, 160f)
+                                if (dampedPx >= 80f && !chargedDuringDrag)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                chargedDuringDrag = dampedPx >= 80f
                                 coroutineScope.launch {
                                     pullDownOffset.snapTo(dampedPx)
                                 }
@@ -319,13 +333,13 @@ fun PageTurnContainer(
                     if (isDrag) {
                         if (activeMode == 2) {
                             val currentPull = pullDownOffset.value
-                            if (currentPull >= 80f || totalY >= 160f) {
+                            if (!cancelled && (currentPull >= 80f || totalY >= 160f)) {
                                 latestOnToggleBookmark?.invoke()
                             }
                             coroutineScope.launch {
                                 pullDownOffset.animateTo(
                                     0f,
-                                    spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioMediumBouncy)
+                                    com.example.ui.wenku.WenkuMotion.spring()
                                 )
                             }
                         } else if (activeMode == 1 && mode != PageTurnType.SCROLL) {
@@ -348,7 +362,11 @@ fun PageTurnContainer(
                                 turnJob = coroutineScope.launch {
                                     try {
                                         val target = if (forward) -screenWidth else screenWidth
-                                        dragOffset.animateTo(target, tween(turnDurationMs))
+                                        val remaining = target - dragOffset.value
+                                        val speed = release.x.takeIf { it.isFinite() } ?: 0f
+                                        dragOffset.animateTo(target,
+                                            releasePageSpec(remaining, screenWidth, speed, turnDurationMs),
+                                            initialVelocity = speed)
                                         if (forward) {
                                             latestOnNextPage()
                                         } else {
@@ -363,7 +381,8 @@ fun PageTurnContainer(
                                 }
                             } else {
                                 coroutineScope.launch {
-                                    dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    dragOffset.animateTo(0f, com.example.ui.wenku.WenkuMotion.spring(),
+                                        initialVelocity = if (cancelled) 0f else release.x.coerceIn(-screenWidth * 4, screenWidth * 4))
                                 }
                             }
                         }
@@ -391,7 +410,7 @@ fun PageTurnContainer(
                                 } else {
                                     turnJob = coroutineScope.launch {
                                         try {
-                                            dragOffset.animateTo(-screenWidth * 0.05f, tween(com.example.ui.wenku.WenkuMotion.CONTACT_MS))
+
                                             dragOffset.animateTo(screenWidth, tween(turnDurationMs))
                                             latestOnPrevPage()
                                         } finally {
@@ -412,7 +431,7 @@ fun PageTurnContainer(
                                 } else {
                                     turnJob = coroutineScope.launch {
                                         try {
-                                            dragOffset.animateTo(screenWidth * 0.05f, tween(com.example.ui.wenku.WenkuMotion.CONTACT_MS))
+
                                             dragOffset.animateTo(-screenWidth, tween(turnDurationMs))
                                             latestOnNextPage()
                                         } finally {
@@ -433,13 +452,13 @@ fun PageTurnContainer(
     ) {
         val widthPx = constraints.maxWidth.toFloat()
         val heightPx = constraints.maxHeight.toFloat()
-        val currentDrag = dragOffset.value
-        val currentPull = pullDownOffset.value
-        val pullProgress = (currentPull / 80f).coerceIn(0f, 1f)
+        val pullVisible by remember { derivedStateOf { pullDownOffset.value > 3f } }
+        val charged by remember { derivedStateOf { pullDownOffset.value >= 80f } }
+        val direction by remember { derivedStateOf { dragOffset.value.compareTo(0f) } }
 
         // Pull-down Indicator Charge Bar Header Overlay
-        if (currentPull > 3f) {
-            val isCharged = pullProgress >= 1f
+        if (pullVisible) {
+            val isCharged = charged
             val iconScale by animateFloatAsState(
                 targetValue = if (isCharged) 1.25f else 1.0f,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioHighBouncy),
@@ -449,7 +468,8 @@ fun PageTurnContainer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height((currentPull * 0.9f).dp.coerceAtMost(100.dp))
+                    .height(52.dp)
+                    .graphicsLayer { translationY = (pullDownOffset.value * .9f - size.height) / 2f }
                     .align(Alignment.TopCenter),
                 contentAlignment = Alignment.Center
             ) {
@@ -476,7 +496,7 @@ fun PageTurnContainer(
                             modifier = Modifier.size(32.dp)
                         ) {
                             com.example.ui.components.AppProgressIndicator(
-                                progress = { pullProgress },
+                                progress = { (pullDownOffset.value / 80f).coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxSize(),
                                 color = if (isCharged) MintGold else MintPrimary,
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -515,709 +535,48 @@ fun PageTurnContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = currentPull
+                    translationY = pullDownOffset.value
                 }
         ) {
-            when (mode) {
-                PageTurnType.SIMULATE -> {
-                    Simulate3DCurlLayout(
-                        dragPx = currentDrag,
-                        dragPy = dragOffsetY.value,
-                        touchDownY = touchDownY,
-                        widthPx = widthPx,
-                        heightPx = heightPx,
-                        paper = paper,
-                        currentContent = currentContent,
-                        nextContent = nextContent,
-                        prevContent = prevContent
-                    )
-                }
-                PageTurnType.COVER -> {
-                    CoverPageTurnLayout(
-                        dragPx = currentDrag,
-                        widthPx = widthPx,
-                        currentContent = currentContent,
-                        nextContent = nextContent,
-                        prevContent = prevContent
-                    )
-                }
-                PageTurnType.SLIDE -> {
-                    SlidePageTurnLayout(
-                        dragPx = currentDrag,
-                        widthPx = widthPx,
-                        currentContent = currentContent,
-                        nextContent = nextContent,
-                        prevContent = prevContent
-                    )
-                }
-                PageTurnType.FADE -> {
-                    FadePageTurnLayout(
-                        dragPx = currentDrag,
-                        widthPx = widthPx,
-                        currentContent = currentContent,
-                        nextContent = nextContent,
-                        prevContent = prevContent
-                    )
-                }
-                PageTurnType.SCROLL -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        currentContent()
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Simulate3DCurlLayout(
-    dragPx: Float,
-    dragPy: Float,
-    touchDownY: Float,
-    widthPx: Float,
-    heightPx: Float,
-    paper: PaperPalette,
-    currentContent: @Composable () -> Unit,
-    nextContent: @Composable () -> Unit,
-    prevContent: @Composable () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dragPx == 0f) {
-            currentContent()
-            return@Box
-        }
-
-        val isNext = dragPx < 0
-        val absDragX = abs(dragPx)
-        val progress = (absDragX / widthPx).coerceIn(0f, 1f)
-
-        if (isNext) {
-            // Next Page (Underneath)
-            Box(modifier = Modifier.fillMaxSize()) {
-                nextContent()
-            }
-
-            // Math model core: anchor point F and touch point P
-            val isTopCorner = touchDownY < heightPx * 0.35f
-            val isBottomCorner = touchDownY > heightPx * 0.65f
-            val anchorY = when {
-                isTopCorner -> 0f
-                isBottomCorner -> heightPx
-                else -> touchDownY.coerceIn(0f, heightPx)
-            }
-            val anchorF = Offset(widthPx, anchorY)
-            val touchP = Offset(
-                (widthPx + dragPx).coerceIn(0f, widthPx),
-                (anchorY + dragPy).coerceIn(0f, heightPx)
-            )
-
-            val vectorV = Offset(touchP.x - anchorF.x, touchP.y - anchorF.y)
-            val distanceV = kotlin.math.hypot(vectorV.x, vectorV.y).coerceAtLeast(0.1f)
-            val midpointM = Offset((anchorF.x + touchP.x) / 2f, (anchorF.y + touchP.y) / 2f)
-
-            // Fold line direction angle in degrees
-            val foldLineAngleRad = kotlin.math.atan2(vectorV.y.toDouble(), vectorV.x.toDouble()) + (Math.PI / 2.0)
-            val foldLineDirectionDeg = Math.toDegrees(foldLineAngleRad).toFloat()
-
-            // Curl radius as a function of distance |V|
-            val curlRadius = (32f + 0.16f * distanceV) * (0.65f + 0.35f * (1f - progress))
-            val arcOffset = (curlRadius * 0.6f * (1f - progress)).coerceIn(4f, 40f)
-
-            val creaseX = midpointM.x
-            val touchX = touchP.x
-            val flapWidth = creaseX - touchX
-            val dy = touchP.y - anchorY
-
-            // Calculate diagonal fold line endpoints
-            val foldTopX = if (isTopCorner) (creaseX + dy * 0.15f).coerceIn(0f, widthPx) else creaseX
-            val foldBottomX = if (isBottomCorner) (creaseX + dy * 0.15f).coerceIn(0f, widthPx) else creaseX
-            val foldTop = Offset(foldTopX, 0f)
-            val foldBottom = Offset(foldBottomX, heightPx)
-
-            // Calculate touch line endpoints
-            val touchTopX = if (isTopCorner) (touchX + dy * 0.15f).coerceIn(0f, widthPx) else touchX
-            val touchBottomX = if (isBottomCorner) (touchX + dy * 0.15f).coerceIn(0f, widthPx) else touchX
-            val touchTop = Offset(touchTopX, 0f)
-            val touchBottom = Offset(touchBottomX, heightPx)
-
-            // Build clip shape for current page (Flat Region)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        clip = true
-                        shape = object : Shape {
-                            override fun createOutline(
-                                size: Size,
-                                layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-                                density: androidx.compose.ui.unit.Density
-                            ): Outline {
-                                val path = Path().apply {
-                                    moveTo(0f, 0f)
-                                    lineTo(0f, heightPx)
-                                    if (isTopCorner) {
-                                        lineTo(widthPx, heightPx)
-                                        lineTo(foldBottom.x, heightPx)
-                                        cubicTo(
-                                            creaseX - arcOffset, heightPx * 0.65f,
-                                            creaseX - arcOffset, heightPx * 0.35f,
-                                            foldTop.x, 0f
-                                        )
-                                    } else if (isBottomCorner) {
-                                        lineTo(foldBottom.x, heightPx)
-                                        cubicTo(
-                                            creaseX - arcOffset, heightPx * 0.65f,
-                                            creaseX - arcOffset, heightPx * 0.35f,
-                                            foldTop.x, 0f
-                                        )
-                                        lineTo(widthPx, 0f)
-                                    } else {
-                                        // Standard vertical drag must NOT keep top-right or bottom-right corner!
-                                        // It should clip strictly at the fold line crease!
-                                        lineTo(foldBottom.x, heightPx)
-                                        cubicTo(
-                                            creaseX - arcOffset, heightPx * 0.65f,
-                                            creaseX - arcOffset, heightPx * 0.35f,
-                                            foldTop.x, 0f
-                                        )
-                                    }
-                                    close()
-                                }
-                                return Outline.Generic(path)
-                            }
+                if (mode == PageTurnType.SIMULATE && direction != 0) {
+                    CurlPageLayers(direction < 0, { dragOffset.value }, { dragOffsetY.value },
+                        touchDownY, paper, currentContent, nextContent, prevContent)
+                } else {
+                    val fade = mode == PageTurnType.FADE
+                    val slide = mode == PageTurnType.SLIDE
+                    fun progress() = (abs(dragOffset.value) / (widthPx * .5f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    if (direction < 0) Box(Modifier.fillMaxSize().graphicsLayer {
+                        when {
+                            fade -> alpha = progress()
+                            slide -> translationX = widthPx + dragOffset.value
+                            else -> translationX = -.15f * (widthPx + dragOffset.value)
                         }
-                    }
-            ) {
-                currentContent()
-            }
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                // Drop shadow cast onto next page (aligned with the fold line)
-                val shadowWidth = (curlRadius * 2.4f * (1f - progress)).coerceIn(0f, 140f)
-                if (shadowWidth > 0f) {
-                    val normal = curlNormal(foldTop, foldBottom, +1)
-                    val midFold = midPoint(foldTop, foldBottom)
-                    val shadowPath = shadowStripPath(foldTop, foldBottom, normal, shadowWidth)
-                    drawPath(
-                        path = shadowPath,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.26f * (1f - progress)),
-                                Color.Black.copy(alpha = 0.09f * (1f - progress)),
-                                Color.Transparent
-                            ),
-                            start = midFold,
-                            end = midFold + normal * shadowWidth
-                        )
-                    )
-                }
-
-                // Inner crease shadow on current page (aligned with the fold line)
-                val innerShadowWidth = (curlRadius * 1.0f).coerceIn(15f, 60f)
-                if (creaseX > innerShadowWidth) {
-                    val normal = curlNormal(foldTop, foldBottom, +1)
-                    val midFold = midPoint(foldTop, foldBottom)
-                    val innerPath = shadowStripPath(foldTop, foldBottom, normal, -innerShadowWidth)
-                    drawPath(
-                        path = innerPath,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.15f * (1f - progress))
-                            ),
-                            start = midFold - normal * innerShadowWidth,
-                            end = midFold
-                        )
-                    )
-                }
-
-                // Paper edge highlight: a thin bright band where the lifted page catches
-                // the light along the crease — separates "paper" from "cloth" visually.
-                val edgeHighlightWidth = (curlRadius * 0.16f).coerceIn(2f, 6f)
-                run {
-                    val normal = curlNormal(foldTop, foldBottom, +1)
-                    val midFold = midPoint(foldTop, foldBottom)
-                    val edgePath = shadowStripPath(foldTop, foldBottom, normal, edgeHighlightWidth)
-                    drawPath(
-                        path = edgePath,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.30f * (1f - progress)),
-                                Color.Transparent
-                            ),
-                            start = midFold,
-                            end = midFold + normal * edgeHighlightWidth
-                        )
-                    )
-                }
-            }
-
-            // Turned Flap Backside: paper + mirrored page content + cylinder shading
-            if (flapWidth > 1f) {
-                CurlFlapBackside(
-                    foldTop = foldTop,
-                    foldBottom = foldBottom,
-                    touchTop = touchTop,
-                    touchBottom = touchBottom,
-                    creaseX = creaseX,
-                    touchX = touchX,
-                    arcOffset = arcOffset,
-                    flapWidth = flapWidth,
-                    progress = progress,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
-                    isCorner = isTopCorner || isBottomCorner,
-                    bulgeSign = -1,
-                    paper = paper,
-                    content = currentContent
-                )
-            }
-        } else {
-            // Previous Page (Flipping Backward)
-            Box(modifier = Modifier.fillMaxSize()) {
-                currentContent()
-            }
-
-            val isTopCorner = touchDownY < heightPx * 0.35f
-            val isBottomCorner = touchDownY > heightPx * 0.65f
-            val anchorY = when {
-                isTopCorner -> 0f
-                isBottomCorner -> heightPx
-                else -> touchDownY.coerceIn(0f, heightPx)
-            }
-            val anchorF = Offset(0f, anchorY)
-            val touchP = Offset(
-                dragPx.coerceIn(0f, widthPx),
-                (anchorY + dragPy).coerceIn(0f, heightPx)
-            )
-
-            val vectorV = Offset(touchP.x - anchorF.x, touchP.y - anchorF.y)
-            val distanceV = kotlin.math.hypot(vectorV.x, vectorV.y).coerceAtLeast(0.1f)
-            val midpointM = Offset((anchorF.x + touchP.x) / 2f, (anchorF.y + touchP.y) / 2f)
-
-            val foldLineAngleRad = kotlin.math.atan2(vectorV.y.toDouble(), vectorV.x.toDouble()) + (Math.PI / 2.0)
-            val foldLineDirectionDeg = Math.toDegrees(foldLineAngleRad).toFloat()
-
-            val curlRadius = (32f + 0.16f * distanceV) * (0.65f + 0.35f * (1f - progress))
-            val arcOffset = (curlRadius * 0.6f * (1f - progress)).coerceIn(4f, 40f)
-
-            val creaseX = midpointM.x
-            val touchX = touchP.x
-            val flapWidth = touchX - creaseX
-            val dy = touchP.y - anchorY
-
-            // Calculate diagonal fold line endpoints
-            val foldTopX = if (isTopCorner) (creaseX + dy * 0.15f).coerceIn(0f, widthPx) else creaseX
-            val foldBottomX = if (isBottomCorner) (creaseX + dy * 0.15f).coerceIn(0f, widthPx) else creaseX
-            val foldTop = Offset(foldTopX, 0f)
-            val foldBottom = Offset(foldBottomX, heightPx)
-
-            // Calculate touch line endpoints
-            val touchTopX = if (isTopCorner) (touchX + dy * 0.15f).coerceIn(0f, widthPx) else touchX
-            val touchBottomX = if (isBottomCorner) (touchX + dy * 0.15f).coerceIn(0f, widthPx) else touchX
-            val touchTop = Offset(touchTopX, 0f)
-            val touchBottom = Offset(touchBottomX, heightPx)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        clip = true
-                        shape = object : Shape {
-                            override fun createOutline(
-                                size: Size,
-                                layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-                                density: androidx.compose.ui.unit.Density
-                            ): Outline {
-                                val path = Path().apply {
-                                    moveTo(0f, 0f)
-                                    lineTo(foldTop.x, 0f)
-                                    cubicTo(
-                                        creaseX + arcOffset, heightPx * 0.35f,
-                                        creaseX + arcOffset, heightPx * 0.65f,
-                                        foldBottom.x, heightPx
-                                    )
-                                    lineTo(0f, heightPx)
-                                    close()
-                                }
-                                return Outline.Generic(path)
-                            }
+                    }) { nextContent() }
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        when {
+                            fade -> alpha = 1f - progress()
+                            slide || direction < 0 -> translationX = dragOffset.value
+                            direction > 0 -> translationX = dragOffset.value * .15f
                         }
-                    }
-            ) {
-                prevContent()
-            }
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                // Drop shadow cast onto the current page (on the right of the moving edge)
-                val shadowWidth = (curlRadius * 2.4f * (1f - progress)).coerceIn(0f, 140f)
-                if (shadowWidth > 0f) {
-                    val normal = curlNormal(touchTop, touchBottom, +1)
-                    val midTouch = midPoint(touchTop, touchBottom)
-                    val shadowPath = shadowStripPath(touchTop, touchBottom, normal, shadowWidth)
-                    drawPath(
-                        path = shadowPath,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.26f * (1f - progress)),
-                                Color.Black.copy(alpha = 0.09f * (1f - progress)),
-                                Color.Transparent
-                            ),
-                            start = midTouch,
-                            end = midTouch + normal * shadowWidth
-                        )
-                    )
+                    }) { currentContent() }
+                    if (direction > 0) Box(Modifier.fillMaxSize().graphicsLayer {
+                        if (fade) alpha = progress() else translationX = dragOffset.value - widthPx
+                    }) { prevContent() }
                 }
-            }
-
-            // Turned Flap Backside: paper + mirrored page content + cylinder shading
-            if (flapWidth > 1f) {
-                CurlFlapBackside(
-                    foldTop = foldTop,
-                    foldBottom = foldBottom,
-                    touchTop = touchTop,
-                    touchBottom = touchBottom,
-                    creaseX = creaseX,
-                    touchX = touchX,
-                    arcOffset = arcOffset,
-                    flapWidth = flapWidth,
-                    progress = progress,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
-                    isCorner = isTopCorner || isBottomCorner,
-                    bulgeSign = +1,
-                    paper = paper,
-                    content = prevContent
-                )
-            }
         }
     }
 }
 
-@Composable
-private fun CurlFlapBackside(
-    foldTop: Offset,
-    foldBottom: Offset,
-    touchTop: Offset,
-    touchBottom: Offset,
-    creaseX: Float,
-    touchX: Float,
-    arcOffset: Float,
-    flapWidth: Float,
-    progress: Float,
-    widthPx: Float,
-    heightPx: Float,
-    isCorner: Boolean,
-    bulgeSign: Int,
-    paper: PaperPalette,
-    content: @Composable () -> Unit
-) {
-    val flapPath = buildFlapPath(
-        foldTop = foldTop,
-        foldBottom = foldBottom,
-        touchTop = touchTop,
-        touchBottom = touchBottom,
-        creaseX = creaseX,
-        touchX = touchX,
-        arcOffset = arcOffset,
-        heightPx = heightPx,
-        bulgeSign = bulgeSign
-    )
-    val flapShape = object : Shape {
-        override fun createOutline(
-            size: Size,
-            layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-            density: androidx.compose.ui.unit.Density
-        ): Outline = Outline.Generic(flapPath)
-    }
-    val mirrorPivot = TransformOrigin(
-        (foldBottom.x / widthPx).coerceIn(0f, 1f),
-        (foldBottom.y / heightPx).coerceIn(0f, 1f)
-    )
-    val mirrorDeg = mirrorAngleDeg(foldTop, foldBottom)
-    val fade = 1f - progress
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(flapShape)
-    ) {
-        // Translucent paper base — 真实纸张是透光的。
-        // 此前这里铺的是 100% 不透明的米色底，底下那页一点都透不出来，
-        // 再叠上仅有 0.42f alpha 的镜像内容，观感就是"一块奶油色板 + 若有若无的鬼影字"。
-        // 现在留 ~7%~10% 让下一页透出，同时镜像内容的 alpha 也大幅提上来（见下）。
-        // 纸色不再写死 0xFFF5F0E6，改用阅读主题推导的 [PaperPalette.face]。
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(paper.face.copy(alpha = paper.baseAlpha))
-        }
-
-        // Backside shows the page content mirrored across the fold (real paper feel)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = BACKSIDE_CONTENT_ALPHA
-                    transformOrigin = mirrorPivot
-                    scaleX = -1f
-                }
-                .graphicsLayer {
-                    transformOrigin = mirrorPivot
-                    rotationZ = mirrorDeg
-                }
-        ) {
-            content()
-        }
-
-        // Paper tint + cylinder shading + moving-edge thickness
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(paper.face.copy(alpha = 0.15f))
-
-            val shadeStart = midPoint(foldTop, foldBottom)
-            val shadeEnd = midPoint(touchTop, touchBottom)
-            drawPath(
-                path = flapPath,
-                brush = Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Black.copy(alpha = 0.17f * fade),
-                        0.18f to Color.Black.copy(alpha = 0.07f * fade),
-                        0.40f to Color.White.copy(alpha = 0.09f * fade),
-                        0.58f to Color.White.copy(alpha = 0.04f * fade),
-                        0.82f to Color.Black.copy(alpha = 0.03f * fade),
-                        1.0f to Color.Transparent
-                    ),
-                    start = shadeStart,
-                    end = shadeEnd
-                )
-            )
-
-            // Soft ambient occlusion near the fold corner
-            if (isCorner) {
-                val radius = (flapWidth * 1.25f).coerceAtLeast(8f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.10f * fade),
-                            Color.Transparent
-                        ),
-                        center = shadeStart,
-                        radius = radius
-                    ),
-                    radius = radius,
-                    center = shadeStart
-                )
-            }
-
-            // Paper thickness along the moving edge
-            // 高光/描边同样换成主题推导色：夜里不再出现米黄色纸边。
-            val touchMidX = touchX + bulgeSign * arcOffset * 0.5f
-            val touchEdgePath = Path().apply {
-                moveTo(touchTop.x, 0f)
-                cubicTo(touchMidX, heightPx * 0.35f, touchMidX, heightPx * 0.65f, touchBottom.x, heightPx)
-                close()
-            }
-            drawPath(
-                path = touchEdgePath,
-                color = paper.edgeHighlight.copy(alpha = 0.92f),
-                style = Stroke(width = 2.4f)
-            )
-            drawPath(
-                path = touchEdgePath,
-                color = paper.edgeStroke.copy(alpha = 0.20f),
-                style = Stroke(width = 0.9f)
-            )
-        }
-    }
-}
-
-private fun midPoint(a: Offset, b: Offset): Offset =
-    Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
-
-private fun curlNormal(fromTop: Offset, fromBottom: Offset, sign: Int): Offset {
-    val dx = fromBottom.x - fromTop.x
-    val dy = fromBottom.y - fromTop.y
-    val len = kotlin.math.hypot(dx, dy).coerceAtLeast(0.001f)
-    var n = Offset(-dy / len, dx / len)
-    if ((sign > 0) != (n.x > 0f)) n = Offset(-n.x, -n.y)
-    return n
-}
-
-private fun shadowStripPath(
-    fromTop: Offset,
-    fromBottom: Offset,
-    normal: Offset,
-    width: Float
-): Path = Path().apply {
-    moveTo(fromTop.x, fromTop.y)
-    lineTo(fromBottom.x, fromBottom.y)
-    lineTo(fromBottom.x + normal.x * width, fromBottom.y + normal.y * width)
-    lineTo(fromTop.x + normal.x * width, fromTop.y + normal.y * width)
-    close()
-}
-
-private fun mirrorAngleDeg(foldTop: Offset, foldBottom: Offset): Float {
-    val dx = foldTop.x - foldBottom.x
-    val dy = foldTop.y - foldBottom.y
-    val angle = Math.PI - 2.0 * kotlin.math.atan2(dy.toDouble(), dx.toDouble())
-    return Math.toDegrees(angle).toFloat()
-}
-
-private fun buildFlapPath(
-    foldTop: Offset,
-    foldBottom: Offset,
-    touchTop: Offset,
-    touchBottom: Offset,
-    creaseX: Float,
-    touchX: Float,
-    arcOffset: Float,
-    heightPx: Float,
-    bulgeSign: Int
-): Path {
-    val foldMidX = creaseX + bulgeSign * arcOffset
-    val touchMidX = touchX + bulgeSign * arcOffset * 0.5f
-    return Path().apply {
-        moveTo(foldTop.x, 0f)
-        cubicTo(foldMidX, heightPx * 0.35f, foldMidX, heightPx * 0.65f, foldBottom.x, heightPx)
-        lineTo(touchBottom.x, heightPx)
-        cubicTo(touchMidX, heightPx * 0.65f, touchMidX, heightPx * 0.35f, touchTop.x, 0f)
-        close()
-    }
-}
-
-@Composable
-private fun CoverPageTurnLayout(
-    dragPx: Float,
-    widthPx: Float,
-    currentContent: @Composable () -> Unit,
-    nextContent: @Composable () -> Unit,
-    prevContent: @Composable () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dragPx < 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = (1f + dragPx / widthPx.coerceAtLeast(1f)) * (-0.15f * widthPx) }
-            ) {
-                nextContent()
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx }
-            ) {
-                currentContent()
-            }
-        } else if (dragPx > 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx * 0.15f }
-            ) {
-                currentContent()
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx - widthPx }
-            ) {
-                prevContent()
-            }
-        } else {
-            currentContent()
-        }
-    }
-}
-
-@Composable
-private fun SlidePageTurnLayout(
-    dragPx: Float,
-    widthPx: Float,
-    currentContent: @Composable () -> Unit,
-    nextContent: @Composable () -> Unit,
-    prevContent: @Composable () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dragPx < 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx }
-            ) {
-                currentContent()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = widthPx + dragPx }
-            ) {
-                nextContent()
-            }
-        } else if (dragPx > 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx }
-            ) {
-                currentContent()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = dragPx - widthPx }
-            ) {
-                prevContent()
-            }
-        } else {
-            currentContent()
-        }
-    }
-}
-
-@Composable
-private fun FadePageTurnLayout(
-    dragPx: Float,
-    widthPx: Float,
-    currentContent: @Composable () -> Unit,
-    nextContent: @Composable () -> Unit,
-    prevContent: @Composable () -> Unit
-) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dragPx < 0) {
-            val progress = (abs(dragPx) / (widthPx * 0.5f)).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = 1f - progress }
-            ) {
-                currentContent()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = progress }
-            ) {
-                nextContent()
-            }
-        } else if (dragPx > 0) {
-            val progress = (abs(dragPx) / (widthPx * 0.5f)).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = 1f - progress }
-            ) {
-                currentContent()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = progress }
-            ) {
-                prevContent()
-            }
-        } else {
-            currentContent()
-        }
-    }
+/** A tween ignores Animatable.initialVelocity. Match the first derivative explicitly
+ * with a monotone cubic Hermite segment, easing into a stationary page at commit. */
+internal fun releasePageSpec(remaining: Float, width: Float, velocity: Float, fullMs: Int):
+    androidx.compose.animation.core.TweenSpec<Float> {
+    val fraction = (kotlin.math.abs(remaining) / width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val duration = (fraction * fullMs).toInt().coerceIn(64, fullMs.coerceAtLeast(64))
+    val slope = if (kotlin.math.abs(remaining) < 1f || !velocity.isFinite()) 0f
+        else (velocity * duration / (1000f * remaining)).coerceIn(0f, 3f)
+    return tween(duration, easing = androidx.compose.animation.core.Easing { t ->
+        val u = 1f - t
+        t * t * (3f - 2f * t) + slope * t * u * u
+    })
 }

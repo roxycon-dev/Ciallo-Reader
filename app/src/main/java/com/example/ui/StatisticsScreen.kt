@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.R
+import com.example.i18n.readerStringResource
 import com.example.i18n.tr
 
 import androidx.compose.material.icons.filled.AddCircleOutline
@@ -136,6 +138,9 @@ fun StatisticsScreen(
 
     var selectedDate by remember { mutableStateOf<String?>(null) }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.components.LocalReadingDay provides rememberTodayCalendar()
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -153,7 +158,7 @@ fun StatisticsScreen(
                 TabScreenHeader(
                     collapsedSource = statsHeaderCollapsedSource,
                     modifier = Modifier.statusBarsPadding(),
-                    title = com.example.i18n.AppLocale.t("阅读统计"),
+                    title = readerStringResource(R.string.reading_stats),
                     subtitle = "STATISTICS & INSIGHTS",
                     titleColor = glassTitleColor()
                 )
@@ -284,6 +289,7 @@ fun StatisticsScreen(
 
                         WeeklyReadingChart(
                             minutesPerDay = minutesList,
+                            dailyGoalMinutes = dailyGoalMinutes,
                             bookTitlesPerDay = booksList,
                             todayIndex = todayIdx,
                             dayRecords = dayRecords,
@@ -302,6 +308,7 @@ fun StatisticsScreen(
         }
     }
 
+    }
     selectedDate?.let { date ->
         DayDetailSheet(
             date = date,
@@ -330,7 +337,7 @@ private fun PeriodOverviewCard(
     onGoalChange: (Int) -> Unit = {}
 ) {
     var period by remember { mutableIntStateOf(0) } // 0=周 1=月 2=年
-    val today = remember { todayCalendar() }
+    val today = rememberTodayCalendar()
 
     val range = remember(period, today) {
         val start: Calendar
@@ -379,7 +386,7 @@ private fun PeriodOverviewCard(
     val daysRead = remember(dailyTotals, range) {
         daysReadBetween(dailyTotals, range.start, range.end)
     }
-    val streak = remember(dailyTotals) { streakEndingAt(dailyTotals, todayCalendar()) }
+    val streak = remember(dailyTotals, today) { streakEndingAt(dailyTotals, today) }
     val deltaPct = remember(periodTotal, prevTotal) {
         when {
             prevTotal <= 0 && periodTotal > 0 -> 100
@@ -410,15 +417,15 @@ private fun PeriodOverviewCard(
             appendLine("📚 " + com.example.i18n.shareReportTitle(shareLabel))
             appendLine("────────────────────")
             if (periodTotal > 0) {
-                appendLine("⏱ ${periodName}阅读 ${formatReadDuration(periodTotal)}（日均 ${if (avgDaily in 1..59) com.example.i18n.AppLocale.t("不足1分钟") else formatShortDuration(avgDaily)}）")
+                appendLine(tr("⏱ %s阅读 %s（日均 %s）").format(periodName, formatReadDuration(periodTotal), if (avgDaily in 1..59) tr("不足1分钟") else formatShortDuration(avgDaily)))
             } else {
-                appendLine("⏱ ${periodName}暂无阅读记录，从一页开始 ✨")
+                appendLine(tr("⏱ %s暂无阅读记录，从一页开始 ✨").format(periodName))
             }
-            appendLine("🎯 每日目标 ${dailyGoalMinutes} 分钟 · 完成 ${(animatedGoal * 100).toInt()}%")
+            appendLine(tr("🎯 每日目标 %d 分钟 · 完成 %d%%").format(dailyGoalMinutes, (animatedGoal * 100).toInt()))
             if (streak > 0) appendLine("🔥 " + com.example.i18n.streakLine(streak))
             if (daysRead > 0) appendLine("📖 " + com.example.i18n.periodDaysLine(periodName, daysRead, finishedCount))
             appendLine("━━━━━━━━━━━━━━━━")
-            appendLine("Ciallo Reader · Roxy 陪伴 ✨")
+            appendLine(tr("Ciallo Reader · Roxy 陪伴 ✨"))
         }
         val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -434,7 +441,7 @@ private fun PeriodOverviewCard(
         Column(modifier = Modifier.padding(20.dp)) {
             WenkuSectionHeader("01", "READING OVERVIEW", com.example.i18n.AppLocale.t("阅读总览"), trailing = {
                 WenkuIconButton(
-                    Icons.Filled.Share, "分享${periodName}阅读报告", shareReport,
+                    Icons.Filled.Share, tr("分享%s阅读报告").format(periodName), shareReport,
                     wenkuSymbol = WenkuSymbol.Share,
                 )
             })
@@ -560,7 +567,8 @@ private fun PeriodOverviewCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(com.example.i18n.AppLocale.t("本周点亮"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.width(6.dp))
-                    val weekDates = remember { weekDatesOf(todayCalendar()).map { dateStrOf(it) } }
+                    val today = rememberTodayCalendar()
+    val weekDates = remember(today) { weekDatesOf(today).map { dateStrOf(it) } }
                     weekDates.forEach { date ->
                         val lit = (dailyTotals[date] ?: 0L) > 0
                         Box(
@@ -586,7 +594,7 @@ private fun PeriodOverviewCard(
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    Text("${books.size} 本藏书 · ${finishedCount} 本读完", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("%d 本藏书 · %d 本读完").format(books.size, finishedCount), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -692,7 +700,7 @@ private fun DayDetailSheet(
                 .padding(horizontal = 20.dp)
                 .padding(top = 20.dp, bottom = 32.dp)
         ) {
-            Text("$date 阅读明细", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(tr("%s 阅读明细").format(date), fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = com.example.i18n.totalOf(formatReadDuration(totalSeconds)),
@@ -773,7 +781,7 @@ private fun DayDetailSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "${formatSessionTime(session)} 起",
+                            tr("%s 起").format(formatSessionTime(session)),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )

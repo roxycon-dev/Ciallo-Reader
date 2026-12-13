@@ -33,10 +33,11 @@ internal fun rememberNovelDownloads(
     val state = states[task]?.takeUnless { it is DownloadState.Success && local == null } ?: DownloadState.Idle
     val active = state is DownloadState.Downloading || state is DownloadState.Paused || state == DownloadState.Pending
     val preparing = preparations[task]
-    val downloaded by produceState(emptySet<String>(), task, local?.filePath) {
-        value = emptySet()
-        val path = local?.filePath?.let { Uri.parse(it).path } ?: return@produceState
-        value = withContext(Dispatchers.IO) {
+    val archivePath = local?.filePath
+    var downloaded by remember(task, archivePath) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(task, archivePath) {
+        val path = archivePath?.let { Uri.parse(it).path } ?: return@LaunchedEffect
+        downloaded = withContext(Dispatchers.IO) {
             runCatching { NovelArchive.open(File(path), sourceId, id).use { it.ids.toSet() } }
                 .getOrDefault(emptySet())
         }

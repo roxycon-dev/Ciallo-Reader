@@ -1,5 +1,19 @@
 package com.example
 
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.layer.drawLayer
+import com.example.ui.wenku.LocalWallpaperGlass
+import com.example.ui.wenku.WallpaperGlass
+import com.example.library.readerState
+import com.example.library.runSourceSmokeTest
+import com.example.library.workRoute
+import com.example.library.updateWork
+import com.example.library.WORK_ARGUMENTS
+import com.example.library.workArguments
+import com.example.library.RestoreLibraryEntry
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.download.DownloadState
 import com.example.i18n.tr
 
@@ -12,7 +26,6 @@ import com.example.ui.components.dismissPaperPage
 import com.example.ui.components.replacePaperPage
 import com.example.ui.components.PullOutVisibility
 import android.content.Context
-import android.net.Uri
 import com.example.ui.reader.coverGalleryDestination
 import com.example.ui.reader.openCoverGallery
 import android.os.Bundle
@@ -26,19 +39,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Search
@@ -54,14 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -69,11 +73,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
 import kotlinx.coroutines.launch
 import androidx.core.view.WindowCompat
-import dev.liquidglass.compose.liquidGlassProvider
-import dev.liquidglass.compose.rememberLiquidGlassProviderState
-import com.example.ui.components.LocalLiquidGlassState
 import com.example.ui.components.LocalGlassBackdrop
-import com.example.ui.components.CardTweaks
 import com.example.ui.components.LocalCardTweaks
 import com.example.ui.components.writeCardTweaks
 import com.example.ui.components.readCardTweaks
@@ -87,7 +87,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.*
 import com.example.ui.*
 import com.example.ui.theme.LocalAppBottomInset
-import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.luminance
 import coil.compose.rememberAsyncImagePainter
@@ -95,9 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppToast
 import com.example.library.LIBRARY_SEARCH_ROUTE
 import com.example.library.LIBRARY_SESSION_ARGUMENT
-import com.example.library.libraryDestinationRoute
 import com.example.library.librarySearchViewModel
-import com.example.library.librarySessionArguments
 import com.example.library.libraryViewModelForSession
 import com.example.library.openDetailSearch
 import com.example.source.ComicChapter
@@ -110,19 +107,16 @@ private fun openNovelChapterOnSite(chapter: ComicChapter, browser: UriHandler, c
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
-
-/** 跨路由传递「继续阅读」的起始页（章节页 → 在线阅读器）。 */
-private object ComicJumpState {
-    var startPage: Int = 0
-}
 val LocalNavAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 class MainActivity : ComponentActivity() {
-    private var mainViewModel: MainViewModel? = null
-    private var sharedDetail by mutableStateOf<com.example.library.SharedWorkLink.Target?>(null)
+    private val sharedWork = PendingWorkLink()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        sharedWork.save(outState)
+    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -142,7 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        sharedDetail = com.example.library.SharedWorkLink.parse(intent.data)
+        sharedWork.receive(intent.data)
         com.example.transfer.TransferManager.sharedUri(intent)?.let { com.example.transfer.TransferManager.get(this).openShared(it) }
         if(intent.getBooleanExtra("open_transfer",false)) com.example.transfer.TransferManager.get(this).show()
     }
@@ -176,7 +170,7 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         com.example.data.StartupDiagnostics.breadcrumb(applicationContext, "main:onCreate")
-        sharedDetail = com.example.library.SharedWorkLink.parse(intent.data)
+        sharedWork.receive(intent.data, savedInstanceState)
         com.example.transfer.TransferManager.sharedUri(intent)?.let { com.example.transfer.TransferManager.get(this).openShared(it) }
         if(intent.getBooleanExtra("open_transfer",false)) com.example.transfer.TransferManager.get(this).show()
         com.example.data.AppUpdateManager.get(applicationContext)
@@ -210,8 +204,7 @@ class MainActivity : ComponentActivity() {
         // 避免在组合期执行持久化副作用
         com.example.data.PreferencesManager(this).migrateCardTweaksDefaultsV2()
         // 界面语言：在 setContent 之前恢复，避免首帧先渲染中文再跳成英文。
-        com.example.i18n.AppLocale.language =
-            com.example.i18n.AppLanguage.of(com.example.data.PreferencesManager(this).appLanguage)
+        com.example.i18n.syncReaderLanguage(this)
         // 冷启动兜底：清空书架分享的"用完即焚"临时文件，防止异常残留堆积
         Thread {
             try { com.example.library.BookShareHelper.cleanupTempShareDir(applicationContext) }
@@ -235,25 +228,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val libraryViewModel: com.example.library.LibraryViewModel = viewModel()
-            val sourceViewModel = remember(libraryViewModel) {
-                com.example.source.SourceViewModel(
-                    application = application,
-                    sourceManager = libraryViewModel.sourceManager
-                )
-            }
-            mainViewModel = viewModel
-
-            // adb 触发逐源冒烟测试：adb shell am start -n com.aistudio.novelreader.kxmpzq/.MainActivity --ez smoke_test true
-            LaunchedEffect(Unit) {
-                if (intent?.getBooleanExtra("smoke_test", false) == true) {
-                    libraryViewModel.runSourceSmokeTest(
-                        filter = intent?.getStringExtra("smoke_source") ?: "",
-                        keyword = intent?.getStringExtra("smoke_keyword") ?: "",
-                        smokeUser = intent?.getStringExtra("smoke_user"),
-                        smokePassword = intent?.getStringExtra("smoke_pass")
-                    )
+            val sourceViewModel: com.example.source.SourceViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer { com.example.source.SourceViewModel(application, libraryViewModel.sourceManager) }
                 }
-            }
+            )
+
+            LaunchedEffect(libraryViewModel) { libraryViewModel.runSourceSmokeTest(intent) }
 
             val autoNightMode by viewModel.autoNightMode.collectAsStateWithLifecycle()
 
@@ -269,8 +250,8 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = !autoNightMode
                 onDispose {}
             }
-            val blueLightFilter by viewModel.blueLightFilter.collectAsStateWithLifecycle()
-            val blueLightAlpha by viewModel.blueLightAlpha.collectAsStateWithLifecycle()
+            val blueLightFilter = viewModel.blueLightFilter.collectAsStateWithLifecycle()
+            val blueLightAlpha = viewModel.blueLightAlpha.collectAsStateWithLifecycle()
             val colorPrimaryIndex by viewModel.colorPrimaryIndex.collectAsStateWithLifecycle()
             val colorSecondaryIndex by viewModel.colorSecondaryIndex.collectAsStateWithLifecycle()
             val orientationLock by viewModel.screenOrientationLock.collectAsStateWithLifecycle()
@@ -282,14 +263,22 @@ class MainActivity : ComponentActivity() {
             // 滚动惯性倾斜：全 App 单一信号源（任务书「整卡倾斜」§2）
             val scrollTilt = remember { com.example.ui.components.ScrollTiltController() }
 
+            val renderQualityIdx by viewModel.renderQuality.collectAsStateWithLifecycle()
+            val renderQuality = com.example.ui.components.RenderQuality.of(renderQualityIdx)
+            val systemMotion = com.example.ui.feedback.systemReduceMotion()
+            val reduceMotion = renderQuality.minimal || systemMotion
+            CompositionLocalProvider(
+                com.example.ui.components.LocalRenderQuality provides renderQuality,
+                com.example.ui.feedback.LocalReduceMotion provides reduceMotion,
+                com.example.ui.feedback.LocalSystemMotion provides systemMotion,
+                com.example.ui.wenku.LocalWenkuHighContrast provides com.example.ui.wenku.rememberHighContrast(),
+                com.example.ui.components.LocalGlassClock provides com.example.ui.components.rememberGlassClock(),
+            ) {
             MyApplicationTheme(
                 darkTheme = autoNightMode,
                 colorPrimaryIndex = colorPrimaryIndex,
                 colorSecondaryIndex = colorSecondaryIndex
             ) {
-                val renderQualityIdx by viewModel.renderQuality.collectAsStateWithLifecycle()
-                val renderQuality = com.example.ui.components.RenderQuality.of(renderQualityIdx)
-                CompositionLocalProvider(com.example.ui.components.LocalRenderQuality provides renderQuality) {
                     com.example.transfer.TransferHost(viewModel.backupManager,viewModel::enablePrivacyMode) {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             libraryViewModel.sourceManager.reloadAfterTransfer()
@@ -298,41 +287,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                }
-                val liquidGlass = if (renderQuality.realtimeGlass) rememberLiquidGlassProviderState() else null
-
-                // ── A1 系统字体缩放钳制 ────────────────────────────────────
-                // 全 App 有 443 处硬编码 xx.sp，而大量容器高度是写死的
-                // （底栏角标 16dp、日历格 44dp、封面 155dp、图表标签 20dp…）。
-                // 小米「巨无霸字体」/华为大字体可把 sp 放大到 1.3~1.5 倍，
-                // 直接撑爆这些容器 → 这就是「在自己手机上正常、别人手机上错位」的主因。
-                // 这里把 fontScale 夹到 [0.85, 1.15]：放大不再撑爆布局，
-                // 缩小也保留下限不至于看不清。
-                //
-                // ⚠️ 覆盖面澄清（勘误）：这个 CompositionLocalProvider 挂在**根**上，
-                // 因此覆盖全部界面 —— **包括阅读页**。阅读页正文用的是 `fontSize.sp`，
-                // sp 的解析同样走 LocalDensity.fontScale，所以阅读正文字号也会被夹住；
-                // 「阅读页字号独立、不受系统字体缩放影响」指的是它有自己的
-                // prefs.fontSize 设置项（用户可在阅读器里单独调到 12~40sp），
-                // 而不是说它绕过了这个钳制。
-                // 换算公式：实际正文 px = prefs.fontSize.sp × 系统 density × clamp(系统 fontScale)。
-                // 维持现状不动：放开钳制会让大量写死高度的容器被撑爆（见上方排查结论），
-                // 属于系统性返工，不适合在本次跨机型整改里顺手改。
-                val systemDensity = LocalDensity.current
-                val clampedDensity = remember(systemDensity) {
-                    Density(
-                        density = systemDensity.density,
-                        fontScale = systemDensity.fontScale.coerceIn(0.85f, 1.15f)
-                    )
-                }
-                // 语言跟着 AppLocale.language（可观察状态）走：设置页一改，全树重组。
                 val appLanguage = com.example.i18n.AppLocale.language
                 val stringTable = remember(appLanguage) { com.example.i18n.StringTable(appLanguage) }
 
                 CompositionLocalProvider(
-                    LocalDensity provides clampedDensity,
-                    LocalLiquidGlassState provides liquidGlass,
-                    com.example.ui.components.LocalRenderQuality provides renderQuality,
                     com.example.ui.components.LocalScrollTilt provides scrollTilt,
                     com.example.i18n.LocalStrings provides stringTable
                 ) {
@@ -359,13 +317,13 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .drawWithContent {
                             drawContent()
-                            if (blueLightFilter) {
+                            if (blueLightFilter.value) {
                                 // Real warm-orange color filter overlay drawn on top of the entire application
                                 // Maximum opacity of 0.65f to allow reading comfortably at 100% slider value
                                 val maxOpacity = 0.65f
                                 drawRect(
                                     color = Color(0xFFFF9E0D),
-                                    alpha = blueLightAlpha * maxOpacity
+                                    alpha = blueLightAlpha.value * maxOpacity
                                 )
                             }
                         },
@@ -405,6 +363,19 @@ class MainActivity : ComponentActivity() {
                         // 效果异常（疑似该机型快照管线不应用链式 RenderEffect / 背景图异步加载竞态），
                         // 已回退实时模糊路径；相关代码保留在 backdrop 库中但不再接线。
                         val bgBackdrop = rememberLayerBackdrop()
+                        // Record only a reference to the wallpaper's display list. The visible
+                        // wallpaper remains sharp; no readback, bitmap, or sampled UI feedback.
+                        val sharedGlass = if (wallpaperGlass && android.os.Build.VERSION.SDK_INT >= 31) {
+                            val radius = with(LocalDensity.current) { cardTweaks.value.blurRadiusDp.dp.toPx() }
+                            val effect = remember(radius) {
+                                com.example.ui.wenku.WenkuGlassFilters.blur(radius)?.asComposeRenderEffect()
+                            }
+                            if (effect == null) null else {
+                                val filtered = rememberLayerBackdrop { drawLayer(bgBackdrop.graphicsLayer) }
+                                SideEffect { filtered.graphicsLayer.renderEffect = effect }
+                                remember(bgBackdrop, filtered, radius) { WallpaperGlass(bgBackdrop, filtered, radius) }
+                            }
+                        } else null
                         val pageWallpaper = if (bgActive) com.example.ui.components.PaperPageWallpaper(
                             rememberAsyncImagePainter(bgConfig.uri), (bgConfig.dim / 100f).coerceIn(0f, 1f)
                         ) else null
@@ -418,13 +389,14 @@ class MainActivity : ComponentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    // A backdrop must contain only the scene behind its glass.
-                                    // Recording the entire Surface also records its consumers and
-                                    // creates a RenderNode cycle during paper texture readback.
-                                    .then(if (liquidGlass != null) Modifier.liquidGlassProvider(liquidGlass) else Modifier)
                                     .background(MaterialTheme.colorScheme.background)
                                     .then(
-                                        if (wallpaperGlass) Modifier.layerBackdrop(bgBackdrop) else Modifier
+                                        if (wallpaperGlass) {
+                                            val shared = if (sharedGlass != null)
+                                                Modifier.layerBackdrop(sharedGlass.filtered)
+                                            else Modifier
+                                            shared.layerBackdrop(bgBackdrop)
+                                        } else Modifier
                                     )
                             ) {
                                 if (pageWallpaper != null) {
@@ -457,10 +429,9 @@ class MainActivity : ComponentActivity() {
                                 com.example.ui.theme.LocalAppBottomInsetNoTabBar provides (navBarBottom + 8.dp),
                                 LocalBackgroundTone provides bgTone,
                                 LocalGlassBackdrop provides (bgBackdrop.takeIf { wallpaperGlass }),
-                                com.example.ui.components.LocalRenderQuality provides renderQuality,
+                                LocalWallpaperGlass provides sharedGlass,
                                 LocalCardTweaks provides cardTweaks.value,
                                 // 「我喜欢的」交互：动效与触觉统一开关（系统"减少动态效果"自动降级）
-                                com.example.ui.feedback.LocalReduceMotion provides (com.example.ui.feedback.systemReduceMotion() || renderQuality.minimal),
                                 com.example.ui.feedback.LocalHapticsEnabled provides hapticsEnabled,
                                 // 关掉开关 → 把 Compose 侧的震动实现整体换成空实现：
                                 // 底栏切换、卡片波纹、滑块、开关等 10+ 处 LocalHapticFeedback.current
@@ -481,32 +452,7 @@ class MainActivity : ComponentActivity() {
                                 navController.dismissPaperPage()
                             }
                         }
-                        val sharedEntry by navController.currentBackStackEntryAsState()
-                        LaunchedEffect(sharedEntry?.destination?.route) {
-                            sharedEntry?.destination?.route?.let {
-                                com.example.data.StartupDiagnostics.breadcrumb(applicationContext, "route:$it")
-                            }
-                        }
-                        val sharedSources by libraryViewModel.sourceManager.availableSources.collectAsStateWithLifecycle()
-                        val sharedSourcesReady by libraryViewModel.sourcesReady.collectAsStateWithLifecycle()
-                        LaunchedEffect(sharedDetail, sharedSources, sharedSourcesReady, sharedEntry) {
-                            val target = sharedDetail ?: return@LaunchedEffect
-                            val route = sharedEntry?.destination?.route
-                            if (!sharedSourcesReady || route == null || route == "splash" || route == "onboarding") return@LaunchedEffect
-                            val source = sharedSources.firstOrNull { it.id == target.sourceId }
-                            if (source is com.example.source.ComicSource) {
-                                libraryViewModel.openComic(com.example.source.SearchBook(
-                                    id = target.bookId, sourceId = target.sourceId,
-                                    title = target.title.ifBlank { "分享的作品" },
-                                    author = "",
-                                ))
-                                navController.navigate("comic_chapters") { launchSingleTop = true }
-                            } else {
-                                android.widget.Toast.makeText(this@MainActivity,
-                                    "请在书源管理中安装并启用对应书源，再打开此链接", android.widget.Toast.LENGTH_LONG).show()
-                            }
-                            sharedDetail = null
-                        }
+                        SharedWorkNavigation(navController, libraryViewModel, sharedWork)
                         // 启动时用持久化配置初始化背景（设置页改动会通过 AppBackgroundController 实时更新）
                         LaunchedEffect(Unit) {
                             AppBackgroundController.update(
@@ -523,15 +469,6 @@ class MainActivity : ComponentActivity() {
                             else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         }
                         onDispose {}
-                    }
-
-                    val importMessage by viewModel.importStatusMessage.collectAsStateWithLifecycle()
-
-                    LaunchedEffect(importMessage) {
-                        importMessage?.let {
-                            AppToast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show()
-                            viewModel.clearImportMessage()
-                        }
                     }
 
                     var selectedCategoryForImport by rememberSaveable { mutableStateOf("全部") }
@@ -617,23 +554,7 @@ class MainActivity : ComponentActivity() {
                     val shelfSearch = com.example.ui.shelf.rememberShelfSearchState()
                     var discoverRefreshRequest by rememberSaveable { mutableIntStateOf(0) }
                     var lastDiscoverTap by remember { mutableLongStateOf(0L) }
-                    val favoriteAddRequest by viewModel.favoriteAddRequest.collectAsStateWithLifecycle()
-                    val favoriteActionMessage by viewModel.favoriteActionMessage.collectAsStateWithLifecycle()
-                    val favoriteSourceNames by libraryViewModel.availableSources.collectAsStateWithLifecycle()
-                    LaunchedEffect(favoriteActionMessage) {
-                        favoriteActionMessage?.let { message ->
-                            AppToast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                            viewModel.clearFavoriteActionMessage()
-                        }
-                    }
-                    favoriteAddRequest?.let { request ->
-                        com.example.ui.favorite.DuplicateComicSheet(
-                            request = request,
-                            sourceName = { sourceId -> favoriteSourceNames.firstOrNull { it.id == sourceId }?.name ?: sourceId },
-                            onDismiss = viewModel::dismissFavoriteAdd,
-                            onConfirm = viewModel::confirmFavoriteAdd,
-                        )
-                    }
+                    MainActionFeedback(viewModel, libraryViewModel)
                     /* 书架当前分类：必须放在**这层**（HomeScreen 之外）。
                        打开书籍是 navigate 到另一个目的地，HomeScreen 会整体离开组合，
                        状态放它里面就会被重置成「默认」——用户看到的就是
@@ -642,14 +563,19 @@ class MainActivity : ComponentActivity() {
                     val sharedLibraryViewModel = libraryViewModel
 
                     val navigationReduceMotion by rememberUpdatedState(com.example.ui.feedback.LocalReduceMotion.current)
-                    SharedTransitionLayout { CompositionLocalProvider(LocalSharedTransitionScope provides this) { NavHost(
+                    com.example.ui.components.CatalogCoverHost {
+                    val catalogFlights = com.example.ui.components.LocalCatalogFlights.current
+                    fun coverInFlight() = catalogFlights?.request != null ||
+                        com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion ||
+                        com.example.ui.wenku.WenkuFlightBridge.request != null
+                    NavHost(
                         navController = navController,
                         startDestination = "splash",
                         enterTransition = {
                             // 3D 书架的书已经在飞：封面此刻盖住整屏，页面横向滑入只会在边缘露馅，
                             // 直接不播转场，等封面淡出时阅读器已经在原位了。
                             when {
-                                com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion ->
+                                coverInFlight() ->
                                     androidx.compose.animation.EnterTransition.None
                                 initialState.destination.route == "splash" ->
                                     com.example.ui.feedback.NavigationMotion.enter(navigationReduceMotion)
@@ -657,7 +583,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         exitTransition = {
-                            if (com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion) {
+                            if (coverInFlight()) {
                                 androidx.compose.animation.ExitTransition.None
                             } else {
                                 com.example.ui.components.paperPageExit(
@@ -666,12 +592,12 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         popEnterTransition = {
-                            if (com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion) {
+                            if (coverInFlight()) {
                                 androidx.compose.animation.EnterTransition.None
                             } else com.example.ui.components.paperPagePopEnter(navigationReduceMotion)
                         },
                         popExitTransition = {
-                            if (com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion) {
+                            if (coverInFlight()) {
                                 androidx.compose.animation.ExitTransition.None
                             } else com.example.ui.components.paperPagePopExit(navigationReduceMotion)
                         }
@@ -724,11 +650,11 @@ class MainActivity : ComponentActivity() {
                             com.example.discover.DiscoverNovelDetails(discoveredNovel, libraryViewModel,
                                 onOpenCatalog = { book ->
                                     libraryViewModel.openComic(book)
-                                    navController.openPaperPage("comic_chapters")
+                                    navController.openPaperPage(libraryViewModel.workRoute())
                                 },
                                 onOpenDownloads = { navController.openPaperPage("downloads") },
                                 onDismiss = { discoveredNovel = null }, onRead = { book ->
-                                    viewModel.selectBook(book); navController.openPaperPage("reader")
+                                    viewModel.selectBook(book); navController.openPaperPage("reader/${book.id}")
                                 })
                             val books by viewModel.allBooks.collectAsStateWithLifecycle()
                             val categories by viewModel.allCategories.collectAsStateWithLifecycle()
@@ -759,7 +685,6 @@ class MainActivity : ComponentActivity() {
                             }
 
                             val libraryErrorMessage by libraryViewModel.errorMessage.collectAsStateWithLifecycle()
-                            val mainImportMessage by viewModel.importStatusMessage.collectAsStateWithLifecycle()
                             val snackbarHostState = remember { SnackbarHostState() }
                             // 登记为全局提示宿主：主页在场时，全站 Toast 统一走 App 自己的 snackbar 皮肤
                             com.example.ui.components.BindAppToastHost(snackbarHostState)
@@ -816,18 +741,7 @@ class MainActivity : ComponentActivity() {
                                         kind = com.example.ui.components.AppSnackKind.ERROR,
                                         duration = SnackbarDuration.Short,
                                     )
-                                }
-                            }
-
-                            LaunchedEffect(mainImportMessage) {
-                                mainImportMessage?.let {
-                                    if (it.contains("失败") || it.contains("出错")) {
-                                        snackbarHostState.showAppSnackbar(
-                                            message = it,
-                                            kind = com.example.ui.components.AppSnackKind.ERROR,
-                                            duration = SnackbarDuration.Short,
-                                        )
-                                    }
+                                    libraryViewModel.errorMessage.compareAndSet(it, null)
                                 }
                             }
 
@@ -835,6 +749,10 @@ class MainActivity : ComponentActivity() {
                             val rail = widthClass == com.example.ui.adaptive.WindowWidthClass.EXPANDED
                             val homeBottomInset = if (rail) com.example.ui.theme.LocalAppBottomInsetNoTabBar.current
                                 else LocalAppBottomInset.current
+                            // Only record the scrolling scene, never the consuming dock or any overlay.
+                            val dockGlass = com.example.ui.wenku.rememberWenkuAccessibility()
+                            val dockBackdrop = if (!rail && dockGlass.blurEnabled && !dockGlass.highContrast &&
+                                android.os.Build.VERSION.SDK_INT >= 31) rememberLayerBackdrop() else null
                             val dockDensity = LocalDensity.current
                             var dockHeightPx by remember { mutableIntStateOf(0) }
                             val settingsBottomInset = if (rail) navBarBottom
@@ -885,6 +803,7 @@ class MainActivity : ComponentActivity() {
                                 Box(
                                     modifier = Modifier
                                         .padding(top = innerPadding.calculateTopPadding())
+                                        .then(if (dockBackdrop != null) Modifier.layerBackdrop(dockBackdrop).graphicsLayer { } else Modifier)
                                         .nestedScroll(tabBarCollapseState.connection())
                                 ) {
                                     com.example.ui.wenku.WenkuPlaneTabSwitcher(
@@ -914,9 +833,9 @@ class MainActivity : ComponentActivity() {
                                                     },
                                                     onOpenComic = { book ->
                                                         libraryViewModel.openComic(book)
-                                                        navController.navigate("comic_chapters")
+                                                        navController.navigate(libraryViewModel.workRoute())
                                                     },
-                                                    onOpenLocalNovel = { book -> viewModel.commitAllPendingBookDeletions(); viewModel.selectBook(book); navController.navigate("reader") },
+                                                    onOpenLocalNovel = { book -> viewModel.commitAllPendingBookDeletions(); viewModel.selectBook(book); navController.navigate("reader/${book.id}") },
                                                     extraBottomPadding = LocalAppBottomInset.current
                                                 )
                                             1 -> {
@@ -936,7 +855,7 @@ class MainActivity : ComponentActivity() {
                                                 onOpen = { book ->
                                                     discoverReadJob?.cancel()
                                                     if (libraryViewModel.sourceManager.getSource(book.sourceId)?.discoverUsesNovelDetails == true) discoveredNovel = book
-                                                    else { libraryViewModel.openComic(book); navController.openPaperPage("comic_chapters") }
+                                                    else { libraryViewModel.openComic(book); navController.openPaperPage(libraryViewModel.workRoute()) }
                                                 },
                                                 onLatest = {},
                                                 onSourceManagement = { navController.openPaperPage("source_management") },
@@ -952,11 +871,11 @@ class MainActivity : ComponentActivity() {
                                                     viewModel.commitAllPendingBookDeletions()
                                                     viewModel.selectBook(book)
                                                     if (book.isComic) {
-                                                        navController.navigate("comic_reader")
+                                                        navController.navigate("comic_reader/${book.id}")
                                                     } else {
                                                         val volumeOpening = com.example.ui.wenku.WenkuVolumeFlightBridge
                                                             .isOpening(book.id.toString())
-                                                        navController.navigate("reader")
+                                                        navController.navigate("reader/${book.id}")
                                                         if (volumeOpening) {
                                                             navController.currentBackStackEntry?.savedStateHandle
                                                                 ?.set("volumeShelfEntry", true)
@@ -996,6 +915,8 @@ class MainActivity : ComponentActivity() {
                                                 privacyModeEnabled = viewModel.privacyModeEnabled.collectAsStateWithLifecycle().value,
                                                 protectedCategoryNames = viewModel.protectedCategoryNames.collectAsStateWithLifecycle().value,
                                                 unlockedCategoryIds = viewModel.unlockedCategoryIds.collectAsStateWithLifecycle().value,
+                                                favoritesUnlocked = viewModel.favoritesUnlocked.collectAsStateWithLifecycle().value,
+                                                onUnlockFavorites = viewModel::unlockFavorites,
                                                 onUnlockCategory = { cat, pin -> viewModel.unlockCategory(cat.id, pin) },
                                                 onProtectCategory = viewModel::protectCategory,
                                                 onRemoveCategoryProtection = viewModel::removeCategoryProtection,
@@ -1013,7 +934,7 @@ class MainActivity : ComponentActivity() {
                                                             cover = item.favorite.coverUrl,
                                                         )
                                                     )
-                                                    navController.navigate("comic_chapters")
+                                                    navController.navigate(libraryViewModel.workRoute())
                                                 },
                                                 onCheckFavoriteUpdates = { viewModel.checkFavoriteUpdates(false) },
                                                 onMoveFavoritesToCategory = { keys, cat ->
@@ -1073,9 +994,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 onShowUndo = { message, undo -> showUndo(message = message, undo = undo) },
-                                                onMarkFinished = { book ->
-                                                    viewModel.updateProgress(book.id, book.totalChapters, 0, true)
-                                                },
+                                                onMarkFinished = viewModel::markBookFinished,
                                                 /* 「我喜欢的」的分类：与书架分类完全独立 */
                                                 favoriteCategories = favoriteCategories,
                                                 /* 隐私：与受保护分类同一套 PIN */
@@ -1116,15 +1035,15 @@ class MainActivity : ComponentActivity() {
                                                 onResolveRecordCovers = { libraryViewModel.resolveMissingRecordCovers(it) },
                                                 onOpenRecordDetail = { book ->
                                                     libraryViewModel.openComic(book)
-                                                    navController.navigate("comic_chapters")
+                                                    navController.navigate(libraryViewModel.workRoute())
                                                 },
                                                 onOpenBook = { book ->
                                                     viewModel.commitAllPendingBookDeletions()
                                                     viewModel.selectBook(book)
                                                     if (book.isComic) {
-                                                        navController.navigate("comic_reader")
+                                                        navController.navigate("comic_reader/${book.id}")
                                                     } else {
-                                                        navController.navigate("reader")
+                                                        navController.navigate("reader/${book.id}")
                                                     }
                                                 },
                                                 /* ── 神回排行榜 ── */
@@ -1143,7 +1062,6 @@ class MainActivity : ComponentActivity() {
                                                     val sid = parts.getOrNull(0).orEmpty()
                                                     val cid = parts.getOrNull(1).orEmpty()
                                                     if (sid.isNotBlank() && cid.isNotBlank()) {
-                                                        com.example.god.GodMomentJumpState.chapterId = m.chapterId
                                                         val fav = viewModel.favoriteItems.value.firstOrNull {
                                                             it.favorite.sourceId == sid && it.favorite.comicId == cid
                                                         }?.favorite
@@ -1158,7 +1076,7 @@ class MainActivity : ComponentActivity() {
                                                                 format = "comic",
                                                             )
                                                         )
-                                                        navController.navigate("comic_chapters")
+                                                        navController.navigate(libraryViewModel.workRoute(chapter = m.chapterId))
                                                     } else {
                                                         android.widget.Toast.makeText(
                                                             this@MainActivity, "这本书已不在书库中",
@@ -1167,8 +1085,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 onEditGodMoment = { m ->
-                                                    com.example.god.GodMomentEditTarget.entity = m
-                                                    navController.navigate("god_editor")
+                                                    navController.navigate("god_editor/${m.id}")
                                                 },
                                                 onDeleteGodMoment = { m ->
                                                     viewModel.deleteGodMoment(m)
@@ -1177,21 +1094,17 @@ class MainActivity : ComponentActivity() {
                                             }
                                             4 -> SettingsTabScreen(
                                                     prefs = viewModel.prefs,
-                                                    backupManager = viewModel.backupManager,
                                                     categories = categories,
                                                     extraBottomPadding = settingsBottomInset,
                                                     onAdultSourcesChange = { sourceViewModel.setAdultSourcesEnabled(it) },
-                                                    onAddCategory = { name ->
-                                                        viewModel.addCategory(name)
-                                                    },
                                                 onOpenSourceManager = {
                                                     navController.openPaperPage("source_management")
                                                 },
                                                 autoNightModeVal = autoNightMode,
                                                 onAutoNightModeChange = { viewModel.updateAutoNightMode(it) },
-                                                blueLightFilterVal = blueLightFilter,
+                                                blueLightFilterVal = blueLightFilter.value,
                                                 onBlueLightFilterChange = { viewModel.updateBlueLightFilter(it) },
-                                                blueLightAlphaVal = blueLightAlpha,
+                                                blueLightAlphaVal = blueLightAlpha.value,
                                                 onBlueLightAlphaChange = { viewModel.updateBlueLightAlpha(it) },
 
                                                 onOpenThemePalette = { navController.openPaperPage("theme_palette") },
@@ -1265,6 +1178,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.widthIn(max = 560.dp)
                                             .onSizeChanged { dockHeightPx = it.height },
                                         collapseState = tabBarCollapseState,
+                                        backdrop = dockBackdrop,
                                     )
                                 }
                             }
@@ -1286,20 +1200,16 @@ class MainActivity : ComponentActivity() {
                                     navController.openPaperPage("source_management")
                                 },
                                 prefs = viewModel.prefs,
-                                backupManager = viewModel.backupManager,
                                 categories = categories,
                                 onAdultSourcesChange = { sourceViewModel.setAdultSourcesEnabled(it) },
-                                onAddCategory = { name ->
-                                    viewModel.addCategory(name)
-                                },
                                 onBack = {
                                     navController.dismissPaperPage()
                                 },
                                 autoNightModeVal = autoNightMode,
                                 onAutoNightModeChange = { viewModel.updateAutoNightMode(it) },
-                                blueLightFilterVal = blueLightFilter,
+                                blueLightFilterVal = blueLightFilter.value,
                                 onBlueLightFilterChange = { viewModel.updateBlueLightFilter(it) },
-                                blueLightAlphaVal = blueLightAlpha,
+                                blueLightAlphaVal = blueLightAlpha.value,
                                 onBlueLightAlphaChange = { viewModel.updateBlueLightAlpha(it) },
 
                                 onOpenThemePalette = { navController.openPaperPage("theme_palette") },
@@ -1347,7 +1257,6 @@ class MainActivity : ComponentActivity() {
                                     val sid = parts.getOrNull(0).orEmpty()
                                     val cid = parts.getOrNull(1).orEmpty()
                                     if (sid.isNotBlank() && cid.isNotBlank()) {
-                                        com.example.god.GodMomentJumpState.chapterId = m.chapterId
                                         // 同统计页入口：从收藏快照补齐 author/cover，
                                         // 否则漫画主页头部丢封面还把原始 id 当作者
                                         val fav = viewModel.favoriteItems.value.firstOrNull {
@@ -1361,12 +1270,11 @@ class MainActivity : ComponentActivity() {
                                                 comicId = cid, format = "comic",
                                             )
                                         )
-                                        navController.replacePaperPage("comic_chapters")
+                                        navController.replacePaperPage(libraryViewModel.workRoute(chapter = m.chapterId))
                                     }
                                 },
                                 onEdit = { m ->
-                                    com.example.god.GodMomentEditTarget.entity = m
-                                    navController.navigate("god_editor")
+                                    navController.navigate("god_editor/${m.id}")
                                 },
                                 onDelete = { m -> viewModel.deleteGodMoment(m) },
                                 onOpenStyleSettings = {
@@ -1378,14 +1286,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         /* ── 神回编辑窗口（从排行榜 / 设置进入的独立路由） ── */
-                        composable("god_editor", enterTransition = { androidx.compose.animation.EnterTransition.None },
+                        composable("god_editor/{momentId}", enterTransition = { androidx.compose.animation.EnterTransition.None },
                             exitTransition = { androidx.compose.animation.ExitTransition.None },
                             popEnterTransition = { androidx.compose.animation.EnterTransition.None },
-                            popExitTransition = { androidx.compose.animation.ExitTransition.None }) {
+                            popExitTransition = { androidx.compose.animation.ExitTransition.None }) { entry ->
                             val binding = com.example.god.rememberGodEditBinding()
                             var started by remember { mutableStateOf(false) }
                             LaunchedEffect(Unit) {
-                                val e = com.example.god.GodMomentEditTarget.entity
+                                val id = entry.arguments?.getString("momentId")?.toLongOrNull()
+                                val e = viewModel.godRepository.observeAll().first().firstOrNull { it.id == id }
                                 if (e == null) {
                                     navController.dismissPaperPage()
                                 } else {
@@ -1396,7 +1305,6 @@ class MainActivity : ComponentActivity() {
                             LaunchedEffect(binding.request) {
                                 // 窗口关闭（保存或取消）→ 退回上一个界面
                                 if (started && binding.request == null) {
-                                    com.example.god.GodMomentEditTarget.entity = null
                                     navController.dismissPaperPage()
                                 }
                             }
@@ -1404,7 +1312,12 @@ class MainActivity : ComponentActivity() {
                             com.example.god.GodMomentEditHost(binding = binding, onSaved = { })
                         }
 
-                        paperComposable("reader", navController) { readerEntry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                        paperComposable("reader/{bookId}", navController) { readerEntry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                            LaunchedEffect(readerEntry) {
+                                val id = (readerEntry.savedStateHandle.get<String>("bookId")
+                                    ?: readerEntry.arguments?.getString("bookId"))?.toIntOrNull()
+                                if (id == null || !viewModel.restoreReader(id)) navController.dismissPaperPage()
+                            }
                             val selectedBook by viewModel.selectedBook.collectAsStateWithLifecycle()
                             val chapters by viewModel.chapters.collectAsStateWithLifecycle()
                             val readerLoading by viewModel.readerLoading.collectAsStateWithLifecycle()
@@ -1466,6 +1379,9 @@ class MainActivity : ComponentActivity() {
                                 onUpdateProgress = { id, chapterIdx, offset, isFinished ->
                                     viewModel.updateProgress(id, chapterIdx, offset, isFinished)
                                 },
+                                onCommitProgress = { id, chapter, offset, finished ->
+                                    viewModel.updateProgress(id, chapter, offset, finished, checkpoint = true)
+                                },
                                 prefs = viewModel.prefs,
                                 ttsManager = viewModel.ttsManager,
                                 listeningContinuation = { indent ->
@@ -1507,7 +1423,12 @@ class MainActivity : ComponentActivity() {
                             com.example.library.NovelUpdatePanel(libraryViewModel, selectedBook)
                         }
  }
-                        paperComposable("comic_reader", navController) { CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                        paperComposable("comic_reader/{bookId}", navController) { readerEntry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                            LaunchedEffect(readerEntry) {
+                                val id = (readerEntry.savedStateHandle.get<String>("bookId")
+                                    ?: readerEntry.arguments?.getString("bookId"))?.toIntOrNull()
+                                if (id == null || !viewModel.restoreReader(id)) navController.dismissPaperPage()
+                            }
                             val selectedBook by viewModel.selectedBook.collectAsStateWithLifecycle()
                             val chapters by viewModel.chapters.collectAsStateWithLifecycle()
                             val libraryBooks by viewModel.allBooks.collectAsStateWithLifecycle()
@@ -1517,6 +1438,7 @@ class MainActivity : ComponentActivity() {
                                 chapters = chapters,
                                 libraryBooks = libraryBooks,
                                 onOpenBook = { nextBook ->
+                                    readerEntry.savedStateHandle["bookId"] = nextBook.id.toString()
                                     viewModel.selectBook(nextBook)
                                 },
                                 onBack = { navController.dismissPaperPage() },
@@ -1567,20 +1489,22 @@ class MainActivity : ComponentActivity() {
                                     onToggleFavorite = { book, next -> viewModel.toggleFavorite(book, next) },
                                     onOpenComic = { book ->
                                         searchViewModel.openComic(book)
-                                        navController.navigate(libraryDestinationRoute("comic_chapters", sessionId))
+                                        navController.navigate(searchViewModel.workRoute(session = sessionId))
                                     },
-                                    onOpenLocalNovel = { book -> viewModel.selectBook(book); navController.navigate("reader") },
+                                    onOpenLocalNovel = { book -> viewModel.selectBook(book); navController.navigate("reader/${book.id}") },
                                     extraBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
                                     onBack = { navController.dismissPaperPage() },
                                 )
                         } }
 
-                        paperComposable("comic_chapters?$LIBRARY_SESSION_ARGUMENT={$LIBRARY_SESSION_ARGUMENT}", navController, arguments = librarySessionArguments(), revealContent = true) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null) {
+                        paperComposable("comic_chapters$WORK_ARGUMENTS", navController, arguments = workArguments(), revealContent = true) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null) {
                             val librarySessionId = entry.arguments?.getString(LIBRARY_SESSION_ARGUMENT)
                             val libraryViewModel = remember(entry, sharedLibraryViewModel) {
                                 libraryViewModelForSession(navController, librarySessionId, sharedLibraryViewModel)
                             }
+                            RestoreLibraryEntry(entry, libraryViewModel, navController)
                             val comicBook by libraryViewModel.comicBook.collectAsStateWithLifecycle()
+                            val favoriteSourceNames by libraryViewModel.availableSources.collectAsStateWithLifecycle()
                             val comicChapters by libraryViewModel.comicChapters.collectAsStateWithLifecycle()
                             val comicChaptersLoading by libraryViewModel.comicChaptersLoading.collectAsStateWithLifecycle()
                             val comicChaptersError by libraryViewModel.comicChaptersError.collectAsStateWithLifecycle()
@@ -1615,7 +1539,6 @@ class MainActivity : ComponentActivity() {
                                 com.example.library.ComicDownloadCatalog.downloadedIds(comicBook, comicChapters, allBooksForChapters)
                             }
                             /** 继续阅读 / 点击章节时的起始页 */
-                            var startPage by rememberSaveable { mutableIntStateOf(0) }
                             var favoriteCategorySheet by remember { mutableStateOf(false) }
 
                             /* ── 神回：本话是否被标记为神回 + 排行榜跳转定位 ── */
@@ -1637,10 +1560,8 @@ class MainActivity : ComponentActivity() {
                             val godMomentsForBook = godMomentsState.first
                             val godMomentsReady = godMomentsState.second
                             // 信标读一次即清空（避免二次进入误触发定位）
-                            val godFocusChapterId = remember(comicSourceId, comicId) {
-                                val v = com.example.god.GodMomentJumpState.chapterId
-                                com.example.god.GodMomentJumpState.chapterId = null
-                                v
+                            val godFocusChapterId = remember(entry) {
+                                entry.readerState().get<String>("chapterId")
                             }
 
                             /* ── 换源：候选来源 + 迁移确认 ── */
@@ -1679,7 +1600,8 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                         // 迁移后直接切到新源的这本（页面内刷新，不返回书库）
-                                        libraryViewModel.openComic(target)
+                                        entry.updateWork(target)
+                                            libraryViewModel.openComic(target)
                                         AppToast.makeText(
                                             comicContext, "已换到「${candidate.sourceName}」，进度已迁移",
                                             android.widget.Toast.LENGTH_LONG
@@ -1775,10 +1697,10 @@ class MainActivity : ComponentActivity() {
                                 onChapterClick = { chapter ->
                                     if (comicIsTextMode) {
                                         libraryViewModel.loadChapterText(chapter)
-                                        navController.navigate(libraryDestinationRoute("novel_reader_online", librarySessionId))
+                                        navController.navigate(libraryViewModel.workRoute("novel_reader_online", librarySessionId, chapter.id))
                                     } else {
                                         libraryViewModel.loadChapterImages(chapter)
-                                        navController.navigate(libraryDestinationRoute("comic_reader_online", librarySessionId))
+                                        navController.navigate(libraryViewModel.workRoute("comic_reader_online", librarySessionId, chapter.id))
                                     }
                                 },
                                 onDownloadChapter = { chapter ->
@@ -1814,12 +1736,10 @@ class MainActivity : ComponentActivity() {
                                 onReadChapterAt = { chapter, page ->
                                     if (comicIsTextMode) {
                                         libraryViewModel.loadChapterText(chapter)
-                                        navController.navigate(libraryDestinationRoute("novel_reader_online", librarySessionId))
+                                        navController.navigate(libraryViewModel.workRoute("novel_reader_online", librarySessionId, chapter.id))
                                     } else {
-                                        startPage = page
-                                        ComicJumpState.startPage = page
                                         libraryViewModel.loadChapterImages(chapter)
-                                        navController.navigate(libraryDestinationRoute("comic_reader_online", librarySessionId))
+                                        navController.navigate(libraryViewModel.workRoute("comic_reader_online", librarySessionId, chapter.id, page))
                                     }
                                 },
                                 onMarkChapterRead = { chapter, index, read ->
@@ -1882,11 +1802,13 @@ class MainActivity : ComponentActivity() {
                             )
                         } }
 
-                        paperComposable("comic_reader_online?$LIBRARY_SESSION_ARGUMENT={$LIBRARY_SESSION_ARGUMENT}", navController, arguments = librarySessionArguments()) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                        paperComposable("comic_reader_online$WORK_ARGUMENTS", navController, arguments = workArguments()) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
                             val librarySessionId = entry.arguments?.getString(LIBRARY_SESSION_ARGUMENT)
                             val libraryViewModel = remember(entry, sharedLibraryViewModel) {
                                 libraryViewModelForSession(navController, librarySessionId, sharedLibraryViewModel)
                             }
+                            val readerHandle = remember(entry) { entry.readerState() }
+                            RestoreLibraryEntry(entry, libraryViewModel, navController, text = false)
                             val comicBook by libraryViewModel.comicBook.collectAsStateWithLifecycle()
                             val activeChapter by libraryViewModel.activeComicChapter.collectAsStateWithLifecycle()
                             val images by libraryViewModel.comicChapterImages.collectAsStateWithLifecycle()
@@ -1926,7 +1848,8 @@ class MainActivity : ComponentActivity() {
                                 onJumpToChapter = { idx ->
                                     comicChaptersList.getOrNull(idx)?.let { ch ->
                                         if (ch.id != activeChapter?.id) {
-                                            ComicJumpState.startPage = 0
+                                            readerHandle["chapterId"] = ch.id
+                                            readerHandle["startPage"] = 0
                                             libraryViewModel.loadChapterImages(ch)
                                         }
                                     }
@@ -1934,6 +1857,10 @@ class MainActivity : ComponentActivity() {
                                 // 翻页即记录进度（防抖 400ms 落库；退出时强制保存一次）
                                 onPageChanged = { page, total, unread ->
                                     val ch = activeChapter ?: return@OnlineComicReaderScreen
+                                    if (!viewModel.prefs.incognitoBrowsingEnabled &&
+                                        readerHandle.get<String>("chapterId") == ch.id) {
+                                        readerHandle["startPage"] = page
+                                    }
                                     // 读到章尾自动预取下一章（对齐 Mihon/Kotatsu）：
                                     // 剩 3 页时开始拉下一章图片列表 + 预热前两页
                                     if (!renderQuality.minimal && total - page <= 3) {
@@ -1961,13 +1888,15 @@ class MainActivity : ComponentActivity() {
                                             page, count, force = true, hasUnreadPortion = unread)
                                     }
                                 },
-                                initialPage = ComicJumpState.startPage,
+                                initialPage = readerHandle.get<Int>("startPage") ?: 0,
                                 onPrevChapter = prevChapter?.let { ch -> {
-                                    ComicJumpState.startPage = Int.MAX_VALUE // 回退进入上一章末页
+                                    readerHandle["chapterId"] = ch.id
+                                    readerHandle["startPage"] = Int.MAX_VALUE
                                     libraryViewModel.loadChapterImages(ch)
                                 } },
                                 onNextChapter = nextChapter?.let { ch -> {
-                                    ComicJumpState.startPage = 0
+                                    readerHandle["chapterId"] = ch.id
+                                    readerHandle["startPage"] = 0
                                     libraryViewModel.loadChapterImages(ch)
                                 } },
                                 // 在线漫画：bookId = "sourceId::comicId"，chapterId = 源章节 id
@@ -1991,11 +1920,13 @@ class MainActivity : ComponentActivity() {
                             )
                         } }
 
-                        paperComposable("novel_reader_online?$LIBRARY_SESSION_ARGUMENT={$LIBRARY_SESSION_ARGUMENT}", navController, arguments = librarySessionArguments()) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
+                        paperComposable("novel_reader_online$WORK_ARGUMENTS", navController, arguments = workArguments()) { entry -> CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides null, com.example.ui.wenku.LocalWenkuMainSurface provides false) {
                             val librarySessionId = entry.arguments?.getString(LIBRARY_SESSION_ARGUMENT)
                             val libraryViewModel = remember(entry, sharedLibraryViewModel) {
                                 libraryViewModelForSession(navController, librarySessionId, sharedLibraryViewModel)
                             }
+                            val readerHandle = remember(entry) { entry.readerState() }
+                            RestoreLibraryEntry(entry, libraryViewModel, navController, text = true)
                             val comicBook by libraryViewModel.comicBook.collectAsStateWithLifecycle()
                             val chapterState by libraryViewModel.onlineNovelChapter.collectAsStateWithLifecycle()
                             val chapters by libraryViewModel.comicChapters.collectAsStateWithLifecycle()
@@ -2022,7 +1953,10 @@ class MainActivity : ComponentActivity() {
                                         work, chapters, chapterState, pages,
                                         states.filter { it.bookmarked }.map { it.chapterId }.toSet(),
                                         viewModel.prefs, viewModel.ttsManager,
-                                        load = libraryViewModel::loadChapterText,
+                                    load = { chapter ->
+                                        readerHandle["chapterId"] = chapter.id
+                                        libraryViewModel.loadChapterText(chapter)
+                                    },
                                         openExternal = { openNovelChapterOnSite(it, chapterBrowser, chapterContext) },
                                         bookmark = { c, i, enabled -> viewModel.setChapterBookmark(work.sourceId, work.id, c.id, i, enabled) },
                                         position = { c, i, page, count, finished ->
@@ -2137,20 +2071,7 @@ class MainActivity : ComponentActivity() {
 
                     }
                 }
-            }
-                        com.example.ui.shelf.ShelfSearchBackHandler(
-                            state = shelfSearch,
-                            active = selectedTab == 2 && sharedEntry?.destination?.route == "home"
-                        )
-                        com.example.ui.mascot.MascotOverlay()
-                        val flightBookKey = if (sharedEntry?.destination?.route == "reader") {
-                            val book by viewModel.selectedBook.collectAsStateWithLifecycle()
-                            book?.id?.toString()
-                        } else null
-                        com.example.ui.wenku.WenkuFlightOverlay(flightBookKey, Modifier.fillMaxSize())
-                        // 3D 书架的打开 / 归位：整本书由这一个覆盖层从书架姿态画到铺满全屏，
-                        // 与书架共用一个渲染器和一条时间轴（见 ShelfOpenTimeline）。
-                        com.example.ui.wenku.WenkuVolumeFlightOverlay(Modifier.fillMaxSize())
+                        MainRouteOverlays(navController, viewModel, shelfSearch) { selectedTab == 2 }
                     }
                 }
             }
@@ -2158,4 +2079,5 @@ class MainActivity : ComponentActivity() {
     }
 }
 }
+    }
 }

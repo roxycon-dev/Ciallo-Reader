@@ -301,15 +301,17 @@ private fun Modifier.multiSelectGlassBar(
         // ② 玻璃底：HIGH/MAX 且有 backdrop 时走实时毛玻璃，其余按档位用半透明底
         .then(
             when {
-                backdrop != null && quality.realtimeGlass -> Modifier.liquidGlass(
-                    backdrop = backdrop,
-                    shape = shape,
-                    surfaceColor = surface.copy(
-                        alpha = surfaceAlpha ?: if (isMax) 0.34f else 0.44f
-                    ),
-                    blurRadius = 8.dp,
-                    refraction = false,
-                )
+                backdrop != null && quality.realtimeGlass -> remember(backdrop, shape, surface, surfaceAlpha, isMax) {
+                    Modifier.liquidGlass(
+                        backdrop = backdrop,
+                        shape = shape,
+                        surfaceColor = surface.copy(
+                            alpha = surfaceAlpha ?: if (isMax) 0.34f else 0.44f
+                        ),
+                        blurRadius = 8.dp,
+                        refraction = false,
+                    )
+                }
                 quality <= RenderQuality.LOW -> Modifier.background(surface.copy(alpha = 0.97f), shape)
                 quality == RenderQuality.MID -> Modifier.background(surface.copy(alpha = 0.80f), shape)
                 else -> Modifier.background(surface.copy(alpha = 0.62f), shape)
@@ -694,8 +696,10 @@ fun ShelfSelectionHost(
     }
     // 命中测试**当场**也要按名单过滤（见 [ShelfSelectionState.aliveKeys]）：
     // 后台裁剪要等下一帧，那一帧里点下去就会命中已消失的旧 key。
-    state.aliveKeys = aliveKeys
-    state.fallbackHit = fallbackHit
+    androidx.compose.runtime.SideEffect {
+        state.aliveKeys = aliveKeys
+        state.fallbackHit = fallbackHit
+    }
 
     val dropSink = remember { DropSink() }
     val gestureSink = remember { ShelfGestureSink() }

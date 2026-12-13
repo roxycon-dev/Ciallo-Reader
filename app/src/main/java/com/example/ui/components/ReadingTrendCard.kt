@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.testTag
+import kotlin.math.roundToInt
 import com.example.i18n.tr
 
 import androidx.compose.animation.animateColorAsState
@@ -12,7 +20,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ReadingSession
 import com.example.ui.theme.MintGold
 import com.example.ui.theme.MintPrimary
-import com.example.ui.theme.clickableWithFeedback
 import java.util.Calendar
 
 /**
@@ -54,9 +60,9 @@ fun ReadingTrendCard(
     var tab by remember { mutableIntStateOf(0) } // 0=周 1=月 2=年
     var selectedPoint by remember { mutableIntStateOf(-1) }
     var selectedHour by remember { mutableIntStateOf(-1) }
-    val today = remember { todayCalendar() }
+    val today = rememberTodayCalendar()
 
-    val series = remember(dailyTotals, tab) {
+    val series = remember(dailyTotals, tab, today) {
         val to = today.clone() as Calendar
         when (tab) {
             0 -> {
@@ -72,8 +78,8 @@ fun ReadingTrendCard(
     }
     val seriesLabel = listOf("近14天", "近30天", "近12个月")[tab]
 
-    val peakFrom = remember { (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -29) } }
-    val peak = remember(sessions) { peakHourTotals(sessions, peakFrom, today) }
+    val peakFrom = remember(today) { (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -29) } }
+    val peak = remember(sessions, today) { peakHourTotals(sessions, peakFrom, today) }
     val peakMaxHour = peak.indices.maxByOrNull { peak[it] }
     val peakTotal = peak.sum()
 
@@ -107,7 +113,7 @@ fun ReadingTrendCard(
                 SegmentedPillSelector(
                     options = listOf(0 to tr("周"), 1 to tr("月"), 2 to tr("年")),
                     selected = tab,
-                    onSelect = { tab = it },
+                    onSelect = { if (tab != it) { selectedPoint = -1; tab = it } },
                     // A7：原固定 150.dp，窄屏 / 大字体下会把标题挤到换行。
                     // 改为"最多 150dp"，空间不足时自动让给标题。
                     modifier = Modifier.widthIn(max = 150.dp)
@@ -128,52 +134,36 @@ fun ReadingTrendCard(
             }
             Spacer(modifier = Modifier.height(6.dp))
 
-            if (selectedPoint in series.indices) {
-                val (date, sec) = series[selectedPoint]
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MintPrimary.copy(alpha = 0.12f),
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Text(
-                        text = "$date · ${formatShortDuration(sec)}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MintPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
+            val maxSeconds = series.maxOfOrNull { it.second } ?: 0L
+            val point = series.getOrNull(selectedPoint)
+            ChartReadout(point?.let { (date, sec) -> "$date · ${chartDuration(sec)}" }, MaterialTheme.colorScheme.primary)
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.height(150.dp).padding(end = 8.dp), horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.SpaceBetween) {
+                    if (maxSeconds > 0L) {
+                        AxisLabel(formatShortDuration(maxSeconds))
+                        AxisLabel(formatShortDuration(maxSeconds / 2))
+                        AxisLabel("0")
+                    }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
-            Box(
-                modifier = Modifier.fillMaxWidth().height(150.dp)
-            ) {
-                TrendLineChart(
-                    series = series,
-                    selectedIndex = selectedPoint,
-                    onSelectIndex = { selectedPoint = it },
-                    modifier = Modifier.fillMaxSize()
-                )
-                // 满刻度数值锚点：让"线有多高"可被量化
-                val maxSeconds = series.maxOfOrNull { it.second } ?: 0L
-                if (maxSeconds > 0L) {
-                    Text(
-                        text = "满刻度 ${formatShortDuration(maxSeconds)}",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 2.dp, end = 4.dp)
-                    )
-                }
-                if (series.all { it.second <= 0L }) {
-                    Text(
-                        text = tr("还没有阅读时长——去读一页，让曲线开始生长"),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                Column(Modifier.weight(1f)) {
+                    Box(Modifier.fillMaxWidth().height(150.dp)) {
+                        TrendLineChart(series, selectedPoint, { selectedPoint = it },
+                            Modifier.fillMaxSize().testTag("reading_trend_scrub"))
+                        if (maxSeconds <= 0L) {
+                            Text(tr("还没有阅读时长——去读一页，让曲线开始生长"),
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center))
+                        }
+                    }
+                    if (series.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            listOf(0, series.size / 2, series.lastIndex).forEach { index ->
+                                val date = series[index].first
+                                AxisLabel(if (tab == 2) date else date.takeLast(5).replace('-', '/'))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -194,28 +184,18 @@ fun ReadingTrendCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (peakTotal > 0) {
-                if (selectedHour in 0..23 && peak[selectedHour] > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MintGold.copy(alpha = 0.14f),
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) {
-                        Text(
-                            text = "${selectedHour}:00 - ${selectedHour + 1}:00 · ${formatShortDuration(peak[selectedHour])}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MintGold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                }
+                ChartReadout(peak.getOrNull(selectedHour)?.let {
+                    "$selectedHour:00 – ${selectedHour + 1}:00 · ${chartDuration(it)}"
+                }, MaterialTheme.colorScheme.tertiary)
                 PeakHoursBars(
                     peak = peak,
                     selectedHour = selectedHour,
                     onSelectHour = { selectedHour = it },
-                    modifier = Modifier.fillMaxWidth().height(72.dp)
+                    modifier = Modifier.fillMaxWidth().height(72.dp).testTag("reading_hour_scrub")
                 )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("0", "6", "12", "18", "24 h").forEach { AxisLabel(it) }
+                }
             } else {
                 Text(
                     text = tr("暂无时段数据（更新后开始记录每次阅读的起止时间）"),
@@ -228,6 +208,56 @@ fun ReadingTrendCard(
     }
 }
 
+private fun chartDuration(seconds: Long): String =
+    String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+
+@Composable
+private fun AxisLabel(value: String) {
+    Text(value, fontSize = 10.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ChartReadout(value: String?, ink: Color) {
+    // Reserve a line so a tap or scrub never pushes the chart away from the finger.
+    Box(Modifier.fillMaxWidth().heightIn(min = 28.dp), contentAlignment = Alignment.Center) {
+        if (value != null) Text(value, color = ink, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.background(ink.copy(alpha = .1f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}
+
+internal fun chartSlot(x: Float, width: Int, count: Int, bars: Boolean): Int {
+    if (width <= 0 || count <= 1 || !x.isFinite()) return 0
+    val fraction = (x / width).coerceIn(0f, 1f)
+    return if (bars) (fraction * count).toInt().coerceAtMost(count - 1)
+    else (fraction * (count - 1)).roundToInt()
+}
+
+@Composable
+private fun Modifier.chartScrub(
+    count: Int, bars: Boolean, selected: Int, description: String,
+    select: (Int) -> Unit
+): Modifier {
+    if (count <= 1) return this
+    val latest by rememberUpdatedState(select)
+    return semantics {
+        stateDescription = description
+        progressBarRangeInfo = ProgressBarRangeInfo(selected.coerceAtLeast(0).toFloat(), 0f..(count - 1f), count - 2)
+        setProgress { value ->
+            latest(value.roundToInt().coerceIn(0, count - 1))
+            true
+        }
+    }.pointerInput(count, bars) {
+        detectTapGestures { latest(chartSlot(it.x, size.width, count, bars)) }
+    }.pointerInput(count, bars) {
+        // Wait for horizontal slop; vertical gestures belong to the Statistics list.
+        detectHorizontalDragGestures(
+            onDragStart = { latest(chartSlot(it.x, size.width, count, bars)) },
+            onHorizontalDrag = { change, _ -> latest(chartSlot(change.position.x, size.width, count, bars)) }
+        )
+    }
+}
+
 @Composable
 private fun TrendLineChart(
     series: List<Pair<String, Long>>,
@@ -237,8 +267,10 @@ private fun TrendLineChart(
 ) {
     // 复用全软件统一弹簧（AppBottomTabBar/DownloadGlassCard 同款：
     // MediumBouncy + StiffnessMediumLow），选中点切换时做一次扩散脉冲反馈。
+    val reduce = com.example.ui.feedback.LocalReduceMotion.current
     val pointPulse = remember { Animatable(0f) }
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, reduce) {
+        if (reduce || selectedIndex < 0) { pointPulse.snapTo(1f); return@LaunchedEffect }
         pointPulse.snapTo(0f)
         pointPulse.animateTo(
             1f,
@@ -256,7 +288,6 @@ private fun TrendLineChart(
     // 先纸后墨：数据自左向右描绘进场；流畅档直接定格终态
     val lowQuality = LocalRenderQuality.current <= RenderQuality.LOW
     val reveal = remember { Animatable(1f) }
-    val reduce = com.example.ui.feedback.LocalReduceMotion.current
     LaunchedEffect(lowQuality, reduce) {
         if (lowQuality || reduce) {
             reveal.snapTo(1f)
@@ -266,23 +297,14 @@ private fun TrendLineChart(
         }
     }
 
-    Canvas(
-        modifier = modifier.pointerInput(series.size) {
-            detectTapGestures { offset ->
-                if (series.size > 1) {
-                    val w = size.width
-                    val stepX = w / (series.size - 1)
-                    val idx = (offset.x / stepX).toInt().coerceIn(0, series.size - 1)
-                    onSelectIndex(idx)
-                }
-            }
-        }
-    ) {
+    val description = series.getOrNull(selectedIndex)?.let { "${it.first} · ${chartDuration(it.second)}" }
+        ?: tr("阅读趋势")
+    Canvas(modifier.chartScrub(series.size, false, selectedIndex, description, onSelectIndex)) {
         if (series.size < 2) return@Canvas
         val w = size.width
         val h = size.height
-        val topPad = 10f
-        val bottomPad = 8f
+        val topPad = 8.dp.toPx()
+        val bottomPad = 8.dp.toPx()
 
         // 先纸：水平参考网格 + 基线（静态骨架，不参与 reveal）
         for (g in 1..3) {
@@ -354,7 +376,10 @@ private fun PeakHoursBars(
     modifier: Modifier = Modifier
 ) {
     val max = (peak.maxOrNull() ?: 1L).coerceAtLeast(1L)
-    Row(modifier = modifier, verticalAlignment = Alignment.Bottom) {
+    val description = peak.getOrNull(selectedHour)?.let { "$selectedHour:00 · ${chartDuration(it)}" }
+        ?: tr("阅读高峰时段")
+    Row(modifier = modifier.chartScrub(peak.size, true, selectedHour, description, onSelectHour),
+        verticalAlignment = Alignment.Bottom) {
         for (hour in 0 until 24) {
             val v = peak[hour]
             val ratio = v.toFloat() / max
@@ -386,8 +411,7 @@ private fun PeakHoursBars(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .clickableWithFeedback { onSelectHour(hour) },
+                    .fillMaxHeight(),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 Box(

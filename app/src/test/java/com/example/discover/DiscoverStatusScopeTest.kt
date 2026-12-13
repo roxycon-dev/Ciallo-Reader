@@ -6,12 +6,12 @@ import org.junit.Test
 class DiscoverStatusScopeTest {
     @Test fun completedRankingOverridesEveryConflictingSelection() {
         val scope = discoverStatusScope(DiscoverDimension.RANKING, "完结", null, null)
-        listOf("全部", "连载", "停更", "状态未知").forEach { assertEquals("完结", scope.effectiveStatus(it)) }
+        listOf("全部", "连载", "停更", "状态未知").forEach { assertEquals("完结", scope.effectiveStatus(SerialStatus.entries.single { entry -> entry.key == it }).key) }
         assertFalse(scope.showStatusChoices)
     }
     @Test fun newRankingClearsThePreviousStatusWithoutClaimingCompletion() {
         val scope = discoverStatusScope(DiscoverDimension.RANKING, "新作", null, null)
-        assertEquals("全部", scope.effectiveStatus("完结"))
+        assertEquals("全部", scope.effectiveStatus(SerialStatus.COMPLETED).key)
         assertFalse(scope.completedOnly)
         assertTrue(scope.newWorks)
         assertFalse(scope.showStatusChoices)
@@ -29,14 +29,14 @@ class DiscoverStatusScopeTest {
             val scope = discoverStatusScope(DiscoverDimension.UPDATES, "最新", "native", null,
                 DiscoverCatalog(feeds = listOf(DiscoverFeed("feed", label))))
             assertFalse(label, scope.completedOnly)
-            assertEquals("连载", scope.effectiveStatus("连载"))
+            assertEquals("连载", scope.effectiveStatus(SerialStatus.ONGOING).key)
         }
     }
     @Test fun ordinaryRankingsAndUpdatesRetainIndependentStatusChoices() {
         for ((dimension, range) in listOf(DiscoverDimension.UPDATES to "最新", DiscoverDimension.RANKING to "热门", DiscoverDimension.RANKING to "飙升")) {
             val scope = discoverStatusScope(dimension, range, null, null)
             assertTrue(scope.showStatusChoices)
-            assertEquals("连载", scope.effectiveStatus("连载"))
+            assertEquals("连载", scope.effectiveStatus(SerialStatus.ONGOING).key)
         }
     }
 }

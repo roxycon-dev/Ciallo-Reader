@@ -207,29 +207,20 @@ object NovelInlineImages {
 
         /** 由当前页的 RenderSinglePage（registerImageHit=true）在组合期调用。 */
         fun setActivePage(pageKey: Any?) {
-            android.util.Log.d("ImgHit", "setActivePage hash=${pageKey.hashCode()} len=${(pageKey as? String)?.length}")
             activePageKey = pageKey
         }
 
         fun register(id: String, path: String, rect: androidx.compose.ui.geometry.Rect, pageKey: Any?) {
             entriesMap[id] = Entry(path, rect, pageKey)
-            android.util.Log.d("ImgHit", "register path=$path rect=$rect pageKey=${pageKey.hashCode()} size=${entriesMap.size}")
         }
 
         fun unregister(id: String) {
-            val removed = entriesMap.remove(id)
-            if (removed != null) {
-                android.util.Log.d("ImgHit", "unregister path=${removed.path}")
-            }
+            entriesMap.remove(id)
         }
 
         /** 清除非当前页的残留条目（当前页的注册保留）。 */
         fun purgeStale() {
-            val before = entriesMap.size
             entriesMap.entries.removeIf { it.value.pageKey != activePageKey }
-            if (entriesMap.size != before) {
-                android.util.Log.d("ImgHit", "purgeStale: $before -> ${entriesMap.size}")
-            }
         }
 
         /**
@@ -238,16 +229,18 @@ object NovelInlineImages {
          * （用户实测：翻到图片下一页，相同位置点击还会打开前面那张图）。
          */
         fun hit(positionInWindow: androidx.compose.ui.geometry.Offset): String? {
-            val result = entriesMap.values
-                .filter { it.rect.contains(positionInWindow) && it.pageKey == activePageKey }
-                .minByOrNull { it.rect.width * it.rect.height }
-                ?.path
-            android.util.Log.d(
-                "ImgHit",
-                "hit($positionInWindow) -> $result (active=${activePageKey?.hashCode()} entries=${entriesMap.size} " +
-                    "candidates=${entriesMap.values.filter { it.rect.contains(positionInWindow) }.map { e -> e.path to e.pageKey.hashCode() }})"
-            )
-            return result
+            val current = activePageKey
+            var nearest: Entry? = null
+            var area = Float.POSITIVE_INFINITY
+            for (entry in entriesMap.values) {
+                if (entry.pageKey != current || !entry.rect.contains(positionInWindow)) continue
+                val candidate = entry.rect.width * entry.rect.height
+                if (candidate < area) {
+                    nearest = entry
+                    area = candidate
+                }
+            }
+            return nearest?.path
         }
 
         fun clear() {

@@ -1,5 +1,9 @@
 package com.example.ui.comic
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -27,6 +31,8 @@ import kotlinx.coroutines.sync.withPermit
 internal class ComicProcessedDiskCache(context: Context) {
 
     companion object {
+        // Different loaders still publish to the same directory.
+        private val writeGate = kotlinx.coroutines.sync.Semaphore(1)
         private const val DIR_NAME = "comic_processed_v1"
         private const val MAX_BYTES = 192L shl 20   // 192MB
 
@@ -41,7 +47,6 @@ internal class ComicProcessedDiskCache(context: Context) {
     private val dir = File(context.cacheDir, DIR_NAME)
 
     /** 串行写闸：并发预载多页同时编码会瞬时吃满 CPU/内存带宽 */
-    private val writeGate = kotlinx.coroutines.sync.Semaphore(1)
 
     private val hex = { b: Byte -> "%02x".format(b) }
 
@@ -72,30 +77,36 @@ internal class ComicProcessedDiskCache(context: Context) {
      * 写入处理结果（调用方保证在 IO 线程；建议经 [withWriteGate] 串行）。
      * 已存在的 key 仅刷新时间戳。失败静默返回 false。
      */
-    suspend fun write(cacheKey: String, bitmap: Bitmap): Boolean = withWriteGate {
-        runCatching {
-            val f = fileFor(cacheKey)
-            if (f.isFile) {
-                f.setLastModified(System.currentTimeMillis())
-                return@runCatching true
-            }
-            if (!dir.isDirectory && !dir.mkdirs()) return@runCatching false
-            val tmp = File(dir, f.name + ".tmp")
-            FileOutputStream(tmp).use { out ->
-                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, out)
-                } else {
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    suspend fun write(cacheKey: String, bitmap: Bitmap): Boolean = withContext(Dispatchers.IO) {
+        val jobContext = coroutineContext
+        withWriteGate {
+            try {
+                jobContext.ensureActive()
+                val f = fileFor(cacheKey)
+                if (f.isFile) {
+                    f.setLastModified(System.currentTimeMillis())
+                    return@withWriteGate true
                 }
-                if (!ok) return@runCatching false
+                if (!dir.isDirectory && !dir.mkdirs()) return@withWriteGate false
+                val tmp = File.createTempFile(f.name, ".tmp", dir)
+                try {
+                    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                    } else Bitmap.CompressFormat.PNG
+                    if (!FileOutputStream(tmp).use { bitmap.compress(format, 100, it) }) return@withWriteGate false
+                    jobContext.ensureActive()
+                    if (!tmp.renameTo(f)) return@withWriteGate false
+                    trimLocked()
+                    true
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                false
             }
-            if (!tmp.renameTo(f)) {
-                tmp.delete()
-                return@runCatching false
-            }
-            trimLocked()
-            true
-        }.getOrDefault(false)
+        }
     }
 
     suspend fun <T> withWriteGate(block: () -> T): T = writeGate.withPermit { block() }

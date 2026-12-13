@@ -1,5 +1,9 @@
 package com.example.ui.comic
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.assertIsSelected
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -135,13 +139,19 @@ class ComicReaderScreenshotTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("阅读设置").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists()
+        composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
         composeRule.onRoot().performTouchInput { click(Offset(3f, 3f)) }
-        composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists()
+        composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("${name}_turn.png")
-        composeRule.onNodeWithText("图像").performClick()
+        composeRule.onNodeWithText("图像").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage("${name}_image.png")
+        if (name == "reader125_phone") {
+            composeRule.onNodeWithText("黑白模式").performScrollTo()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("当前效果").assertIsDisplayed()
+            composeRule.onNodeWithText("黑白模式").assertIsDisplayed()
+        }
         composeRule.onNodeWithContentDescription("关闭阅读设置").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("关闭阅读设置").assertDoesNotExist()
@@ -158,4 +168,41 @@ class ComicReaderScreenshotTest {
 
     @Test @Config(qualifiers = "zh-rCN-w411dp-h891dp-420dpi")
     fun largeTypePhoneKeepsNavigationAndCloseAvailable() = settingsShot("reader125_large_type", 1.5f)
+
+    @Test @Config(qualifiers = "zh-rCN-w360dp-h640dp-240dpi")
+    fun compactPhoneAt130PercentKeepsSettingsActionsVisible() = settingsShot("reader_stage2_130", 1.3f)
+
+    @Test @Config(qualifiers = "zh-rCN-w720dp-h360dp-160dpi")
+    fun shortLandscapeAt200PercentKeepsSettingsActionsVisible() = settingsShot("reader_stage2_200", 2f)
+
+    @Test fun settingsTabOrderAndLabelsFollowLanguageWithoutRestart() {
+        val chinese = comicSettingsTabs(com.example.i18n.AppLanguage.ZH)
+        val english = comicSettingsTabs(com.example.i18n.AppLanguage.EN)
+        org.junit.Assert.assertEquals(chinese.map { it.icon }, english.map { it.icon })
+        org.junit.Assert.assertEquals("图像", chinese[2].label)
+        org.junit.Assert.assertTrue(chinese.indices.all { chinese[it].label != english[it].label })
+        org.junit.Assert.assertEquals(chinese.map { it.label }, comicSettingsTabs(com.example.i18n.AppLanguage.ZH).map { it.label })
+    }
+
+    @Test fun bottomDockOpensModeAndSettingsWithoutDuplicateControls() {
+        val refs = pages(composeRule.activity, 3)
+        composeRule.setContent {
+            com.example.ui.theme.MyApplicationTheme {
+                ComicReaderCore(pages = refs, title = "测试漫画", chapterTitle = "第一话",
+                    bookKey = "dock_fixture", initialPage = 0, onExit = {})
+            }
+        }
+        composeRule.onNodeWithContentDescription("目录").assertExists()
+        composeRule.onNodeWithContentDescription("阅读模式 · 阅读方向").performClick()
+        composeRule.onNodeWithText("双页").performClick()
+        composeRule.onNodeWithText("右 → 左").performClick()
+        composeRule.onNodeWithText("双页").assertIsSelected()
+        composeRule.onNodeWithText("右 → 左").assertIsSelected()
+        // The mode chooser and the underlying reader have separate Android roots.
+        composeRule.onNode(isDialog()).performTouchInput { click(Offset(2f, 2f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("阅读设置").performClick()
+        composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("更多").assertDoesNotExist()
+    }
 }

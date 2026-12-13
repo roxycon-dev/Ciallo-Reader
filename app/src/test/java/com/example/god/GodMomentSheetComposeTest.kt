@@ -10,6 +10,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithText
@@ -325,7 +327,9 @@ class GodMomentSheetComposeTest {
             val failed = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "加载失败，点按重试")
             val loaded = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已加载")
             compose.waitUntil(5000) { failed.matches(compose.onNodeWithContentDescription("第2页封面").fetchSemanticsNode()) }
+            compose.onNodeWithContentDescription("第2页封面").assertIsDisplayed()
             compose.onNodeWithContentDescription("第2页封面").performClick()
+            compose.onNodeWithContentDescription("第2页封面").assertIsSelected()
             compose.waitUntil(5000) { compose.onAllNodesWithText("封面不可用").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("保存").assertIsNotEnabled()
             available.set(true)

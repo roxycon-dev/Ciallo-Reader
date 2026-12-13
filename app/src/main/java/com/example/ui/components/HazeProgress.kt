@@ -25,7 +25,7 @@ fun FlowingGradientProgressBar(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    if (LocalRenderQuality.current.minimal) {
+    if (LocalRenderQuality.current.minimal || com.example.ui.feedback.LocalReduceMotion.current) {
         Canvas(modifier.fillMaxWidth().height(8.dp)) {
             drawRect(color.copy(alpha = .15f))
             drawRect(color, size = Size(size.width * progress.coerceIn(0f, 1f), size.height))

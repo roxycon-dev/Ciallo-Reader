@@ -26,6 +26,7 @@
 
     <application
         android:name=".ReaderApplication"
+        android:localeConfig="@xml/reader_locales"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"

@@ -600,6 +600,17 @@ class BookRepository(
         bookDao.getChaptersByOrders(bookId, orders)
     }
 
+    suspend fun markBookFinished(book: Book, expectedEpoch: Long) {
+        ContentMutationGate.mutex.lock()
+        try {
+            if (expectedEpoch == ContentMutationGate.epoch) {
+                bookDao.markBookFinished(book.id, book.filePath, book.addedTime)
+            }
+        } finally {
+            ContentMutationGate.mutex.unlock()
+        }
+    }
+
     suspend fun updateBookProgress(bookId: Int, chapterIndex: Int, scrollOffset: Int, isFinished: Boolean, expectedEpoch: Long = ContentMutationGate.epoch) {
         ContentMutationGate.mutex.lock()
         try {

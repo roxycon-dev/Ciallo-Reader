@@ -55,12 +55,12 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private val viewports = mutableMapOf<String, Pair<Int, Int>>()
     private val metadataJobs = mutableMapOf<String, Job>()
     private val metadataAttempts = LinkedHashMap<Pair<String, String>, Long>()
-    private fun enrich(source: BookSource, entries: List<DiscoverEntry>, key: String) {
+    private fun enrich(source: BookSource, entries: List<DiscoverEntry>, key: String, generation: Long) {
         if (!source.supportsDiscoverMetadata) return
         val previous = metadataJobs[source.id]
         metadataJobs[source.id] = viewModelScope.launch {
             previous?.join()
-            for (entry in entries.filter { serialLabel(it.book.comicInfo?.status) == "状态未知" || it.book.comicInfo?.tags.isNullOrEmpty() }.take(8)) {
+            for (entry in entries.filter { serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN || it.book.comicInfo?.tags.isNullOrEmpty() }.take(8)) {
                 ensureActive()
                 if (key != cacheKey) return@launch
                 val bookKey = source.id to entry.book.id
@@ -70,22 +70,26 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 val result = try { withTimeout(15_000) { source.getDiscoverMetadata(entry.book.id) } }
                     catch (e: TimeoutCancellationException) { continue }
                     catch (e: CancellationException) { throw e }
+                ensureActive()
                 if (result is SourceResult.Success && key == cacheKey) {
                     val detail = result.data
                     _state.update { state -> state.copy(entries = state.entries.map { row ->
                         if (row.book.sourceId == source.id && row.book.id == entry.book.id) row.copy(
                             book = row.book.copy(author = detail.author.ifBlank { row.book.author },
                                 comicInfo = detail.comicInfo?.copy(
-                                    status = detail.comicInfo.status?.takeIf { serialLabel(it) in setOf("连载", "完结", "停更") } ?: row.book.comicInfo?.status,
+                                    status = detail.comicInfo.status?.takeIf { serialStatus(it) != SerialStatus.UNKNOWN } ?: row.book.comicInfo?.status,
                                     tags = (row.book.comicInfo?.tags.orEmpty() + detail.comicInfo.tags).distinct()) ?: row.book.comicInfo),
                             updatedAt = DiscoverEngine.parseDate(detail.comicInfo?.updatedAt) ?: row.updatedAt)
                         else row
                     }) }
                 }
             }
+            ensureActive()
             if (key == cacheKey) {
                 rememberSession()
-                if (store.flag("cache")) withContext(Dispatchers.IO) { store.writeCache(diskCacheKey, _state.value.entries) }
+                // In-flight source pages have partial cursor state. fetch() persists
+                // the complete batch, including enrichment which arrived early.
+                if (!_state.value.loading) persistCurrentPage(generation)
             }
         }
     }
@@ -162,20 +166,22 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         val previousRows = session?.state?.entries.orEmpty()
         _state.value = DiscoverState(entries = previousRows, loading = true, catalogs = catalogs.toMap())
         val key = diskCacheKey
+        val generation = store.generation
         job = viewModelScope.launch {
             val now = System.currentTimeMillis()
             val start = if (dimension == DiscoverDimension.UPDATES && feedId == null && categoryId == null) DiscoverEngine.rangeStart(range, now) else null
-            val saved = if (store.flag("cache")) withContext(Dispatchers.IO) { store.readCache(key) } else emptyList()
+            val snapshot = if (store.flag("cache")) withContext(Dispatchers.IO) { store.readPage(key) } else null
+            val saved = snapshot?.takeIf { generation == store.generation }?.entries.orEmpty()
             val cached = previousRows.ifEmpty { saved }.filter { e -> sources.any { it.id == e.book.sourceId } &&
                 (start == null || (e.updatedAt != null && e.updatedAt >= start && e.updatedAt <= now)) }
-            val navigation = if (!force && saved.isNotEmpty()) withContext(Dispatchers.IO) { store.readNavigation(key) } else null
+            val navigation = if (!force && saved.isNotEmpty()) snapshot?.navigation else null
             if (navigation != null && cached.size == saved.size && navigation.optInt("entryCount", -1) == saved.size && restoreNavigation(navigation)) {
                 _state.value = DiscoverState(entries = cached, cached = true, more = sources.map { it.id }.filter { navigation.optJSONArray("more")?.let { rows -> (0 until rows.length()).any { i -> rows.getString(i) == it } } == true }.toSet(), catalogs = catalogs.toMap())
                 rememberSession()
                 return@launch
             }
             _state.value = DiscoverState(entries = cached, cached = cached.isNotEmpty(), loading = true, catalogs = catalogs.toMap())
-            fetch(sources, append = false)
+            fetch(sources, append = false, generation = generation)
         }
     }
     fun refresh() {
@@ -197,7 +203,9 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         if (targets.isEmpty()) return
         job = viewModelScope.launch { fetch(targets, append = true) }
     }
-    private suspend fun fetch(targets: List<BookSource>, append: Boolean) = coroutineScope {
+    private suspend fun fetch(
+        targets: List<BookSource>, append: Boolean, generation: Long = store.generation
+    ) = coroutineScope {
         val key = cacheKey
         val requested = query
         _state.update { it.copy(loading = true) }
@@ -268,16 +276,19 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             val enriched = _state.value.entries.associateBy { it.book.sourceId to it.book.id }
             rows = rows.map { row -> enriched[row.book.sourceId to row.book.id]?.takeIf { row.book.sourceId != id && it.updatedAt != null } ?: row }
             _state.value = DiscoverState(rows, true, more.toSet(), errors.toMap(), notices.toMap(), errors.isNotEmpty(), catalogs.toMap())
-            if (result is SourceResult.Success && result.data.supported) sources.firstOrNull { it.id == id }?.let { enrich(it, result.data.entries, key) }
+            if (result is SourceResult.Success && result.data.supported) sources.firstOrNull { it.id == id }?.let { enrich(it, result.data.entries, key, generation) }
         }
         completed.close()
         _state.update { it.copy(loading = false) }
         rememberSession()
-        val persistentKey = diskCacheKey
+        persistCurrentPage(generation)
+    }
+
+    private suspend fun persistCurrentPage(generation: Long) {
+        // Capture all query-specific data together on the model's dispatcher.
+        val rows = _state.value.entries
         if (rows.isNotEmpty() && store.flag("cache")) {
-            val navigation = navigationSnapshot()
-            val persistedRows = _state.value.entries
-            withContext(Dispatchers.IO) { store.writeCache(persistentKey, persistedRows, navigation) }
+            store.persistPage(diskCacheKey, rows, navigationSnapshot(), generation)
         }
     }
 

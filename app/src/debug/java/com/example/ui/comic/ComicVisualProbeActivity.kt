@@ -35,17 +35,15 @@ class ComicVisualProbeActivity : ComponentActivity() {
      * 与 MainActivity 相同的音量键拦截（第 28 条）：探针 Activity 独立于主 Activity，
      * 不补这段拦截的话音量键永远到不了 ComicVolumeKeyBridge，交互矩阵无法验证。
      */
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
-            event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
-        ) {
-            val isDownAction = event.action == android.view.KeyEvent.ACTION_DOWN
-            if (ComicVolumeKeyBridge.dispatch(event.keyCode, isDownAction)) {
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
-    }
+    private fun consumeVolume(keyCode: Int, down: Boolean): Boolean =
+        (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            ComicVolumeKeyBridge.dispatch(keyCode, down)
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        consumeVolume(keyCode, true) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        consumeVolume(keyCode, false) || super.onKeyUp(keyCode, event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

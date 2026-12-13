@@ -1,7 +1,9 @@
 package com.example.ui.reader
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
+import com.example.ui.components.spaceActivation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +62,7 @@ internal fun VoicePickerDialog(
     loading: Boolean = false,
     error: String? = null,
     onRetry: (() -> Unit)? = null,
+    retryLabel: String = tr("重试在线音色"),
     autoLabel: String? = null,
 ) {
     var filter by remember { mutableStateOf("") }
@@ -110,7 +113,13 @@ internal fun VoicePickerDialog(
                     label = { Text(tr("搜索语言或音色")) },
                     singleLine = true,
                 )
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (loading) {
+                    if (com.example.ui.feedback.LocalReduceMotion.current || com.example.ui.components.LocalRenderQuality.current.minimal) {
+                        Text(tr("处理中…"), Modifier.padding(top = 8.dp))
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                    }
+                }
                 if (error != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
@@ -122,7 +131,7 @@ internal fun VoicePickerDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
-                        if (onRetry != null) TextButton(onClick = onRetry) { Text(tr("重试在线音色")) }
+                        if (onRetry != null) TextButton(onClick = onRetry) { Text(retryLabel) }
                     }
                 }
                 HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -137,7 +146,7 @@ internal fun VoicePickerDialog(
                             )
                         }
                     }
-                    items(visible, key = { it.id }) { row ->
+                    items(visible, key = { "voice:" + it.id }) { row ->
                         VoicePickerRow(
                             label = row.label,
                             detail = row.detail,
@@ -172,7 +181,9 @@ private fun VoicePickerRow(
     Row(
         Modifier.fillMaxWidth()
             .background(background)
-            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .spaceActivation(true, onClick)
+            .selectable(selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

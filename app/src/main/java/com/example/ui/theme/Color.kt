@@ -43,9 +43,14 @@ fun Color.luminance(): Float {
 
 /**
  * 实时取“与背景对比的文字/图标色”（WCAG 相对亮度法，底部 Tab 栏同款算法）。
- * 亮背景 → 近黑 #1A1A1E；暗背景 → 纯白。任何自定义背景/主题下文字都不会黑上加黑。
+ * 先保证正文 4.5:1。中灰附近，近黑不足以满足对比时使用纯黑。
  */
-fun Color.onColor(): Color = if (luminance() > 0.5f) Color(0xFF1A1A1E) else Color.White
+fun Color.onColor(): Color {
+    val charcoal = Color(0xFF1A1A1E)
+    if (themeTextContrast(charcoal, this) >= 4.5f) return charcoal
+    return if (themeTextContrast(Color.Black, this) > themeTextContrast(Color.White, this))
+        Color.Black else Color.White
+}
 
 /**
  * 玻璃容器（GlassCard）上的标题色：按"壁纸透过玻璃后的有效亮度"实时取对比色。

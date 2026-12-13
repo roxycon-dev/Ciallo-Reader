@@ -1,5 +1,9 @@
 package com.example.ui.shelf
 
+import com.example.ui.theme.onColor
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import com.example.i18n.tr
 
 import androidx.compose.animation.core.animateFloatAsState
@@ -109,24 +113,11 @@ fun CategoryPill(
         animationSpec = tween(if (reduceMotion) 0 else 170),
         label = "chip_border",
     )
-    val contentColor = if (selected || dropHighlight) Color.White
+    val contentColor = if (selected || dropHighlight) accent.onColor()
     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
 
     Row(
         modifier = modifier
-            .height(32.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                if (selected || dropHighlight) accent.copy(alpha = bgAlpha)
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = bgAlpha)
-            )
-            .border(
-                if (dropHighlight) 1.5.dp else 0.5.dp,
-                if (dropHighlight) accent.copy(alpha = borderAlpha)
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = borderAlpha),
-                RoundedCornerShape(16.dp),
-            )
             .pointerInput(onClick, onLongClick) {
                 detectTapGestures(
                     onPress = {
@@ -155,6 +146,20 @@ fun CategoryPill(
                 }
                 onLongClick?.let { action -> semanticLongClick { action(); true } }
             }
+            .padding(vertical = 8.dp)
+            .height(32.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (selected || dropHighlight) accent.copy(alpha = bgAlpha)
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = bgAlpha)
+            )
+            .border(
+                if (dropHighlight) 1.5.dp else 0.5.dp,
+                if (dropHighlight) accent.copy(alpha = borderAlpha)
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = borderAlpha),
+                RoundedCornerShape(16.dp),
+            )
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -210,7 +215,8 @@ fun Modifier.pressScale(
     val reduceMotion = LocalReduceMotion.current
     val haptics = rememberAppHaptics()
     val hapticEnabled = LocalHapticsEnabled.current
-    var pressed by remember { mutableStateOf(false) }
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
     val s by animateFloatAsState(
         targetValue = if (pressed) scale else 1f,
         animationSpec = if (reduceMotion) {
@@ -222,22 +228,9 @@ fun Modifier.pressScale(
     )
     this
         .graphicsLayer { scaleX = s; scaleY = s }
-        .pointerInput(onTap, enabled) {
-            if (!enabled) return@pointerInput
-            detectTapGestures(
-                onPress = {
-                    pressed = true
-                    try {
-                        tryAwaitRelease()
-                    } finally {
-                        pressed = false
-                    }
-                },
-                onTap = {
-                    if (hapticEnabled) haptics.perform(HapticKind.SELECTION)
-                    onTap()
-                },
-            )
+        .clickable(interactionSource = interactions, indication = null, enabled = enabled, role = Role.Button) {
+            if (hapticEnabled) haptics.perform(HapticKind.SELECTION)
+            onTap()
         }
 }
 

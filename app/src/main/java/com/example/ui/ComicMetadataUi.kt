@@ -29,20 +29,24 @@ internal fun Modifier.comicSearchActions(
 internal fun ComicMetadataBlock(book: SearchBook, onSearch: (String) -> Unit = {}) {
     val info = book.comicInfo
     var expanded by remember(book.sourceId, book.id) { mutableStateOf(false) }
-    val aliases = info?.alternateTitles.orEmpty().filter { it != book.title }.distinct()
+    val aliases = info?.alternateTitles.orEmpty().map(String::trim)
+        .filter { it.isNotEmpty() && !it.equals(book.title.trim(), ignoreCase = true) }.distinct()
     val tags = info?.tags.orEmpty()
     val rows = buildList {
-        info?.status?.let { raw -> add("状态" to when (raw.lowercase()) {
+        info?.status?.trim()?.takeIf { it.isNotEmpty() && it.lowercase() !in setOf("unknown", "null", "状态未知") }
+            ?.let { raw -> add("状态" to when (raw.lowercase()) {
             "ongoing" -> tr("连载中")
             "completed", "finished" -> tr("已完结")
             "hiatus" -> tr("休刊中")
             "cancelled", "canceled" -> tr("已中止")
             else -> raw
         }) }
-        book.language?.let { add("源站标注语言" to it) }
-        info?.originalLanguage?.let { add("原作语言" to languageName(it)) }
-        info?.artists?.takeIf { it.isNotEmpty() }?.let { add("画师" to it.joinToString("、")) }
-        info?.updatedAt?.let { add("源站更新信息" to it) }
+        val language = book.language?.let(::languageName)
+        language?.let { add("源站标注语言" to it) }
+        info?.originalLanguage?.let(::languageName)?.takeIf { it != language }?.let { add("原作语言" to it) }
+        info?.artists?.map(String::trim)?.filter { it.isNotEmpty() && it != book.author.trim() }
+            ?.distinct()?.takeIf { it.isNotEmpty() }?.let { add("画师" to it.joinToString("、")) }
+        info?.updatedAt?.trim()?.takeIf { it.isNotEmpty() }?.let { add("源站更新信息" to it) }
     }
     if (rows.isEmpty() && aliases.isEmpty() && tags.isEmpty()) return
     Spacer(Modifier.height(12.dp))
@@ -85,5 +89,12 @@ internal fun ComicMetadataBlock(book: SearchBook, onSearch: (String) -> Unit = {
     }
 }
 
-private fun languageName(code: String): String = java.util.Locale.forLanguageTag(code)
-    .getDisplayLanguage(java.util.Locale.SIMPLIFIED_CHINESE).takeIf { it.isNotBlank() } ?: code
+internal fun languageName(code: String): String? {
+    val tag = code.trim().replace('_', '-')
+    if (tag.isBlank() || tag.lowercase() in setOf("unknown", "und", "null", "n/a")) return null
+    val locale = java.util.Locale.forLanguageTag(tag)
+    if (locale.language.isBlank()) return tag
+    val display = if (com.example.i18n.AppLocale.language == com.example.i18n.AppLanguage.EN)
+        java.util.Locale.ENGLISH else java.util.Locale.SIMPLIFIED_CHINESE
+    return locale.getDisplayName(display).takeIf { it.isNotBlank() } ?: tag
+}

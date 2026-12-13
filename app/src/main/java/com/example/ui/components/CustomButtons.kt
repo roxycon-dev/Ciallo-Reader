@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalContentColor
@@ -38,6 +44,27 @@ import com.example.ui.wenku.wenkuSymbolOrNull
  * A highly polished icon button component with built-in spring-scale animation
  * and unbounded/borderless Material Ripple.
  */
+/** Retain the visual shape and animation of each variant. Only one node owns
+ * the action. Busy buttons keep their name and state, not spinner semantics. */
+internal fun Modifier.buttonContract(
+    selectedState: Boolean? = null,
+    busyName: String? = null,
+    busyState: String? = null,
+): Modifier {
+    val target = minimumInteractiveComponentSize()
+    return if (busyName != null && busyState != null) {
+        target.clearAndSetSemantics {
+            role = Role.Button
+            contentDescription = busyName
+            stateDescription = busyState
+            disabled()
+        }
+    } else target.semantics {
+        role = Role.Button
+        if (selectedState != null) selected = selectedState
+    }
+}
+
 @Composable
 fun AppIconButton(
     onClick: () -> Unit,
@@ -74,6 +101,7 @@ fun AppIconButton(
     var activation by remember { mutableIntStateOf(0) }
     Box(
         modifier = modifier
+            .buttonContract(selectedState = active.takeIf { it })
             .size(48.dp)
             .clip(CircleShape)
             .semantics {
@@ -114,12 +142,15 @@ fun AppButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit
 ) {
+    val activate = paperClick(onClick)
     Surface(
         modifier = modifier
+            .buttonContract()
+            .spaceActivation(enabled, activate)
             .clickableWithFeedback(
                 enabled = enabled,
                 bounded = true,
-                onClick = paperClick(onClick)
+                onClick = activate
             ),
         shape = shape,
         color = if (enabled) containerColor else containerColor.copy(alpha = 0.5f),

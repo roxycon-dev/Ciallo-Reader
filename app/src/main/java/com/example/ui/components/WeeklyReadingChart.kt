@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.geometry.Offset
 import com.example.i18n.tr
 
 
@@ -72,18 +75,17 @@ fun WeeklyReadingChart(
     onDeleteRecord: (ReadingRecord) -> Unit = {},
     onOpenRecordDetail: (com.example.source.SearchBook) -> Unit = {},
     onOpenBook: (Book) -> Unit = {},
-    todayIndex: Int = remember {
-        val cal = java.util.Calendar.getInstance()
-        (cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
-    },
-    modifier: Modifier = Modifier
+    todayIndex: Int = (rememberTodayCalendar().get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7,
+    modifier: Modifier = Modifier,
+    dailyGoalMinutes: Int = 0
 ) {
     val dayNames = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
     val dayNamesShown = dayNames.map { com.example.i18n.weekdayName(it) }
-    var selectedDayIndex by remember { mutableIntStateOf(todayIndex.coerceIn(0, 6)) }
+    var selectedDayIndex by remember(todayIndex) { mutableIntStateOf(todayIndex.coerceIn(0, 6)) }
     
     val totalMinutes = remember(minutesPerDay) { minutesPerDay.sum() }
-    val maxMinutes = remember(minutesPerDay) { (minutesPerDay.maxOrNull() ?: 1).coerceAtLeast(1) }
+    val maxMinutes = maxOf(1, dailyGoalMinutes, minutesPerDay.maxOrNull() ?: 0)
+    val goalInk = MaterialTheme.colorScheme.tertiary
     val chartPrimary = MaterialTheme.colorScheme.primary
     val chartSecondary = MaterialTheme.colorScheme.secondary
     // 本周峰值日（阅读时长最长的一天）：金色强调，让"重点"第一眼可见
@@ -144,7 +146,8 @@ fun WeeklyReadingChart(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = tr("周一 至 周日"),
+                            text = if (dailyGoalMinutes > 0) tr("每日目标") + " · " + com.example.i18n.minutesValue("$dailyGoalMinutes")
+                                else tr("周一 至 周日"),
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -171,7 +174,16 @@ fun WeeklyReadingChart(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 4.dp)
+                    .drawWithCache {
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+                        val y = 24.dp.toPx() + 100.dp.toPx() * (1f - dailyGoalMinutes.toFloat() / maxMinutes)
+                        onDrawWithContent {
+                            drawContent()
+                            if (dailyGoalMinutes > 0) drawLine(goalInk, Offset(0f, y), Offset(size.width, y),
+                                strokeWidth = 1.dp.toPx(), pathEffect = dash)
+                        }
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
@@ -403,8 +415,9 @@ private fun DayCoverCarousel(
     // 5 秒无操作后自动平滑滚动；用户拖动时暂停。
     // 流畅档（渲染画质=低）：关闭自动轮播，只保留手动滑动。
     val carouselAutoScroll = LocalRenderQuality.current > RenderQuality.LOW
-    LaunchedEffect(records.size, carouselAutoScroll) {
-        if (records.size <= 1 || !carouselAutoScroll) return@LaunchedEffect
+    val allowCarousel = carouselAutoScroll && !LocalReduceMotion.current
+    LaunchedEffect(records.size, allowCarousel) {
+        if (records.size <= 1 || !allowCarousel) return@LaunchedEffect
         while (true) {
             delay(5000)
             if (listState.isScrollInProgress) continue

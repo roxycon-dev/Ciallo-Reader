@@ -82,12 +82,16 @@ class LibraryNavigationTest {
                     Text("search")
                 }
                 for (route in listOf("comic_chapters", "comic_reader_online", "novel_reader_online")) {
-                    composable("$route?$LIBRARY_SESSION_ARGUMENT={$LIBRARY_SESSION_ARGUMENT}",
-                        arguments = librarySessionArguments()) { entry ->
+                    composable("$route$WORK_ARGUMENTS", arguments = workArguments()) { entry ->
                         val model = remember(entry) {
                             libraryViewModelForSession(navController,
                                 entry.arguments?.getString(LIBRARY_SESSION_ARGUMENT), sharedLibrary)
                         }
+                        RestoreLibraryEntry(entry, model, navController, when (route) {
+                            "novel_reader_online" -> true
+                            "comic_reader_online" -> false
+                            else -> null
+                        })
                         val book by model.comicBook.collectAsState()
                         Text("$route:${book?.id}")
                     }
@@ -100,7 +104,7 @@ class LibraryNavigationTest {
     private fun openInitialDetail() {
         compose.runOnIdle {
             sharedLibrary.openComic(comicSource.book("original"))
-            navController.navigate("comic_chapters")
+            navController.navigate(sharedLibrary.workRoute())
         }
         compose.onNodeWithText("comic_chapters:original").assertIsDisplayed()
     }
@@ -146,7 +150,7 @@ class LibraryNavigationTest {
             compose.runOnIdle {
                 results += model.uiState.value
                 model.openComic(comicSource.book("book-$depth"))
-                navController.navigate(libraryDestinationRoute("comic_chapters", sessions.last()))
+                navController.navigate(model.workRoute(session = sessions.last()))
             }
             compose.onNodeWithText("comic_chapters:book-$depth").assertIsDisplayed()
         }
@@ -166,6 +170,31 @@ class LibraryNavigationTest {
         compose.runOnIdle { assertEquals("original", sharedLibrary.comicBook.value?.id) }
         compose.runOnIdle { assertTrue(navController.popBackStack()) }
         compose.onNodeWithText("home").assertIsDisplayed()
+    }
+
+    @Test fun readerRouteRestoresEscapedWorkChapterAndPageWithoutInMemoryBook() {
+        val id = "中文 / ?#&%+42"
+        compose.runOnIdle {
+            sharedLibrary.openComic(comicSource.book(id))
+            val route = sharedLibrary.workRoute("comic_reader_online", chapter = "$id-1", page = 17)
+            sharedLibrary.clearComicState()
+            navController.navigate(route)
+            val entry = navController.currentBackStackEntry!!
+            assertEquals(id, entry.arguments!!.getString("workId"))
+            val handle = entry.readerState()
+            assertEquals(id, handle.get<String>("workId"))
+            assertEquals("$id-1", handle.get<String>("chapterId"))
+            assertEquals(17, handle.get<Int>("startPage"))
+        }
+        compose.waitUntil(10_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(100))
+            sharedLibrary.comicChapterImages.value.isNotEmpty()
+        }
+        compose.runOnIdle {
+            assertEquals(listOf("image:$id-1"), sharedLibrary.comicChapterImages.value)
+            assertEquals(id, sharedLibrary.comicBook.value?.id)
+        }
     }
 
     @Test fun comicReaderUsesItsSearchSessionAndReturnsToTheSameDetail() {
@@ -226,14 +255,14 @@ class LibraryNavigationTest {
             model = librarySearchViewModel(entry, sharedLibrary)
             assertEquals(if (textMode) "novel" else "comic", model.aggregateKind.value)
             model.openComic(source.book("nested"))
-            navController.navigate(libraryDestinationRoute("comic_chapters", session))
+            navController.navigate(model.workRoute(session = session))
         }
         compose.onNodeWithText("comic_chapters:nested").assertIsDisplayed()
         compose.waitUntil(10_000) { model.comicChapters.value.isNotEmpty() }
         compose.runOnIdle {
             val chapter = model.comicChapters.value.first()
             if (textMode) model.loadChapterText(chapter) else model.loadChapterImages(chapter)
-            navController.navigate(libraryDestinationRoute(route, session))
+            navController.navigate(model.workRoute(route, session, chapter.id))
         }
         compose.onNodeWithText("$route:nested").assertIsDisplayed()
         compose.waitUntil(10_000) {

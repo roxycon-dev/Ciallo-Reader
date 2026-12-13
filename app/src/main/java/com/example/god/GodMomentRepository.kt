@@ -2,6 +2,7 @@ package com.example.god
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -64,18 +65,56 @@ class GodMomentRepository(
      * 封面缓存 key 含 updatedAt，编辑后能强制刷新图片加载库缓存。
      */
     suspend fun save(entity: GodMomentEntity): Long = withContext(Dispatchers.IO) {
-        ContentMutationGate.mutex.withLock {
-            val existing=dao.chapterSync(entity.bookId,entity.chapterId)
-            val merged=entity.copy(id=existing?.id ?: entity.id,createdAt=existing?.createdAt ?: entity.createdAt,
-                updatedAt=System.currentTimeMillis())
-            val inserted=dao.upsert(merged)
-            withContext(NonCancellable) {
-                existing?.coverPath?.takeIf { it!=merged.coverPath }?.let { GodCoverEngine.deleteQuietly(it) }
+        ContentMutationGate.mutex.withLock { saveLocked(entity).id }
+    }
+
+    // A failed edit must leave the old JPEG intact. Render outside the DB gate,
+    // keep the candidate private, then publish its path with the row under that gate.
+    internal suspend fun saveWithCover(
+        draft: GodMomentEntity,
+        source: android.graphics.Bitmap,
+        expectedEpoch: Long = ContentMutationGate.epoch
+    ): GodMomentEntity = withContext(Dispatchers.IO) {
+        val prefix = GodCoverEngine.fileNameFor(draft.bookId, draft.chapterId).removeSuffix(".jpg")
+        val file = java.io.File(GodCoverEngine.coverDir(context), "${prefix}_${java.util.UUID.randomUUID()}.jpg")
+        var published = false
+        try {
+            withContext(Dispatchers.Default) {
+                val cropped = GodCoverEngine.applyCrop(source, draft.crop)
+                try {
+                    GodCoverEngine.composeTo(file, cropped)
+                } finally {
+                    if (cropped !== source) cropped.recycle()
+                }
             }
-            if(merged.id!=0L) merged.id else inserted
+            ContentMutationGate.mutex.withLock {
+                ensureActive()
+                check(expectedEpoch == ContentMutationGate.epoch)
+                // Once Room has accepted the update, cancellation must not delete
+                // the JPEG Room now points to. No rendering happens in this section.
+                withContext(NonCancellable) {
+                    saveLocked(draft.copy(coverPath = file.absolutePath)).also { published = true }
+                }
+            }
+        } finally {
+            if (!published) android.util.AtomicFile(file).delete()
         }
     }
-    /** Database commits before any associated file is removed. */
+
+    private suspend fun saveLocked(entity: GodMomentEntity): GodMomentEntity {
+        val existing = dao.chapterSync(entity.bookId, entity.chapterId)
+        val merged = entity.copy(
+            id = existing?.id ?: entity.id,
+            createdAt = existing?.createdAt ?: entity.createdAt,
+            updatedAt = System.currentTimeMillis()
+        )
+        val inserted = dao.upsert(merged)
+        withContext(NonCancellable) {
+            existing?.coverPath?.takeIf { it != merged.coverPath }?.let { GodCoverEngine.deleteQuietly(it) }
+        }
+        return if (merged.id != 0L) merged else merged.copy(id = inserted)
+    }
+
     suspend fun delete(id: Long) = withContext(Dispatchers.IO) {
         ContentMutationGate.mutex.withLock {
             val entity=dao.byId(id) ?: return@withLock

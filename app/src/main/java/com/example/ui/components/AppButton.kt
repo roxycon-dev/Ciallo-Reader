@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.onColor
 import com.example.i18n.tr
 
 import androidx.compose.animation.AnimatedContent
@@ -53,12 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.trishiraj.shadowglow.consistentShadow
 import me.trishiraj.shadowglow.shadowGlow
-import dev.liquidglass.compose.GlassHighlight
-import dev.liquidglass.compose.GlassRefraction
-import dev.liquidglass.compose.GlassShape
-import dev.liquidglass.compose.GlassStyle
-import dev.liquidglass.compose.LiquidGlassProviderState
-import dev.liquidglass.compose.liquidGlass
 import com.example.ui.wenku.LocalWenkuIconContact
 import com.example.ui.wenku.WenkuButtonGlyph
 import com.example.ui.wenku.WenkuIconContact
@@ -138,6 +133,7 @@ fun AppActionButton(
     val paperSource = rememberPaperTrigger()
     val paperAction = paperClick(onClick, paperSource)
     val actionable = enabled && !loading
+    val busyLabel = tr("处理中…")
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -148,6 +144,10 @@ fun AppActionButton(
             paperAction()
         }
     }
+    val target = modifier.buttonContract(
+        busyName = if (loading) text else null,
+        busyState = if (loading) busyLabel else null,
+    ).spaceActivation(actionable, activate)
     if (!LocalRenderQuality.current.enhancedMotion) {
         val cs = MaterialTheme.colorScheme
         val bg = when (variant) {
@@ -162,8 +162,8 @@ fun AppActionButton(
             AppButtonVariant.Secondary -> cs.onSecondaryContainer
             AppButtonVariant.Tertiary -> cs.primary
         }
-        Row(modifier.pullOutAnchor(paperSource).then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
-            .heightIn(min = buttonSize.height).clip(RoundedCornerShape(12.dp))
+        Row(target.pullOutAnchor(paperSource).then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = maxOf(buttonSize.height, 48.dp)).clip(RoundedCornerShape(12.dp))
             .background(bg).clickable(
                 interactionSource = interactionSource, indication = androidx.compose.foundation.LocalIndication.current,
                 enabled = actionable, role = Role.Button, onClick = activate,
@@ -176,12 +176,14 @@ fun AppActionButton(
                 }
                 Spacer(Modifier.width(6.dp))
             }
-            Text(if (loading) tr("处理中…") else text, color = ink.copy(alpha = if (enabled) 1f else .4f), fontSize = buttonSize.fontSize)
+            Text(if (loading) busyLabel else text, color = ink.copy(alpha = if (enabled) 1f else .4f), fontSize = buttonSize.fontSize)
         }
         return
     }
     val colors = rememberAppButtonColors()
-    val glass = LocalLiquidGlassState.current
+    val glass = if (variant == AppButtonVariant.Primary && LocalRenderQuality.current.realtimeGlass) {
+        LocalGlassBackdrop.current ?: rememberThemedGlassBackdrop()
+    } else null
     val primaryRimColors = remember(colors) {
         listOf(
             colors.primary,
@@ -207,13 +209,13 @@ fun AppActionButton(
     val shape = remember { RoundedCornerShape(percent = 50) }
     val disabledAlpha = 0.4f
 
-    val pressModifier = modifier.pullOutAnchor(paperSource)
+    val pressModifier = target.pullOutAnchor(paperSource)
         .graphicsLayer {
             scaleX = scale.value
             scaleY = scale.value
             alpha = if (enabled) 1f else disabledAlpha
         }
-        .heightIn(min = buttonSize.height)
+        .heightIn(min = maxOf(buttonSize.height, 48.dp))
         .let { if (fullWidth) it.fillMaxWidth() else it }
 
     Box(
@@ -226,23 +228,22 @@ fun AppActionButton(
                     spotColor = colors.primary.copy(alpha = 0.35f)
                 )
                 // D1 极致档：ShadowGlow 辉光（呼吸+光尾），其余档位零开销
-                // 参数拉满确保肉眼可见：大 blur + 大 spread + 高 alpha + 宽光尾
                 .then(
-                    if (LocalRenderQuality.current == RenderQuality.MAX) {
+                    if (LocalRenderQuality.current == RenderQuality.MAX && !com.example.ui.feedback.LocalReduceMotion.current) {
                         Modifier.shadowGlow(
-                            color = colors.primary.copy(alpha = 0.85f),
+                            color = colors.primary.copy(alpha = 0.34f),
                             borderRadius = 50.dp,
-                            blurRadius = 48.dp,
+                            blurRadius = 22.dp,
                             offsetY = 8.dp,
-                            spread = 12.dp,
+                            spread = 5.dp,
                             enableBreathingEffect = true,
-                            breathingEffectIntensity = 14.dp,
+                            breathingEffectIntensity = 5.dp,
                             breathingDurationMillis = 1200,
                             enableGlowTrail = true,
                             glowTrailWidth = 14.dp,
                             glowTrailBlurRadius = 28.dp,
                             glowTrailLengthDegrees = 90f,
-                            glowTrailAlpha = 0.9f
+                            glowTrailAlpha = 0.55f
                         )
                     } else {
                         Modifier
@@ -250,7 +251,14 @@ fun AppActionButton(
                 )
                 .then(
                     if (glass != null) {
-                        Modifier.liquidGlass(glass, remember(colors) { primaryGlassStyle(colors) })
+                        remember(glass, shape, colors) {
+                            Modifier.liquidGlass(
+                                backdrop = glass, shape = shape, blurRadius = 20.dp,
+                                surfaceColor = colors.primary.copy(alpha = .30f),
+                                refraction = true, refractionHeight = 14.dp,
+                                refractionAmount = 22.dp, saturation = 1.5f
+                            )
+                        }
                     } else {
                         Modifier
                     }
@@ -259,8 +267,8 @@ fun AppActionButton(
                     // 纵向渐变：上浅下深，模拟顶光打在胶囊上的体积感
                     Brush.verticalGradient(
                         listOf(
-                            colors.primary.copy(alpha = 0.52f),
-                            lerp(colors.primary, colors.primaryVariant, 0.5f).copy(alpha = 0.40f)
+                            colors.primary.copy(alpha = 0.94f),
+                            colors.primary.copy(alpha = 0.92f)
                         )
                     ),
                     shape
@@ -270,7 +278,7 @@ fun AppActionButton(
                     val glowCenter = Offset(size.width * 0.24f, size.height * 0.12f)
                     val glowRadius = size.width * 0.55f
                     val glow = Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
+                        listOf(Color.White.copy(alpha = if (pressed && !reduceMotion) 0.06f else 0.035f), Color.Transparent),
                         center = glowCenter,
                         radius = glowRadius.coerceAtLeast(Float.MIN_VALUE)
                     )
@@ -279,16 +287,16 @@ fun AppActionButton(
                         // 顶部内高光细线：胶囊受光的"锋利感"来源
                         drawLine(
                             color = Color.White.copy(alpha = 0.45f),
-                            start = Offset(size.width * 0.16f, 1.2f),
-                            end = Offset(size.width * 0.84f, 1.2f),
-                            strokeWidth = 1.2f
+                            start = Offset(size.width * 0.16f, 0.65.dp.toPx()),
+                            end = Offset(size.width * 0.84f, 0.65.dp.toPx()),
+                            strokeWidth = 0.65.dp.toPx()
                         )
                         // 底部内暗线：接地面的厚度
                         drawLine(
                             color = Color.Black.copy(alpha = 0.18f),
-                            start = Offset(size.width * 0.20f, size.height - 1.0f),
-                            end = Offset(size.width * 0.80f, size.height - 1.0f),
-                            strokeWidth = 1.0f
+                            start = Offset(size.width * 0.20f, size.height - 0.55.dp.toPx()),
+                            end = Offset(size.width * 0.80f, size.height - 0.55.dp.toPx()),
+                            strokeWidth = 0.55.dp.toPx()
                         )
                         // 左上镜面光晕
                         drawCircle(
@@ -320,9 +328,9 @@ fun AppActionButton(
                     // 顶部内高光细线（比 Primary 更淡）
                     drawLine(
                         color = Color.White.copy(alpha = 0.28f),
-                        start = Offset(size.width * 0.18f, 1.0f),
-                        end = Offset(size.width * 0.82f, 1.0f),
-                        strokeWidth = 1.0f
+                        start = Offset(size.width * 0.18f, 0.55.dp.toPx()),
+                        end = Offset(size.width * 0.82f, 0.55.dp.toPx()),
+                        strokeWidth = 0.55.dp.toPx()
                     )
                 }
                 .border(1.dp, colors.accent.copy(alpha = 0.30f), shape)
@@ -344,9 +352,9 @@ fun AppActionButton(
                     drawContent()
                     drawLine(
                         color = Color.White.copy(alpha = 0.20f),
-                        start = Offset(size.width * 0.18f, 1.0f),
-                        end = Offset(size.width * 0.82f, 1.0f),
-                        strokeWidth = 1.0f
+                        start = Offset(size.width * 0.18f, 0.55.dp.toPx()),
+                        end = Offset(size.width * 0.82f, 0.55.dp.toPx()),
+                        strokeWidth = 0.55.dp.toPx()
                     )
                 }
                 .border(1.dp, colors.destructive.copy(alpha = 0.35f), shape)
@@ -362,17 +370,16 @@ fun AppActionButton(
         contentAlignment = Alignment.Center
     ) {
         val contentColor = when (variant) {
-            AppButtonVariant.Primary -> Color.White
+            AppButtonVariant.Primary -> colors.primary.onColor()
             AppButtonVariant.Secondary -> colors.accent
             AppButtonVariant.Tertiary -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
             AppButtonVariant.Destructive -> colors.destructive
         }
 
-        AnimatedContent(
-            targetState = loading,
-            label = "appButtonContent"
-        ) { isLoading ->
-            if (isLoading) {
+        val buttonContent: @Composable (Boolean) -> Unit = { isLoading ->
+            if (isLoading && reduceMotion) {
+                Text(busyLabel, color = contentColor, fontSize = buttonSize.fontSize)
+            } else if (isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(buttonSize.iconSize),
                     color = contentColor,
@@ -395,21 +402,10 @@ fun AppActionButton(
                 }
             }
         }
+        if (reduceMotion) {
+            buttonContent(loading)
+        } else {
+            AnimatedContent(targetState = loading, label = "appButtonContent") { buttonContent(it) }
+        }
     }
 }
-
-private fun primaryGlassStyle(colors: AppButtonColors): GlassStyle =
-    GlassStyle.Regular.interactive().copy(
-        shape = GlassShape.Capsule,
-        blurRadius = 20.dp,
-        refraction = GlassRefraction(height = 14.dp, amount = 22.dp),
-        saturation = 1.5f,
-        tint = colors.primary.copy(alpha = 0.30f),
-        highlight = GlassHighlight(
-            width = 3.dp,
-            alpha = 0.85f,
-            lightAngleDegrees = 245f
-        ),
-        noiseAlpha = 0.02f,
-        chromaticAberration = 0.4f
-    )

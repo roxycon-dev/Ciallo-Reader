@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@org.junit.experimental.categories.Category(ExternalZLibrary::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class ZLibrarySourceTest {

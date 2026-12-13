@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.animation.core.snap
+import com.kashif_e.backdrop.effects.vibrancy
+import com.kashif_e.backdrop.effects.lens
+import com.example.ui.feedback.LocalHapticsEnabled
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -172,14 +180,22 @@ fun AppBottomTabBar(
     val haptics = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
+    val reduced = a11y.reduceMotion
+    val tactile = LocalHapticsEnabled.current
     val selected by rememberUpdatedState(selectedIndex)
     val latestSelect by rememberUpdatedState(onTabSelected)
     val targetIndicator = selectedIndex.coerceIn(0, items.lastIndex.coerceAtLeast(0)).toFloat()
     val indicator = remember { Animatable(targetIndicator) }
     val dockDragging = remember { mutableStateOf(false) }
-    LaunchedEffect(targetIndicator, items.size) {
+    // Consume velocity exactly once on the matching selection; ordinary taps start at rest.
+    val release = remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    LaunchedEffect(targetIndicator, items.size, reduced) {
+        val pending = release.value
+        release.value = null
         if (!dockDragging.value) {
-            indicator.animateTo(targetIndicator, WenkuMotion.spring())
+            if (reduced) indicator.snapTo(targetIndicator)
+            else indicator.animateTo(targetIndicator, WenkuMotion.spring(),
+                initialVelocity = pending?.takeIf { it.first == selectedIndex }?.second ?: indicator.velocity)
         }
     }
     val press = remember { Animatable(0f) }
@@ -187,39 +203,48 @@ fun AppBottomTabBar(
     var fingerSlot by remember { mutableFloatStateOf(targetIndicator) }
     var resetJob by remember { mutableStateOf<Job?>(null) }
 
-    val collapseProgress by animateFloatAsState(
+    val collapseProgress = animateFloatAsState(
         targetValue = if (collapseState.collapsed) 1f else 0f,
-        animationSpec = WenkuMotion.spring(),
+        animationSpec = if (reduced) snap() else WenkuMotion.spring(),
         label = "wenkuDockCollapse"
     )
-    val labelFraction = 1f - collapseProgress.coerceIn(0f, 1f)
-    val barHeight = 56.dp - 4.dp * collapseProgress.coerceIn(0f, 1f)
-    val selectedColor = colors.ink
+    val labelFraction = remember(collapseProgress) { { 1f - collapseProgress.value.coerceIn(0f, 1f) } }
+    val selectedColor = MaterialTheme.colorScheme.primary
+    val opticalRim = remember(colors) {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = .55f), colors.ink.copy(alpha = .08f),
+            Color.White.copy(alpha = .18f)))
+    }
     val shape = RoundedCornerShape(28.dp)
 
     // 安全区 + 6dp 外缩，浮在内容之上。
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .drawWithCache {
+                val fade = Brush.verticalGradient(0f to Color.Transparent, .55f to colors.paper.copy(alpha = .12f),
+                    1f to colors.paper.copy(alpha = .96f))
+                onDrawBehind { if (backdrop != null) drawRect(fade) }
+            }
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .navigationBarsPadding()
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(barHeight)
+                .height(56.dp)
                 .graphicsLayer {
-                    val pressure = press.value
-                    val flow = stretch.value
+                    val pressure = if (reduced) 0f else press.value
+                    val flow = if (reduced) 0f else stretch.value
                     translationX = flow * .16f
                     translationY = -pressure * .6f
                     scaleX = 1f + pressure * .022f + abs(flow) * .00125f
                     scaleY = 1f + pressure * .065f - abs(flow) * .0006f
                 }
                 .testTag("app_tab_bar_surface")
-                .pointerInput(items.size, layoutDirection) {
+                .pointerInput(items.size, layoutDirection, reduced, tactile, selectedIndex) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (down.isConsumed || items.isEmpty()) return@awaitEachGesture
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
                         val width = size.width.toFloat().coerceAtLeast(1f)
@@ -230,85 +255,120 @@ fun AppBottomTabBar(
                         } else rawSlot
                         fingerSlot = touchSlot.roundToIntCompat().coerceIn(0, items.lastIndex.coerceAtLeast(0)).toFloat()
                         dockDragging.value = true
-                        scope.launch {
-                            press.animateTo(1f, tween(WenkuMotion.CONTACT_MS, easing = WenkuMotion.ease))
-                        }
-                        scope.launch {
-                            indicator.animateTo(fingerSlot, WenkuMotion.spring())
-                        }
-                        var pointerDown = true
-                        var moved = false
-                        var lastX = down.position.x
-                        var lastUptime = down.uptimeMillis
-                        while (pointerDown) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                if (moved) change.consume()
-                                pointerDown = false
+                        var tickSlot = fingerSlot.toInt()
+                        var lastTick = 0L
+                        var released = false
+                        try {
+                            if (!reduced) scope.launch {
+                                press.animateTo(1f, tween(WenkuMotion.CONTACT_MS, easing = WenkuMotion.ease))
+                            }
+                            scope.launch {
+                                if (reduced) indicator.snapTo(fingerSlot) else indicator.animateTo(fingerSlot, WenkuMotion.spring())
+                            }
+                            var pointerDown = true
+                            var moved = false
+                            var lastX = down.position.x
+                            var lastUptime = down.uptimeMillis
+                            while (pointerDown) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                if (change.isConsumed || event.changes.size != 1) {
+                                    event.changes.forEach { it.consume() }
+                                    return@awaitEachGesture
+                                }
+                                if (!change.pressed) {
+                                    if (moved) change.consume()
+                                    released = true
+                                    pointerDown = false
+                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                    break
+                                }
+                                val dx = change.position.x - lastX
+                                val dt = (change.uptimeMillis - lastUptime).coerceAtLeast(1L)
+                                val vx = dx / (dt / 1000f)
+                                lastX = change.position.x
+                                lastUptime = change.uptimeMillis
                                 tracker.addPosition(change.uptimeMillis, change.position)
-                                break
+                                if (!moved && abs(change.position.x - down.position.x) > viewConfiguration.touchSlop) {
+                                    moved = true
+                                }
+                                if (!moved) continue
+                                change.consume()
+                                val target = (vx * WenkuMotion.DOCK_STRETCH_FACTOR)
+                                    .coerceIn(-WenkuMotion.DOCK_STRETCH_LIMIT, WenkuMotion.DOCK_STRETCH_LIMIT)
+                                if (!reduced) scope.launch {
+                                    stretch.snapTo(stretch.value + (target - stretch.value) * WenkuMotion.DOCK_STRETCH_LERP)
+                                }
+                                val raw = change.position.x / slotWidth - .5f
+                                val slot = if (layoutDirection == LayoutDirection.Rtl) items.lastIndex - raw else raw
+                                fingerSlot = slot.coerceIn(0f, items.lastIndex.coerceAtLeast(0).toFloat())
+                                scope.launch {
+                                    indicator.snapTo(if (reduced) fingerSlot else indicator.value + (fingerSlot - indicator.value) * WenkuMotion.DOCK_FOLLOW)
+                                }
+                                val nearest = fingerSlot.roundToIntCompat()
+                                if (nearest != tickSlot) {
+                                    tickSlot = nearest
+                                    if (tactile && change.uptimeMillis - lastTick >= 45L) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        lastTick = change.uptimeMillis
+                                    }
+                                }
+                                resetJob?.cancel()
+                                if (!reduced) resetJob = scope.launch {
+                                    delay(WenkuMotion.DOCK_IDLE_MS)
+                                    stretch.animateTo(0f, WenkuMotion.spring())
+                                }
                             }
-                            val dx = change.position.x - lastX
-                            val dt = (change.uptimeMillis - lastUptime).coerceAtLeast(1L)
-                            val vx = dx / (dt / 1000f)
-                            lastX = change.position.x
-                            lastUptime = change.uptimeMillis
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            if (!moved && abs(change.position.x - down.position.x) > viewConfiguration.touchSlop) {
-                                moved = true
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val velocity = if (moved) tracker.calculateVelocity().x else 0f
+                            val slots = dockSlotVelocity(velocity, slotWidth, layoutDirection)
+                            val projected = fingerSlot + (slots * WenkuMotion.DOCK_PROJECT)
+                                .coerceIn(-WenkuMotion.DOCK_PROJECT_LIMIT, WenkuMotion.DOCK_PROJECT_LIMIT)
+                            val target = projected.roundToIntCompat().coerceIn(0, items.lastIndex.coerceAtLeast(0))
+                            if (moved && target != selected) {
+                                release.value = target to slots
+                                latestSelect(target)
+                            } else {
+                                scope.launch {
+                                    if (reduced) indicator.snapTo(selected.toFloat())
+                                    else indicator.animateTo(selected.toFloat(), WenkuMotion.spring(), initialVelocity = slots)
+                                }
                             }
-                            if (!moved) continue
-                            change.consume()
-                            val target = (vx * WenkuMotion.DOCK_STRETCH_FACTOR)
-                                .coerceIn(-WenkuMotion.DOCK_STRETCH_LIMIT, WenkuMotion.DOCK_STRETCH_LIMIT)
-                            scope.launch {
-                                stretch.snapTo(stretch.value + (target - stretch.value) * WenkuMotion.DOCK_STRETCH_LERP)
-                            }
-                            val raw = change.position.x / slotWidth - .5f
-                            val slot = if (layoutDirection == LayoutDirection.Rtl) items.lastIndex - raw else raw
-                            fingerSlot = slot.coerceIn(0f, items.lastIndex.coerceAtLeast(0).toFloat())
-                            scope.launch {
-                                indicator.snapTo(indicator.value + (fingerSlot - indicator.value) * WenkuMotion.DOCK_FOLLOW)
-                            }
-                            resetJob?.cancel()
-                            resetJob = scope.launch {
-                                delay(WenkuMotion.DOCK_IDLE_MS)
-                                stretch.animateTo(0f, WenkuMotion.spring())
-                            }
-                        }
-                        val velocity = tracker.calculateVelocity().x
-                        val projected = fingerSlot + (velocity * WenkuMotion.DOCK_PROJECT / slotWidth)
-                            .coerceIn(-WenkuMotion.DOCK_PROJECT_LIMIT, WenkuMotion.DOCK_PROJECT_LIMIT)
-                        val target = projected.roundToIntCompat().coerceIn(0, items.lastIndex.coerceAtLeast(0))
+                    } finally {
                         resetJob?.cancel()
-                        scope.launch { stretch.animateTo(0f, WenkuMotion.spring()) }
-                        scope.launch { press.animateTo(0f, WenkuMotion.spring()) }
                         dockDragging.value = false
-                        if (moved && target != selected) {
-                            latestSelect(target)
-                        } else {
-                            scope.launch {
-                                indicator.animateTo(selected.toFloat(), WenkuMotion.spring())
-                            }
+                        if (!released) {
+                            release.value = null
+                            scope.launch { indicator.snapTo(selected.toFloat()) }
                         }
+                        if (!reduced) {
+                            scope.launch { stretch.animateTo(0f, WenkuMotion.spring()) }
+                            scope.launch { press.animateTo(0f, WenkuMotion.spring()) }
+                        }
+                    }
                     }
                 }
         ) {
             // 玻璃单独一层 layer：指示条/按压缩放这些逐帧变化只重绘自己的层，
             // 不会把 drawBackdrop 的整屏采样 + 模糊一起重录（点 Tab 卡顿的主因）。
             Box(
-                Modifier.matchParentSize().graphicsLayer { }
+                Modifier.matchParentSize().graphicsLayer {
+                    scaleY = 1f - collapseProgress.value.coerceIn(0f, 1f) * (4f / 56f)
+                }.shadow(10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .13f),
+                    spotColor = Color.Black.copy(alpha = .17f))
                     .then(
                         if (backdrop != null && a11y.blurEnabled) {
                             remember(backdrop, shape, colors.isDark, colors.panel, colors.ink) {
                                 Modifier.drawBackdrop(
-                                    backdrop = backdrop!!,
+                                    backdrop = backdrop,
                                     shape = { shape },
-                                    effects = { wenkuGlassBlur(16.dp.toPx()) },
-                                    highlight = { null },
-                                    shadow = { null },
+                                    effects = {
+                                        wenkuGlassBlur(20.dp.toPx())
+                                        vibrancy()
+                                        if (android.os.Build.VERSION.SDK_INT >= 33)
+                                            lens(8.dp.toPx(), 12.dp.toPx(), depthEffect = true)
+                                    },
+                                    highlight = null,
+                                    shadow = null,
                                     onDrawSurface = {
                                         drawRect(
                                             if (colors.isDark) colors.panel.copy(alpha = 0.78f)
@@ -317,7 +377,7 @@ fun AppBottomTabBar(
                                     },
                                     onDrawFront = {
                                         drawRoundRect(
-                                            color = colors.ink.copy(alpha = 0.12f),
+                                            brush = opticalRim,
                                             cornerRadius = CornerRadius(size.height / 2f),
                                             style = androidx.compose.ui.graphics.drawscope.Stroke(0.7.dp.toPx())
                                         )
@@ -342,11 +402,11 @@ fun AppBottomTabBar(
                     } else {
                         (slot + .5f) * slotWidth
                     }
-                    val height = size.height - 8.dp.toPx()
-                    val width = (slotWidth - 8.dp.toPx()).coerceAtMost(52.dp.toPx()).coerceAtLeast(1f)
+                    val height = size.height - (8f + 4f * collapseProgress.value.coerceIn(0f, 1f)).dp.toPx()
+                    val width = (slotWidth - 8.dp.toPx()).coerceAtLeast(1f)
                     val pressure = press.value.coerceIn(0f, 1f)
                     drawRoundRect(
-                        color = colors.ink.copy(alpha = .07f + .045f * pressure),
+                        color = selectedColor.copy(alpha = .105f + .045f * pressure),
                         topLeft = Offset(slotX - width / 2f, (size.height - height) / 2f),
                         size = Size(width, height),
                         cornerRadius = CornerRadius(height / 2f)
@@ -364,7 +424,7 @@ fun AppBottomTabBar(
                             item = item,
                             selected = index == selectedIndex,
                             labelFraction = labelFraction,
-                            ink = selectedColor,
+                            ink = if (index == selectedIndex) selectedColor else colors.ink,
                             onClick = { onTabSelected(index) }
                         )
                     }
@@ -404,7 +464,7 @@ internal fun AppNavigationRail(
             )
             Column(Modifier.fillMaxWidth()) {
                 items.forEachIndexed { index, item ->
-                    DockTab(item, index == selectedIndex, labelFraction = 1f, ink = colors.ink) {
+                    DockTab(item, index == selectedIndex, labelFraction = { 1f }, ink = colors.ink) {
                         onTabSelected(index)
                     }
                 }
@@ -417,37 +477,39 @@ internal fun AppNavigationRail(
 private fun DockTab(
     item: AppTabItem,
     selected: Boolean,
-    labelFraction: Float,
+    labelFraction: () -> Float,
     ink: Color,
     onClick: () -> Unit
 ) {
     val colors = wenkuColors()
+    val reduced = rememberWenkuAccessibility().reduceMotion
+    val tactile = LocalHapticsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.10f else 1f,
+        targetValue = if (selected && !reduced) 1.10f else 1f,
         animationSpec = WenkuMotion.spring(),
         label = "dockIconScale"
     )
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) .97f else 1f,
+        targetValue = if (pressed && !reduced) .97f else 1f,
         animationSpec = if (pressed) tween(120, easing = WenkuMotion.ease) else WenkuMotion.spring(),
         label = "dockPress"
     )
     var activation by remember { mutableIntStateOf(0) }
     LaunchedEffect(pressed) {
-        if (pressed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (pressed && tactile) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
     // 颜色变化改成 alpha 动画，并且在 graphicsLayer 里读：换 Tab 时 DockTab 不再逐帧重组
     // （颜色动画走 composition，一帧一次重组 × 5 个 Tab 是点按卡顿的另一半原因）。
     val iconAlpha = animateFloatAsState(
-        targetValue = if (selected) 1f else .46f,
+        targetValue = if (selected) 1f else .72f,
         animationSpec = tween(220, easing = WenkuMotion.ease),
         label = "dockIconAlpha"
     )
     val labelAlpha = animateFloatAsState(
-        targetValue = if (selected) .88f else .42f,
+        targetValue = if (selected) 1f else .74f,
         animationSpec = tween(220, easing = WenkuMotion.ease),
         label = "dockLabelAlpha"
     )
@@ -473,7 +535,8 @@ private fun DockTab(
     ) {
         Box(
             modifier = Modifier.graphicsLayer {
-                scaleX = pressScale * iconScale
+                translationY = (labelHeight.toPx() / 2f) * (1f - labelFraction())
+                scaleX = if (reduced) 1f else pressScale * iconScale
                 scaleY = scaleX
                 alpha = iconAlpha.value
             },
@@ -504,14 +567,16 @@ private fun DockTab(
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .size(13.dp)
-                        .background(MaterialTheme.colorScheme.error, CircleShape),
+                        .offset(x = 8.dp, y = (-4).dp)
+                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+                        .background(MaterialTheme.colorScheme.error, CircleShape)
+                        .padding(horizontal = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (count > 99) "99+" else count.toString(),
-                        color = Color.White,
-                        fontSize = 7.sp,
+                        color = MaterialTheme.colorScheme.onError,
+                        fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -519,14 +584,14 @@ private fun DockTab(
         }
         Box(
             Modifier
-                .height(labelHeight * labelFraction)
+                .height(labelHeight)
                 .clipToBounds()
-                .graphicsLayer { alpha = labelFraction * labelAlpha.value },
+                .graphicsLayer { alpha = labelFraction() * labelAlpha.value },
             contentAlignment = Alignment.TopCenter
         ) {
             Text(
                 text = item.label,
-                fontSize = 9.sp,
+                fontSize = 10.5.sp,
                 lineHeight = 12.sp,
                 color = ink,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -539,3 +604,9 @@ private fun DockTab(
 }
 
 private fun Float.roundToIntCompat(): Int = kotlin.math.round(this).toInt()
+
+internal fun dockSlotVelocity(pxPerSecond: Float, width: Float, direction: LayoutDirection): Float {
+    if (!pxPerSecond.isFinite() || width <= 0f) return 0f
+    val velocity = pxPerSecond / width * if (direction == LayoutDirection.Rtl) -1f else 1f
+    return velocity.coerceIn(-WenkuMotion.DOCK_VELOCITY_CLAMP, WenkuMotion.DOCK_VELOCITY_CLAMP)
+}

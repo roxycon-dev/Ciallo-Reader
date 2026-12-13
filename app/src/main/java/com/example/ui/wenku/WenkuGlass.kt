@@ -1,5 +1,9 @@
 package com.example.ui.wenku
 
+import com.kashif_e.backdrop.effects.vibrancy
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.kashif_e.backdrop.Backdrop
 import com.example.i18n.tr
 
 import com.example.ui.components.RenderQuality
@@ -79,12 +83,10 @@ import me.trishiraj.shadowglow.consistentShadow
 
 // Stable no-op slots: passing fresh `{ null }` lambdas would make DrawBackdropElement unequal on
 // every recomposition and re-apply the effects for nothing.
-private val WenkuNoHighlight: () -> com.kashif_e.backdrop.highlight.Highlight? = { null }
-private val WenkuNoShadow: () -> com.kashif_e.backdrop.shadow.Shadow? = { null }
+/** Only wallpaper cards sharing the same source and blur radius can reuse this layer. */
+internal data class WallpaperGlass(val source: Backdrop, val filtered: com.kashif_e.backdrop.backdrops.LayerBackdrop, val radiusPx: Float)
+internal val LocalWallpaperGlass = staticCompositionLocalOf<WallpaperGlass?> { null }
 
-/**
-  * 鐠囷箒顫?docs/wenku8-ui-port-plan.md
-  * 鐠囷箒顫?docs/wenku8-ui-port-plan.md */
 @Composable
 fun WenkuGlassSurface(
     modifier: Modifier = Modifier,
@@ -102,7 +104,7 @@ fun WenkuGlassSurface(
     val edgeRefraction = LocalRenderQuality.current == RenderQuality.MAX && cardTweaks != null &&
         shape is CornerBasedShape && android.os.Build.VERSION.SDK_INT >= 33
     val a11y = rememberWenkuAccessibility()
-    val backdrop = LocalGlassBackdrop.current
+    val source = LocalGlassBackdrop.current
     val outlinePath = remember { Path() }
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -149,6 +151,11 @@ fun WenkuGlassSurface(
             }
             drawContent()
         }
+    val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { blur.toPx() }
+    val wallpaper = LocalWallpaperGlass.current?.takeIf {
+        it.source === source && it.radiusPx == blurPx
+    }
+    val backdrop = wallpaper?.filtered ?: source
     val realtime = backdrop != null && a11y.blurEnabled && !a11y.highContrast && blur > 0.dp
     val solid = colors.panel
     val surfaceTint = when {
@@ -157,7 +164,6 @@ fun WenkuGlassSurface(
         a11y.blurEnabled -> colors.panel.copy(alpha = if (colors.isDark) 0.86f else 0.72f)
         else -> colors.panel.copy(alpha = 0.95f)
     }
-    val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { blur.toPx() }
     // 6.3：整条玻璃 Modifier 提进 remember —— `drawBackdrop` 每次调用都会造一个新的
     // ShapeProvider，元素 equals 永远不成立 ⇒ 每次重组都 invalidateDrawCache + apply(effects)。
     // 提成常量后同一块的 modifiers 引用不变，重组不再触碰 RenderEffect；模糊本身则走
@@ -165,25 +171,32 @@ fun WenkuGlassSurface(
     // 非实时分支要调 @Composable 的 consistentShadow，所以留在 remember 外面。
     val glassModifier = if (realtime) {
         remember(
-            backdrop, shape, surfaceTint, blurPx, colors.outline, colors.isDark, edgeRefraction
+            backdrop, shape, surfaceTint, blurPx, colors.outline, colors.isDark, edgeRefraction, wallpaper
         ) {
             val layerBackdrop = backdrop ?: return@remember Modifier
+            val rim = Brush.linearGradient(listOf(
+                Color.White.copy(alpha = if (colors.isDark) .24f else .62f),
+                colors.outline.copy(alpha = .23f), Color.Black.copy(alpha = .11f)
+            ))
             var outlineSize = androidx.compose.ui.geometry.Size.Unspecified
             var outlineDirection: androidx.compose.ui.unit.LayoutDirection? = null
             Modifier
+                .shadow(5.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .07f),
+                    spotColor = Color.Black.copy(alpha = .12f))
                 .drawBackdrop(
                     backdrop = layerBackdrop,
                     shape = { shape },
                     effects = {
-                        wenkuGlassBlur(blurPx)
+                        if (wallpaper == null) wenkuGlassBlur(blurPx)
+                        vibrancy()
                         if (edgeRefraction) lens(
                             refractionHeight = 12.dp.toPx(),
                             refractionAmount = 18.dp.toPx(),
                             depthEffect = true,
                         )
                     },
-                    highlight = WenkuNoHighlight,
-                    shadow = WenkuNoShadow,
+                    highlight = null,
+                    shadow = null,
                     onDrawSurface = { drawRect(surfaceTint) },
                     onDrawFront = {
                         if (outlineSize != size || outlineDirection != layoutDirection) {
@@ -192,7 +205,7 @@ fun WenkuGlassSurface(
                             outlinePath.rewind()
                             outlinePath.addOutline(shape.createOutline(size, layoutDirection, this))
                         }
-                        drawPath(outlinePath, colors.outline.copy(alpha = if (colors.isDark) 0.55f else 0.42f), style = Stroke(0.7.dp.toPx()))
+                        drawPath(outlinePath, rim, style = Stroke(0.8.dp.toPx()))
                     }
                 )
         }
@@ -531,6 +544,7 @@ fun WenkuSearchField(
                 singleLine = true,
                 enabled = enabled,
                 textStyle = androidx.compose.ui.text.TextStyle(
+                    fontFamily = com.example.ui.theme.AppFonts.Default,
                     color = colors.ink,
                     fontSize = 14.sp,
                     lineHeight = 18.sp

@@ -123,19 +123,23 @@ object GodCoverEngine {
         context: Context,
         uri: Uri,
         maxEdge: Int = DECODE_MAX_EDGE,
-    ): Bitmap? = withContext(Dispatchers.Default) {
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                val probe = stream.readBytes()
-                BitmapFactory.decodeByteArray(probe, 0, probe.size, bounds)
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxEdge)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                BitmapFactory.decodeByteArray(probe, 0, probe.size, opts)
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            val resolver = context.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            ensureActive()
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxEdge)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-        }.getOrNull()
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun decodeLocal(path: String, maxEdge: Int): Bitmap? {
@@ -269,6 +273,7 @@ object GodCoverEngine {
         val b = (crop.cropB * h).roundToInt().coerceIn(t + 1, h)
         return runCatching { Bitmap.createBitmap(rotated, l, t, r - l, b - t) }
             .getOrDefault(rotated)
+            .also { if (rotated !== source && rotated !== it) rotated.recycle() }
     }
 
     fun rotate(source: Bitmap, degrees: Float): Bitmap {
@@ -294,21 +299,39 @@ object GodCoverEngine {
         outH: Int = COVER_H,
     ): Bitmap = withContext(Dispatchers.Default) {
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
+        try {
+            renderCover(Canvas(out), cropped, outW, outH)
+            ensureActive()
+            out
+        } catch (failure: Throwable) {
+            out.recycle()
+            throw failure
+        }
+    }
 
-        /* ── 背景：centerCrop → 降采样模糊 → 放大 → 暗色蒙版 ── */
+    private fun renderCover(canvas: Canvas, cropped: Bitmap, outW: Int, outH: Int) {
+        // createBitmap/createScaledBitmap may return their input unchanged. A
+        // borrowed reader/Coil bitmap must never be recycled as temporary scratch.
         val bg = centerCrop(cropped, outW, outH)
-        val smallW = max(2, outW / BLUR_DOWNSCALE)
-        val smallH = max(2, outH / BLUR_DOWNSCALE)
-        val small = Bitmap.createScaledBitmap(bg, smallW, smallH, true)
-        val radius = max(2, (min(outW, outH) * BLUR_RADIUS_RATIO / BLUR_DOWNSCALE).roundToInt())
-        val blurred = fastBlur(small, radius)
-        if (bg !== cropped && bg !== small) bg.recycle()
-        small.recycle()
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
-        canvas.drawBitmap(blurred, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), bgPaint)
-        blurred.recycle()
+        val blurred = try {
+            val smallW = max(2, outW / BLUR_DOWNSCALE)
+            val smallH = max(2, outH / BLUR_DOWNSCALE)
+            val small = Bitmap.createScaledBitmap(bg, smallW, smallH, true)
+            try {
+                val radius = max(2, (min(outW, outH) * BLUR_RADIUS_RATIO / BLUR_DOWNSCALE).roundToInt())
+                fastBlur(small, radius)
+            } finally {
+                if (small !== bg && small !== cropped) small.recycle()
+            }
+        } finally {
+            if (bg !== cropped) bg.recycle()
+        }
+        try {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+            canvas.drawBitmap(blurred, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), bgPaint)
+        } finally {
+            blurred.recycle()
+        }
         canvas.drawColor(Color.argb((SCRIM_ALPHA * 255).roundToInt(), 0, 0, 0))
 
         /* ── 前景：contain 居中 + 圆角 + 投影 ── */
@@ -340,7 +363,6 @@ object GodCoverEngine {
         canvas.drawBitmap(cropped, null, dst, Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true })
         canvas.restore()
 
-        out
     }
 
     /** centerCrop：按目标比例居中裁剪 */
@@ -350,11 +372,11 @@ object GodCoverEngine {
         return if (srcRatio > dstRatio) {
             val nw = (src.height * dstRatio).roundToInt()
             val x = ((src.width - nw) / 2f).roundToInt().coerceIn(0, max(0, src.width - 1))
-            Bitmap.createBitmap(src, x, 0, nw.coerceAtMost(src.width - x), src.height)
+            Bitmap.createBitmap(src, x, 0, nw.coerceIn(1, src.width - x), src.height)
         } else {
             val nh = (src.width / dstRatio).roundToInt()
             val y = ((src.height - nh) / 2f).roundToInt().coerceIn(0, max(0, src.height - 1))
-            Bitmap.createBitmap(src, 0, y, src.width, nh.coerceAtMost(src.height - y))
+            Bitmap.createBitmap(src, 0, y, src.width, nh.coerceIn(1, src.height - y))
         }
     }
 
@@ -439,24 +461,26 @@ object GodCoverEngine {
 
     /* ══════════════ 落盘 ══════════════ */
 
-    /** 合成并写入 filesDir/god_covers，返回绝对路径。 */
-    suspend fun composeAndSave(
-        context: Context,
-        bookId: String,
-        chapterId: String,
-        cropped: Bitmap,
-        outW: Int = COVER_W,
-        outH: Int = COVER_H,
-    ): String? = withContext(Dispatchers.Default) {
-        runCatching {
-            val file = fileFor(context, bookId, chapterId)
-            val bmp = compose(cropped, outW, outH)
-            FileOutputStream(file).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+    /** Only the repository publishes this fresh file after a successful Room write. */
+    internal suspend fun composeTo(file: File, cropped: Bitmap) = withContext(Dispatchers.Default) {
+        val bmp = compose(cropped)
+        try {
+            withContext(Dispatchers.IO) {
+                val output = android.util.AtomicFile(file)
+                val stream = output.startWrite()
+                try {
+                    check(bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream))
+                    ensureActive()
+                    output.finishWrite(stream)
+                    check(file.length() > 0L)
+                } catch (failure: Throwable) {
+                    output.failWrite(stream)
+                    throw failure
+                }
             }
-            bmp.recycle()
-            file.absolutePath
-        }.getOrNull()
+        } finally {
+            if (bmp !== cropped) bmp.recycle()
+        }
     }
 
     /** 缩略图（页面选择器用）：等比压到长边 [maxEdge]，走 BitmapFactory 降采样。 */

@@ -252,6 +252,7 @@ fun WenkuMenuHost(
     val clock = remember { Animatable(0f) }
     var mounted by remember { mutableStateOf(visible) }
     var dismissing by remember { mutableStateOf(false) }
+    var directHandoff by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf<(() -> Unit)?>(null) }
     val open = visible && !dismissing && !dismissRequested
     val dismiss by rememberUpdatedState(onDismiss)
@@ -260,6 +261,13 @@ fun WenkuMenuHost(
         if (visible && !dismissing && !dismissRequested) {
             followUp = action
             dismissing = true
+        }
+    }
+    val forward: (() -> Unit) -> Unit = { action ->
+        if (visible && !dismissing && !dismissRequested) {
+            // A menu without an anchor has no source to fold back into.
+            directHandoff = anchorBounds == null
+            close(action)
         }
     }
     val currentClose by rememberUpdatedState(close)
@@ -272,9 +280,10 @@ fun WenkuMenuHost(
             if (animated) clock.animateTo(1f, tween(WenkuMotion.ENTER_MS, easing = LinearEasing))
             else clock.snapTo(1f)
         } else {
-            if (mounted && animated) clock.animateTo(0f, tween(WenkuMotion.EXIT_MS, easing = LinearEasing))
+            if (mounted && animated && !directHandoff) clock.animateTo(0f, tween(WenkuMotion.EXIT_MS, easing = LinearEasing))
             else clock.snapTo(0f)
             mounted = false
+            directHandoff = false
             val action = followUp
             followUp = null
             if (dismissing || dismissRequested) dismiss()
@@ -321,7 +330,7 @@ fun WenkuMenuHost(
                     ) {
                         CompositionLocalProvider(
                             com.example.ui.components.LocalOverlayClose provides close,
-                            com.example.ui.components.LocalPaperHandoff provides close
+                            com.example.ui.components.LocalPaperHandoff provides forward
                         ) { if (animated) WenkuContentClock(clock.asState(), content) else content() }
                     }
                 }
@@ -387,6 +396,7 @@ fun WenkuSheetHost(
     grabber: Boolean = true,
     dismissRequested: Boolean = false,
     viewportContent: Boolean = false,
+    dismissOnScrimTap: Boolean = true,
     dismissGesturesEnabled: Boolean = true,
     additionalBottomInsetPx: Int = 0,
     alignCenter: Boolean = false,
@@ -416,6 +426,7 @@ fun WenkuSheetHost(
     }
     val currentClose by rememberUpdatedState(close)
     val gesturesAllowed by rememberUpdatedState(dismissGesturesEnabled)
+    val allowScrimTap by rememberUpdatedState(dismissOnScrimTap)
     val present = mounted || open
     DisposableEffect(present) {
         if (present) WenkuSheetRegistry.opened()
@@ -425,6 +436,11 @@ fun WenkuSheetHost(
     LaunchedEffect(visible) {
         if (!visible && !mounted) dismissing = false
     }
+    val density = LocalDensity.current
+    val insets = WindowInsets.safeDrawing.union(WindowInsets(bottom = additionalBottomInsetPx)).asPaddingValues()
+    // motion_ui.dart:1182：bottomClearance = MediaQuery.viewPadding.bottom + 24。
+    val bottomClearancePx = with(density) { (insets.calculateBottomPadding() + 24.dp).toPx() }
+
     LaunchedEffect(open, animated) {
         if (open) {
             mounted = true
@@ -436,7 +452,21 @@ fun WenkuSheetHost(
             }
         } else if (mounted) {
             if (animated) {
-                clock.animateTo(0f, tween(durationMillis = WenkuMotion.EXIT_MS, easing = LinearEasing))
+                val speed = drag.dismissVelocity
+                if (speed != null && anchorBounds == null && !viewportContent) {
+                    // Hold the entrance plane still; the released sheet continues straight down.
+                    val start = drag.distance
+                    val end = maxOf(start + 1f, currentPanelHeight + bottomClearancePx)
+                    animate(start, end, initialVelocity = speed.coerceIn(0f, (end - start) * 12f),
+                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f)) { value, _ ->
+                        drag.distance = value
+                        drag.departure = ((value - start) / (end - start)).coerceIn(0f, 1f)
+                    }
+                    clock.snapTo(0f)
+                } else {
+                    val duration = (WenkuMotion.EXIT_MS * clock.value.coerceIn(0f, 1f)).toInt()
+                    clock.animateTo(0f, tween(durationMillis = duration, easing = LinearEasing))
+                }
             } else {
                 clock.snapTo(0f)
             }
@@ -455,20 +485,15 @@ fun WenkuSheetHost(
 
     BackHandler(enabled = present) { if (gesturesAllowed) close {} }
 
-    val density = LocalDensity.current
-    val insets = WindowInsets.safeDrawing.union(WindowInsets(bottom = additionalBottomInsetPx)).asPaddingValues()
-    // motion_ui.dart:1182：bottomClearance = MediaQuery.viewPadding.bottom + 24。
-    val bottomClearancePx = with(density) { (insets.calculateBottomPadding() + 24.dp).toPx() }
-
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
                 .drawWithContent {
                     val progress = WenkuPlaneCurve.transform(clock.value.coerceIn(0f, 1f))
-                    drawRect(WenkuSheetBarrier.copy(alpha = WenkuSheetBarrier.alpha * progress))
+                    drawRect(WenkuSheetBarrier.copy(alpha = WenkuSheetBarrier.alpha * progress * (1f - drag.departure)))
                 }
-                .pointerInput(Unit) { detectTapGestures { if (gesturesAllowed) currentClose {} } }
+                .pointerInput(Unit) { detectTapGestures { if (gesturesAllowed && allowScrimTap) currentClose {} } }
         )
         if (viewportContent) {
             // The comic reader owns its panel dimensions and places a side rail on wide screens.
@@ -906,11 +931,15 @@ private fun Modifier.wenkuPointerGate(
 
 private class SheetDragState {
     var distance by mutableFloatStateOf(0f)
+    var departure by mutableFloatStateOf(0f)
+    var dismissVelocity: Float? = null
     var rebound: Job? = null
 
     fun reset() {
         rebound?.cancel()
         rebound = null
+        dismissVelocity = null
+        departure = 0f
         distance = 0f
     }
 }
@@ -956,16 +985,18 @@ private fun sheetDragModifier(
                     change.consume()
                 }
 
+                val speed = if (released) tracker.calculateVelocity().y else 0f
                 val dragged = drag.distance
                 val dismiss = released && dragged > 0f && (
                     dragged > panelHeight() * WenkuTokens.SheetDismissFraction ||
-                        tracker.calculateVelocity().y > velocityThresholdPx
+                        speed > velocityThresholdPx
                     )
                 if (dismiss) {
+                    drag.dismissVelocity = speed
                     onDismiss()
                 } else if (animateReturn) {
                     drag.rebound = launch {
-                        animate(dragged, 0f, animationSpec = WenkuMotion.spring()) { value, _ ->
+                        animate(dragged, 0f, initialVelocity = speed.coerceIn(-velocityThresholdPx, velocityThresholdPx), animationSpec = WenkuMotion.spring()) { value, _ ->
                             drag.distance = value
                         }
                     }

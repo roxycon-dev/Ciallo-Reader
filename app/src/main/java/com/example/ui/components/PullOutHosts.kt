@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package com.example.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.BackHandler
 import com.kashif_e.backdrop.backdrops.layerBackdrop
 import androidx.navigation.NavController
@@ -119,7 +120,7 @@ fun paperOpen(action: () -> Unit): () -> Unit {
     val forward = LocalPaperHandoff.current
     return PaperOpenAction { if (forward == null) action() else forward(action) }
 }
-private class PaperOpenAction(private val action: () -> Unit) : () -> Unit {
+internal class PaperOpenAction(private val action: () -> Unit) : () -> Unit {
     override fun invoke() = action()
 }
 
@@ -261,7 +262,7 @@ internal fun PullOutPageContent(onDismiss: () -> Unit, content: @Composable (clo
  */
 @Composable
 private fun PaperPageBackground(content: @Composable () -> Unit) {
-    val config by com.example.ui.AppBackgroundController.config.collectAsState()
+    val config by com.example.ui.AppBackgroundController.config.collectAsStateWithLifecycle()
     val backdrop = com.kashif_e.backdrop.backdrops.rememberLayerBackdrop()
     val quality = LocalRenderQuality.current
     Box(Modifier.fillMaxSize()) {
@@ -302,6 +303,9 @@ fun PullOutDialog(
     content: @Composable () -> Unit,
 ) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        // Defer the follow-up until this window has really retired. Otherwise two
+        // panels in the same conditional inherit the first one's closed state.
+        WindowPaperFinalizer(lifecycleState)
         DisablePlatformWindowMotion(fillWindow = !properties.usePlatformDefaultWidth)
         DialogLiquidGlass(fillMaxSize = !properties.usePlatformDefaultWidth) { content() }
     }

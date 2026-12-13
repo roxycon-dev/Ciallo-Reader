@@ -12,6 +12,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class DiscoverAdapterTest {
+    @Test fun statusFilterSurvivesLanguageChanges() {
+        val original = com.example.i18n.AppLocale.language
+        try {
+            val work = DiscoverWork("same", listOf("连载", "finished", null).mapIndexed { i, status ->
+                DiscoverEntry(SearchBook("$i", "src", "Book", "", comicInfo = com.example.source.ComicInfo(status = status)))
+            }, 0.0)
+            val selected = serialStatus("已完结")
+            for (language in com.example.i18n.AppLanguage.entries) {
+                com.example.i18n.AppLocale.language = language
+                assertEquals("1", filterWorkStatus(listOf(work), selected).single().variants.single().book.id)
+                assertEquals(SerialStatus.UNKNOWN, serialStatus(null))
+                assertEquals(selected, DiscoverStatusScope(completedOnly = true).effectiveStatus(SerialStatus.ALL))
+            }
+        } finally {
+            com.example.i18n.AppLocale.language = original
+        }
+    }
+
     @Test fun coarseDatesDoNotLetOneSourceFillTheAggregateTopPage() {
         val sameDate = (1..30).map { DiscoverEntry(SearchBook("$it", "a", "A $it", ""), updatedAt = 123L) }
         val other = (1..8).map { DiscoverEntry(SearchBook("$it", "b", "B $it", ""), updatedAt = 456L - it) }
@@ -22,7 +40,7 @@ class DiscoverAdapterTest {
             DiscoverEntry(SearchBook("id", "$i", "同一作品", "作者", comicInfo = com.example.source.ComicInfo(status = state))) }
         val all = DiscoverEngine.merge(entries, DiscoverDimension.RANKING)
         for (status in listOf("连载", "完结", "状态未知")) {
-            val filtered = filterWorkStatus(all, status)
+            val filtered = filterWorkStatus(all, SerialStatus.entries.single { it.key == status })
             assertEquals(all.single().key, filtered.single().key)
             assertTrue(filtered.single().variants.all { serialLabel(it.book.comicInfo?.status) == status })
         }
@@ -33,8 +51,8 @@ class DiscoverAdapterTest {
         val unknown = DiscoverEntry(SearchBook("1", "a", "作品", "", comicInfo = com.example.source.ComicInfo(status = null)))
         val completed = unknown.copy(book = unknown.book.copy(sourceId = "b", comicInfo = com.example.source.ComicInfo(status = "completed")))
         val ongoing = unknown.copy(book = unknown.book.copy(sourceId = "c", comicInfo = com.example.source.ComicInfo(status = "ongoing")))
-        assertEquals("完结", workStatus(DiscoverWork("one", listOf(unknown, completed, ongoing), 0.0)))
-        assertEquals("状态未知", workStatus(DiscoverWork("one", listOf(unknown), 0.0)))
+        assertEquals("完结", workSerialStatus(DiscoverWork("one", listOf(unknown, completed, ongoing), 0.0)).label)
+        assertEquals("状态未知", workSerialStatus(DiscoverWork("one", listOf(unknown), 0.0)).label)
         assertEquals("128.6w", cardCompact(1_286_000))
     }
     @Test fun nativeRestrictedLabelsRespectMetadataNamespaces() {

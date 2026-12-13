@@ -124,7 +124,7 @@ fun rasterizeWenkuCover(
     val heightPx = (height * scale).toInt().coerceAtLeast(1)
 
     if (direct != null) {
-        val software = if (direct.config == android.graphics.Bitmap.Config.HARDWARE) {
+        val software = if (android.os.Build.VERSION.SDK_INT >= 26 && direct.config == android.graphics.Bitmap.Config.HARDWARE) {
             direct.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
         } else direct
         if (software != null) {

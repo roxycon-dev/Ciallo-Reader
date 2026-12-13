@@ -222,11 +222,12 @@ fun <T : Any> WenkuPlaneTabSwitcher(
         val running = transition
         if (running != null && targetState != running.from && targetState != running.to) {
             // A third tab starts from a complete pane; keep both current planes until then.
-            running.progress.animateTo(1f, tween(72, easing = LinearEasing))
-            settled = running.to
+            // A third tab must not force a one-frame visit to the abandoned destination.
+            settled = if (running.progress.value < .5f) running.from else running.to
             transition = null
         }
 
+        val cold = targetState !in visited
         val current = transition ?: run {
             if (targetState == settled) return@LaunchedEffect
             visited = visited + targetState
@@ -235,6 +236,7 @@ fun <T : Any> WenkuPlaneTabSwitcher(
         }
         // When the user taps the previous tab, reverse the existing cut in place. No pane
         // swaps roles, goes offstage, or borrows the old animation's clock between frames.
+        if (cold) androidx.compose.runtime.withFrameNanos { }
         val end = if (targetState == current.to) 1f else 0f
         val duration = (WenkuMotion.ENTER_MS * abs(end - current.progress.value)).roundToInt()
         current.progress.animateTo(end, tween(duration, easing = LinearEasing))

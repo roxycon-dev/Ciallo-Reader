@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.horizontalScroll
 import com.example.i18n.tr
 
 import com.example.ui.components.pullOutCombinedClickable
@@ -231,6 +232,10 @@ fun ComicChaptersScreen(
     val chapterHeaderItems = if (split) LIST_HEADER_ITEMS - 1 else LIST_HEADER_ITEMS
     val summaryScroll = rememberScrollState()
     val listState = rememberLazyListState()
+    var toolsOpen by rememberSaveable(workKey) { mutableStateOf(false) }
+    val heroPassed by remember(listState, split) {
+        derivedStateOf { !split && listState.firstVisibleItemIndex > 0 }
+    }
     var highlightId by remember { mutableStateOf<String?>(null) }
     var selectionMode by rememberSaveable(workKey) { mutableStateOf(false) }
     var selectedChapterIds by rememberSaveable(workKey) { mutableStateOf(ArrayList<String>()) }
@@ -364,10 +369,15 @@ fun ComicChaptersScreen(
                             if (selecting) {
                                 Text("已选 ${effectiveSelection.size} $unit", style = MaterialTheme.typography.titleSmall)
                             } else {
-                                Text(
-                                    if (textMode) tr("小说详情") else tr("漫画详情"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
+                                val title = if (heroPassed && !book?.title.isNullOrBlank()) book!!.title
+                                    else if (textMode) tr("小说详情") else tr("漫画详情")
+                                androidx.compose.animation.Crossfade(
+                                    targetState = title, label = "catalogTitle",
+                                    animationSpec = androidx.compose.animation.core.tween(if (reduceMotion) 0 else 180)
+                                ) {
+                                    Text(it, style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
                                 Text("ARCHIVE / CONTENTS", style = MaterialTheme.typography.labelSmall,
                                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -521,7 +531,8 @@ fun ComicChaptersScreen(
                         item(key = "info") {
                             Text(
                                 text = buildAnnotatedString {
-                                    append("${sourceName ?: book?.sourceId.orEmpty()} · 当前源共 ${chapters.size} $unit · ")
+                                    sourceName?.takeIf { it.isNotBlank() && it != book?.sourceId }?.let { append("$it · ") }
+                                    append("当前源共 ${chapters.size} $unit · ")
                                     withStyle(
                                         androidx.compose.ui.text.SpanStyle(
                                             color = MintPrimary,
@@ -537,15 +548,20 @@ fun ComicChaptersScreen(
 
                         item(key = "toolbar") {
                             Column(Modifier.fillMaxWidth().wenkuPagePart(3), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (initialDirectoryLoading) {
-                                    WenkuLoadingHandoff(loaded = true, skeleton = { DirectoryHeadingSkeleton() }) {
-                                        WenkuSectionHeader("02", "CONTENTS", tr("目录"))
+                                val tools: @Composable () -> Unit = {
+                                    WenkuSectionHeader("02", "CONTENTS", tr("目录")) {
+                                        if (ordered.size > 1) {
+                                            WenkuTextButton(tr("目录工具"), { toolsOpen = !toolsOpen },
+                                                selected = toolsOpen || query.isNotEmpty() || filter != 0,
+                                                compact = true, wenkuSymbol = WenkuSymbol.Filter)
+                                        }
                                     }
-                                } else {
-                                    WenkuSectionHeader("02", "CONTENTS", tr("目录"))
                                 }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (initialDirectoryLoading) {
+                                    WenkuLoadingHandoff(loaded = true, skeleton = { DirectoryHeadingSkeleton() }) { tools() }
+                                } else tools()
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     WenkuTextButton(
                                         if (sortDesc) tr("倒序") else tr("正序"),
                                         onClick = { sortDesc = !sortDesc },
@@ -575,7 +591,7 @@ fun ComicChaptersScreen(
                                 if (downloadStatus != null) {
                                     WenkuTextButton(downloadStatus, onOpenDownloads, compact = true, wenkuSymbol = WenkuSymbol.Download)
                                 }
-                                if (ordered.size > 1) {
+                                if (ordered.size > 1 && (toolsOpen || query.isNotEmpty() || filter != 0)) {
                                     com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
                                         Modifier.fillMaxWidth())
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -585,7 +601,7 @@ fun ComicChaptersScreen(
                                     }
                                     if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (book != null && ordered.size > 1 && chapterDownloads) {
+                                if (toolsOpen && book != null && ordered.size > 1 && chapterDownloads) {
                                     DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
                                 }
                                 AnimatedVisibility(
@@ -887,7 +903,7 @@ private fun ChapterCardSpec(
             )
             .then(
                 if (bookmarkEnabled && !selecting) {
-                    Modifier.pointerInput(Unit) {
+                    Modifier.pointerInput(bookmarked) {
                         // 与 ChapterStatusRow 同款方向仲裁：横向明显占主导才接管
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -897,33 +913,39 @@ private fun ChapterCardSpec(
                             var isDrag = false
                             var justActivated = false
                             val slop = viewConfiguration.touchSlop
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
-                                val delta = change.positionChange()
-                                totalX += delta.x
-                                totalY += delta.y
-                                if (!isDrag && abs(totalX) > slop && abs(totalX) >= abs(totalY)) {
-                                    isDrag = true
-                                    dragActive = true
-                                    dragPreviewBookmark = !bookmarked
-                                    dragX = totalX.coerceIn(-140f, 140f)
-                                    justActivated = true
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val change = ev.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                    if (ev.changes.size != 1 || change.isConsumed) return@awaitEachGesture
+                                    if (!change.pressed) break
+                                    val delta = change.positionChange()
+                                    totalX += delta.x
+                                    totalY += delta.y
+                                    if (!isDrag && abs(totalX) > slop && abs(totalX) >= abs(totalY)) {
+                                        isDrag = true
+                                        dragActive = true
+                                        dragPreviewBookmark = !bookmarked
+                                        dragX = totalX.coerceIn(-140f, 140f)
+                                        justActivated = true
+                                    }
+                                    if (isDrag) {
+                                        change.consume()
+                                        if (justActivated) justActivated = false
+                                        else dragX = (dragX + delta.x).coerceIn(-140f, 140f)
+                                        val targetX = dragX
+                                        dragScope.launch { dragAnim.snapTo(targetX) }
+                                    }
                                 }
+                                if (isDrag && abs(dragX) > 40f) currentToggle.invoke()
+                            } finally {
                                 if (isDrag) {
-                                    change.consume()
-                                    if (justActivated) justActivated = false
-                                    else dragX = (dragX + delta.x).coerceIn(-140f, 140f)
-                                    val targetX = dragX
-                                    dragScope.launch { dragAnim.snapTo(targetX) }
+                                    dragActive = false
+                                    dragPreviewBookmark = false
+                                    dragScope.launch {
+                                        dragAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
                                 }
-                            }
-                            if (isDrag && abs(dragX) > 40f) currentToggle.invoke()
-                            dragActive = false
-                            dragPreviewBookmark = false
-                            dragScope.launch {
-                                dragAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                             }
                         }
                     }
@@ -1427,27 +1449,33 @@ private fun ComicHeroHeader(
 }
 
 /** 500ms 长按检测（不消费 down/up：与内部点击共存，只接管长按分支）。 */
-private fun Modifier.longPressDetector(onLongPress: () -> Unit): Modifier = this.pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val fired = withTimeoutOrNull(500L) {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull() ?: break
-                if (!change.pressed) return@withTimeoutOrNull false
-                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                    return@withTimeoutOrNull false
+@Composable
+private fun Modifier.longPressDetector(onLongPress: () -> Unit): Modifier {
+    val latestLongPress by rememberUpdatedState(onLongPress)
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val fired = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.singleOrNull { it.id == down.id } ?: break
+                    if (event.changes.size > 1 || change.isConsumed) break
+                    if (!change.pressed) return@withTimeoutOrNull false
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        return@withTimeoutOrNull false
+                    }
                 }
-            }
-            false
-        } ?: true
-        if (fired) {
-            onLongPress()
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull() ?: break
-                change.consume()
-                if (!change.pressed) break
+                false
+            } ?: true
+            if (fired) {
+                latestLongPress()
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.singleOrNull { it.id == down.id } ?: break
+                    if (event.changes.size > 1 || change.isConsumed) break
+                    change.consume()
+                    if (!change.pressed) break
+                }
             }
         }
     }

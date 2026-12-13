@@ -1,5 +1,7 @@
 package com.example.ui.pageturn
 
+import com.example.ui.feedback.rememberAppHaptics
+import com.example.ui.feedback.HapticKind
 import com.example.i18n.tr
 
 import android.content.Context
@@ -150,9 +152,13 @@ fun PageScrubberOverlay(
     modifier: Modifier = Modifier
 ) {
     if (pageCount < 1) return
+    val latestCount by androidx.compose.runtime.rememberUpdatedState(pageCount)
+    val latestDismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    val latestSelection by androidx.compose.runtime.rememberUpdatedState(onPageSelected)
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val tactile = rememberAppHaptics()
     val context = LocalContext.current
     val paperFlipPlayer = remember { PaperFlipPlayer(context) }
     DisposableEffect(Unit) {
@@ -190,16 +196,22 @@ fun PageScrubberOverlay(
 
         fun offsetFor(i: Int): Float = -i * stride
 
-        val minOff = offsetFor(pageCount - 1)
+        if (stride <= 0f || !stride.isFinite()) return@BoxWithConstraints
         val maxOff = offsetFor(0)
 
-        val initial = initialPage.coerceIn(0, pageCount - 1)
-        val offset = remember(pageCount, initial) { Animatable(offsetFor(initial)) }
+        val initial = initialPage.coerceIn(0, latestCount - 1)
+        // Progressive pagination appends to the same chapter. Preserve the finger's
+        // current offset and the active gesture as the right edge moves.
+        val offset = remember(initial, stride) { Animatable(offsetFor(initial)) }
+        LaunchedEffect(offset, pageCount) {
+            val min = offsetFor(pageCount - 1)
+            if (offset.value < min) offset.snapTo(min)
+        }
         val enter = remember { Animatable(0f) }
 
-        val centerIdx by remember {
+        val centerIdx by remember(offset, stride) {
             derivedStateOf {
-                (-offset.value / stride).roundToInt().coerceIn(0, pageCount - 1)
+                (-offset.value / stride).roundToInt().coerceIn(0, latestCount - 1)
             }
         }
 
@@ -208,7 +220,6 @@ fun PageScrubberOverlay(
         fun cancelScrubInternal() {
             if (committed != null) return
             committed = initial
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             paperFlipPlayer.play()
             scope.launch {
                 // 环转回原页 与 收拢放大回满屏 重叠进行，收束更顺滑
@@ -217,14 +228,14 @@ fun PageScrubberOverlay(
                 }
                 delay(90)
                 enter.animateTo(0f, tween(230, easing = FastOutSlowInEasing))
-                onDismiss()
+                latestDismiss()
             }
         }
 
         fun commit(target: Int) {
             if (committed != null) return
-            committed = target.coerceIn(0, pageCount - 1)
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            committed = target.coerceIn(0, latestCount - 1)
+            tactile.perform(HapticKind.SUCCESS)
             paperFlipPlayer.play()
             scope.launch {
                 // 环转正目标页；120ms 后其余页快速退场、目标页放大冲向满屏
@@ -236,8 +247,8 @@ fun PageScrubberOverlay(
                 }
                 delay(120)
                 enter.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
-                onPageSelected(committed!!)
-                onDismiss()
+                latestSelection(committed!!.coerceIn(0, latestCount - 1))
+                latestDismiss()
             }
         }
 
@@ -251,13 +262,18 @@ fun PageScrubberOverlay(
         }
 
         // 每掠过一页：振动 + 翻纸声（串珠手感）
-        LaunchedEffect(Unit) {
+        LaunchedEffect(offset, stride) {
             var last = centerIdx
+            var lastPulse = 0L
             snapshotFlow { centerIdx }.collect { c ->
                 if (c != last) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (committed == null && now - lastPulse >= 45L) {
+                        tactile.perform(if (kotlin.math.abs(c - last) > 1) HapticKind.LIGHT else HapticKind.SELECTION)
+                        lastPulse = now
+                        paperFlipPlayer.play()
+                    }
                     last = c
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    paperFlipPlayer.play()
                 }
             }
         }
@@ -275,10 +291,10 @@ fun PageScrubberOverlay(
             val target = if (pages == 0) {
                 current
             } else {
-                (current + if (dist < 0) pages else -pages).coerceIn(0, pageCount - 1)
+                (current + if (dist < 0) pages else -pages).coerceIn(0, latestCount - 1)
             }
             // 贴边目标加大阻尼，避免过冲到空白弧段
-            val atEdge = target == 0 || target == pageCount - 1
+            val atEdge = target == 0 || target == latestCount - 1
             offset.animateTo(
                 offsetFor(target),
                 spring(
@@ -312,11 +328,11 @@ fun PageScrubberOverlay(
                     )
                     drawRect(vignette, alpha = e)
                 }
-                .pointerInput(Unit) {
+                .pointerInput(offset, stride, initial) {
                     // 点击空白处 = 取消（落在页卡上的点按由页卡自己消费）
                     detectTapGestures { cancelScrubInternal() }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(offset, stride, initial) {
                     detectDragGestures(
                         onDragStart = {
                             velocityTracker.resetTracking()
@@ -326,6 +342,7 @@ fun PageScrubberOverlay(
                             change.consume()
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                             if (committed == null) {
+                                val minOff = offsetFor(latestCount - 1)
                                 val raw = offset.value + amount.x
                                 // 两端橡皮筋阻力：越拉越紧 + 到边振动一次
                                 val target = when {
@@ -376,14 +393,8 @@ fun PageScrubberOverlay(
             // 绘制顺序按离中心距离降序：中心页最后画（压最上层），弧上两侧层层后退。
             // 进入/取消时，目标页强制提到最上层飞行。
             // 只组合中心附近 ±6 页（内容仅 ±3 页），长章节不至组合上百节点
-            val renderOrder = remember(centerIdx, committed) {
-                val c = committed
-                (0 until pageCount)
-                    .filter { abs(it - centerIdx) <= 6 }
-                    .sortedByDescending { abs(it - centerIdx) }
-                    .let { list ->
-                        if (c != null && list.contains(c)) list.filterNot { it == c } + c else list
-                    }
+            val renderOrder = remember(centerIdx, committed, pageCount) {
+                scrubberWindow(centerIdx, committed, pageCount)
             }
             renderOrder.forEach { i ->
                 key(i) {
@@ -451,7 +462,7 @@ fun PageScrubberOverlay(
                             }
                             // 点击热区跟随 3D 变换（translation/rotation 参与命中测试），
                             // 点击可见的侧页即进入该页
-                            .pointerInput(i) {
+                            .pointerInput(i, offset, stride, initial) {
                                 detectTapGestures {
                                     if (committed == null) commit(i)
                                 }
@@ -560,4 +571,15 @@ fun PageScrubberOverlay(
             }
         }
     }
+}
+
+/** Bounded even for a chapter with hundreds of thousands of pages. */
+internal fun scrubberWindow(center: Int, committed: Int?, pageCount: Int): List<Int> {
+    if (pageCount <= 0) return emptyList()
+    val index = center.coerceIn(0, pageCount - 1)
+    val first = maxOf(0, index - 6)
+    val last = minOf(pageCount - 1L, index.toLong() + 6L).toInt()
+    val visible = (first..last).sortedByDescending { abs(it - index) }
+    return if (committed != null && committed in first..last) visible.filterNot { it == committed } + committed
+        else visible
 }

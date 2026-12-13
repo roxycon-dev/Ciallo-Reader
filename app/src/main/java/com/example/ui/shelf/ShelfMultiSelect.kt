@@ -1,5 +1,8 @@
 package com.example.ui.shelf
 
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -319,6 +322,18 @@ class ShelfSelectionState {
 
     fun toggle(key: String) {
         if (key in selected) unselect(key) else select(key)
+    }
+
+    /** The explicit Manage button sets scope without silently selecting a destructive target. */
+    fun beginManaging(exampleKey: String) {
+        if (phase != ShelfPhase.BROWSE) return
+        phase = ShelfPhase.SELECTING
+        scope = scopeOf(exampleKey)
+        selected = emptySet()
+        slideVisited.clear()
+        anchorKey = null
+        lastSlideKey = null
+        pressedKey = null
     }
 
     /** 长按第一本：进入多选态，它同时是本次的锚点（不允许被滑回取消，见 [anchorKey]） */
@@ -678,4 +693,35 @@ internal fun Modifier.shelfGestures(
             dropSink.emit(target, items, if (release == Offset.Unspecified) Offset.Zero else release)
         }
     }
+}
+
+// Pointer gestures stay on ShelfSelectionHost so slide selection and dragging still work.
+internal fun Modifier.shelfActions(
+    state: ShelfSelectionState,
+    key: String,
+    title: String,
+    open: () -> Unit,
+): Modifier {
+    val browsing = state.phase == ShelfPhase.BROWSE
+    if (!browsing && !state.accepts(key)) return this
+    fun activate(): Boolean {
+        if (browsing) open() else state.toggle(key)
+        return true
+    }
+    return semantics(mergeDescendants = true) {
+        role = Role.Button
+        contentDescription = title
+        if (!browsing) selected = key in state.selected
+        onClick { activate() }
+        if (browsing) onLongClick {
+            state.enterSelection(key)
+            true
+        }
+    }.onKeyEvent { event ->
+        if (event.type != KeyEventType.KeyUp) false
+        else when (event.key) {
+            Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar -> activate()
+            else -> false
+        }
+    }.focusable()
 }

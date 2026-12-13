@@ -109,7 +109,7 @@ internal fun NovelReaderScreen(
         onSessionEnd = onSessionEnd
     )
     val page = state.page
-    var fontSizeSp by remember { mutableFloatStateOf(17f) }
+    var fontSizeSp by remember(prefs) { mutableFloatStateOf(prefs.onlineFontSize) }
     var showBars by remember { mutableStateOf(true) }
     val chrome = rememberWenkuReaderChrome(showBars)
     val motion = rememberWenkuAccessibility().decorativeMotion && LocalWenkuDecorativeMotion.current
@@ -157,7 +157,7 @@ internal fun NovelReaderScreen(
     }
     var followListening by remember(ttsManager) { mutableStateOf(ttsManager.followText) }
     var pendingNext by remember(listeningBookKey) { mutableStateOf<String?>(null) }
-    val listening by ttsManager.state.collectAsState()
+    val listening by rememberBodyPlayback(ttsManager.state, listeningBookKey, page?.chapter?.id, followListening)
     val ownsListening = listening.chapter?.bookKey == listeningBookKey
     val isListening = ownsListening && (listening.playing || listening.preparing)
     val listeningChapter = remember(page, listeningBookKey, bookTitle) {
@@ -248,23 +248,28 @@ internal fun NovelReaderScreen(
                 if (current != null) {
                     val (chapter, scroll) = current
                     val active = current == pane
-                    OnlineNovelBody(
-                        page = chapter,
-                        listState = scroll,
-                        fontSizeSp = fontSizeSp,
-                        motion = motion,
-                        active = active,
-                        highlighted = activeParagraph.takeIf { active },
-                        marks = visibleMarks.map { it.mark }.takeIf { active }.orEmpty(),
-                        onSelect = if (active) ({ value: ReaderTextSelection -> selection = value }) else null,
-                        blocks = readerBlocks,
-                        onImageTap = if (active) ({ url, headers -> previewImage = url to headers }) else null,
-                        canPrevious = canPrevious,
-                        canNext = canNext,
-                        onToggleChrome = { showBars = !showBars },
-                        onPrevious = onLoadPrev,
-                        onNext = onLoadNext
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.example.ui.reader.LocalReaderHold provides
+                            com.example.ui.reader.rememberReaderHold(prefs, chapter.chapter.id)
+                    ) {
+                        OnlineNovelBody(
+                            page = chapter,
+                            listState = scroll,
+                            fontSizeSp = fontSizeSp,
+                            motion = motion,
+                            active = active,
+                            highlighted = activeParagraph.takeIf { active },
+                            marks = visibleMarks.map { it.mark }.takeIf { active }.orEmpty(),
+                            onSelect = if (active) ({ value: ReaderTextSelection -> selection = value }) else null,
+                            blocks = readerBlocks,
+                            onImageTap = if (active) ({ url, headers -> previewImage = url to headers }) else null,
+                            canPrevious = canPrevious,
+                            canNext = canNext,
+                            onToggleChrome = { showBars = !showBars },
+                            onPrevious = onLoadPrev,
+                            onNext = onLoadNext
+                        )
+                    }
                 } else Spacer(Modifier.fillMaxSize())
             }
         }
@@ -297,12 +302,12 @@ internal fun NovelReaderScreen(
                         enabled = page != null, active = isListening,
                         tint = if (isListening) colors.primary else colors.onSurface)
                     PullOutTextButton(
-                        onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(12f) },
+                        onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(12f); prefs.onlineFontSize = fontSizeSp },
                         enabled = fontSizeSp > 12f,
                         modifier = Modifier.semantics { contentDescription = com.example.i18n.AppLocale.t("缩小字号") }
                     ) { Text("A−") }
                     PullOutTextButton(
-                        onClick = { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(26f) },
+                        onClick = { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(26f); prefs.onlineFontSize = fontSizeSp },
                         enabled = fontSizeSp < 26f,
                         modifier = Modifier.semantics { contentDescription = com.example.i18n.AppLocale.t("放大字号") }
                     ) { Text("A+") }
@@ -362,7 +367,7 @@ internal fun NovelReaderScreen(
         }
         if (showListening) {
             ReaderListeningPanel(ttsManager,
-                if (ownsListening) listening else listening.copy(chapter = null, playing = false, preparing = false),
+                listeningBookKey,
                 listeningChapter, prefs, followListening,
                 onFollow = { followListening = it; ttsManager.followText = it },
                 onPlay = { play(it) }, onPlayFromReading = { play(useReadingPosition = true) },
@@ -378,7 +383,7 @@ internal fun NovelReaderScreen(
                     val paragraphs = listeningChapter?.paragraphs.orEmpty()
                     if (offset != null && paragraphs.isNotEmpty()) scope.launch {
                         val index = paragraphs.indexOfLast { it.start <= offset }.coerceAtLeast(0)
-                        listState.scrollToItem(index + 1)
+                        speechItemIndices.getOrNull(index)?.let { listState.scrollToItem(it) }
                     }
                 }, requestDismiss = close
             ) {

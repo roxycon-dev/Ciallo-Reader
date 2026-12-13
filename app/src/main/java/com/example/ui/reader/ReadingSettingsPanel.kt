@@ -73,9 +73,9 @@ internal fun ReadingSettingsPanel(
                         .clip(shape)
                         .then(if (backdrop != null) Modifier.drawPlainBackdrop(
                             backdrop = backdrop, shape = { shape },
-                            effects = { blur(DesignTokens.SpaceSm.toPx()) },
+                            effects = { blur(20.dp.toPx()) },
                         ) else Modifier)
-                        .background(themeColor.copy(alpha = 0.56f))
+                        .background(themeColor.copy(alpha = if (backdrop != null) .86f else .94f))
                         .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent)))
                         .border(1.dp, contentColor.copy(alpha = 0.12f), shape)
                         .overlayTouchShield(),

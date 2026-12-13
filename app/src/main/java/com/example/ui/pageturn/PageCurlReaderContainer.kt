@@ -94,7 +94,7 @@ fun PageCurlReaderContainer(
     onClickCenter: () -> Unit,
     onToggleBookmark: () -> Unit = {},
     isCurrentBookmarked: Boolean = false,
-    /** 中间区域长按 2s：触发串珠快速翻页（PageScrubberOverlay）。 */
+    /** 长按空白区域，或关闭选段后长按正文：触发串珠快速翻页（PageScrubberOverlay）。 */
     onLongPressCenter: (() -> Unit)? = null,
     menuVisible: Boolean,
     /**
@@ -114,6 +114,7 @@ fun PageCurlReaderContainer(
 ) {
     val state = rememberPageCurlState(initialCurrent = 1)
     val scope = rememberCoroutineScope()
+    val hold = com.example.ui.reader.LocalReaderHold.current
     val haptic = LocalHapticFeedback.current
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     var containerOffsetInWindow by androidx.compose.runtime.remember {
@@ -126,64 +127,69 @@ fun PageCurlReaderContainer(
 
     // ── 下拉充能状态（与 PageTurnContainer 同参数）──
     var pullValue by remember { mutableFloatStateOf(0f) }
-    val charged = pullValue >= 80f
+    var rebound by remember { androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val charged by remember { androidx.compose.runtime.derivedStateOf { pullValue >= 80f } }
+    val showPull by remember { androidx.compose.runtime.derivedStateOf { pullValue > 3f } }
+    val latestOnClickCenter by androidx.compose.runtime.rememberUpdatedState(onClickCenter)
     val iconScale by animateFloatAsState(
         targetValue = if (charged) 1.25f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "pullIconScale"
     )
 
-    val config = PageCurlConfig(
-        // 纸面改用主题推导色；深色主题下自动变深。
-        backPageColor = paper.face,
-        // 「背面内容的可见度」。pagecurl 内部会铺一层 alpha = 1 - 该值的纸色，
-        // 取 0 就是完全不透明（旧 bug）。0.58f → 纸占 42%、镜像字透出 58%，
-        // 观感接近 iBooks/掌阅：背面确实"印着字"，而不是一块空色板。
-        backPageContentAlpha = BACK_PAGE_CONTENT_ALPHA,
-        shadowColor = Color.Black,
-        shadowAlpha = 0.25f,
-        shadowRadius = 18.dp,
-        shadowOffset = androidx.compose.ui.unit.DpOffset((-6).dp, 2.dp),
-        dragForwardEnabled = !menuVisible,
-        dragBackwardEnabled = !menuVisible,
-        // 左右点按翻页改由本容器手势仲裁器（Initial pass）处理：
-        // 1) 连点时可"即时翻页"（不与在飞的卷页动画互抢同一 Animatable）；
-        // 2) 库内 tapGesture → next()/prev() 的 animateJob 僵尸 finally 会与
-        //    重置 LaunchedEffect 竞态（快速连点后卡死、无法回翻的根因）。
-        tapForwardEnabled = false,
-        tapBackwardEnabled = false,
-        tapCustomEnabled = touchBinding.zones == null,
-        dragStartAllowed = { point, size ->
-            touchBinding.zones.zoneAt(point, size).allowsNativeSwipe()
-        },
-        dragRelease = { start, end, velocity, size, _ ->
-            val zone = touchBinding.zones.zoneAt(start, size)
-            // GestureDragInteraction 只按拖动方向判定 isDragSucceed，没有距离概念；
-            // 不补这层物理，短距离慢拖也会被当成完成。这里沿用文字阅读器原阈值。
-            val physics = com.example.ui.wenku.WenkuReaderPhysics.commit(
-                viewportPx = size.width.toFloat(),
-                deltaPx = end - start,
-                velocityPx = velocity,
-                density = touchDensity
-            )
-            com.example.ui.reader.fastPageCommit(zone?.distanceDp, end - start, velocity, touchDensity, physics)
-        },
-        // 3D 卷页原先用 StartEndDragInteraction：forward 只接受右半屏起手，
-        // 左手握持时左半屏向左拖会被当成 backward 并回弹。改为按拖动方向选择
-        // forward/backward，起手位置不再受左右半屏限制。
-        dragInteraction = PageCurlConfig.GestureDragInteraction(),
-        tapInteraction = PageCurlConfig.TargetTapInteraction(),
-        onCustomTap = { sz, pos ->
-            com.example.ui.components.recordPaperTouch(pos + containerOffsetInWindow, touchDensity)
-            val third = sz.width / 3f
-            if (pos.x >= third && pos.x <= third * 2f) {
-                onClickCenter()
-                true
-            } else {
-                false
+    val config = remember(paper.face, menuVisible, touchBinding.zones, touchDensity) {
+        PageCurlConfig(
+            // 纸面改用主题推导色；深色主题下自动变深。
+            backPageColor = paper.face,
+            // 「背面内容的可见度」。pagecurl 内部会铺一层 alpha = 1 - 该值的纸色，
+            // 取 0 就是完全不透明（旧 bug）。0.58f → 纸占 42%、镜像字透出 58%，
+            // 观感接近 iBooks/掌阅：背面确实"印着字"，而不是一块空色板。
+            backPageContentAlpha = BACK_PAGE_CONTENT_ALPHA,
+            shadowColor = Color.Black,
+            shadowAlpha = 0.25f,
+            shadowRadius = 18.dp,
+            shadowOffset = androidx.compose.ui.unit.DpOffset((-6).dp, 2.dp),
+            dragForwardEnabled = !menuVisible,
+            dragBackwardEnabled = !menuVisible,
+            // 左右点按翻页改由本容器手势仲裁器（Initial pass）处理：
+            // 1) 连点时可"即时翻页"（不与在飞的卷页动画互抢同一 Animatable）；
+            // 2) 库内 tapGesture → next()/prev() 的 animateJob 僵尸 finally 会与
+            //    重置 LaunchedEffect 竞态（快速连点后卡死、无法回翻的根因）。
+            tapForwardEnabled = false,
+            tapBackwardEnabled = false,
+            tapCustomEnabled = touchBinding.zones == null,
+            dragStartAllowed = { point, size ->
+                touchBinding.zones.zoneAt(point, size).allowsNativeSwipe()
+            },
+            dragRelease = { start, end, velocity, size, _ ->
+                val zone = touchBinding.zones.zoneAt(start, size)
+                // GestureDragInteraction 只按拖动方向判定 isDragSucceed，没有距离概念；
+                // 不补这层物理，短距离慢拖也会被当成完成。这里沿用文字阅读器原阈值。
+                val physics = com.example.ui.wenku.WenkuReaderPhysics.commit(
+                    viewportPx = size.width.toFloat(),
+                    deltaPx = end - start,
+                    velocityPx = velocity,
+                    density = touchDensity
+                )
+                com.example.ui.reader.fastPageCommit(zone?.distanceDp, end - start, velocity, touchDensity, physics)
+            },
+            // 3D 卷页原先用 StartEndDragInteraction：forward 只接受右半屏起手，
+            // 左手握持时左半屏向左拖会被当成 backward 并回弹。改为按拖动方向选择
+            // forward/backward，起手位置不再受左右半屏限制。
+            dragInteraction = PageCurlConfig.GestureDragInteraction(),
+            tapInteraction = PageCurlConfig.TargetTapInteraction(),
+            onCustomTap = { sz, pos ->
+                com.example.ui.components.recordPaperTouch(pos + containerOffsetInWindow, touchDensity)
+                val third = sz.width / 3f
+                if (pos.x >= third && pos.x <= third * 2f) {
+                    latestOnClickCenter()
+                    true
+                } else {
+                    false
+                }
             }
-        }
-    )
+        )
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // 回调始终取最新值：pointerInput(Unit) 只捕获首帧闭包，
@@ -191,7 +197,6 @@ fun PageCurlReaderContainer(
         val latestOnToggleBookmark by androidx.compose.runtime.rememberUpdatedState(onToggleBookmark)
         val latestOnNextPage by androidx.compose.runtime.rememberUpdatedState(onNextPage)
         val latestOnPrevPage by androidx.compose.runtime.rememberUpdatedState(onPrevPage)
-        val latestOnClickCenter by androidx.compose.runtime.rememberUpdatedState(onClickCenter)
         val latestOnLongPressCenter by androidx.compose.runtime.rememberUpdatedState(onLongPressCenter)
         val latestMenuVisible by androidx.compose.runtime.rememberUpdatedState(menuVisible)
 
@@ -236,7 +241,7 @@ fun PageCurlReaderContainer(
                 }, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + containerOffsetInWindow) == true },
                     onLongPress = onLongPressCenter, legacyPageCurl = true,
                     defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) })
-                .pointerInput(touchBinding.zones) {
+                .pointerInput(hold, touchBinding.zones) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val customZones = touchBinding.zones
@@ -248,12 +253,13 @@ fun PageCurlReaderContainer(
                         var isDrag = false
                         var activeMode = 0 // 0=未定 1=水平翻页 2=下拉书签
                         var fired = false
+                        val scrubberAvailableOnDown = latestOnLongPressCenter != null
                         var longPressFired = false
                         var tapOnImage = false
-                        // 长按触发区扩展到整个页面：任意位置静置 1s 均可唤出串珠快速翻页
+                        // 正文按下时预留给选段，空白区域的缩页计时不依赖自定义选段时长。
                         var longPressArmed = customZones == null
                         var lastUptime = down.uptimeMillis
-                        val longPressDeadline = down.uptimeMillis + 1000L
+                        val longPressDeadline = down.uptimeMillis + com.example.ui.reader.scrubHoldMillis(viewConfiguration.longPressTimeoutMillis)
 
                         while (true) {
                             val ev = if (longPressArmed) {
@@ -264,12 +270,14 @@ fun PageCurlReaderContainer(
                                 awaitPointerEvent(PointerEventPass.Initial)
                             }
                             if (ev == null) {
-                                // 中间区域静置 1s：触发串珠快速翻页
+                                // 长按无选段预留的区域：触发串珠快速翻页
                                 longPressArmed = false
-                                if (!isDrag && !latestMenuVisible) {
+                                if (!isDrag && !latestMenuVisible && hold?.textReserved(down) != true) {
                                     longPressFired = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    latestOnLongPressCenter?.invoke()
+                                    latestOnLongPressCenter?.takeIf { hold?.claim(down) != false }?.let { showScrubber ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showScrubber()
+                                    }
                                     // 吞掉余下事件直到抬起：防止遮罩出现前 pagecurl 抢手势
                                     while (true) {
                                         val drain = awaitPointerEvent(PointerEventPass.Initial)
@@ -283,7 +291,18 @@ fun PageCurlReaderContainer(
 
                             lastUptime = maxOf(lastUptime, ev.changes.maxOf { it.uptimeMillis })
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (ev.changes.count { it.pressed } > 1 || ch.isConsumed ||
+                                hold?.claimed(down) == true ||
+                                (latestOnLongPressCenter == null && scrubberAvailableOnDown && !isDrag)) {
+                                longPressFired = true
+                                break
+                            }
                             if (!ch.pressed) {
+                                if (!isDrag && hold?.ignorePendingRelease(down, ch.uptimeMillis, viewConfiguration.longPressTimeoutMillis) == true) {
+                                    ch.consume() // also cancel the curl library's centre-tap handler
+                                    longPressFired = true
+                                    break
+                                }
                                 // 纯点按且命中正文插图（屏幕矩形注册表）：Initial pass 消费 up，
                                 // 子 clickable（Main pass）与 pagecurl 都不会再触发 → 不翻页
                                 if (customZones == null && !isDrag && !longPressFired && !latestMenuVisible) {
@@ -309,31 +328,29 @@ fun PageCurlReaderContainer(
                             if (isDrag && activeMode == 2) {
                                 // 独占事件：pagecurl 的 slop 检测在此处被掐断
                                 ch.consume()
-                                pullValue = (totalY.coerceAtLeast(0f) * 0.5f).coerceIn(0f, 160f)
+                                rebound?.cancel()
+                                rebound = null
+                                val next = (totalY.coerceAtLeast(0f) * 0.5f).coerceIn(0f, 160f)
+                                if (next >= 80f && pullValue < 80f)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                pullValue = next
                             }
                             // activeMode==1：不消费，放行给同节点上 pagecurl 的 Main-pass 手势
                         }
 
                         // 松手结算（与 PageTurnContainer.kt:158-169 相同逻辑；单次触发保护）
-                        if (isDrag && activeMode == 2 && !fired) {
+                        if (isDrag && activeMode == 2 && !fired && !longPressFired) {
                             fired = true
                             if (pullValue >= 80f || totalY >= 160f) {
                                 latestOnToggleBookmark()
                             }
                         }
                         if (activeMode == 2) {
-                            val startVal = pullValue
-                            scope.launch {
-                                val durationMs = 260
-                                val stepMs = 16L
-                                var elapsed = stepMs
-                                while (elapsed <= durationMs) {
-                                    val t = elapsed.toFloat() / durationMs
-                                    pullValue = startVal * (1f - t) * (1f - t)
-                                    kotlinx.coroutines.delay(stepMs)
-                                    elapsed += stepMs.toInt()
-                                }
-                                pullValue = 0f
+                            rebound?.cancel()
+                            rebound = scope.launch {
+                                androidx.compose.animation.core.Animatable(pullValue).animateTo(
+                                    0f, com.example.ui.wenku.WenkuMotion.spring()
+                                ) { pullValue = value }
                             }
                         }
 
@@ -367,7 +384,7 @@ fun PageCurlReaderContainer(
         }
 
         // ── 顶部充能卡（纯绘制无 pointerInput，不会拦截触摸）──
-        if (pullValue > 3f) {
+        if (showPull) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

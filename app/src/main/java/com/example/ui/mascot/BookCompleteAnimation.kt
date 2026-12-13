@@ -195,7 +195,7 @@ internal fun RoxyCelebrationImage(modifier: Modifier = Modifier, contentDescript
             ) as? android.graphics.drawable.AnimatedImageDrawable
         }.getOrNull()
     }
-    if (animated == null) {
+    if (android.os.Build.VERSION.SDK_INT < 28 || animated == null) {
         Image(painterResource(MascotSpriteSheet.celebrateDrawable), contentDescription, modifier = modifier)
     } else {
         androidx.compose.ui.viewinterop.AndroidView(

@@ -109,7 +109,7 @@ internal fun List<TouchZone>.migrateLegacyTouchZones(): List<TouchZone> =
     map { if (it.id == "scroll" && it.swipe == SwipeAction.NONE) it.copy(swipe = SwipeAction.PAGE) else it }
 
 class NovelTouchZoneStore(context: Context) {
-    private val prefs = context.getSharedPreferences("reader_touch_zones_v1", Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences("reader_touch_zones_v1", Context.MODE_PRIVATE) }
     fun load(profile: String): List<TouchZone>? {
         val legacy = prefs.getString("novel", null)
         if (legacy != null) {

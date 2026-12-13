@@ -20,7 +20,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -804,9 +803,10 @@ class TranslationCoordinator(
     private val bakedKeys = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var clearing = false
 
-    /** 快速开关保护：release 后又来了新任务（重开翻译）时，待执行的会话关闭作废。 */
-    @Volatile
-    private var releasePending = false
+    private companion object {
+        val runtime = InferenceSessions { OrtSessions.closeAll() }
+    }
+    private val reader = runtime.Reader { translator.release() }
 
     /** 每次烘焙完成 +1；阅读器将其纳入 rememberPageBitmap/翻页特效重建键。 */
     val epoch = MutableStateFlow(0)
@@ -833,17 +833,22 @@ class TranslationCoordinator(
         publishBaked: suspend (Bitmap) -> Unit,
     ) {
         if (clearing) return
-        if (!translator.ocrReady) return // Model download UI owns this state and schedules again on Ready.
         if (bakedKeys.contains(cacheKey) || jobs.containsKey(cacheKey) || failedKeys.value.contains(cacheKey)) return
-        releasePending = false // 新任务到达：翻译重新启用，作废挂起的会话关闭
-        // 第十七轮：缓存 key 带引擎+源语言标识——切换引擎或"页面文字"语言后同页自动重译
+        val ticket = reader.ticket()
         val engine = selectedEngine
-        val modelTag = if (engine == "ai" && llmTranslator.loadConfig().isValid()) llmTranslator.cacheFingerprint()
-            else "mymemory-transmart-system-v1"
-        val enginePrefix = "$translationKey@$engine-${forcedLang ?: "auto"}-$modelTag-v3"
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val t0 = android.os.SystemClock.elapsedRealtime()
+            var borrowed = false
             try {
+                // Filesystem, encrypted settings and model probes never run in composition.
+                if (!translator.ocrReady) return@launch
+                ensureActive()
+                if (!reader.borrow(ticket)) return@launch
+                borrowed = true
+                OrtSessions.ensureCacheRoot(appContext)
+                val modelTag = if (engine == "ai" && llmTranslator.loadConfig().isValid()) llmTranslator.cacheFingerprint()
+                    else "mymemory-transmart-system-v1"
+                val enginePrefix = "$translationKey@$engine-${forcedLang ?: "auto"}-$modelTag-v3"
                 busyKeys.update { it + cacheKey }
                 progress.update { it + (cacheKey to tr("等待识别…")) }
                 if (!TranslationPrivacy.allowed(appContext)) throw TranslationFailure.Privacy.exception()
@@ -877,6 +882,7 @@ class TranslationCoordinator(
                     }
                 }
                 val t2 = android.os.SystemClock.elapsedRealtime()
+                ensureActive()
                 if (!translation.hasUsableText) {
                     if (translation.regions.isEmpty()) bakedKeys.add(cacheKey)
                     else throw TranslationFailure.Empty.exception()
@@ -915,12 +921,15 @@ class TranslationCoordinator(
                 // 翻页/换章导致的正常取消：静默重抛让协程正常结束（不是失败）
                 throw e
             } catch (e: Throwable) {
+                ensureActive()
+                if (jobs[cacheKey] !== kotlinx.coroutines.currentCoroutineContext()[Job]) return@launch
                 failedKeys.update { it + cacheKey }
                 val failure = TranslationFailure.from(e)
                 failures.update { it + (cacheKey to failure) }
                 // 单页失败静默（保留原文）；下次进入该页会重试
                 android.util.Log.w("MTPerf", "engine=$engine failure=${failure.code} elapsed=${android.os.SystemClock.elapsedRealtime() - t0}ms")
             } finally {
+                if (borrowed) reader.giveBack()
                 if (jobs.remove(cacheKey, kotlinx.coroutines.currentCoroutineContext()[Job]))
                     { busyKeys.update { it - cacheKey }; progress.update { it - cacheKey } }
             }
@@ -994,30 +1003,15 @@ class TranslationCoordinator(
 
     /**
      * 完整释放翻译引擎（退出阅读器/关闭翻译时）：
-     * 取消任务 → 后台等在飞 native 推理归零 → 清引用 → 关全部 ONNX 会话。
+     * 取消任务 → 后台等本阅读器借用者全部归还 → 清本地引用 → 最后一个阅读器才关闭共享会话。
      * native 推理不可被取消打断，立即 close 运行中的会话会 FORTIFY abort
      * （退出阅读器实测），故关闭必须延迟到推理结束之后。
      */
     fun release() {
+        val ticket = reader.retire()
         cancelAll()
-        releasePending = true
-        Thread {
-            val deadline = System.currentTimeMillis() + 60_000
-            while (translator.inFlightInference() > 0 && System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(150) } catch (_: InterruptedException) { return@Thread }
-            }
-            if (!releasePending) return@Thread // 期间又有新翻译任务，放弃关闭
-            if (translator.inFlightInference() > 0) {
-                // 兜底：推理卡死 60s——放弃关闭（保留会话），避免 close 运行中会话导致 abort
-                android.util.Log.w("MTPerf", "release: inference still in flight, skip session close")
-                return@Thread
-            }
-            translator.release()
-            OrtSessions.closeAll()
-        }.apply {
-            isDaemon = true
-            name = "mt-onnx-release"
-            start()
-        }
+        Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+            reader.finishRetirement(ticket)
+        })
     }
 }

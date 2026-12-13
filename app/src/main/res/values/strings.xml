@@ -1,4 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="reader_chapter_progress">第 %1$d/%2$d 章</string>
+    <string name="reader_page_progress">第 %1$d/%2$d 页 · 第 %3$d/%4$d 章</string>
     <string name="app_name">Ciallo Reader</string>
+    <string name="shared_work_title">分享的作品</string>
+    <string name="shared_work_missing_source">请在书源管理中安装并启用对应书源，再打开此链接</string>
+    <string name="reader_contents">目录</string>
+    <string name="reader_listening">听书</string>
+    <string name="reader_speaking">朗读中</string>
+    <string name="reader_day">日间模式</string>
+    <string name="reader_night">夜间模式</string>
+    <string name="reader_typography">排版设置</string>
+    <string name="reader_settings">阅读设置</string>
+    <string name="reader_prev">上一页</string>
+    <string name="reader_next">下一页</string>
+    <string name="reader_auto_pause">暂停自动阅读</string>
+    <string name="reader_auto_start">开始自动阅读</string>
+    <string name="reader_top">回到顶部</string>
+    <string name="reading_stats">阅读统计</string>
+    <string name="shelf_manage">管理</string>
+    <string name="shelf_all">仅显示前 %1$d 本，切换网格查看全部</string>
+    <plurals name="shelf_book_count">
+        <item quantity="other">%1$d 本</item>
+    </plurals>
+    <plurals name="shelf_chapter_count">
+        <item quantity="other">已下载 %1$d 章</item>
+    </plurals>
+    <string name="voice_system_failure">系统音色列表加载失败</string>
+    <string name="voice_system_retry">重试系统音色</string>
+    <string name="reader_select_enabled">长按正文选段</string>
+    <string name="reader_select_hint_on">按住文字选段。分页时，长按空白处可缩小页面快速翻页。</string>
+    <string name="reader_select_hint_off">关闭选段后，分页时长按正文或空白处都可缩小页面快速翻页。</string>
+    <string name="reader_select_duration">选段长按时长</string>
+    <string name="reader_select_ms">%1$d 毫秒</string>
+    <string name="reader_select_system">跟随系统</string>
 </resources>

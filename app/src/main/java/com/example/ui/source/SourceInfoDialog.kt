@@ -21,18 +21,18 @@ internal fun SourceInfoDialog(source: BookSource, enabled: Boolean, onDismiss: (
     val caps = source.capabilities
     WenkuActionSheet(source.name, onDismiss) {
         Text(source.id, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
-        Text("启用状态：${if (enabled) tr("已启用") else tr("已停用")}")
+        Text(tr("启用状态：%s").format(if (enabled) tr("已启用") else tr("已停用")))
         if (source is JsComicSource) {
             Text(tr("适配方式：Venera / JS 漫画源"))
-            Text("脚本版本：${source.version}")
+            Text(tr("脚本版本：%s").format(source.version))
         } else Text(tr("适配方式：应用内漫画源"))
-        Text("站内搜索：${if (caps.supportSearch) tr("支持") else tr("不支持")}")
-        Text("章节阅读：${if (caps.supportComic) tr("支持图片漫画") else tr("未声明")}")
-        Text("章节下载：${if (caps.supportDownload) tr("支持") else tr("不支持")}")
-        Text("搜索登录：${if (caps.searchRequiresLogin) tr("需要登录") else tr("适配器未要求登录")}")
-        Text("阅读 / 下载登录：${if (caps.downloadRequiresLogin) tr("需要登录") else tr("适配器未要求登录")}")
+        Text(tr("站内搜索：%s").format(if (caps.supportSearch) tr("支持") else tr("不支持")))
+        Text(tr("章节阅读：%s").format(if (caps.supportComic) tr("支持图片漫画") else tr("未声明")))
+        Text(tr("章节下载：%s").format(if (caps.supportDownload) tr("支持") else tr("不支持")))
+        Text(tr("搜索登录：%s").format(if (caps.searchRequiresLogin) tr("需要登录") else tr("适配器未要求登录")))
+        Text(tr("阅读 / 下载登录：%s").format(if (caps.downloadRequiresLogin) tr("需要登录") else tr("适配器未要求登录")))
         Text(
-            "作品资料以源站实际返回为准。启用状态表示是否参与搜索。",
+            tr("作品资料以源站实际返回为准。启用状态表示是否参与搜索。"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

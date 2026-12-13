@@ -90,6 +90,7 @@ fun ZLibraryLoginDialog(
     var captchaError by remember(source.id) { mutableStateOf<String?>(null) }
     var saveToVault by remember(source.id) { mutableStateOf(true) }
     var loading by remember(source.id) { mutableStateOf(false) }
+    var syncingWebLogin by remember(source.id) { mutableStateOf(false) }
     var error by remember(source.id) { mutableStateOf<String?>(null) }
     var webLogin by remember(source.id) { mutableStateOf(false) }
     val usesBearerToken = source.loginUsesBearerToken
@@ -429,7 +430,8 @@ fun ZLibraryLoginDialog(
                 }
             }
         }
-        error?.let {
+                if (syncingWebLogin) Text(tr("网页登录成功，正在同步登录状态…"), style = MaterialTheme.typography.bodySmall)
+                error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -501,23 +503,34 @@ fun ZLibraryLoginDialog(
             password = password,
             onOutcome = { cookies, host, message ->
                 if (cookies != null) {
-                    error = tr("网页登录成功，正在同步登录状态…")
+                    loading = true
+                    syncingWebLogin = true
+                    error = null
                     scope.launch {
-                        val result = source.login(
-                            LoginCredential(
-                                cookie = cookies,
-                                extraData = mapOf("domain" to (host ?: "")),
+                        try {
+                            val result = source.login(
+                                LoginCredential(
+                                    cookie = cookies,
+                                    extraData = mapOf("domain" to (host ?: "")),
+                                )
                             )
-                        )
-                        when (result) {
-                            is SourceResult.Success -> {
-                                saveCredentialIfNeeded()
-                                AppToast.makeText(context, tr("登录成功"), Toast.LENGTH_SHORT).show()
-                                closeAfterSuccess()
+                            when (result) {
+                                is SourceResult.Success -> {
+                                    saveCredentialIfNeeded()
+                                    AppToast.makeText(context, tr("登录成功"), Toast.LENGTH_SHORT).show()
+                                    closeAfterSuccess()
+                                }
+                                is SourceResult.Error -> {
+                                    error = result.exception.message ?: tr("网页登录成功但会话同步失败，请重试")
+                                }
                             }
-                            is SourceResult.Error -> {
-                                error = result.exception.message ?: tr("网页登录成功但会话同步失败，请重试")
-                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            error = tr("网页登录成功但会话同步失败，请重试")
+                        } finally {
+                            syncingWebLogin = false
+                            loading = false
                         }
                     }
                 } else {

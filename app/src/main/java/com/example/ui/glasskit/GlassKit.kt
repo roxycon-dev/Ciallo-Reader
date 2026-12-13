@@ -252,7 +252,7 @@ fun GlassKitHost(
                 // 再 recordLayer { onDraw() } 把同样内容录进纹理 —— 内层才录得进去。
                 .layerBackdrop(pageBackdrop)
                 .then(
-                    if (realtime) {
+                    if (realtime) remember(global, overlay) {
                         Modifier.liquidGlass(
                             backdrop = global!!,
                             shape = RectangleShape,
@@ -403,7 +403,7 @@ fun GlassKitCard(
                     }
                 }
             },
-            highlight = { if (overlay) null else Highlight.Default },
+            highlight = if (overlay) null else ({ Highlight.Default }),
             shadow = { Shadow.Default },
             layerBlock = { scaleX = press; scaleY = press },
             onDrawSurface = { drawRect(tint) },

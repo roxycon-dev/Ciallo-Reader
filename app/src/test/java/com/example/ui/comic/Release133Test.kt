@@ -44,7 +44,7 @@ class Release133Test {
         val prefs = PreferencesManager(context)
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalRenderQuality provides quality, LocalReduceMotion provides true) {
-                SettingsTabScreen(prefs, BackupManager(context, prefs), emptyList(), {})
+                SettingsTabScreen(prefs, emptyList())
             }
         } }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("software-info"))
@@ -57,6 +57,7 @@ class Release133Test {
         compose.onNodeWithTag("software-info").captureRoboImage(
             File("../artifacts/release-1.3.3/about-$suffix.png").absolutePath)
         compose.onNodeWithText("更新目录").performClick()
+        compose.onNodeWithTag("release-history-list").performScrollToNode(hasText("1.3.2"))
         compose.onNodeWithText("1.3.2").assertIsDisplayed()
     }
 }

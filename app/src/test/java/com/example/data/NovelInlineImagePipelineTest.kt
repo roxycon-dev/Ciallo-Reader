@@ -15,7 +15,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.io.FileOutputStream
 
@@ -33,18 +32,8 @@ class NovelInlineImagePipelineTest {
     private lateinit var context: Context
     private lateinit var db: AppDatabase
 
-    private val pngBytes: ByteArray get() {
-        val bitmap = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
-        return java.io.ByteArrayOutputStream().use { out ->
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-            bitmap.recycle()
-            out.toByteArray()
-        }
-    }
-
     @Before
     fun setUp() = runBlocking<Unit> {
-        ShadowLog.stream = System.out
         context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -57,44 +46,6 @@ class NovelInlineImagePipelineTest {
         db.close()
     }
 
-    /** 构造带一张内嵌图的最小 EPUB（mimetype + container + opf + xhtml + png）。 */
-    private fun buildEpubWithImage(dest: File) {
-        val xhtml = """<?xml version="1.0" encoding="utf-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch1</title></head>
-<body><p>第一段文字，图片之前。</p><img src="images/pic.png" alt="内嵌图"/><p>第二段文字，图片之后。</p></body></html>"""
-        val opf = """<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>内嵌图测试书</dc:title><dc:creator>测试作者</dc:creator>
-    <dc:identifier id="id">inline-img-test-uid</dc:identifier>
-  </metadata>
-  <manifest>
-    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="pic" href="images/pic.png" media-type="image/png"/>
-  </manifest>
-  <spine><itemref idref="ch1"/></spine>
-</package>"""
-        val container = """<?xml version="1.0" encoding="utf-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
-</container>"""
-        java.util.zip.ZipOutputStream(FileOutputStream(dest)).use { zip ->
-            zip.putNextEntry(java.util.zip.ZipEntry("mimetype")); zip.write("application/epub+zip".toByteArray()); zip.closeEntry()
-            zip.putNextEntry(java.util.zip.ZipEntry("META-INF/container.xml")); zip.write(container.toByteArray()); zip.closeEntry()
-            zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/content.opf")); zip.write(opf.toByteArray()); zip.closeEntry()
-            zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/ch1.xhtml")); zip.write(xhtml.toByteArray()); zip.closeEntry()
-            zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/images/pic.png")); zip.write(pngBytes); zip.closeEntry()
-        }
-    }
-
-    private fun fileUri(f: File): android.net.Uri {
-        // Robolectric's Android Uri adds a Unix slash before a Windows drive.
-        // Use a current-drive-rooted test URI so File(uri.path) opens the same file.
-        val path = f.absolutePath.replace('\\', '/')
-        return if (File.separatorChar == '\\') android.net.Uri.parse("file://" + path.substring(2))
-            else android.net.Uri.fromFile(f)
-    }
-
     @Test
     fun epubImportExtractsInlineImagesAsEpzipRefs() = runBlocking {
         val epubFile = File(context.cacheDir, "inline_img_test_${System.currentTimeMillis()}.epub")
@@ -102,7 +53,7 @@ class NovelInlineImagePipelineTest {
 
         val result = EpubParser.importEpub(
             context,
-            fileUri(epubFile),
+            epubFixtureUri(epubFile),
             epubFile.name,
             db.bookDao()
         )
@@ -143,7 +94,7 @@ class NovelInlineImagePipelineTest {
         val epubFile = File(context.cacheDir, "legacy_img_test_${System.currentTimeMillis()}.epub")
         buildEpubWithImage(epubFile)
         val imported = EpubParser.importEpub(
-            context, fileUri(epubFile), epubFile.name, db.bookDao()
+            context, epubFixtureUri(epubFile), epubFile.name, db.bookDao()
         ).getOrThrow()
 
         // 模拟旧版本导入的书：章节正文剥掉全部占位符（旧解析器丢弃 <img> 的结果）
@@ -172,3 +123,62 @@ class NovelInlineImagePipelineTest {
         assertTrue("迁移后引用应为 epzip 形态", after.first().content.contains("epzip:"))
     }
 }
+
+/** Robolectric runs on the host. Only strip a Windows drive if the result
+ * actually resolves to the same file; don't silently read another drive. */
+internal fun epubFixtureUri(file: File): android.net.Uri {
+    val canonical = file.canonicalFile
+    val uri = android.net.Uri.Builder().scheme("file").authority("").path(canonical.toURI().path).build()
+    if (runCatching { File(requireNotNull(uri.path)).canonicalFile == canonical }.getOrDefault(false)) return uri
+    require(File.separatorChar == '\\' && canonical.isAbsolute)
+    val path = canonical.path.replace('\\', '/').substring(2)
+    require(File(path).canonicalFile == canonical)
+    return android.net.Uri.Builder().scheme("file").authority("").path(path).build()
+}
+
+    private val pngBytes: ByteArray get() {
+        val bitmap = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+        return java.io.ByteArrayOutputStream().use { out ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            out.toByteArray()
+        }
+    }
+
+    /** 构造带一张内嵌图的最小 EPUB（mimetype + container + opf + xhtml + png）。 */
+    internal fun buildEpubWithImage(dest: File, prefix: String = "", imageCount: Int = 1) {
+        require(imageCount in 1..8)
+        val names = (1..imageCount).map { if (it == 1) "pic" else "pic$it" }
+        val tags = names.joinToString("") { """<img src="images/$it.png" alt="内嵌图"/>""" }
+        val manifest = names.joinToString("\n") { """<item id="$it" href="images/$it.png" media-type="image/png"/>""" }
+        val xhtml = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch1</title></head>
+<body><p>${prefix}第一段文字，图片之前。</p>${tags}<p>第二段文字，图片之后。</p></body></html>"""
+        val opf = """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>内嵌图测试书</dc:title><dc:creator>测试作者</dc:creator>
+    <dc:identifier id="id">inline-img-test-uid</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    $manifest
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"""
+        val container = """<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"""
+        java.util.zip.ZipOutputStream(FileOutputStream(dest)).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("mimetype")); zip.write("application/epub+zip".toByteArray()); zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("META-INF/container.xml")); zip.write(container.toByteArray()); zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/content.opf")); zip.write(opf.toByteArray()); zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/ch1.xhtml")); zip.write(xhtml.toByteArray()); zip.closeEntry()
+            names.forEach { name ->
+                zip.putNextEntry(java.util.zip.ZipEntry("OEBPS/images/$name.png"))
+                zip.write(pngBytes)
+                zip.closeEntry()
+            }
+        }
+    }

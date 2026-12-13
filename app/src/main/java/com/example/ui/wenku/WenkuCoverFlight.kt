@@ -307,13 +307,14 @@ object WenkuFlightPose {
         value: Float,
         endPaintOffsetX: Float = 0f,
         endPaintOffsetY: Float = 0f,
-        heroCurve: Boolean = false
+        heroCurve: Boolean = false,
+        direct: Boolean = false
     ): WenkuFlightRect {
         val target = end.shift(endPaintOffsetX, endPaintOffsetY)
         if (value <= 0f) return begin
         if (value >= 1f) return target
         val t = if (heroCurve) heroTimeline(value) else value
-        val journey = if (returning) 1f - travel(1f - t) else travel(t)
+        val journey = if (direct) t else if (returning) 1f - travel(1f - t) else travel(t)
         if (journey <= 0f) return begin
         if (journey >= 1f) return target
         val centerX = begin.centerX + (target.centerX - begin.centerX) * journey
@@ -446,6 +447,7 @@ fun WenkuCoverFlight(
     modifier: Modifier = Modifier,
     /** true = 接着上一段动效继续放大：去掉起步 12% 的"停顿"，矩形立刻开始运动。 */
     seamless: Boolean = false,
+    coverOnly: Boolean = false,
     onFinished: () -> Unit = {}
 ) {
     val a11y = rememberWenkuAccessibility()
@@ -466,7 +468,9 @@ fun WenkuCoverFlight(
         }
         progress.snapTo(0f)
 // （历史注释在批量改写中损坏，已按实现删除）
-        progress.animateTo(1f, tween(durationMillis = durationMs, easing = LinearEasing))
+        if (coverOnly) {
+            progress.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = .88f, stiffness = 360f))
+        } else progress.animateTo(1f, tween(durationMillis = durationMs, easing = LinearEasing))
         finish.value()
     }
 
@@ -496,6 +500,7 @@ fun WenkuCoverFlight(
                 drawWenkuCoverFlight(
                     scrimColor = scrimColor,
                     seamless = seamless,
+                    coverOnly = coverOnly,
                     progress = progress.value,
                     begin = begin,
                     end = end,
@@ -648,6 +653,7 @@ private fun WenkuFlightRect.toRect(units: Float): Rect =
 private fun DrawScope.drawWenkuCoverFlight(
     scrimColor: Int,
     seamless: Boolean,
+    coverOnly: Boolean,
     progress: Float,
     begin: Rect,
     end: Rect,
@@ -666,7 +672,7 @@ private fun DrawScope.drawWenkuCoverFlight(
     // 起飞阶段铺一层纸色：先快速盖住书架/阅读器的切换，再随封面放大淡出，
     // 于是"纸张出现"和"封面放大"是同步渐变的，没有硬切。
     // 包络：0 →(前 12%)→ 1 →(30%~64%)→ 0，两端导数都为 0，肉眼看不到起止点。
-    if (departing) {
+    if (departing && !coverOnly) {
         val rise = WenkuFlightPose.smooth((progress / .12f).coerceIn(0f, 1f))
         val fall = WenkuFlightPose.smooth(((progress - .30f) / .34f).coerceIn(0f, 1f))
         val scrimAlpha = rise * (1f - fall)
@@ -687,14 +693,15 @@ private fun DrawScope.drawWenkuCoverFlight(
     // 从 3D 书架接手时不能有这个停顿，否则就是"第二段动画"；seamless 直接线性起步。
     // rectAt 内部还会走一次 travel()（起点 .12、终点 .58）：把 p 线性重映射到这段区间，
     // 就等于"没有起步停顿、按同样的缓动走完全程"。
-    val rectValue = if (seamless && !returning) {
+    val rectValue = if (seamless && !returning && !coverOnly) {
         (.12f + .46f * (p / .58f)).coerceIn(0f, 1f)
     } else p
     val rectDp = WenkuFlightPose.rectAt(
         begin = begin.toFlightRect(units),
         end = end.toFlightRect(units),
         returning = returning,
-        value = rectValue
+        value = rectValue,
+        direct = coverOnly
     )
     if (rectDp.width <= 0f || rectDp.height <= 0f) return
     val rect = rectDp.toRect(units)
@@ -707,7 +714,7 @@ private fun DrawScope.drawWenkuCoverFlight(
     val liftPx = WenkuFlightPose.lift(pose) * units
     val rollDegrees = WenkuFlightPose.roll(pose) * (180f / PI_F)
 
-    val occlusion = wenkuCoverSilhouette(
+    val occlusion = if (coverOnly) null else wenkuCoverSilhouette(
 // （历史注释在批量改写中损坏，已按实现删除）
         progress = pose,
         departing = departing,

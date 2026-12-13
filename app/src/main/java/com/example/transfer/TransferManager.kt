@@ -64,8 +64,9 @@ class TransferManager private constructor(private val context:Context) {
     @Volatile private var claimed=false
     private var outgoing:JSONObject?=null
     private var localDecision:CompletableDeferred<Boolean>?=null
-    private var importDecision:CompletableDeferred<ImportMode>?=null
-    private var receiveMode=ImportMode.MERGE
+    @Volatile private var importDecision: TransferImportDecision? = null
+    @Volatile private var receiveMode = ImportMode.MERGE
+    internal val pendingReceiveMode get() = receiveMode
     private val discovery=TransferDiscovery(context,id,deviceName,::nearbyGroup,::nearbyStage,::nearbyFailure)
     private fun sendIntent():Boolean=outgoing!=null && state.value.phase in setOf(
         TransferPhase.CONNECTING,TransferPhase.AWAITING_CONFIRMATION,TransferPhase.TRANSFERRING,TransferPhase.VERIFYING)
@@ -475,13 +476,18 @@ class TransferManager private constructor(private val context:Context) {
         require(fileHash(file)==hash) { tr("完整文件校验失败，请重新发送") }
         val preview=backup.inspectArchive(file)
         send(output,JSONObject().put("type","received"))
-        mutableState.update { it.copy(phase=TransferPhase.RECEIVED,preview=preview,message=tr("接收完成，准备导入")) }
+        val decision = if (preview.containsProtected && !PrivacyManager(context).isEnabled()) {
+            TransferImportDecision()
+        } else null
+        // Publish the decision before the UI can act on RECEIVED.
+        importDecision = decision
+        mutableState.update {
+            it.copy(phase = TransferPhase.RECEIVED, preview = preview,
+                message = if (decision == null) tr("接收完成，准备导入")
+                else tr("包含受保护内容，请先设置本机隐私 PIN，再继续导入"))
+        }
         try {
-            if(preview.containsProtected && !PrivacyManager(context).isEnabled()) {
-                importDecision=CompletableDeferred()
-                mutableState.update { it.copy(message=tr("包含受保护内容，请先设置本机隐私 PIN，再继续导入")) }
-                receiveMode=importDecision!!.await()
-            }
+            if (decision != null) receiveMode = decision.await()
             change(TransferPhase.IMPORTING,"正在导入已接收的数据")
             val result=backup.importArchive(file,receiveMode) { p -> mutableState.update { it.copy(phase=p.phase,progress=p) } }
             val receipt=JSONObject().put("type","imported").put("added",result.added).put("merged",result.merged).put("skipped",result.skipped)
@@ -496,7 +502,23 @@ class TransferManager private constructor(private val context:Context) {
         if(accepted && state.value.incoming) runCatching { startService() }.onFailure { fail(it); localDecision?.complete(false); return }
         localDecision?.complete(accepted)
     }
-    fun continueProtectedImport(mode:ImportMode=receiveMode) { importDecision?.complete(mode) }
+    internal val pendingProtection: TransferImportDecision.PinPrompt?
+        get() = importDecision?.pending?.takeIf { state.value.phase == TransferPhase.RECEIVED }
+
+    internal fun requestProtection(target: TransferSessionState, mode: ImportMode): TransferImportDecision.PinPrompt? {
+        val decision = importDecision ?: return null
+        if (!state.value.matchesPrompt(target) || target.phase != TransferPhase.RECEIVED ||
+            target.preview?.containsProtected != true || !target.incoming) return null
+        return decision.request(mode)
+    }
+
+    internal fun cancelProtection(prompt: TransferImportDecision.PinPrompt) {
+        importDecision?.dismiss(prompt)
+    }
+
+    internal fun continueProtectedImport(prompt: TransferImportDecision.PinPrompt): Boolean =
+        pendingProtection === prompt && importDecision?.finish(prompt) == true
+
     fun cancel() {
         if(state.value.phase==TransferPhase.IMPORTING) return
         localDecision?.complete(false); importDecision?.cancel(); task?.cancel()
@@ -517,7 +539,7 @@ class TransferManager private constructor(private val context:Context) {
         change(TransferPhase.VERIFYING, "正在识别分享的数据")
         task = scope.launch {
             val target = File(directory, "shared_${UUID.randomUUID()}.ciallo")
-            val decision = CompletableDeferred<ImportMode>()
+            val decision = TransferImportDecision()
             try {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input ->
@@ -527,6 +549,7 @@ class TransferManager private constructor(private val context:Context) {
                     } ?: error(tr("无法打开分享文件"))
                 }
                 val preview = withContext(Dispatchers.IO) { backup.inspectArchive(target) }
+                receiveMode = ImportMode.MERGE
                 importDecision = decision
                 mutableState.value = TransferSessionState(
                     TransferPhase.RECEIVED, incoming = true, preview = preview,
@@ -556,7 +579,12 @@ class TransferManager private constructor(private val context:Context) {
             }
         }
     }
-    fun importShared(mode:ImportMode) { importDecision?.complete(mode) }
+    internal fun importShared(target: TransferSessionState, mode: ImportMode) {
+        val decision = importDecision ?: return
+        if (target.phase == TransferPhase.RECEIVED && target.incoming && state.value.matchesPrompt(target)) {
+            decision.choose(mode)
+        }
+    }
     fun reset() { if(!state.value.busy && !claimed) mutableState.value=TransferSessionState() }
     fun needsRestart():Boolean=receiveMode==ImportMode.REPLACE && state.value.phase==TransferPhase.COMPLETED && state.value.incoming
     fun history():List<String> = prefs.getString("history","").orEmpty().lineSequence().filter { it.isNotBlank() }.toList()

@@ -208,7 +208,8 @@ fun CollapsingTabScreenHeader(
     val compact = (f0 / 0.5f).coerceIn(0f, 1f)
     val fade = ((f0 - 0.4f) / 0.4f).coerceIn(0f, 1f)
     val collapse = ((f0 - 0.6f) / 0.4f).coerceIn(0f, 1f)
-    val titleSize = 24f - 5f * compact
+    val titleScale = 1f - (5f / 24f) * compact
+    val titlePivot = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else 0f
     val subAlpha = (1f - f0 / 0.3f).coerceIn(0f, 1f)
     // 副标题槽位 20dp：12sp 字体自然行高约 17.6~19sp，17dp 会把英文降部
     // （"LIBRARY & SEARCH" 的 Y / & 下缘）裁掉 —— 厂商字体 descent 越大裁得越狠。
@@ -248,11 +249,15 @@ fun CollapsingTabScreenHeader(
                 if (titleVisible) Column(Modifier.weight(1f).graphicsLayer { alpha = titleOpacity() }.then(if (onTitleClick != null) Modifier.pullOutClickable(onClick = onTitleClick) else Modifier)) {
                     Text(
                         text = title,
-                        fontSize = titleSize.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = titleColor,
                         fontFamily = AppFonts.Serif,
-                        modifier = Modifier.wenkuTabTitle(0),
+                        modifier = Modifier.wenkuTabTitle(0).graphicsLayer {
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(titlePivot, .5f)
+                            scaleX = titleScale
+                            scaleY = titleScale
+                        },
                         maxLines = 1
                     )
                     if (subtitle != null) {

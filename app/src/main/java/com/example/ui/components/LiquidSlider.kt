@@ -1,5 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import android.content.Context
 import android.graphics.*
 import android.view.MotionEvent
@@ -24,6 +34,7 @@ import kotlin.math.*
 /** One physical and visual specification for every slider in the app. Units are dp/seconds. */
 object LiquidSliderConfig {
     const val HEIGHT = 110f
+    const val COMPACT = 48f
     const val SAMPLES = 96
     const val MAX_STOPS = 200
     const val TRACK = 6f
@@ -60,6 +71,7 @@ fun LiquidSlider(
     onRangeChange: ((Float, Float) -> Unit)? = null,
     onValueChangeFinished: (() -> Unit)? = null,
     onDraggingChange: ((Boolean) -> Unit)? = null,
+    compact: Boolean = false,
     formatLabel: (Float) -> String = { "${it.roundToInt()}" },
 ) {
     if (!LocalRenderQuality.current.enhancedMotion) {
@@ -72,43 +84,63 @@ fun LiquidSlider(
     val dark = LocalContentColor.current.luminance() > .5f
     val reduce = com.example.ui.feedback.LocalReduceMotion.current
     val haptics = com.example.ui.feedback.LocalHapticsEnabled.current
-    AndroidView(
-        // An identity RenderNode isolates the View's frame invalidations. Keep Auto
-        // compositing (no offscreen texture or clip) so the native pixels are unchanged.
-        modifier = modifier.fillMaxWidth().height(LiquidSliderConfig.HEIGHT.dp).graphicsLayer {}.semantics {
-            progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(valueRange), valueRange, steps)
-            stateDescription = if (rangeEnd == null) formatLabel(value) else "${formatLabel(value)} – ${formatLabel(rangeEnd)}"
-            if (!enabled) disabled()
-            setProgress { requested ->
-                if (!enabled) false else {
-                    val interval = (valueRange.endInclusive - valueRange.start) / (steps + 1)
-                    val next = if (steps > 0 && interval > 0) valueRange.start +
-                        ((requested - valueRange.start) / interval).roundToInt() * interval else requested
-                    val safe = next.coerceIn(valueRange).coerceAtMost(rangeEnd?.minus(minGap) ?: valueRange.endInclusive)
-                    if (rangeEnd != null) onRangeChange?.invoke(safe, rangeEnd) else onValueChange(safe)
-                    onValueChangeFinished?.invoke(); true
+    var showValue by remember { mutableStateOf(false) }
+    val height = if (compact) LiquidSliderConfig.COMPACT else LiquidSliderConfig.HEIGHT
+    Box(modifier.fillMaxWidth().height(height.dp)) {
+        AndroidView(
+            // An identity RenderNode isolates the View's frame invalidations. Keep Auto
+            // compositing (no offscreen texture or clip) so the native pixels are unchanged.
+            modifier = Modifier.matchParentSize().graphicsLayer {}.semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(valueRange), valueRange, steps)
+                stateDescription = if (rangeEnd == null) formatLabel(value) else "${formatLabel(value)} – ${formatLabel(rangeEnd)}"
+                if (!enabled) disabled()
+                setProgress { requested ->
+                    if (!enabled) false else {
+                        val interval = (valueRange.endInclusive - valueRange.start) / (steps + 1)
+                        val next = if (steps > 0 && interval > 0) valueRange.start +
+                            ((requested - valueRange.start) / interval).roundToInt() * interval else requested
+                        val safe = next.coerceIn(valueRange).coerceAtMost(rangeEnd?.minus(minGap) ?: valueRange.endInclusive)
+                        if (rangeEnd != null) onRangeChange?.invoke(safe, rangeEnd) else onValueChange(safe)
+                        onValueChangeFinished?.invoke(); true
+                    }
                 }
+                if (rangeEnd != null) customActions = listOf(
+                    CustomAccessibilityAction("增加范围终点") {
+                        onRangeChange?.invoke(value, (rangeEnd + (valueRange.endInclusive - valueRange.start) / (steps + 1).coerceAtLeast(20)).coerceAtMost(valueRange.endInclusive)); true
+                    },
+                    CustomAccessibilityAction("减少范围终点") {
+                        onRangeChange?.invoke(value, (rangeEnd - (valueRange.endInclusive - valueRange.start) / (steps + 1).coerceAtLeast(20)).coerceAtLeast(value + minGap)); true
+                    },
+                )
+            },
+            factory = { LiquidSliderView(it) },
+            update = {
+                it.compactMode = compact
+                it.configure(valueRange, steps, enabled, reverse, minGap, palette.primary.toArgb(), dark, reduce, haptics)
+                it.change = { a, b -> if (rangeEnd == null) onValueChange(a) else onRangeChange?.invoke(a, b) }
+                it.finished = { onValueChangeFinished?.invoke() }
+                it.draggingChanged = { active -> if (compact) showValue = active; onDraggingChange?.invoke(active) }
+                it.label = formatLabel
+                it.setValues(value, rangeEnd)
+            },
+            onRelease = { it.stop() },
+        )
+        // Non-focusable, drawn outside the 48dp row, never takes over slider input.
+        if (compact && showValue && enabled) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, with(LocalDensity.current) { (-34).dp.roundToPx() }),
+                properties = PopupProperties(focusable = false, dismissOnClickOutside = false)
+            ) {
+                Text(
+                    if (rangeEnd == null) formatLabel(value) else "${formatLabel(value)} – ${formatLabel(rangeEnd)}",
+                    modifier = Modifier.clearAndSetSemantics { }.background(palette.primary, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    color = palette.onPrimary, style = MaterialTheme.typography.labelMedium
+                )
             }
-            if (rangeEnd != null) customActions = listOf(
-                CustomAccessibilityAction("增加范围终点") {
-                    onRangeChange?.invoke(value, (rangeEnd + (valueRange.endInclusive - valueRange.start) / (steps + 1).coerceAtLeast(20)).coerceAtMost(valueRange.endInclusive)); true
-                },
-                CustomAccessibilityAction("减少范围终点") {
-                    onRangeChange?.invoke(value, (rangeEnd - (valueRange.endInclusive - valueRange.start) / (steps + 1).coerceAtLeast(20)).coerceAtLeast(value + minGap)); true
-                },
-            )
-        },
-        factory = { LiquidSliderView(it) },
-        update = {
-            it.configure(valueRange, steps, enabled, reverse, minGap, palette.primary.toArgb(), dark, reduce, haptics)
-            it.change = { a, b -> if (rangeEnd == null) onValueChange(a) else onRangeChange?.invoke(a, b) }
-            it.finished = { onValueChangeFinished?.invoke() }
-            it.draggingChanged = { active -> onDraggingChange?.invoke(active) }
-            it.label = formatLabel
-            it.setValues(value, rangeEnd)
-        },
-        onRelease = { it.stop() },
-    )
+        }
+    }
 }
 
 /** Source-compatible adapter; rendering never delegates to Material's Slider. */
@@ -116,10 +148,10 @@ fun LiquidSlider(
 fun Slider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier,
            enabled: Boolean = true, valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
            steps: Int = 0, onValueChangeFinished: (() -> Unit)? = null, colors: SliderColors? = null,
-           formatLabel: ((Float) -> String)? = null) =
+           compact: Boolean = false, formatLabel: ((Float) -> String)? = null) =
     LiquidSlider(value, onValueChange, modifier, valueRange, steps, enabled,
         onValueChangeFinished = onValueChangeFinished,
-        formatLabel = formatLabel ?: { if (valueRange == 0f..1f) "${(it * 100).roundToInt()}%" else "${it.roundToInt()}" })
+        compact = compact, formatLabel = formatLabel ?: { if (valueRange == 0f..1f) "${(it * 100).roundToInt()}%" else "${it.roundToInt()}" })
 
 internal class LiquidSliderView(context: Context) : View(context) {
     private val cfg = LiquidSliderConfig
@@ -141,16 +173,16 @@ internal class LiquidSliderView(context: Context) : View(context) {
     private val lensGradientMatrix = Matrix()
     private var tintGradient: RadialGradient? = null
     private val lightGradient = RadialGradient(0f, 0f, 1f, 0xe6ffffff.toInt(), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-    private val bubbleTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val bubbleTypeface = Typeface.create(
+        androidx.core.content.res.ResourcesCompat.getFont(context, com.example.R.font.noto_sans_sc_regular),
+        Typeface.BOLD
+    )
     private val bubbleText = arrayOfNulls<String>(2)
     private val bubbleTextWidth = FloatArray(2)
     private var bubbleTextBaseline = Float.NaN
-    private val bitmapDestination = Rect()
-    private var bitmapCanvas: Canvas? = null
     private var liquidStart = 0f
     private var liquidEnd = 0f
     private val oval = RectF()
-    private var buffer: Bitmap? = null
     private var lower = 0f
     private var upper = 1f
     private var stops = 0
@@ -192,11 +224,19 @@ internal class LiquidSliderView(context: Context) : View(context) {
     private var inset = 0f
     private var trackWidth = 1f
     private var cy = -25f
+    var compactMode: Boolean = false
+        set(value) {
+            if (value != field) {
+                field = value
+                updateGeometry()
+                invalidate()
+            }
+        }
     private fun updateGeometry(w: Int = width, h: Int = height) {
         widthDp = w / d
         inset = min(26f, widthDp / 3f)
         trackWidth = (widthDp - inset * 2).coerceAtLeast(1f)
-        cy = min(68f, h / d - 25f)
+        cy = if (compactMode) h / (2f * d) else min(68f, h / d - 25f)
     }
     private fun px(i: Int) = inset + (if (reverse) 1f - position[i] else position[i]) * trackWidth
     private fun norm(v: Float) = if (upper > lower && v.isFinite()) ((v - lower) / (upper - lower)).coerceIn(0f, 1f) else 0f
@@ -271,7 +311,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
         }
         return moving
     }
-    fun stop() { release(false); pauseFrames(); buffer?.recycle(); buffer = null; bitmapCanvas = null; bendTarget.fill(0f); active = -1 }
+    fun stop() { release(false); pauseFrames(); bendTarget.fill(0f); active = -1 }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); wake() }
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
@@ -285,13 +325,12 @@ internal class LiquidSliderView(context: Context) : View(context) {
             d = density
             touchSlop = ViewConfiguration.get(context).scaledTouchSlop / d
             updateGeometry()
-            buffer?.recycle(); buffer = null; bitmapCanvas = null
             release(false); wake()
         }
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         updateGeometry(w, h)
-        release(false); buffer?.recycle(); buffer = null; bitmapCanvas = null; wake()
+        release(false); wake()
     }
     private fun publish(f: Float) {
         if (active < 0) return
@@ -377,7 +416,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
     private fun bendForY(y: Float): Float {
         val dy = y - cy
         val heightDp = height / d
-        val maxUp = min(cfg.MAX_BEND_UP, max(0f, cy - 34f))
+        val maxUp = min(cfg.MAX_BEND_UP, max(0f, cy - if (compactMode) 22f else 34f))
         val maxDown = min(cfg.MAX_BEND_DOWN, max(0f, heightDp - cy - 22f))
         val limit = if (dy < 0f) maxUp else maxDown
         if (limit <= 0f) return 0f
@@ -455,13 +494,11 @@ internal class LiquidSliderView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val scale = min(d, 2f)
-        val bw = max(1, (width / d * scale).roundToInt()); val bh = max(1, (height / d * scale).roundToInt())
-        var bitmap = buffer
-        if (bitmap == null || bitmap.width != bw || bitmap.height != bh) { bitmap?.recycle(); bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888); buffer = bitmap; bitmapCanvas = Canvas(bitmap) }
-        bitmap.eraseColor(Color.TRANSPARENT)
-        val c = bitmapCanvas ?: return
-        val saved = c.save(); c.scale(scale, scale)
+        // Draw in dp directly on the view canvas. Only the shadow needs a fallback
+        // on pre-P hardware canvases, not a bitmap of the entire slider.
+        val c = canvas
+        val saved = c.save()
+        c.scale(d, d)
         buildBaseGeometry()
         base(c)
         for (i in 0 until if (ranged) 2 else 1) {
@@ -479,8 +516,18 @@ internal class LiquidSliderView(context: Context) : View(context) {
             if (angleDeg != 0f) c.rotate(angleDeg, x, centerY)
             oval.set(x - rx, centerY - ry, x + rx, centerY + ry)
             paint.color = if (dark) 0x24ffffff else Color.rgb(255 - ((255 - Color.red(accent)) * .06f).toInt(), 255 - ((255 - Color.green(accent)) * .06f).toInt(), 255 - ((255 - Color.blue(accent)) * .06f).toInt())
-            paint.setShadowLayer(10f + 8f * p, 0f, 3f + 2f * p, if (p > .02f) tint(.22f + .18f * p) else 0x38000000)
-            c.drawOval(oval, paint); paint.clearShadowLayer()
+            if (!c.isHardwareAccelerated || android.os.Build.VERSION.SDK_INT >= 28) {
+                paint.setShadowLayer(10f + 8f * p, 0f, 3f + 2f * p, if (p > .02f) tint(.22f + .18f * p) else 0x38000000)
+            } else {
+                val fill = paint.color
+                paint.color = if (p > .02f) tint(.16f) else 0x18000000
+                c.translate(0f, 2f)
+                c.drawOval(oval, paint)
+                c.translate(0f, -2f)
+                paint.color = fill
+            }
+            c.drawOval(oval, paint)
+            paint.clearShadowLayer()
             val clipSaved = c.save(); path.reset(); path.addOval(oval, Path.Direction.CW); c.clipPath(path)
             if (angleDeg != 0f) c.rotate(-angleDeg, x, centerY)
             c.save(); c.scale(cfg.LENS, cfg.LENS, x, centerY); base(c); c.restore()
@@ -502,7 +549,7 @@ internal class LiquidSliderView(context: Context) : View(context) {
             oval.set(x - specR, centerY - specR, x + specR, centerY + specR)
             paint.color = Color.WHITE; paint.strokeWidth = 2.2f; c.drawArc(oval, 194.4f, 61.2f, false, paint)
             paint.style = Paint.Style.FILL; c.drawCircle(x + specR * .5f, centerY + specR * .46f, 1.6f, paint)
-            if (p > .005f) {
+            if (p > .005f && !compactMode) {
                 val text = label(value(if (stops > 0) (target[i] * (stops + 1)).roundToInt().toFloat() / (stops + 1) else target[i]))
                 paint.textSize = 12f; paint.typeface = bubbleTypeface
                 if (bubbleText[i] != text) {
@@ -515,13 +562,12 @@ internal class LiquidSliderView(context: Context) : View(context) {
                 val bx = (x - v * .03f).coerceIn(half, max(half, widthDp - half))
                 val by = (centerY - 42f - 4f * p).coerceIn(14f, max(14f, height / d - 14f))
                 paint.color = tint(p); c.drawRoundRect(bx - half, by - 12, bx + half, by + 12, 12f, 12f, paint)
-                paint.color = Color.argb((255 * p).toInt(), 255, 255, 255)
+                paint.color = if (androidx.core.graphics.ColorUtils.calculateLuminance(accent) > .179)
+                    Color.argb((255 * p).toInt(), 0, 0, 0) else Color.argb((255 * p).toInt(), 255, 255, 255)
                 c.drawText(text, bx - textWidth / 2, by - bubbleTextBaseline, paint)
             }
         }
         paint.shader = null; paint.color = Color.WHITE
         c.restoreToCount(saved)
-        bitmapDestination.set(0, 0, width, height)
-        canvas.drawBitmap(bitmap, null, bitmapDestination, paint)
     }
 }

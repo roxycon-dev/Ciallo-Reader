@@ -140,9 +140,6 @@ internal fun shouldCelebrateAfterForwardTurn(
 /** Vertical padding around the chapter title block (8dp top + 12dp bottom). */
 internal const val TITLE_BLOCK_PADDING_DP = 20
 
-/** Chapters larger than this are paginated chunk-by-chunk instead of in one pass. */
-internal const val LARGE_CHAPTER_THRESHOLD = 200_000
-
 /** Chunk size used for large chapters (measured once per chunk, ~40k chars). */
 private const val PAGINATION_CHUNK_CHARS = 40_000
 
@@ -255,8 +252,6 @@ fun rememberChapterPages(
             pageHeightPx = heightPx,
             firstPageHeightPx = (heightPx - titleReservePx).coerceAtLeast(80),
             bodyStyle = bodyStyle,
-            fontSizePx = fontSizePx,
-            lineHeightPx = lineHeightPx,
             density = density,
             fontFamilyResolver = fontFamilyResolver,
             bookSpans = bookSpans
@@ -292,12 +287,33 @@ private class LayoutParams(
     val pageHeightPx: Int,
     val firstPageHeightPx: Int,
     val bodyStyle: TextStyle,
-    val fontSizePx: Float,
-    val lineHeightPx: Float,
     val density: androidx.compose.ui.unit.Density,
     val fontFamilyResolver: androidx.compose.ui.text.font.FontFamily.Resolver,
     val bookSpans: List<BookTextSpan>
-)
+) {
+    // This is one pagination job. Width, typeface, density and line height never
+    // change inside it. Position-dependent book spans disable text-only memoization.
+    val heights = if (bookSpans.isEmpty()) PageHeightMemo() else null
+}
+
+/** Bounded per-layout cache; never retain Paragraph, native resources or a Resolver. */
+internal class PageHeightMemo {
+    private val heights = LinkedHashMap<String, Int>(16, .75f, true)
+    private var units = 0
+
+    fun record(text: String, height: Int) {
+        if (text.length > 4_096 || heights.put(text, height) != null) return
+        units += text.length
+        while (units > 16_384 || heights.size > 32) {
+            val first = heights.keys.first()
+            units -= first.length
+            heights.remove(first)
+        }
+    }
+
+    fun measured(text: String, compute: () -> Int): Int =
+        heights[text] ?: compute().also { record(text, it) }
+}
 
 /**
  * Splits [content] into ~40k-char chunks (preferring newline boundaries) and paginates
@@ -489,6 +505,7 @@ private fun paginateChunk(
                     if (block.text.isEmpty()) return@forEach
                     // 纯文本段：真实排版后按行拆成原子项（行不可跨页）
                     val paragraph = buildParagraph(block.text, params, chunkOffset + blockStart)
+                    params.heights?.record(block.text, ceil(paragraph.height).toInt())
                     val lineCount = paragraph.lineCount
                     if (lineCount == 0) {
                         items.add(blockStart + block.text.length, 1f)
@@ -542,10 +559,13 @@ private fun paginateChunk(
         }
 
         if (endItem > startItem + 1 && !fits(endItem)) {
-            // 在真实行/图边界二分回退，避免每加一行都排版整页。
-            // 单项超过可用高度时仍保留该项，确保不丢字且分页能继续。
+            // A line pushed to the next page by wrapping is the common case. Verify
+            // this boundary first, then binary-search only if more lines overflow.
             var low = startItem + 1
             var high = endItem - 1
+            if (high > low) {
+                if (fits(high)) low = high else high--
+            }
             while (low < high) {
                 val middle = low + (high - low + 1) / 2
                 if (fits(middle)) low = middle else high = middle - 1
@@ -569,7 +589,10 @@ private fun measurePageHeightPx(text: String, params: LayoutParams, offset: Int)
         text, params.widthPx.toFloat(), params.pageHeightPx.toFloat(), params.density.density
     ).sumOf { block ->
         val height = when (block) {
-            is NovelInlineImages.InlineBlock.Text -> ceil(buildParagraph(block.text, params, position).height).toInt()
+            is NovelInlineImages.InlineBlock.Text -> {
+                fun measure() = ceil(buildParagraph(block.text, params, position).height).toInt()
+                params.heights?.measured(block.text, ::measure) ?: measure()
+            }
             is NovelInlineImages.InlineBlock.Image -> block.heightPx.roundToInt()
         }
         position += block.raw.length

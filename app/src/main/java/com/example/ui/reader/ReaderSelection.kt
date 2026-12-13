@@ -1,5 +1,13 @@
 package com.example.ui.reader
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.feedback.HapticKind
+import com.example.ui.feedback.rememberAppHaptics
+import com.example.ui.components.AppToast
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -46,11 +54,24 @@ import java.io.File
 internal data class ReaderTextSelection(val passage: String, val start: Int, val end: Int, val sourceOffset: Int)
 internal data class ReaderMark(val start: Int, val end: Int, val underline: Boolean, val color: Color)
 
-internal fun wordSelection(text: String, layout: TextLayoutResult?, position: Offset, sourceOffset: Int): ReaderTextSelection? {
-    if (layout == null || text.isBlank()) return null
-    val line = layout.getLineForVerticalPosition(position.y)
-    if (position.x < layout.getLineLeft(line) - 8 || position.x > layout.getLineRight(line) + 8) return null
-    val offset = layout.getOffsetForPosition(position).coerceIn(0, text.lastIndex)
+// getOffsetForPosition snaps empty space to the nearest cursor. Only reserve a
+// gesture over a visible glyph, not the trailing area, indentation or a blank line.
+internal fun readerGlyphAt(text: String, layout: TextLayoutResult, point: Offset): Int? {
+    if (text.isEmpty() || point.y < 0 || point.y >= layout.size.height ||
+        point.x < 0 || point.x >= layout.size.width) return null
+    val line = layout.getLineForVerticalPosition(point.y)
+    if (point.x < layout.getLineLeft(line) || point.x > layout.getLineRight(line)) return null
+    val cursor = layout.getOffsetForPosition(point)
+    fun hit(i: Int) = i in text.indices && i < layout.layoutInput.text.length &&
+        !text[i].isWhitespace() && layout.getBoundingBox(i).contains(point)
+    return when {
+        hit(cursor) -> cursor
+        hit(cursor - 1) -> cursor - 1
+        else -> null
+    }
+}
+
+private fun wordSelection(text: String, layout: TextLayoutResult, offset: Int, sourceOffset: Int): ReaderTextSelection {
     val word = layout.getWordBoundary(offset)
     val rangeStart = (word.start - 220).coerceAtLeast(0)
     val rangeEnd = (word.end + 680).coerceAtMost(text.length)
@@ -68,21 +89,38 @@ internal fun Modifier.readerTextLongPress(
     if (onSelect == null) return this
     val latestLayout by rememberUpdatedState(layout)
     val latestAction by rememberUpdatedState(onSelect)
-    return pointerInput(text, offset) {
+    val hold = LocalReaderHold.current
+    if (hold?.selectionEnabled == false) return this
+    return pointerInput(text, offset, hold) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            if (down.isConsumed) return@awaitEachGesture
+            val initialLayout = latestLayout() ?: return@awaitEachGesture
+            val anchor = readerGlyphAt(text, initialLayout, down.position) ?: return@awaitEachGesture
+            hold?.reserveText(down)
+            val timeout = viewConfiguration.longPressTimeoutMillis
+            val ended = withTimeoutOrNull(hold?.selectionMillis(timeout) ?: timeout) {
                 while (true) {
-                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed ||
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.count { it.pressed } > 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || change.isConsumed ||
                         (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    if (!change.pressed) {
+                        // Scroll and online readers use a parent click handler for the toolbar.
+                        if (hold?.ignorePendingRelease(down, change.uptimeMillis, timeout) == true) change.consume()
+                        break
+                    }
                 }
                 true
             }
             if (ended == null) {
-                val selected = wordSelection(text, latestLayout(), down.position, offset)
-                if (selected != null) {
-                    latestAction(selected)
+                val current = latestLayout() ?: return@awaitEachGesture
+                if (current !== initialLayout && readerGlyphAt(text, current, down.position) != anchor) {
+                    return@awaitEachGesture
+                }
+                if (hold?.claim(down) != false) {
+                    latestAction(wordSelection(text, current, anchor, offset))
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         event.changes.forEach { it.consume() }
@@ -104,6 +142,7 @@ internal fun ReaderSelectionSheet(
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
+    val haptics = rememberAppHaptics()
     val scope = rememberCoroutineScope()
     var value by remember(selection) {
         mutableStateOf(TextFieldValue(selection.passage, TextRange(selection.start, selection.end)))
@@ -188,16 +227,31 @@ internal fun ReaderSelectionSheet(
                     style = MaterialTheme.typography.titleLarge)
                 AppIconButton(Icons.Filled.Close, tr("关闭"), { close = true })
             }
-            OutlinedTextField(value, { value = it }, Modifier.fillMaxWidth(), readOnly = true, maxLines = 7,
-                label = { Text(tr("选中文字")) })
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(colors.surfaceContainer, RoundedCornerShape(16.dp))
+                    .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(tr("选中文字"), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                // Keep TextFieldValue and selection handles: users can still adjust both endpoints.
+                BasicTextField(value, { value = it }, Modifier.fillMaxWidth(), readOnly = true, maxLines = 7,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface))
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 PullOutTextButton(onClick = { exit { onDictionary(excerpt) } }, enabled = excerpt.isNotBlank()) {
                     Text(tr("查词"))
                 }
                 PullOutTextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(book, excerpt))
-                    close = true
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText(book, excerpt))
+                        haptics.perform(HapticKind.SUCCESS)
+                        // Android 13+ already shows its own confirmation.
+                        if (android.os.Build.VERSION.SDK_INT < 33) {
+                            AppToast.makeText(context, tr("已复制选段"), android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        close = true
+                    }
                 }, enabled = excerpt.isNotBlank()) { Text(tr("复制")) }
                 if (onMark != null) PullOutTextButton(onClick = { editing = !editing }, enabled = excerpt.isNotBlank()) {
                     Text(tr("添加批注"))
@@ -208,15 +262,34 @@ internal fun ReaderSelectionSheet(
                     label = { Text(tr("笔记（可选）")) })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PullOutTextButton(onClick = { underline = false }) {
-                        Text(tr("高亮"), color = if (!underline) colors.primary else colors.onSurface)
+                        Text(tr("高亮"), Modifier.background(
+                            if (!underline) colors.tertiaryContainer else Color.Transparent,
+                            RoundedCornerShape(4.dp)
+                        ).padding(4.dp), color = if (!underline) colors.onTertiaryContainer else colors.onSurface)
                     }
                     PullOutTextButton(onClick = { underline = true }) {
-                        Text(tr("下划线"), color = if (underline) colors.primary else colors.onSurface)
+                        Text(tr("下划线"), color = if (underline) colors.primary else colors.onSurface,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
                     }
                     Spacer(Modifier.weight(1f))
                     PullOutTextButton(onClick = {
                         exit { onMark(selection.sourceOffset + start, selection.sourceOffset + end, excerpt, note, underline) }
                     }, enabled = excerpt.isNotBlank()) { Text(tr("保存")) }
+                }
+            }
+            // A bounded preview uses exactly the same line breaks and geometry as the exported card.
+            if (excerpt.isNotBlank()) {
+                val accent = colors.primary.toArgb()
+                val preview by produceState<Bitmap?>(null, book, chapter, excerpt, accent) {
+                    this.value = null
+                    kotlinx.coroutines.delay(140)
+                    this.value = withContext(Dispatchers.Default) {
+                        drawExcerptBitmap(book, chapter, excerpt, accent, scale = .5f)
+                    }
+                }
+                preview?.let {
+                    Image(it.asImageBitmap(), tr("摘录预览"),
+                        Modifier.fillMaxWidth().heightIn(max = 216.dp).padding(vertical = 8.dp))
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
@@ -235,6 +308,18 @@ internal fun ReaderSelectionSheet(
 }
 
 private fun renderExcerptCard(context: Context, book: String, chapter: String, excerpt: String, accent: Int): File {
+    val bitmap = drawExcerptBitmap(book, chapter, excerpt, accent, scale = 1f)
+    try {
+        val folder = File(context.cacheDir, "share_temp").apply { mkdirs() }
+        return File.createTempFile("reading-moment-", ".png", folder).also { file ->
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        }
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+private fun drawExcerptBitmap(book: String, chapter: String, excerpt: String, accent: Int, scale: Float): Bitmap {
     val width = 1080
     val inset = 90f
     val background = android.graphics.Color.rgb(248, 246, 239)
@@ -254,27 +339,21 @@ private fun renderExcerptCard(context: Context, book: String, chapter: String, e
     val subtitle = layout(chapter, 30f, ink, 2)
     val passage = layout(excerpt.take(1600), 43f, ink, 24)
     val height = (inset * 2 + title.height + subtitle.height + passage.height + 138).toInt()
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    try {
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(background)
-        paint.color = accent
-        canvas.drawRoundRect(inset, inset, inset + 62, inset + 9, 5f, 5f, paint)
-        canvas.translate(inset, inset + 36)
-        title.draw(canvas)
-        canvas.translate(0f, title.height + 10f)
-        subtitle.draw(canvas)
-        canvas.translate(0f, subtitle.height + 42f)
-        passage.draw(canvas)
-        canvas.translate(0f, passage.height + 55f)
-        paint.textSize = 24f
-        paint.color = ink
-        canvas.drawText("Ciallo Reader", 0f, 0f, paint)
-        val folder = File(context.cacheDir, "share_temp").apply { mkdirs() }
-        return File.createTempFile("reading-moment-", ".png", folder).also { file ->
-            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        }
-    } finally {
-        bitmap.recycle()
-    }
+    val bitmap = Bitmap.createBitmap((width * scale).toInt(), (height * scale).toInt(), Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.scale(scale, scale)
+    canvas.drawColor(background)
+    paint.color = accent
+    canvas.drawRoundRect(inset, inset, inset + 62, inset + 9, 5f, 5f, paint)
+    canvas.translate(inset, inset + 36)
+    title.draw(canvas)
+    canvas.translate(0f, title.height + 10f)
+    subtitle.draw(canvas)
+    canvas.translate(0f, subtitle.height + 42f)
+    passage.draw(canvas)
+    canvas.translate(0f, passage.height + 55f)
+    paint.textSize = 24f
+    paint.color = ink
+    canvas.drawText("Ciallo Reader", 0f, 0f, paint)
+    return bitmap
 }

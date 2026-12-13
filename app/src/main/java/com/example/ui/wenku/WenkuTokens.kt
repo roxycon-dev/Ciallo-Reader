@@ -1,5 +1,6 @@
 package com.example.ui.wenku
 
+import androidx.lifecycle.repeatOnLifecycle
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
@@ -35,14 +36,14 @@ object WenkuTokens {
     val InkLight = Color(0xFF161613)
     val InkSecondaryLight = Color(0xFF646B62)
 
-    val PaperDark = Color(0xFF191919)
-    val PanelDark = Color(0xFF242424)
-    val MilkDark = Color(0xFFF6F6F6)
-    val RaisedDark = Color(0xFF2D2D2D)
-    val RaisedHighDark = Color(0xFF3A3A3A)
-    val OutlineDark = Color(0xFF3C3C3C)
-    val InkDark = Color(0xFFF2F2F2)
-    val InkSecondaryDark = Color(0xFFB7B7B7)
+    val PaperDark = Color(0xFF151412)
+    val PanelDark = Color(0xFF21201C)
+    val MilkDark = Color(0xFFF9F7EF)
+    val RaisedDark = Color(0xFF2A2824)
+    val RaisedHighDark = Color(0xFF34322C)
+    val OutlineDark = Color(0xFF817E74)
+    val InkDark = Color(0xFFF4F1E8)
+    val InkSecondaryDark = Color(0xFFC5C0B5)
 
     val Scrim = Color.Black.copy(alpha = 0.16f)
 
@@ -70,7 +71,7 @@ object WenkuTokens {
     val TypeCaption = 12.sp
     val TypeMicro = 10.sp
 
-    val IconButtonSize: Dp = 46.dp
+    val IconButtonSize: Dp = 48.dp
     val IconButtonCompactWidth: Dp = 48.dp
     val IconGlyph: Dp = 21.dp
     val PillHeight: Dp = 54.dp
@@ -88,22 +89,22 @@ object WenkuTokens {
     val shapes = WenkuShapes
     val spacing = WenkuSpacing
 
-    val panelShape get() = RoundedCornerShape(PanelRadius)
-    val coverShape get() = RoundedCornerShape(CoverRadius)
-    val glassShape get() = RoundedCornerShape(GlassRadius)
-    val iconButtonShape get() = RoundedCornerShape(IconButtonRadius)
-    val pillShape get() = RoundedCornerShape(PillRadius)
+    val panelShape = RoundedCornerShape(PanelRadius)
+    val coverShape = RoundedCornerShape(CoverRadius)
+    val glassShape = RoundedCornerShape(GlassRadius)
+    val iconButtonShape = RoundedCornerShape(IconButtonRadius)
+    val pillShape = RoundedCornerShape(PillRadius)
 }
 
 object WenkuShapes {
-    val Panel: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.PanelRadius)
-    val Cover: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.CoverRadius)
-    val Glass: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.GlassRadius)
-    val IconButton: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.IconButtonRadius)
-    val Pill: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.PillRadius)
-    val TextButton: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.TextButtonRadius)
-    val Menu: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.MenuRadius)
-    val Sheet: RoundedCornerShape get() = RoundedCornerShape(WenkuTokens.SheetRadius)
+    val Panel: RoundedCornerShape = RoundedCornerShape(WenkuTokens.PanelRadius)
+    val Cover: RoundedCornerShape = RoundedCornerShape(WenkuTokens.CoverRadius)
+    val Glass: RoundedCornerShape = RoundedCornerShape(WenkuTokens.GlassRadius)
+    val IconButton: RoundedCornerShape = RoundedCornerShape(WenkuTokens.IconButtonRadius)
+    val Pill: RoundedCornerShape = RoundedCornerShape(WenkuTokens.PillRadius)
+    val TextButton: RoundedCornerShape = RoundedCornerShape(WenkuTokens.TextButtonRadius)
+    val Menu: RoundedCornerShape = RoundedCornerShape(WenkuTokens.MenuRadius)
+    val Sheet: RoundedCornerShape = RoundedCornerShape(WenkuTokens.SheetRadius)
 }
 
 object WenkuSpacing {
@@ -123,8 +124,8 @@ object WenkuMotion {
     const val CONTACT_MS = 120
     const val ENTER_MS = 420
     const val EXIT_MS = 320
-    const val COVER_FLIGHT_MS = 1000
-    const val COVER_RETURN_MS = 840
+    const val COVER_FLIGHT_MS = 560
+    const val COVER_RETURN_MS = 540
 
     const val PAGE_CLOCK_MS = 620
     const val PAPER_TURN_MS = 440
@@ -175,7 +176,7 @@ object WenkuMotion {
     val springDampingRatio: Float = 19f / (2f * kotlin.math.sqrt(270f * 0.64f))
 
     fun <T> spring(visibilityThreshold: T? = null): SpringSpec<T> =
-        spring(dampingRatio = springDampingRatio, stiffness = 270f, visibilityThreshold = visibilityThreshold)
+        spring(dampingRatio = springDampingRatio, stiffness = 270f / 0.64f, visibilityThreshold = visibilityThreshold)
 
     fun contactSpec(): FiniteAnimationSpec<Float> = androidx.compose.animation.core.tween(
         durationMillis = CONTACT_MS,
@@ -291,18 +292,32 @@ data class WenkuAccessibility(
 /** 详见 docs/wenku8-ui-port-plan.md。 */
 @Composable
 fun rememberWenkuAccessibility(): WenkuAccessibility {
-    val context = LocalContext.current
-    val highContrast = remember(context) { readHighContrast(context) }
-    val reduce = LocalReduceMotion.current
+    val highContrast = LocalWenkuHighContrast.current
+    val reduce = LocalReduceMotion.current || LocalWenkuReduceMotion.current
     val quality = com.example.ui.components.LocalRenderQuality.current
-    return remember(highContrast, reduce, quality) {
+    val blur = LocalWenkuBlurEnabled.current && quality.realtimeGlass
+    val decorative = LocalWenkuDecorativeMotion.current && !reduce && !quality.minimal
+    return remember(highContrast, reduce, blur, decorative) {
         WenkuAccessibility(
             highContrast = highContrast,
             reduceMotion = reduce,
-            blurEnabled = quality.realtimeGlass,
-            decorativeMotion = !reduce && !quality.minimal
+            blurEnabled = blur,
+            decorativeMotion = decorative
         )
     }
+}
+
+@Composable
+internal fun rememberHighContrast(): Boolean {
+    val context = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val highContrast = remember(context, lifecycle) { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(context, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            highContrast.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readHighContrast(context) }
+        }
+    }
+    return highContrast.value
 }
 
 private fun readHighContrast(context: Context): Boolean {

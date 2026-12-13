@@ -1,5 +1,8 @@
 package com.example.ui.comic
 
+import com.example.R
+import com.example.i18n.readerStringResource
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import com.example.i18n.tr
@@ -224,7 +227,8 @@ fun ComicReaderChrome(
     onEditTouchZones: () -> Unit = {},
 ) {
     val reduceMotion = LocalReduceMotion.current
-    val chrome = rememberWenkuReaderChrome(visible)
+    val hudVisible = visible && panel == ComicPanel.NONE
+    val chrome = rememberWenkuReaderChrome(hudVisible)
     val onDismissPanel = { onPanelChange(ComicPanel.NONE) }
     val currentRaw = (currentPage - 1).coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     // 进度条拖动中的缩略图预览目标页（-1 = 关闭）
@@ -232,12 +236,10 @@ fun ComicReaderChrome(
     var thumbPreviewFraction by remember { mutableFloatStateOf(-1f) }
 
     // 顶部控制栏
-    WenkuReaderChromeLayer(chrome, visible) {
+    WenkuReaderChromeLayer(chrome, hudVisible) {
         ComicTopBar(
             title = title, chapterTitle = chapterTitle,
             config = config,
-            store = store,
-            onApplyPresetConfig = { onConfigChange(it) },
             onExit = onExit,
             onGodMoment = onGodMoment,
             onOpenPanel = { onPanelChange(it) },
@@ -253,7 +255,8 @@ fun ComicReaderChrome(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.onSizeChanged { onBottomBarHeightChanged(it.height) }) {
             ComicBottomBar(
-                chrome = chrome, visible = visible,
+                chrome = chrome, visible = hudVisible,
+                store = store, onConfigChange = onConfigChange, onOpenPanel = onPanelChange,
                 currentPage = currentPage, currentSlice = currentSlice, totalPages = totalPages,
                 spreadCount = spreadCount, currentSpread = currentSpread,
                 config = config,
@@ -286,7 +289,7 @@ fun ComicReaderChrome(
                 rawShown = thumbPreviewRaw,
                 loader = loader,
                 modifier = Modifier
-                    .padding(bottom = 316.dp)
+                    .padding(bottom = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190).coerceIn(0, 316).dp)
                     .offset(x = ((visualFraction - 0.5f) * 260f).dp),
             )
         }
@@ -298,7 +301,9 @@ fun ComicReaderChrome(
         visible = panel != ComicPanel.NONE,
         anchorBounds = null,
         onDismiss = onDismissPanel,
-        viewportContent = true
+        viewportContent = true,
+        // Tapping the exposed page is a preview, not a request to discard this panel.
+        dismissOnScrimTap = displayedPanel != ComicPanel.SETTINGS
     ) {
         // Only the panel boundary samples the comic. Its controls tint the panel already underneath them.
         CompositionLocalProvider(LocalReadingGlass provides ReadingGlassStyle(ink = TextPrimary)) {
@@ -371,8 +376,6 @@ private fun ComicTopBar(
     title: String,
     chapterTitle: String?,
     config: ComicReaderConfig,
-    store: ComicSettingsStore,
-    onApplyPresetConfig: (ComicReaderConfig) -> Unit,
     onExit: () -> Unit,
     onOpenPanel: (ComicPanel) -> Unit,
     canToggleMerge: Boolean,
@@ -381,15 +384,8 @@ private fun ComicTopBar(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // 收藏预设快捷应用（第 27 条）：长按"阅读设置"按钮直接弹出收藏列表一键应用
-    var favMenuOpen by remember { mutableStateOf(false) }
-    var favorites by remember { mutableStateOf(store.favoritePresets()) }
-    var settingsAnchor by remember { mutableStateOf<Rect?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
-    var settingsCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var menuCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val settingsInteraction = remember { MutableInteractionSource() }
-    val settingsPressed by settingsInteraction.collectIsPressedAsState()
-    var settingsActivation by remember { mutableIntStateOf(0) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -412,63 +408,10 @@ private fun ComicTopBar(
                     color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            ChromeIconButton(Icons.Filled.AutoStories, "目录") { onOpenPanel(ComicPanel.TOC) }
             if (onGodMoment != null) {
                 ChromeIconButton(Icons.Filled.StarOutline, "标记神回", tint = GodGold.DarkStart, onClick = onGodMoment)
             }
             // 长按 = 收藏预设快捷应用（第 27 条）；点击 = 打开设置面板
-            Box {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .onGloballyPositioned { settingsCoordinates = it }
-                        .clip(CircleShape)
-                        .semantics { contentDescription = com.example.i18n.AppLocale.t("阅读设置") }
-                        .pullOutCombinedClickable(
-                            interactionSource = settingsInteraction,
-                            role = androidx.compose.ui.semantics.Role.Button,
-                            onLongClick = {
-                                settingsActivation++
-                                favorites = store.favoritePresets()
-                                if (favorites.isNotEmpty()) {
-                                    settingsAnchor = settingsCoordinates?.takeIf { it.isAttached }?.boundsInWindow()
-                                    favMenuOpen = true
-                                } else onOpenPanel(ComicPanel.PRESET)
-                            },
-                            indication = null,
-                            onClick = {
-                                settingsActivation++
-                                onOpenPanel(ComicPanel.SETTINGS)
-                            },
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CompositionLocalProvider(
-                        LocalWenkuIconContact provides WenkuIconContact(settingsPressed, settingsActivation)
-                    ) {
-                        WenkuIcon(WenkuSymbol.Settings, size = 22.dp, tint = TextPrimary, entrance = false)
-                    }
-                }
-                PullOutDropdownMenu(
-                    expanded = favMenuOpen,
-                    onDismissRequest = { favMenuOpen = false },
-                    containerColor = ReadingPalette.DialogSurface,
-                    anchorInWindow = settingsAnchor,
-                ) {
-                    Text(
-                        "收藏预设",
-                        color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall,
-                        modifier = Modifier.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceXs),
-                    )
-                    favorites.forEach { p ->
-                        PullOutDropdownMenuItem(
-                            text = { Text(p.name, color = TextPrimary) },
-                            leadingIcon = { Text(p.emoji, color = MintPrimary, fontSize = DesignTokens.TypeCaption) },
-                            onClick = com.example.ui.components.paperDismiss { onApplyPresetConfig(p.config) },
-                        )
-                    }
-                }
-            }
             Box {
                 ChromeIconButton(
                     Icons.Filled.MoreHoriz, "更多",
@@ -518,6 +461,9 @@ private fun ComicBottomBar(
     spreadCount: Int,
     currentSpread: Int,
     config: ComicReaderConfig,
+    store: ComicSettingsStore,
+    onConfigChange: (ComicReaderConfig) -> Unit,
+    onOpenPanel: (ComicPanel) -> Unit,
     onThumbPreview: (Int, Float) -> Unit,
     spreadFirstRaw: (Int) -> Int,
     autoRead: Boolean,
@@ -600,35 +546,121 @@ private fun ComicBottomBar(
                 Modifier.fillMaxWidth().wenkuReaderCapsule(ReadingPalette.ChromeSurface, StrokeColor)
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceXs)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (autoRead) tr("自动阅读中") else config.mode.label,
-                        color = if (autoRead) MintPrimary else TextSecondary,
-                        fontSize = DesignTokens.TypeCaptionSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ChromeIconButton(if (reverse) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft, "上一页") { onGoPrev() }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceXs)) {
+                    ChromeIconButton(if (reverse) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft, readerStringResource(R.string.reader_prev), onClick = onGoPrev)
+                    if (onPrevChapter != null || onNextChapter != null) {
+                        ChapterNavButton("上一$chapterNavLabel", onPrevChapter != null, Modifier.weight(1f)) { onPrevChapter?.invoke() }
+                        ChapterNavButton("下一$chapterNavLabel", onNextChapter != null, Modifier.weight(1f)) { onNextChapter?.invoke() }
+                    } else {
+                        Text(if (autoRead) tr("自动阅读中") else "${config.mode.label} · ${config.direction.label}",
+                            color = if (autoRead) MintPrimary else TextSecondary,
+                            fontSize = DesignTokens.TypeCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
+                    }
+                    ChromeIconButton(if (reverse) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, readerStringResource(R.string.reader_next), onClick = onGoNext)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    ChromeIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents)) { onOpenPanel(ComicPanel.TOC) }
                     ChromeIconButton(
                         if (autoRead) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        if (autoRead) tr("暂停自动阅读") else tr("开始自动阅读")
-                    ) { onAutoReadToggle() }
-                    ChromeIconButton(if (reverse) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, "下一页") { onGoNext() }
+                        if (autoRead) readerStringResource(R.string.reader_auto_pause) else readerStringResource(R.string.reader_auto_start),
+                        tint = if (autoRead) MintPrimary else TextPrimary, onClick = onAutoReadToggle
+                    )
+                    QuickReadingMode(config, onConfigChange)
+                    ComicSettingsButton(store, onOpenPanel, onConfigChange)
                 }
-                if (onPrevChapter != null || onNextChapter != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.SpaceTight),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
-                    ) {
-                        ChapterNavButton(
-                            "上一$chapterNavLabel", enabled = onPrevChapter != null,
-                            modifier = Modifier.weight(1f)
-                        ) { onPrevChapter?.invoke() }
-                        ChapterNavButton(
-                            "下一$chapterNavLabel", enabled = onNextChapter != null,
-                            modifier = Modifier.weight(1f)
-                        ) { onNextChapter?.invoke() }
-                    }
-                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickReadingMode(config: ComicReaderConfig, onChange: (ComicReaderConfig) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var anchor by remember { mutableStateOf<Rect?>(null) }
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Box {
+        ChromeIconButton(Icons.Filled.SwapHoriz, tr("阅读模式") + " · " + tr("阅读方向"),
+            modifier = Modifier.onGloballyPositioned { coords = it }) {
+            anchor = coords?.takeIf { it.isAttached }?.boundsInWindow()
+            open = true
+        }
+        PullOutDropdownMenu(open, { open = false }, containerColor = ReadingPalette.DialogSurface, anchorInWindow = anchor) {
+            Column(Modifier.width(296.dp).padding(horizontal = 12.dp)) {
+                Text(tr("阅读模式"), color = TextSecondary, fontSize = DesignTokens.TypeCaption)
+                ModeGrid(config.mode) { onChange(config.copy(mode = it)) }
+                Text(tr("阅读方向"), color = TextSecondary, fontSize = DesignTokens.TypeCaption)
+                DirectionGrid(config.direction) { onChange(config.copy(direction = it)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComicSettingsButton(
+    store: ComicSettingsStore,
+    onOpenPanel: (ComicPanel) -> Unit,
+    onConfigChange: (ComicReaderConfig) -> Unit
+) {
+    var favMenuOpen by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(store.favoritePresets()) }
+    var settingsAnchor by remember { mutableStateOf<Rect?>(null) }
+    var settingsCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val settingsLabel = readerStringResource(R.string.reader_settings)
+    val settingsInteraction = remember { MutableInteractionSource() }
+    val settingsPressed by settingsInteraction.collectIsPressedAsState()
+    var settingsActivation by remember { mutableIntStateOf(0) }
+    Box {
+        Box(
+            Modifier
+                .size(48.dp)
+                .onGloballyPositioned { settingsCoordinates = it }
+                .clip(CircleShape)
+                .semantics { contentDescription = settingsLabel }
+                .pullOutCombinedClickable(
+                    interactionSource = settingsInteraction,
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onLongClick = {
+                        settingsActivation++
+                        favorites = store.favoritePresets()
+                        if (favorites.isNotEmpty()) {
+                            settingsAnchor = settingsCoordinates?.takeIf { it.isAttached }?.boundsInWindow()
+                            favMenuOpen = true
+                        } else onOpenPanel(ComicPanel.PRESET)
+                    },
+                    indication = null,
+                    onClick = {
+                        settingsActivation++
+                        onOpenPanel(ComicPanel.SETTINGS)
+                    },
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            CompositionLocalProvider(
+                LocalWenkuIconContact provides WenkuIconContact(settingsPressed, settingsActivation)
+            ) {
+                WenkuIcon(WenkuSymbol.Settings, size = 22.dp, tint = TextPrimary, entrance = false)
+            }
+        }
+        PullOutDropdownMenu(
+            expanded = favMenuOpen,
+            onDismissRequest = { favMenuOpen = false },
+            containerColor = ReadingPalette.DialogSurface,
+            anchorInWindow = settingsAnchor,
+        ) {
+            Text(
+                "收藏预设",
+                color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall,
+                modifier = Modifier.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceXs),
+            )
+            favorites.forEach { p ->
+                PullOutDropdownMenuItem(
+                    text = { Text(p.name, color = TextPrimary) },
+                    leadingIcon = { Text(p.emoji, color = MintPrimary, fontSize = DesignTokens.TypeCaption) },
+                    onClick = com.example.ui.components.paperDismiss { onConfigChange(p.config) },
+                )
             }
         }
     }
@@ -701,7 +733,7 @@ internal fun ChromeIconButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    AppIconButton(icon, desc, onClick, modifier.size(44.dp), tint = tint)
+    AppIconButton(icon, desc, onClick, modifier.size(48.dp), tint = tint)
 }
 
 internal fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =

@@ -1,6 +1,9 @@
 package com.example.source.zlibrary
 
 import android.content.Context
+import com.example.library.ZLibraryNodeConfig
+import org.junit.After
+import org.junit.experimental.categories.Category
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -20,37 +23,56 @@ class ZLibraryEndpointProviderTest {
     private lateinit var credentialStorage: ZLibraryCredentialStorage
     private lateinit var endpointProvider: ZLibraryEndpointProvider
 
+    private var previousSelection = ""
+    private val probed = mutableListOf<String>()
+
     @Before
     fun setUp() {
+        previousSelection = ZLibraryNodeConfig.domain
+        ZLibraryNodeConfig.domain = ""
         context = ApplicationProvider.getApplicationContext()
         credentialStorage = ZLibraryCredentialStorage(context.getSharedPreferences("credential-test", android.content.Context.MODE_PRIVATE))
         endpointProvider = ZLibraryEndpointProvider(context, credentialStorage)
         endpointProvider.invalidateCache()
+        endpointProvider.setCustomEndpoint(null)
+    }
+
+    @After fun restoreSelection() {
+        if (::endpointProvider.isInitialized) {
+            endpointProvider.setCustomEndpoint(null)
+            endpointProvider.invalidateCache()
+        }
+        ZLibraryNodeConfig.domain = previousSelection
     }
 
     @Test
     fun testCacheValidReturnsCachedEndpoint() = runTest {
-        val testEndpoint = "cached-zlib.com"
+        endpointProvider.useEndpointFixture { probed += it }
+        val testEndpoint = "cached-zlib.example"
         endpointProvider.saveCache(testEndpoint)
 
         val resolved = endpointProvider.getEndpoint()
-        // If cached endpoint health check runs in test without live network, it might fallback or use cache depending on health check stub.
-        // Let's verify caching logic or custom endpoint.
         assertNotNull(resolved)
+        assertEquals(testEndpoint, resolved)
+        assertEquals(listOf(testEndpoint), probed)
     }
 
     @Test
     fun testCustomEndpointTakesPrecedence() = runTest {
-        val custom = "custom-zlib.org"
+        endpointProvider.useEndpointFixture { probed += it }
+        endpointProvider.saveCache("cached-zlib.example")
+        val custom = "custom-zlib.example"
         endpointProvider.setCustomEndpoint(custom)
 
         val resolved = endpointProvider.getEndpoint()
-        // Custom endpoint is checked for health; if health check fails in test env, it falls back to discovery/default.
         assertNotNull(resolved)
+        assertEquals(custom, resolved)
+        assertEquals(listOf(custom), probed)
         endpointProvider.setCustomEndpoint(null)
     }
 
     @Test
+    @Category(ExternalZLibrary::class)
     fun testZLibrarySourceUnauthenticatedSearchDoesNotRequireLogin() = runTest {
 
         val zlibSource = ZLibrarySource(context, credentialStorage)
@@ -63,6 +85,7 @@ class ZLibraryEndpointProviderTest {
     }
 
     @Test
+    @Category(ExternalZLibrary::class)
     fun testZLibrarySourceUnauthenticatedDownloadRequiresLogin() = runTest {
         val zlibSource = ZLibrarySource(context, credentialStorage)
         zlibSource.logout()

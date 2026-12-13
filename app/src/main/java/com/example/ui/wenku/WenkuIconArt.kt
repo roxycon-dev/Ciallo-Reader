@@ -60,6 +60,7 @@ enum class WenkuSymbol(val label: String, val group: String) {
     Waveform("声音", "听书"),
     Voice("音色", "听书"),
     Volume("音量", "听书"),
+    Muted("静音", "听书"),
     Speed("速度", "听书"),
     Timer("历史与定时", "听书"),
     Search("搜索", "操作"),
@@ -995,7 +996,7 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
             a.line(11.2f, 6.2f, 12.8f, 6.2f)
         }
 
-        WenkuSymbol.Volume -> {
+        WenkuSymbol.Volume, WenkuSymbol.Muted -> {
             a.poly(
                 xy(3.2f, 9.3f, 7f, 9.3f, 12f, 4.8f, 12f, 19.2f, 7f, 14.7f, 3.2f, 14.7f),
                 close = true,
@@ -1006,13 +1007,18 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
                 xy(3.2f, 9.3f, 7f, 9.3f, 12f, 4.8f, 12f, 19.2f, 7f, 14.7f, 3.2f, 14.7f),
                 close = true,
             )
-            a.path {
-                m(15.4f + 0.6f * p, 8.6f - p)
-                    .q(20.2f + p, 12f, 15.4f + 0.6f * p, 15.4f + p)
-            }
-            a.path {
-                m(18.2f + 0.7f * q, 5.6f - 0.8f * q)
-                    .q(24.4f + 0.4f * q, 12f, 18.2f + 0.7f * q, 18.4f + 0.8f * q)
+            if (pose.symbol == WenkuSymbol.Muted) {
+                a.line(15.7f, 9.5f, 20.7f, 14.5f)
+                a.line(20.7f, 9.5f, 15.7f, 14.5f)
+            } else {
+                a.path {
+                    m(15.4f + 0.6f * p, 8.6f - p)
+                        .q(20.2f + p, 12f, 15.4f + 0.6f * p, 15.4f + p)
+                }
+                a.path {
+                    m(18.2f + 0.7f * q, 5.6f - 0.8f * q)
+                        .q(24.4f + 0.4f * q, 12f, 18.2f + 0.7f * q, 18.4f + 0.8f * q)
+                }
             }
         }
 

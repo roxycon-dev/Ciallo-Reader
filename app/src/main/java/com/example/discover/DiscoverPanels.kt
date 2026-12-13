@@ -24,7 +24,7 @@ import com.example.ui.components.*
 /** Source diagnostics have their own bounded viewport, independent of the result grid. */
 @Composable
 internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSource>, rows: List<DiscoverWork>, state: DiscoverState,
-    status: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    status: SerialStatus, onRetry: () -> Unit, onDismiss: () -> Unit) {
     // 6.2：第一块从 AcrylicBottomOverlay（Dialog + 实时模糊）换到 WenkuSheetHost 的面板。
     // 宿主自己负责遮罩/滑入/拖拽关闭，调用方只需保持它常驻并翻转 visible 才能看到退场。
     com.example.ui.wenku.WenkuSheetHost(
@@ -43,7 +43,7 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                     val count = rows.count { work -> work.variants.any { it.book.sourceId == source.id } }
                     val message = state.errors[source.id] ?: if (count > 0) com.example.i18n.filterCount(count)
                         else state.notices[source.id] ?: if (state.loading) tr("加载中")
-                        else if (status != "全部" && state.entries.any { it.book.sourceId == source.id && serialLabel(it.book.comicInfo?.status) == "状态未知" })
+                        else if (status != SerialStatus.ALL && state.entries.any { it.book.sourceId == source.id && serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN })
                             com.example.i18n.tr("作品状态尚未提供或待补全") else tr("当前筛选无结果")
                     Column {
                         Text(source.name, style = MaterialTheme.typography.titleSmall)

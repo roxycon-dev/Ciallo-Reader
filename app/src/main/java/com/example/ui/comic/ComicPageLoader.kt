@@ -69,13 +69,18 @@ class ComicPageLoader(
     /** 页 id → 原始内在尺寸（未处理），Compose 可观察 */
     private val _sizes = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SizeI>>(emptyMap())
     val sizes: kotlinx.coroutines.flow.StateFlow<Map<String, SizeI>> = _sizes
+
+    /** Seed a new per-slot flow once; subsequent geometry changes arrive from sizes. */
+    internal fun initialGutter(id: String): Float? = _sizes.value[id]?.gutterPos
     // A processed cache hit has an aspect ratio even when the remote original isn't resident.
     // Keep hints out of sizes so region decoders and source-size labels only see real dimensions.
     private val cachedAspects = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SizeI>>(emptyMap())
     internal val layoutSizes = kotlinx.coroutines.flow.combine(sizes, cachedAspects) { raw, hints ->
         if (hints.isEmpty()) raw else hints + raw
     }
-    private val sizeMap = ConcurrentHashMap<String, SizeI>()
+    // One authoritative immutable snapshot: a late bounds probe cannot overwrite
+    // an already decoded page's gutter or dimensions in a second publication.
+    private val sizeMap: Map<String, SizeI> get() = _sizes.value
 
     private val cacheBaseBytes = if (minimal) 12 shl 20 else (Runtime.getRuntime().maxMemory() / CACHE_FRACTION)
         .toInt().coerceIn(24 shl 20, 96 shl 20)
@@ -210,7 +215,7 @@ class ComicPageLoader(
      * 重启 App 后翻回已增强页不再重跑秒级推理。仅本地/在线页 id 稳定时有效
      * （Local id = "b{bookId}_c{chapterId}"，跨会话稳定）。
      */
-    private val diskCache = ComicProcessedDiskCache(context)
+    private val diskCache by lazy { ComicProcessedDiskCache(context.applicationContext) }
 
     /** 页处理结果历史最大字节（ref.id 键控）：预载窗口容量估算优先用实测值，
      *  尺寸未知/首载前用 [estimateProcessedBytes] 保守估计兜底 */
@@ -313,7 +318,7 @@ class ComicPageLoader(
     /* ── EXIF 方向归一化（第六轮第 4 条现象三：偶发横向页） ──
      * BitmapFactory/BitmapRegionDecoder 不应用 EXIF orientation（Coil 默认也不开），
      * 带 90°/270° 标签的扫描页会横着显示。三处入口统一归一：
-     * decodeLocal / probeLocalSize / decodeRegion。
+     * decodeLocal / probeSizes / decodeRegion。
      * JPEG APP1-Exif IFD 手写解析（免新增依赖）；PNG/WebP 无此标签不受影响。 */
     private val exifCache = ConcurrentHashMap<String, Int>()
 
@@ -322,27 +327,24 @@ class ComicPageLoader(
         exifCache.getOrPut(path) { runCatching { parseJpegExifOrientation(path) }.getOrDefault(1) }
 
     private fun parseJpegExifOrientation(path: String): Int {
-        java.io.File(path).inputStream().use { ins ->
-            val head = ByteArray(1 shl 20)   // IFD0 通常在文件头几 KB 内
-            val n = ins.read(head)
-            if (n < 4 || head[0] != 0xFF.toByte() || head[1] != 0xD8.toByte()) return 1
-            var i = 2
-            while (i + 4 <= n) {
-                if (head[i] != 0xFF.toByte()) return 1
-                val marker = head[i + 1].toInt() and 0xFF
-                if (marker == 0xD8 || (marker in 0xD0..0xD7) || marker == 0x01) { i += 2; continue }
-                if (marker == 0xDA || marker == 0xD9) return 1   // SOS/EOI：没遇到 Exif
-                val segLen = ((head[i + 2].toInt() and 0xFF) shl 8) or (head[i + 3].toInt() and 0xFF)
-                if (marker == 0xE1 && segLen >= 8 && i + 4 + 6 <= n) {
-                    // APP1 "Exif\0\0"
-                    if (head[i + 4] == 'E'.code.toByte() && head[i + 5] == 'x'.code.toByte() &&
-                        head[i + 6] == 'i'.code.toByte() && head[i + 7] == 'f'.code.toByte() &&
-                        head[i + 8] == 0.toByte() && head[i + 9] == 0.toByte()
-                    ) {
-                        return readOrientationFromTiff(head, i + 10, n)
-                    }
-                }
-                i += 2 + segLen
+        java.io.DataInputStream(java.io.File(path).inputStream().buffered()).use { input ->
+            if (input.readUnsignedShort() != 0xffd8) return 1
+            while (input.read() == 0xff) {
+                var marker = input.read()
+                while (marker == 0xff) marker = input.read()
+                if (marker < 0 || marker == 0xda || marker == 0xd9) break
+                if (marker in 0xd0..0xd8 || marker == 1) continue
+                val length = input.readUnsignedShort() - 2
+                if (length < 0) break
+                if (marker == 0xe1 && length >= 6) {
+                    // Read only this APP1 segment (at most 65533 bytes), never the image payload.
+                    val segment = ByteArray(length)
+                    input.readFully(segment)
+                    if (segment[0] == 69.toByte() && segment[1] == 120.toByte() &&
+                        segment[2] == 105.toByte() && segment[3] == 102.toByte() &&
+                        segment[4] == 0.toByte() && segment[5] == 0.toByte()
+                    ) return readOrientationFromTiff(segment, 6, length)
+                } else if (input.skipBytes(length) != length) break
             }
         }
         return 1
@@ -545,7 +547,7 @@ class ComicPageLoader(
                         if (ComicProcessedDiskCache.eligible(tone.enhanceMode)) {
                             val toStore = processed
                             scope.launch(Dispatchers.IO) {
-                                runCatching { diskCache.write(cacheKey, toStore) }
+                                diskCache.write(cacheKey, toStore)
                             }
                         }
                         processed
@@ -797,41 +799,44 @@ class ComicPageLoader(
 
     /** 预取原始尺寸（本地文件仅解码边界，非常廉价）；远程跳过 */
     fun probeSize(ref: ComicPageRef) {
-        if (sizeMap.containsKey(ref.id)) return
-        when (ref) {
-            is ComicPageRef.Local -> scope.launch { probeLocalSize(ref) }
-            else -> Unit
-        }
+        if (ref is ComicPageRef.Local && ref.id !in sizeMap) scope.launch { probeSizes(listOf(ref)) }
     }
 
-    /** 批量顺序预取（单协程逐个进行，避免瞬时抢占 CPU） */
-    fun probeSizes(refs: List<ComicPageRef>) {
-        scope.launch {
-            refs.forEach { ref ->
-                if (ref is ComicPageRef.Local && !sizeMap.containsKey(ref.id)) {
-                    probeLocalSize(ref)
-                }
+    /** Bulk probing belongs to the caller's chapter job. Batch publications instead
+     * of copying an ever larger immutable map for every page of a long volume. */
+    suspend fun probeSizes(refs: List<ComicPageRef>) = withContext(Dispatchers.IO) {
+        val pending = LinkedHashMap<String, SizeI>(32)
+        fun publish() {
+            if (pending.isEmpty()) return
+            _sizes.update { current ->
+                val fresh = pending.filterKeys { it !in current }
+                if (fresh.isEmpty()) current else current + fresh
+            }
+            pending.clear()
+        }
+        for (ref in refs) {
+            ensureActive()
+            if (ref !is ComicPageRef.Local || ref.id in sizeMap || ref.id in pending) continue
+            try {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(ref.path, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) continue
+                ensureActive()
+                pending[ref.id] = exifSwappedSize(opts.outWidth, opts.outHeight, exifOrientationOf(ref.path))
+                if (pending.size == 32) publish()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A broken page does not prevent the other pages from being laid out.
             }
         }
-    }
-
-    private suspend fun probeLocalSize(ref: ComicPageRef.Local) {
-        runCatching {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            withContext(Dispatchers.IO) { BitmapFactory.decodeFile(ref.path, opts) }
-            if (opts.outWidth > 0 && opts.outHeight > 0) {
-                // EXIF 旋转后的显示尺寸（与 decodeLocal 的归一化输出一致）
-                putSize(ref.id, exifSwappedSize(opts.outWidth, opts.outHeight, exifOrientationOf(ref.path)))
-                // 中央装订缝探测已移至 load() 路径（复用已解码位图、覆盖全部页，
-                // 包括 probeSizes 的 take(600) 之后的页）
-            }
-        }
+        ensureActive()
+        publish()
     }
 
     private fun updateSize(id: String, size: SizeI?) {
         if (size == null) return
-        sizeMap[id] = size
-        _sizes.update { it + (id to size) }
+        _sizes.update { if (it[id] == size) it else it + (id to size) }
     }
 
     /** 进行中的预取任务（按 cacheKey）：新批次到达时取消不在批次内的旧任务，
@@ -879,7 +884,8 @@ class ComicPageLoader(
      */
     fun preloadWindow(entries: List<WindowEntry>, tone: ComicImagePipeline.Toning) {
         // 仅 Wi-Fi 预加载：非 Wi-Fi 且是计费网络时，跳过在线页的提前下载
-        val networkEligible = if (appPrefs.preloadWifiOnly && !wifiConnectedOrUnmetered()) {
+        val hasRemotePrefetch = entries.any { !it.visible && it.ref is ComicPageRef.Remote }
+        val networkEligible = if (hasRemotePrefetch && appPrefs.preloadWifiOnly && !wifiConnectedOrUnmetered()) {
             entries.filter { it.visible || it.ref !is ComicPageRef.Remote }
         } else entries
         val effective = if (minimal) entries.filter { it.visible }
@@ -1039,9 +1045,7 @@ class ComicPageLoader(
     internal fun pinnedOrderForTest(): List<String> = synchronized(pinnedLock) { pinned.keys.toList() }
 
     private fun putSize(id: String, size: SizeI) {
-        if (sizeMap.putIfAbsent(id, size) == null) {
-            _sizes.update { it + (id to size) }
-        }
+        _sizes.update { if (id in it) it else it + (id to size) }
     }
 
     private suspend fun decodeRaw(ref: ComicPageRef, maxEdge: Int = decodeMaxEdge, onPreview: ((Bitmap) -> Unit)? = null): Bitmap? =
@@ -1058,7 +1062,12 @@ class ComicPageLoader(
                 try { decode(minOf(maxEdge, 1280)) }
                 catch (retry: OutOfMemoryError) { throw IllegalStateException(tr("页面过大，内存不足，请重试"), retry) }
             }
-            decoded?.let { capEdge(it, maxEdge) }
+            decoded?.let { raw ->
+                capEdge(raw, maxEdge).also { capped ->
+                    // Coil may retain remote bitmaps in its memory cache.
+                    if (ref is ComicPageRef.Local && raw !== capped) raw.recycle()
+                }
+            }
         } }
 
     private fun capEdge(src: Bitmap, maxEdge: Int): Bitmap {
@@ -1089,7 +1098,7 @@ class ComicPageLoader(
         val o = exifOrientationOf(path)
         val m = exifDisplayMatrix(o) ?: return decoded
         return runCatching { Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true) }
-            .getOrDefault(decoded)
+            .getOrDefault(decoded).also { if (it !== decoded) decoded.recycle() }
     }
 
     @OptIn(coil.annotation.ExperimentalCoilApi::class)

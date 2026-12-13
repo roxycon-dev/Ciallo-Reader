@@ -62,7 +62,7 @@ class TransferUiTest {
         val manager=TransferManager.get(context)
         compose.setContent {com.example.ui.theme.MyApplicationTheme(darkTheme=false) {
             CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MINIMAL) {
-                com.example.ui.SettingsTabScreen(prefs,BackupManager(context,prefs),emptyList(),{})
+                com.example.ui.SettingsTabScreen(prefs,emptyList())
             }
         }}
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasTestTag("device_transfer_entry"))

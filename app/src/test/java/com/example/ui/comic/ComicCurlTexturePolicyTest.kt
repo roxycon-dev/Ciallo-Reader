@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ComicCurlTexturePolicyTest {
+    @Test fun fullColorIsLimitedToTheVisibleSinglePageAndItsMemoryBudget() {
+        assertEquals(true, useFullColorCurl(true, 1080, 2400))
+        assertEquals(true, useFullColorCurl(true, 1536, 2048))
+        assertEquals(false, useFullColorCurl(true, 1537, 2048))
+        assertEquals(false, useFullColorCurl(false, 1080, 2400))
+        assertEquals(false, useFullColorCurl(true, Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+
 
     @Test
     fun `页面纹理始终按矩形实际像素合成`() {

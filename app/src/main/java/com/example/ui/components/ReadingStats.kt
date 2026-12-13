@@ -14,32 +14,54 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/**
- * 跨天/跨周自动更新的“今天”。
- *
- * 2026-09-21 修复：此前各处一律用 `remember { Calendar.getInstance() }`（无 key），
- * 只在首次组合时算一次。后果是：App 长时间不重启跨过午夜后，
- * “本周阅读明细”的周一~周日区间、今天的高亮下标全部停在旧的一天；
- * 跨周后也不会滚动到新的一周 —— 即“这周过了不会重置”。
- *
- * 这里把“今天”提升为可观察状态，每分钟比对一次年月日，变化即刷新，
- * 所有基于它的周区间/日区间计算随之自动重算。
- */
+internal val LocalReadingDay = androidx.compose.runtime.compositionLocalOf<Calendar?> { null }
+
+internal fun changedReadingDate(previous: Calendar, current: Calendar): Boolean =
+    previous.get(Calendar.YEAR) != current.get(Calendar.YEAR) ||
+        previous.get(Calendar.DAY_OF_YEAR) != current.get(Calendar.DAY_OF_YEAR) ||
+        previous.timeZone.id != current.timeZone.id
+
+internal fun millisecondsUntilTomorrow(now: Calendar): Long {
+    val midnight = (now.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_YEAR, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    // A calendar day is not always 24 hours (DST and civil timezone changes).
+    return (midnight.timeInMillis - now.timeInMillis).coerceAtLeast(1L)
+}
+
+/** One date source for the visible stats page. Resume/broadcasts also handle manual
+ * clock corrections; there is no per-card, once-per-minute polling loop. */
 @Composable
 fun rememberTodayCalendar(): Calendar {
+    LocalReadingDay.current?.let { return it }
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var today by remember { mutableStateOf(Calendar.getInstance()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            val now = Calendar.getInstance()
-            val cur = today
-            // 跨年也要重算（DAY_OF_YEAR 单独比会在闰年尾/年初出错）
-            if (now.get(Calendar.YEAR) != cur.get(Calendar.YEAR) ||
-                now.get(Calendar.DAY_OF_YEAR) != cur.get(Calendar.DAY_OF_YEAR)
-            ) {
-                today = now
+    fun refresh(force: Boolean = false) {
+        val current = Calendar.getInstance()
+        if (force || changedReadingDate(today, current)) today = current
+    }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { refresh() }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                refresh(force = true)
             }
         }
+        val filter = android.content.IntentFilter(android.content.Intent.ACTION_DATE_CHANGED).apply {
+            addAction(android.content.Intent.ACTION_TIME_CHANGED)
+            addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(context, receiver, filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    LaunchedEffect(today) {
+        delay(millisecondsUntilTomorrow(Calendar.getInstance()))
+        refresh(force = true)
     }
     return today
 }
@@ -89,7 +111,8 @@ fun formatShortDuration(totalSeconds: Long): String {
 }
 
 fun dateStrOf(cal: Calendar): String =
-    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(cal.time)
+    "%04d-%02d-%02d".format(Locale.ROOT, cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
 
 fun todayCalendar(): Calendar = Calendar.getInstance()
 
@@ -181,7 +204,7 @@ fun dailySeries(daily: Map<String, Long>, from: Calendar, to: Calendar): List<Pa
 fun monthlySeries(daily: Map<String, Long>, months: Int, end: Calendar): List<Pair<String, Long>> {
     val cal = end.clone() as Calendar
     cal.set(Calendar.DAY_OF_MONTH, 1)
-    val fmt = SimpleDateFormat("yyyy-MM", Locale.getDefault())
+    val fmt = SimpleDateFormat("yyyy-MM", Locale.ROOT).apply { timeZone = end.timeZone }
     val out = mutableListOf<Pair<String, Long>>()
     repeat(months) {
         val prefix = fmt.format(cal.time)

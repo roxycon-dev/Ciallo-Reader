@@ -101,6 +101,7 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
                 currentChapterIndex = chapters.count { it.isFinished },
                 isFinished = chapters.all { it.isFinished },
                 lastReadTime = chapters.maxOf { it.lastReadTime },
-            ).apply { isCoverValid = cover.isCoverValid }
+                isCoverValid = cover.isCoverValid,
+            )
             DownloadedComicShelfEntry(key, card, chapters)
         }

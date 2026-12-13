@@ -1,5 +1,7 @@
 package com.example.discover
 
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutTextButton
@@ -15,13 +17,24 @@ import com.example.ui.components.*
 
 /** Discover owns its settings window; shared by the Discover and global Settings entries. */
 @Composable
-fun DiscoverSettings(partition: DiscoverPartition = DiscoverPartition.COMIC, onDismissRequest: () -> Unit) {
-    val (store, revision) = rememberDiscoverStore(partition)
+fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () -> Unit) {
+    var selected by androidx.compose.runtime.saveable.rememberSaveable(partition) {
+        mutableStateOf(partition ?: DiscoverPartition.COMIC)
+    }
+    val (store, revision) = rememberDiscoverStore(selected)
+    val cacheScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
+    fun clearCache() { cacheScope.launch(kotlinx.coroutines.Dispatchers.IO) { store.clearCache() } }
     var blockedOpen by remember { mutableStateOf(false) }
     AcrylicDialog(onDismissRequest = onDismissRequest, title = { Text(tr("发现设置"), style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (partition == null) {
+                    SegmentedPillSelector(
+                        DiscoverPartition.entries.map { it.ordinal to it.label }, selected.ordinal,
+                        { selected = DiscoverPartition.entries[it] }
+                    )
+                }
                 GlassCard(contentPadding = PaddingValues(16.dp)) {
                     Text(tr("浏览布局"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(12.dp))
@@ -35,13 +48,13 @@ fun DiscoverSettings(partition: DiscoverPartition = DiscoverPartition.COMIC, onD
                     DiscoverSettingToggle(tr("绿涨红跌"), tr("关闭时为红涨绿跌"), store.flag("green_rise", false)) { store.put("green_rise", it) }
                 }
                 GlassCard(contentPadding = PaddingValues(16.dp)) {
-                    DiscoverSettingToggle(tr("离线缓存"), tr("下次打开立即显示上次内容"), store.flag("cache")) { store.put("cache", it); if (!it) store.cache.edit().clear().apply() }
+                    DiscoverSettingToggle(tr("离线缓存"), tr("下次打开立即显示上次内容"), store.flag("cache")) { store.put("cache", it); if (!it) clearCache() }
                     if (store.flag("cache")) {
                         Spacer(Modifier.height(12.dp))
                         SegmentedPillSelector(listOf(6 to tr("6小时"), 24 to tr("24小时"), 72 to tr("72小时")),
                             store.string("cache_hours", "24").toIntOrNull() ?: 24, { store.put("cache_hours", it.toString()) })
                     }
-                    PullOutTextButton(onClick = { store.cache.edit().clear().apply() }) { Text(tr("清除离线缓存")) }
+                    PullOutTextButton(onClick = { clearCache() }) { Text(tr("清除离线缓存")) }
                 }
                 AppActionButton(tr("屏蔽管理"), { blockedOpen = true }, variant = AppButtonVariant.Secondary, fullWidth = true)
             }

@@ -499,7 +499,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         if (latest != null && latest.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
             val bytes = if (isChapterPackedNovel(latest.sourceId))
                 maxOf(temp.length(), latest.downloadedBytes) else temp.length()
-            val waitingForNetwork = stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY
+            val waitingForNetwork = android.os.Build.VERSION.SDK_INT >= 31 &&
+                stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY
             dao.updateProgressAndStatus(taskId, if (waitingForNetwork) DownloadStatus.PENDING else DownloadStatus.PAUSED, bytes, total, null)
             DownloadProgressBroadcaster.updateState(taskId,
                 if (waitingForNetwork) DownloadState.Pending else DownloadState.Paused(bytes, total))

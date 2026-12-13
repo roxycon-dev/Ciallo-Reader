@@ -95,9 +95,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun SettingsTabScreen(
     prefs: PreferencesManager,
-    backupManager: BackupManager,
     categories: List<CategoryEntity>,
-    onAddCategory: (String) -> Unit,
     onBack: (() -> Unit)? = null,
     onOpenSourceManager: (() -> Unit)? = null,
     extraBottomPadding: Dp? = null,
@@ -164,8 +162,6 @@ fun SettingsTabScreen(
     var appBgUri by remember { mutableStateOf(prefs.customAppBackgroundUri) }
     var appBgDim by remember { mutableIntStateOf(prefs.appBackgroundDim) }
 
-    var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var newCategoryText by remember { mutableStateOf("") }
     var showHelpBottomSheet by remember { mutableStateOf(false) }
 
     /* ── 隐私模式窗口状态（第七轮第 6.4 条） ── */
@@ -185,28 +181,18 @@ fun SettingsTabScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            try {
-                val inputStream = context.contentResolver.openInputStream(it)
-                // 换新文件名：固定路径下 URI 不变会让图片加载器命中旧缓存（同背景图 bug）
-                val file = java.io.File(context.filesDir, "custom_poster_${System.currentTimeMillis()}.jpg")
-                inputStream?.use { input ->
-                    file.outputStream().use { output ->
-                        input.copyTo(output)
+            scope.launch {
+                try {
+                    importAppearanceImage(context, it, "custom_poster", prefs.customSplashPosterUri) { localUri ->
+                        prefs.customSplashPosterUri = localUri
+                        splashPosterUri = localUri
                     }
+                    AppToast.makeText(context, tr("海报已设置"), Toast.LENGTH_SHORT).show()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    AppToast.makeText(context, tr("图片设置失败"), Toast.LENGTH_SHORT).show()
                 }
-                // 删除旧海报文件
-                runCatching {
-                    prefs.customSplashPosterUri?.let { old ->
-                        val oldFile = java.io.File(Uri.parse(old).path ?: "")
-                        if (oldFile.exists() && oldFile.name.startsWith("custom_poster")) oldFile.delete()
-                    }
-                }
-                val localUriStr = Uri.fromFile(file).toString()
-                splashPosterUri = localUriStr
-                prefs.customSplashPosterUri = localUriStr
-                AppToast.makeText(context, tr("海报已设置"), Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                AppToast.makeText(context, tr("图片设置失败"), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -219,28 +205,21 @@ fun SettingsTabScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            try {
-                val inputStream = context.contentResolver.openInputStream(it)
-                val file = java.io.File(context.filesDir, "custom_app_bg_${System.currentTimeMillis()}.jpg")
-                inputStream?.use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
-                }
-                // 删除旧背景文件，避免私有目录残留堆积
-                runCatching {
-                    prefs.customAppBackgroundUri?.let { old ->
-                        val oldFile = java.io.File(Uri.parse(old).path ?: "")
-                        if (oldFile.exists() && oldFile.name.startsWith("custom_app_bg")) oldFile.delete()
+            scope.launch {
+                try {
+                    importAppearanceImage(context, it, "custom_app_bg", prefs.customAppBackgroundUri) { localUri ->
+                        prefs.customAppBackgroundUri = localUri
+                        appBgUri = localUri
+                        prefs.appBackgroundMode = 1
+                        appBgMode = 1
+                        AppBackgroundController.update(1, localUri, appBgDim)
                     }
+                    AppToast.makeText(context, tr("背景已设置"), Toast.LENGTH_SHORT).show()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    AppToast.makeText(context, tr("图片设置失败"), Toast.LENGTH_SHORT).show()
                 }
-                val localUriStr = Uri.fromFile(file).toString()
-                appBgUri = localUriStr
-                prefs.customAppBackgroundUri = localUriStr
-                prefs.appBackgroundMode = 1
-                appBgMode = 1
-                AppBackgroundController.update(1, localUriStr, appBgDim)
-                AppToast.makeText(context, tr("背景已设置"), Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                AppToast.makeText(context, tr("背景设置失败"), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -259,10 +238,10 @@ fun SettingsTabScreen(
     // 排行榜「陈列方式」按钮跳入：动画滚动到神回设置分区。
     LaunchedEffect(focusGodSettings) {
         if (!focusGodSettings || godSettings == null) return@LaunchedEffect
-        val appearanceItems = if (onOpenThemePalette != null || onOpenCardTweaks != null) {
-            1 + (if (onOpenThemePalette != null) 1 else 0) + (if (onOpenCardTweaks != null) 1 else 0)
-        } else 0
-        val godIndex = appearanceItems + 9
+        val appearanceItems = 1 + (if (onOpenThemePalette != null) 1 else 0) +
+            (if (onOpenCardTweaks != null) 1 else 0)
+        // Discover, poster, background, reading heading, rotation, quality, haptics, page turn.
+        val godIndex = appearanceItems + 8
         settingsListState.animateScrollToItem(godIndex)
     }
     settingsListState.scrollTiltSource()
@@ -314,10 +293,10 @@ fun SettingsTabScreen(
             ) {
 
 
+                item(key = "appearance_heading", span = { GridItemSpan(maxLineSpan) }) {
+                    WenkuSectionHeader("01", "APPEARANCE", str.t("外观与主题"))
+                }
                 if (onOpenThemePalette != null || onOpenCardTweaks != null) {
-                    item(key = "appearance_heading", span = { GridItemSpan(maxLineSpan) }) {
-                        WenkuSectionHeader("01", "APPEARANCE", str.t("外观与主题"))
-                    }
                     onOpenThemePalette?.let { open ->
                         item(key = "theme_palette") {
                             SettingsNavigationCard(
@@ -337,7 +316,7 @@ fun SettingsTabScreen(
                 }
 
                 item(key = "discover_settings") {
-                    SettingsSection(str.t("书库与发现")) {
+                    SettingsGroup {
                         SettingsNavigationCard(
                             title = str.t("发现设置"),
                             symbol = WenkuSymbol.Discover,
@@ -349,7 +328,7 @@ fun SettingsTabScreen(
 
                 // Section 1: Splash Poster
                 item(key = "settings-开屏海报设置") {
-                    SettingsSection(str.t("开屏海报设置")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -368,6 +347,7 @@ fun SettingsTabScreen(
                                         if (!splashPosterUri.isNullOrEmpty()) {
                                             PullOutTextButton(
                                                 onClick = {
+                                                    AppearanceImports.cancel("custom_poster")
                                                     splashPosterUri = null
                                                     prefs.customSplashPosterUri = null
                                                     AppToast.makeText(context, tr("已还原默认海报"), Toast.LENGTH_SHORT).show()
@@ -430,7 +410,7 @@ fun SettingsTabScreen(
 
                 // Section: 软件背景
                 item(key = "settings-软件背景设置", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSection(str.t("软件背景设置")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -442,6 +422,7 @@ fun SettingsTabScreen(
                                     options = listOf(0 to tr("默认"), 1 to tr("自定义")),
                                     selected = appBgMode,
                                     onSelect = { mode ->
+                                        AppearanceImports.cancel("custom_app_bg")
                                         appBgMode = mode
                                         prefs.appBackgroundMode = mode
                                         AppBackgroundController.update(
@@ -548,6 +529,7 @@ fun SettingsTabScreen(
                                             AppActionButton(
                                                 text = str.t("恢复默认"),
                                                 onClick = {
+                                                    AppearanceImports.cancel("custom_app_bg")
                                                     appBgUri = null
                                                     prefs.customAppBackgroundUri = null
                                                     prefs.appBackgroundMode = 0
@@ -567,9 +549,18 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // Section 2: Orientation Lock
+                item(key = "reading_heading", span = { GridItemSpan(maxLineSpan) }) {
+                    WenkuSectionHeader("02", "READING", str.t("阅读与交互"))
+                }
+                item(key = "settings-reader-selection") {
+                    SettingsGroup {
+                        GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                            com.example.ui.reader.ReaderSelectionControls(prefs, Modifier.padding(16.dp))
+                        }
+                    }
+                }
                 item(key = "settings-屏幕方向") {
-                    SettingsSection(str.t("屏幕方向")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -601,7 +592,7 @@ fun SettingsTabScreen(
 
                 // Section 2.5: 画面与性能（渲染画质四档）
                 item(key = "settings-画面与性能", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSection(str.t("画面与性能")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -670,7 +661,7 @@ fun SettingsTabScreen(
 
                 // Section 3: Page Turn Effect
                 item(key = "settings-翻页效果") {
-                    SettingsSection(str.t("翻页效果")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -679,6 +670,7 @@ fun SettingsTabScreen(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                SettingsSectionHeader(str.t("翻页效果"))
                                 PageTurnType.entries.forEach { turnType ->
                                     PageTurnSelectorRow(
                                         title = turnType.title,
@@ -707,9 +699,11 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // Section 5: Health & Eye Protection
+                item(key = "care_heading", span = { GridItemSpan(maxLineSpan) }) {
+                    WenkuSectionHeader("03", "CARE", str.t("护眼与隐私"))
+                }
                 item(key = "settings-护眼与提醒", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSection(str.t("护眼与提醒")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -808,35 +802,6 @@ fun SettingsTabScreen(
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                // 在线漫画预加载策略：开启后移动网络不提前下载后面的页（省流量）
-                                var preloadWifiOnly by remember { mutableStateOf(prefs.preloadWifiOnly) }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Filled.Wifi, contentDescription = null, tint = MintPrimary)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column {
-                                            Text(str.t("仅 Wi-Fi 预加载漫画"), fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                    AppSwitch(
-                                        checked = preloadWifiOnly,
-                                        onCheckedChange = {
-                                            preloadWifiOnly = it
-                                            prefs.preloadWifiOnly = it
-                                        }
-                                    )
-                                }
 
                                 if (blueLightFilter) {
                                     Spacer(modifier = Modifier.height(10.dp))
@@ -879,7 +844,7 @@ fun SettingsTabScreen(
 
                 // Section 5.5: 隐私与安全（第七轮第 6.4 条）
                 item(key = "settings-隐私与安全", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSection(str.t("隐私与安全")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                             shape = RoundedCornerShape(16.dp)
@@ -945,36 +910,62 @@ fun SettingsTabScreen(
                 }
 
                 // Network toolbox: proxy, DoH and DNS ordering for every source.
-                item(key = "settings-网络工具箱") {
-                    SettingsSection(str.t("网络工具箱")) {
-                        onOpenNetworkToolbox?.let { open ->
-                            SettingsNavigationCard(
-                                title = str.t("网络工具箱"),
-                                subtitle = str.t("代理、DoH 与 IPv4 优先"),
-                                symbol = WenkuSymbol.Wifi,
-                                modifier = Modifier.testTag("network_toolbox_entry"),
-                                onClick = open
-                            )
+                item(key = "network_heading", span = { GridItemSpan(maxLineSpan) }) {
+                    WenkuSectionHeader("04", "NETWORK", str.t("网络与数据"))
+                }
+                item(key = "comic_preload_wifi") {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                            var preloadWifiOnly by remember { mutableStateOf(prefs.preloadWifiOnly) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.Wifi, contentDescription = null, tint = MintPrimary)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(str.t("仅 Wi-Fi 预加载漫画"), fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                AppSwitch(
+                                    checked = preloadWifiOnly,
+                                    onCheckedChange = {
+                                        preloadWifiOnly = it
+                                        prefs.preloadWifiOnly = it
+                                    }
+                                )
+                            }
                         }
                     }
                 }
-
-                // Section 6: Cache Management
-                item(key = "settings-存储管理") {
-                    SettingsSection(str.t("存储管理")) {
-                        onOpenCacheManager?.let { open ->
-                            SettingsNavigationCard(
-                                title = str.t("缓存管理"),
-                                subtitle = str.t("查看存储占用与离线文件"),
-                                symbol = WenkuSymbol.Folder,
-                                onClick = open
-                            )
-                        }
+                onOpenNetworkToolbox?.let { open ->
+                    item(key = "settings-网络工具箱") {
+                        SettingsNavigationCard(
+                            title = str.t("网络工具箱"),
+                            subtitle = str.t("代理、DoH 与 IPv4 优先"),
+                            symbol = WenkuSymbol.Wifi,
+                            modifier = Modifier.testTag("network_toolbox_entry"),
+                            onClick = open
+                        )
                     }
                 }
-
+                onOpenCacheManager?.let { open ->
+                    item(key = "settings-存储管理") {
+                        SettingsNavigationCard(
+                            title = str.t("缓存管理"),
+                            subtitle = str.t("查看存储占用与离线文件"),
+                            symbol = WenkuSymbol.Folder,
+                            onClick = open
+                        )
+                    }
+                }
                 item(key="user_backup") {
-                    SettingsSection(str.t("数据管理")) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsNavigationCard(
                             str.t("设备互传与备份"), WenkuSymbol.Sync,
                             modifier = Modifier.testTag("device_transfer_entry"),
@@ -988,9 +979,11 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // Section 7: Library Help & Manual
+                item(key = "help_heading", span = { GridItemSpan(maxLineSpan) }) {
+                    WenkuSectionHeader("05", "ABOUT", str.t("帮助与关于"))
+                }
                 item(key = "settings-帮助手册") {
-                    SettingsSection(str.t("帮助手册")) {
+                    SettingsGroup {
                         SettingsNavigationCard(
                             str.t("书库使用手册"), WenkuSymbol.Help,
                             modifier = Modifier.testTag("library_help_entry_card"),
@@ -1001,7 +994,7 @@ fun SettingsTabScreen(
 
                 // Section 8: About
                 item(key = "settings-关于", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsSection(str.t("关于")) {
+                    SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f).testTag("software-info"),
                             shape = RoundedCornerShape(16.dp)
@@ -1080,11 +1073,6 @@ fun SettingsTabScreen(
                     }
                 }
 
-                item(key = "language_section", span = { GridItemSpan(maxLineSpan) }) {
-                    // 语言：默认中文，可切英文。用的是设置页既有的分段选择器（LiquidSegmentedSelector），
-                    // 与屏幕方向、渲染画质完全同一套手感，没有另造控件。
-                    SettingsSectionHeader(str.t("界面语言"))
-                }
                 item(key = "language_card", span = { GridItemSpan(maxLineSpan) }) {
                     GlassCard(
                         modifier = Modifier.fillMaxWidth().testTag("settings_language_card"),
@@ -1115,8 +1103,7 @@ fun SettingsTabScreen(
                                     } else {
                                         com.example.i18n.AppLanguage.ZH
                                     }
-                                    com.example.i18n.AppLocale.language = language
-                                    prefs.appLanguage = language.tag
+                                    com.example.i18n.syncReaderLanguage(context, language)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1149,44 +1136,6 @@ fun SettingsTabScreen(
         )
     }
 
-    if (showAddCategoryDialog) {
-        PullOutAlertDialog(
-            onDismissRequest = { showAddCategoryDialog = false },
-            title = { Text(tr("新建分类"), fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = newCategoryText,
-                    onValueChange = { newCategoryText = it },
-                    label = { Text(tr("名称")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                DialogLiquidGlass(fillMaxSize = false) {
-                    AppActionButton(
-                        text = tr("新建"),
-                        onClick = {
-                            if (newCategoryText.isNotBlank()) {
-                                onAddCategory(newCategoryText.trim())
-                                newCategoryText = ""
-                                showAddCategoryDialog = false
-                                AppToast.makeText(context, tr("新建成功"), Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        variant = AppButtonVariant.Primary,
-                        buttonSize = AppButtonSize.Small
-                    )
-                }
-            },
-            dismissButton = {
-                PullOutTextButton(onClick = { showAddCategoryDialog = false }) {
-                    Text(tr("取消"))
-                }
-            },
-            shape = RoundedCornerShape(16.dp)
-        )
-    }
 
     /* ── 隐私模式窗口组（第七轮第 6.4 条）：设置 PIN / 验证进入 / 管理悬浮窗 ══ */
     // 首次开启：6 位 PIN 设置流程（输入 + 二次确认），完成后直接跳转隐私管理窗口
@@ -1294,9 +1243,8 @@ private fun SettingsNavigationCard(
 }
 
 @Composable
-private fun SettingsSection(title: String, content: @Composable () -> Unit) {
+private fun SettingsGroup(content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingsSectionHeader(title)
         content()
     }
 }

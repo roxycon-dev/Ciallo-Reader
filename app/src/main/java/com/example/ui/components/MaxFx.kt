@@ -7,21 +7,18 @@
  */
 package com.example.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.geometry.center
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
@@ -39,34 +36,56 @@ private val GLASS_SHEEN_COLORS = listOf(
     Color.Transparent
 )
 
-/**
- * MAX 档专属：每 ~6s 一道柔和光带斜向掠过卡面。
- * 必须挂在卡片 `.clip(shape)` 之后（自动被圆角裁剪）。
- */
+// A single animation runs only while a visible MAX card uses it. The state is read in draw.
+internal class GlassClock {
+    var users by androidx.compose.runtime.mutableIntStateOf(0)
+    val elapsed = androidx.compose.runtime.mutableFloatStateOf(0f)
+}
+
+internal val LocalGlassClock = androidx.compose.runtime.staticCompositionLocalOf<GlassClock?> { null }
+
+@Composable
+internal fun rememberGlassClock(): GlassClock {
+    val clock = androidx.compose.runtime.remember { GlassClock() }
+    val running by androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { clock.users > 0 } }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(running, lifecycle) {
+        if (!running) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            val start = androidx.compose.animation.core.withInfiniteAnimationFrameMillis { it }
+            val elapsed = clock.elapsed.floatValue.toLong()
+            // Common period for the 3/3.5/6/8 second default effects.
+            while (true) androidx.compose.animation.core.withInfiniteAnimationFrameMillis {
+                clock.elapsed.floatValue = ((elapsed + it - start) % 168_000L).toFloat()
+            }
+        }
+    }
+    return clock
+}
+
+@Composable
+internal fun glassTime(): androidx.compose.runtime.State<Float>? {
+    if (LocalRenderQuality.current != RenderQuality.MAX || com.example.ui.feedback.LocalReduceMotion.current) return null
+    val clock = LocalGlassClock.current ?: return null
+    androidx.compose.runtime.DisposableEffect(clock) {
+        clock.users++
+        onDispose { clock.users-- }
+    }
+    return clock.elapsed
+}
+
 @Composable
 fun Modifier.glassSheen(): Modifier {
-    if (LocalRenderQuality.current != RenderQuality.MAX) return this
-    val transition = rememberInfiniteTransition(label = "glassSheen")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Restart),
-        label = "glassSheenPhase"
-    )
-    return this.drawBehind {
+    val time = glassTime() ?: return this
+    return drawWithCache {
         val travel = size.width * 2f + size.height
-        val bandWidth = size.width * 0.55f
-        val x = -size.width * 0.75f + phase * travel
-        rotate(degrees = -24f, pivot = center) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = GLASS_SHEEN_COLORS,
-                    startX = x,
-                    endX = x + bandWidth
-                ),
-                topLeft = Offset(x, -size.height),
-                size = Size(bandWidth, size.height * 3f)
-            )
+        val width = size.width * .55f
+        val brush = Brush.horizontalGradient(GLASS_SHEEN_COLORS, 0f, width)
+        onDrawBehind {
+            val x = -size.width * .75f + time.value % 6000f / 6000f * travel
+            rotate(-24f, center) {
+                translate(x, -size.height) { drawRect(brush, size = Size(width, size.height * 3f)) }
+            }
         }
     }
 }
@@ -135,64 +154,24 @@ private const val AURA_ALPHA_MAX = 0.34f
 fun Modifier.maxCardAura(
     primary: Color,
     secondary: Color,
-    cornerRadiusDp: Float = 24f
+    shape: androidx.compose.ui.graphics.Shape,
 ): Modifier {
-    if (LocalRenderQuality.current != RenderQuality.MAX) return this
-    val transition = rememberInfiniteTransition(label = "cardAura")
-    val breathe by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "auraBreathe"
-    )
-    val hueShift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing), RepeatMode.Restart),
-        label = "auraHue"
-    )
-
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val insetPx = with(density) { AURA_INSET_DP.dp.toPx() }
-    val widthPx = with(density) { AURA_WIDTH_DP.dp.toPx() }
-    // 圆角跟随卡片：向内缩 inset 后半径同步减小，细边才与卡片边缘保持等距
-    val radiusPx = (with(density) { cornerRadiusDp.dp.toPx() } - insetPx).coerceAtLeast(0f)
-
-    return this.drawBehind {
-        val w = size.width
-        val h = size.height
-        // 细边完全在内：左右各留 inset+width/2，不足则放弃（极小卡片不画）
-        val margin = insetPx + widthPx / 2f
-        if (w <= margin * 2f || h <= margin * 2f) return@drawBehind
-
-        val breathT = sin(breathe * PI.toFloat()).let { if (it < 0) -it else it }
-        val glowAlpha = AURA_ALPHA_MIN + (AURA_ALPHA_MAX - AURA_ALPHA_MIN) * breathT
-
-        // 色相插值：primary → secondary → primary 循环
-        val c1 = lerpColor(primary, secondary, hueShift)
-        val c2 = lerpColor(secondary, primary, hueShift)
-
-        drawRoundRect(
-            brush = Brush.sweepGradient(
-                colors = listOf(
-                    c1.copy(alpha = glowAlpha),
-                    c2.copy(alpha = glowAlpha),
-                    c1.copy(alpha = glowAlpha)
-                ),
-                center = center
-            ),
-            topLeft = Offset(insetPx, insetPx),
-            size = Size(w - insetPx * 2f, h - insetPx * 2f),
-            cornerRadius = CornerRadius(radiusPx),
-            style = Stroke(width = widthPx)
-        )
+    val time = glassTime() ?: return this
+    return drawWithCache {
+        val inset = AURA_INSET_DP.dp.toPx()
+        val stroke = Stroke(AURA_WIDTH_DP.dp.toPx())
+        val bounds = Size((size.width - inset * 2).coerceAtLeast(0f), (size.height - inset * 2).coerceAtLeast(0f))
+        val outline = shape.createOutline(bounds, layoutDirection, this)
+        val first = Brush.sweepGradient(listOf(primary, secondary, primary), bounds.center)
+        val second = Brush.sweepGradient(listOf(secondary, primary, secondary), bounds.center)
+        onDrawBehind {
+            val breathe = kotlin.math.abs(sin(time.value / 3000f * PI.toFloat()))
+            val glow = AURA_ALPHA_MIN + (AURA_ALPHA_MAX - AURA_ALPHA_MIN) * breathe
+            val hue = kotlin.math.abs(time.value % 8000f / 4000f - 1f)
+            translate(inset, inset) {
+                drawOutline(outline, first, alpha = glow * hue, style = stroke)
+                drawOutline(outline, second, alpha = glow * (1f - hue), style = stroke)
+            }
+        }
     }
 }
-
-private fun lerpColor(a: Color, b: Color, t: Float): Color =
-    Color(
-        red = a.red + (b.red - a.red) * t,
-        green = a.green + (b.green - a.green) * t,
-        blue = a.blue + (b.blue - a.blue) * t,
-        alpha = a.alpha
-    )

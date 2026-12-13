@@ -1,5 +1,9 @@
 package com.example.ui.feedback
 
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -103,6 +107,25 @@ object AppMotion {
 /** 系统「减少动态效果」：由 MainActivity 注入（读 Settings.Global.ANIMATOR_DURATION_SCALE）。 */
 val LocalReduceMotion = compositionLocalOf { false }
 
+// Standalone surfaces may not have an Activity host. Hosted controls reuse the
+// Activity observation instead of registering one ContentObserver per control.
+internal val LocalSystemMotion = compositionLocalOf<Boolean?> { null }
+
+@Composable
+internal fun ProvideMotionIfUnhosted(content: @Composable () -> Unit) {
+    if (LocalSystemMotion.current != null) {
+        content()
+        return
+    }
+    val system = systemReduceMotion()
+    CompositionLocalProvider(
+        LocalSystemMotion provides system,
+        LocalReduceMotion provides (LocalReduceMotion.current || system ||
+            com.example.ui.components.LocalRenderQuality.current.minimal),
+        content = content
+    )
+}
+
 /** 触觉开关（设置项，默认开）。 */
 val LocalHapticsEnabled = compositionLocalOf { true }
 
@@ -140,12 +163,45 @@ class AppHaptics(
     private val context: android.content.Context,
     private val enabled: () -> Boolean,
 ) {
+    private val motor: Vibrator? by lazy { vibrator()?.takeIf { it.hasVibrator() } }
+    private val patterns by lazy {
+        if (Build.VERSION.SDK_INT >= 30) motor?.let(::primitivePatterns) else null
+    }
+
+    @RequiresApi(30)
+    private fun primitivePatterns(vibrator: Vibrator): Map<HapticKind, VibrationEffect> {
+        val tick = if (Build.VERSION.SDK_INT >= 31) VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            else VibrationEffect.Composition.PRIMITIVE_TICK
+        val click = VibrationEffect.Composition.PRIMITIVE_CLICK
+        val thud = if (Build.VERSION.SDK_INT >= 31) VibrationEffect.Composition.PRIMITIVE_THUD else click
+        val supported = vibrator.arePrimitivesSupported(tick, click, thud)
+        return buildMap {
+            fun add(kind: HapticKind, primitive: Int, strength: Float) {
+                put(kind, VibrationEffect.startComposition().addPrimitive(primitive, strength).compose())
+            }
+            if (supported[0]) add(HapticKind.SELECTION, tick, .40f)
+            if (supported[1]) {
+                if (!supported[0]) add(HapticKind.SELECTION, click, .25f)
+                add(HapticKind.LIGHT, click, .42f)
+                add(HapticKind.MEDIUM, click, .68f)
+                add(HapticKind.HEAVY, if (supported[2]) thud else click, .86f)
+                put(HapticKind.SUCCESS, VibrationEffect.startComposition()
+                    .addPrimitive(click, .38f).addPrimitive(click, .78f, 52).compose())
+            }
+        }
+    }
+
     fun perform(kind: HapticKind) {
         if (!HapticsGate.enabled) return
         if (!enabled()) return
         runCatching {
-            val vibrator = vibrator() ?: return
-            if (!vibrator.hasVibrator()) return
+            val vibrator = motor ?: return
+            if (android.provider.Settings.System.getInt(context.contentResolver,
+                    android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
+            if (Build.VERSION.SDK_INT >= 30) {
+                val effect = runCatching { patterns?.get(kind) }.getOrNull()
+                if (effect != null && runCatching { vibrator.vibrate(effect) }.isSuccess) return
+            }
             val (millis, amplitude) = when (kind) {
                 HapticKind.SELECTION -> 8L to 48      // 轻 tick
                 HapticKind.LIGHT -> 12L to 110        // light impact
@@ -202,6 +258,7 @@ fun rememberAppHaptics(): AppHaptics {
  */
 @Composable
 fun systemReduceMotion(): Boolean {
+    LocalSystemMotion.current?.let { return it }
     val context = LocalContext.current
     val scaleKeys = remember {
         listOf(

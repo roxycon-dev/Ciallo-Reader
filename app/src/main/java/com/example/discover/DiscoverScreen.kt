@@ -131,7 +131,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val selected = store.selection("categories") - DiscoverTaxonomy.roots.map { it.id }.toSet()
     val blocked = store.selection("blocked")
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var statusFilter by rememberSaveable(sourceId) { mutableStateOf(com.example.i18n.AppLocale.t("全部")) }
+    var statusFilter by rememberSaveable(sourceId) { mutableStateOf(SerialStatus.ALL) }
     var nativeFeed by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("feed_$sourceId", "native").ifBlank { null }) }
     var nativeCategory by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("category_$sourceId", "").ifBlank { null }) }
     var noticesExpanded by remember { mutableStateOf(false) }
@@ -180,7 +180,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var filterScanCount by remember(viewportKey, statusFilter) { mutableIntStateOf(0) }
     LaunchedEffect(rows.size, state.loading, state.more, viewportKey, statusFilter) {
         if (!state.loading && rows.size < 4 && state.more.isNotEmpty() && filterScanCount < 3 &&
-            (selected.isNotEmpty() || effectiveStatus != com.example.i18n.AppLocale.t("全部") || (nativeFeed == null && dimension == DiscoverDimension.UPDATES && range != com.example.i18n.AppLocale.t("最新")))) {
+            (selected.isNotEmpty() || effectiveStatus != SerialStatus.ALL || (nativeFeed == null && dimension == DiscoverDimension.UPDATES && range != "最新"))) {
             filterScanCount++; model.more()
         }
     }
@@ -201,7 +201,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         else onOpen(work.book)
     }
     fun switch(next: DiscoverDimension) { light(); nativeFeed = null; nativeCategory = null
-        dimension = next; statusFilter = com.example.i18n.AppLocale.t("全部"); range = store.string("range_${next.name}", next.ranges.first()).takeIf { it in next.ranges } ?: next.ranges.first() }
+        dimension = next; statusFilter = SerialStatus.ALL; range = store.string("range_${next.name}", next.ranges.first()).takeIf { it in next.ranges } ?: next.ranges.first() }
     fun follow(work: DiscoverWork, next: Boolean) {
         light()
         val followed = work.variants.filter { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys }
@@ -229,25 +229,12 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         (dimension != DiscoverDimension.RANKING || nativeFeed != null || nativeCategory != null || selected.isNotEmpty())
     val browseControls: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().wenkuTabTitle(1, strength = .55f).testTag("discover_partition"),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DiscoverPartition.entries.forEach { option ->
-                                WenkuTextButton(
-                                    option.label, { onPartition(option) },
-                                    modifier = Modifier.weight(1f).semantics { this.selected = partition == option },
-                                    selected = partition == option,
-                                    wenkuSymbol = if (option == DiscoverPartition.COMIC) WenkuSymbol.Image else WenkuSymbol.Book,
-                                )
-                            }
-                        }
                         val native = nativeFeed != null || nativeCategory != null
                         val feeds = if (nativeFeed != null && sourceId != "aggregate") currentCatalogs.flatMap { it.feeds }.distinctBy { it.id } else emptyList()
                         val ranges = if (!native && availableRanges.size > 1) availableRanges else emptyList()
-                        val statusKnown = currentCatalogs.any { c -> c.statuses.isNotEmpty() || c.categories.any { serialLabel(it.label) in setOf(com.example.i18n.AppLocale.t("连载"), com.example.i18n.AppLocale.t("完结")) } } ||
-                            state.entries.any { e -> activeSources.any { it.id == e.book.sourceId } && serialLabel(e.book.discoverStatus) in setOf(com.example.i18n.AppLocale.t("连载"), com.example.i18n.AppLocale.t("完结")) }
-                        val unknownStatus = state.entries.any { serialLabel(it.book.discoverStatus) == com.example.i18n.AppLocale.t("状态未知") }
+                        val statusKnown = currentCatalogs.any { c -> c.statuses.isNotEmpty() || c.categories.any { serialStatus(it.label).isActiveOrComplete } } ||
+                            state.entries.any { e -> activeSources.any { it.id == e.book.sourceId } && serialStatus(e.book.discoverStatus).isActiveOrComplete }
+                        val unknownStatus = state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN }
                         Box(Modifier.wenkuTabTitle(2, strength = .55f)) {
                         DiscoverFilters(
                             tabs = listOf(com.example.i18n.AppLocale.t("推荐") to native) + availableDimensions.map { com.example.i18n.tr(it.label) to (!native && dimension == it) },
@@ -257,8 +244,14 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             onRemove = { store.put("categories", selected - it) }, onClear = { store.put("categories", emptySet()) },
                             refreshing = state.loading, onRefresh = { light(); model.refresh() },
                             sorts = if (feeds.isNotEmpty()) feeds.map { com.example.i18n.tr(it.label) to (nativeFeed == it.id || (nativeFeed == "native" && it == feeds.first())) } else ranges.map { com.example.discover.discoverRangeLabel(it) to (range == it) },
-                            onSort = { index -> light(); if (feeds.isNotEmpty()) { nativeFeed = feeds[index].id; nativeCategory = null; statusFilter = com.example.i18n.AppLocale.t("全部") } else { range = ranges[index]; statusFilter = com.example.i18n.AppLocale.t("全部") } },
-                            statuses = if (statusKnown && statusScope.showStatusChoices) listOf(com.example.i18n.AppLocale.t("全部"), com.example.i18n.AppLocale.t("连载"), com.example.i18n.AppLocale.t("完结")) + (if (state.entries.any { serialLabel(it.book.discoverStatus) == com.example.i18n.AppLocale.t("停更") }) listOf(com.example.i18n.AppLocale.t("停更")) else emptyList()) + (if (unknownStatus) listOf(com.example.i18n.AppLocale.t("状态未知")) else emptyList()) else emptyList(),
+                            onSort = { index -> light(); if (feeds.isNotEmpty()) { nativeFeed = feeds[index].id; nativeCategory = null; statusFilter = SerialStatus.ALL } else { range = ranges[index]; statusFilter = SerialStatus.ALL } },
+                            statuses = if (statusKnown && statusScope.showStatusChoices) buildList {
+                                add(SerialStatus.ALL)
+                                add(SerialStatus.ONGOING)
+                                add(SerialStatus.COMPLETED)
+                                if (state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.HIATUS }) add(SerialStatus.HIATUS)
+                                if (unknownStatus) add(SerialStatus.UNKNOWN)
+                            } else emptyList(),
                             status = effectiveStatus, statusHint = statusScope.hint, onStatus = { light(); statusFilter = it })
                         }
         }
@@ -272,7 +265,23 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 onTitleClick = { scope.launch { if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0) } },
                 titleColor = glassTitleColor(), trailing = {
                     Row {
-                        downloadEntry()
+                        // Keep the partition switch reachable after the filter rows scroll away.
+                    Row(Modifier.testTag("discover_partition").widthIn(max = 144.dp)
+                        .horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        DiscoverPartition.entries.forEach { option ->
+                            val active = option == partition
+                            Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                                .discoverPressSelect(active) { onPartition(option) },
+                                contentAlignment = Alignment.Center) {
+                                Text(option.label, Modifier.clip(CircleShape)
+                                    .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else glassTitleColor(),
+                                    style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                        }
+                    }
+                    downloadEntry()
                         PullOutIconButton(
                             icon = Icons.Outlined.Tune,
                             contentDescription = com.example.i18n.AppLocale.t("发现设置"),
@@ -356,9 +365,9 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     if (rows.isEmpty() && !state.loading) item(span = { GridItemSpan(maxLineSpan) }) {
                         DiscoverGlass(Modifier.fillMaxWidth()) {
                             DiscoverEmptyState(if (selected.isNotEmpty()) MascotSpriteSheet.sadDrawable else MascotSpriteSheet.idleDrawable,
-                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("已加载作品暂无匹配") else if (selected.isNotEmpty() || statusFilter != com.example.i18n.AppLocale.t("全部")) com.example.i18n.AppLocale.t("换个分类，遇见新故事") else com.example.i18n.AppLocale.t("这个书源暂时没有数据"),
-                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("还有更多原站内容，可以继续查找") else if (selected.isNotEmpty()) com.example.i18n.AppLocale.t("试试其他分类，或清除筛选继续浏览") else com.example.i18n.AppLocale.t("下拉刷新，或换个书源继续发现"), actionLabel = if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("继续查找") else if (selected.isNotEmpty() || statusFilter != com.example.i18n.AppLocale.t("全部")) com.example.i18n.AppLocale.t("清除筛选") else com.example.i18n.AppLocale.t("原站推荐"),
-                                onActionClick = { if (state.more.isNotEmpty()) model.more() else if (selected.isNotEmpty() || statusFilter != com.example.i18n.AppLocale.t("全部")) { store.put("categories", emptySet()); statusFilter = com.example.i18n.AppLocale.t("全部") }
+                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("已加载作品暂无匹配") else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) com.example.i18n.AppLocale.t("换个分类，遇见新故事") else com.example.i18n.AppLocale.t("这个书源暂时没有数据"),
+                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("还有更多原站内容，可以继续查找") else if (selected.isNotEmpty()) com.example.i18n.AppLocale.t("试试其他分类，或清除筛选继续浏览") else com.example.i18n.AppLocale.t("下拉刷新，或换个书源继续发现"), actionLabel = if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("继续查找") else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) com.example.i18n.AppLocale.t("清除筛选") else com.example.i18n.AppLocale.t("原站推荐"),
+                                onActionClick = { if (state.more.isNotEmpty()) model.more() else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) { store.put("categories", emptySet()); statusFilter = SerialStatus.ALL }
                                     else { nativeFeed = "native"; nativeCategory = null } })
                         }
                     }
@@ -459,26 +468,5 @@ internal fun DiscoverChip(label: String, selected: Boolean, onClick: () -> Unit,
     }
 }
 
-/**
- * 把源站返回的状态归一化成界面用的三种状态之一。
- *
- * 注意 `when` 的条件里**中文原文必须单独列出来**：书源返回的是中文（"连载"/"已完结"…），
- * 而 `AppLocale.t("连载")` 在英文模式下是 "Ongoing" —— 只用 `t(...)` 当 key 的话，
- * 英文模式下所有中文状态都会掉进 `else` 变成"状态未知"。
- */
-internal fun serialLabel(status: String?): String = when (status?.trim()?.lowercase(java.util.Locale.ROOT)) {
-    "ongoing", "publishing", "serial", "连载", "連載", "连载中", "連載中", "1" -> com.example.i18n.AppLocale.t("连载")
-    "completed", "complete", "finished", "ended", "完结", "完結", "已完结", "已完結", "2" -> com.example.i18n.AppLocale.t("完结")
-    "hiatus", "cancelled", "停更", "休刊", "暂停更新", "已暂停", "3", "4" -> com.example.i18n.AppLocale.t("停更")
-    else -> com.example.i18n.AppLocale.t("状态未知")
-}
-internal fun filterWorkStatus(works: List<DiscoverWork>, status: String): List<DiscoverWork> =
-    if (status == com.example.i18n.AppLocale.t("全部")) works else works.mapNotNull { work ->
-        work.variants.filter { serialLabel(it.book.discoverStatus) == status }.takeIf { it.isNotEmpty() }?.let { work.copy(variants = it) }
-    }
-internal fun workStatus(work: DiscoverWork): String {
-    val statuses = work.variants.map { serialLabel(it.book.discoverStatus) }.toSet()
-    return listOf(com.example.i18n.AppLocale.t("完结"), com.example.i18n.AppLocale.t("连载"), com.example.i18n.AppLocale.t("停更")).firstOrNull { it in statuses } ?: com.example.i18n.AppLocale.t("状态未知")
-}
 internal fun dateLabel(time: Long?): String = time?.let {
     java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it)) } ?: com.example.i18n.AppLocale.t("未提供")

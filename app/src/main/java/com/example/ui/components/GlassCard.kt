@@ -301,7 +301,6 @@ fun GlassCard(
     }
     // 任务书二：描边由纯白改为「白 × 主题色」混合
     val strokeTint = remember(primary) { lerp(Color.White, primary, 0.38f) }
-    val prismColors = rememberCrystalPrismColors()
     val backdrop = LocalGlassBackdrop.current
     val preBlurred = LocalPreBlurredGlass.current
     val quality = LocalRenderQuality.current
@@ -398,16 +397,16 @@ fun GlassCard(
     val entrance = 1f
 
     // Layer 2/3/4（物理光路）与 Layer 5/6（棱镜描边 + 内倒角）的预录缓存层
-    val lightPathLayer = rememberGraphicsLayer()
+    val lightPathLayer = if (quality > RenderQuality.LOW) rememberGraphicsLayer() else null
     var lightPathKey by remember { mutableStateOf<GlassDecoKey?>(null) }
-    val edgeLayer = rememberGraphicsLayer()
+    val edgeLayer = if (quality > RenderQuality.LOW) rememberGraphicsLayer() else null
     var edgeKey by remember { mutableStateOf<GlassDecoKey?>(null) }
 
     // 压痕状态：seed 仅在手指落下（DOWN）时刷新 → 轮廓每按一次重建一次并缓存，
     // 同一次按压过程中 Path 固定不变，绘制期零重建（任务书 §3/§6.1）。
     // 注意：此随机仅用于视觉扰动噪声，与安全无关。
     var indentSeed by remember { mutableStateOf(System.currentTimeMillis()) }
-    val dentOutline = remember(indentSeed) { buildIndentUnitPath(indentSeed) }
+    val dentOutline = if (isMax) remember(indentSeed) { buildIndentUnitPath(indentSeed) } else null
     // HSL 转换缓冲：组合期分配一次，绘制期每帧复用（避免按压动画期间逐帧小分配）
     val hslBuf = remember { FloatArray(3) }
 
@@ -520,29 +519,16 @@ fun GlassCard(
                 } else {
                     Modifier
                         // Layer 7A: 宽域环境扩散彩色柔光（Atmospheric Bloom）；极致档更浓
-                        .then(Modifier.composed {
-                            val tiltMag = (abs(tiltX) + abs(tiltY)).coerceAtMost(tweaks.tiltMaxDeg * 2f)
-                            val pressLift by animateFloatAsState(
-                                targetValue = if (isMax && handDown) 12f + tiltMag * 1.2f else 12f,
-                                animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-                                label = "cardPressLift"
-                            )
-                            Modifier.consistentShadow(
-                                elevation = pressLift.dp,
-                                shape = effectiveShape,
-                                ambientColor = primary.copy(alpha = if (quality == RenderQuality.MAX) 0.16f else 0.10f),
-                                spotColor = primary.copy(
-                                    alpha = if (quality == RenderQuality.MAX) (0.20f + 0.10f * tiltMag / 12f).coerceAtMost(0.30f) else 0.14f
-                                )
-                            )
-                        })
-                        // Layer 7B: 近距离接触暗部阴影（Ambient Occlusion）
                         .consistentShadow(
-                            elevation = 4.dp,
+                            elevation = {
+                                val tilt = if (isMax && handDown) (abs(tiltX) + abs(tiltY)).coerceAtMost(tweaks.tiltMaxDeg * 2f) else 0f
+                                (12f + tilt * 1.2f).dp
+                            },
                             shape = effectiveShape,
-                            ambientColor = Color.Black.copy(alpha = 0.08f),
-                            spotColor = Color.Black.copy(alpha = 0.15f)
+                            ambientColor = primary.copy(alpha = if (isMax) .16f else .10f),
+                            spotColor = primary.copy(alpha = if (isMax) .20f else .14f)
                         )
+                        // Layer 7B: 近距离接触暗部阴影（Ambient Occlusion）
                 }
             )
             // MAX 档：A2 极光呼吸辉光（secondary 与 tertiary 混合 → 彩色主题色点缀）
@@ -554,7 +540,7 @@ fun GlassCard(
                         blue = secondary.blue + (tertiary.blue - secondary.blue) * 0.45f,
                         alpha = secondary.alpha
                     )
-                    Modifier.maxCardAura(primary = primary, secondary = auroraSecondary)
+                    Modifier.maxCardAura(primary = primary, secondary = auroraSecondary, shape = effectiveShape)
                 } else {
                     Modifier
                 }
@@ -573,28 +559,30 @@ fun GlassCard(
                         surfaceColor = themedTint.copy(alpha = 0.70f),
                         blurRadiusPx = cardBlurRadiusPx
                     )
-                    backdrop != null -> Modifier.liquidGlass(
-                        backdrop = backdrop,
-                        shape = effectiveShape,
-                        surfaceColor = themedTint.copy(alpha = 0.70f),
-                        blurRadius = tweaks.blurRadiusDp.dp,
-                        // 极致档开启 AGSL 折射透镜（API<33 由 vendor 自动跳过）。
-                        // 参数已驯化（10/18dp），配合三重安全网：
-                        // ① vendor 构建异常 try/catch 降级；② 启动看门狗连崩两次自动回"高"；
-                        // ③ 折射仅作用于被裁剪的边缘环，主体模糊不受影响。
-                        refraction = quality == RenderQuality.MAX,
-                        refractionHeight = if (quality == RenderQuality.MAX) 10.dp else 16.dp,
-                        refractionAmount = if (quality == RenderQuality.MAX) 18.dp else 28.dp,
-                        saturation = if (quality == RenderQuality.MAX) 1.45f else 1.30f
-                    )
+                    backdrop != null -> remember(backdrop, effectiveShape, themedTint, tweaks.blurRadiusDp, quality) {
+                        Modifier.liquidGlass(
+                            backdrop = backdrop,
+                            shape = effectiveShape,
+                            surfaceColor = themedTint.copy(alpha = 0.70f),
+                            blurRadius = tweaks.blurRadiusDp.dp,
+                            // 极致档开启 AGSL 折射透镜（API<33 由 vendor 自动跳过）。
+                            // 参数已驯化（10/18dp），配合三重安全网：
+                            // ① vendor 构建异常 try/catch 降级；② 启动看门狗连崩两次自动回"高"；
+                            // ③ 折射仅作用于被裁剪的边缘环，主体模糊不受影响。
+                            refraction = quality == RenderQuality.MAX,
+                            refractionHeight = if (quality == RenderQuality.MAX) 10.dp else 16.dp,
+                            refractionAmount = if (quality == RenderQuality.MAX) 18.dp else 28.dp,
+                            saturation = if (quality == RenderQuality.MAX) 1.45f else 1.30f
+                        )
+                    }
                     else -> Modifier.background(themedTint)
                 }
             )
             // 极致档专属：每 ~6s 一道柔和光带斜向掠过卡面（被卡片圆角自动裁剪）
-            .then(if (quality == RenderQuality.MAX) Modifier.glassSheen() else Modifier)
+            .then(if (isMax) Modifier.glassSheen() else Modifier)
             // MAX 档：珠光微光层（ShimmerFy 思路）
             .then(
-                if (quality == RenderQuality.MAX) {
+                if (isMax) {
                     Modifier.shimmerPearl(baseColor = primary)
                 } else {
                     Modifier
@@ -617,7 +605,7 @@ fun GlassCard(
                 // 松手软弹簧带轻微低弹过冲，钳制防止出现负强度（负 alpha / 反向提亮）
                 val indentIntensity = pressAnim.value.coerceIn(0f, 1f)
                 val strengthMult = tweaks.pressStrength.coerceIn(0f, 2f)
-                if (isMax && indentIntensity > 0.004f && strengthMult > 0f) {
+                if (dentOutline != null && indentIntensity > 0.004f && strengthMult > 0f) {
                     val cx = if (pressPos == Offset.Zero) size.width / 2f
                              else pressPos.x.coerceIn(0f, size.width)
                     val cy = if (pressPos == Offset.Zero) size.height / 2f
@@ -813,6 +801,7 @@ fun GlassCard(
             }
             // Layer 2, 3, 4: 物理光路（对角高光 + 顶棱聚光 + 底部焦散晕染）
             .drawWithContent {
+                if (lightPathLayer == null) { drawContent(); return@drawWithContent }
                 // 毛玻璃厚度感知补偿（无需背景图也可见）：
                 // 真实磨砂玻璃板越厚 → 透光越散、表面镜面反射越弥散；越薄则反射越锐利。
                 // 以出厂默认 22dp 为中性零点双向映射（默认视觉与历史版本完全一致），
@@ -893,7 +882,7 @@ fun GlassCard(
             // Layer 6 + 内倒角：水晶棱镜色散边框 + 物理倒角内凹高光边（共用一次 Outline 创建）
             // 流畅档降级为单色细描边（省掉 sweep 渐变与双层描边录制）
             .then(
-                if (quality <= RenderQuality.LOW) {
+                if (edgeLayer == null) {
                     Modifier.border(1.dp, strokeTint.copy(alpha = 0.28f), effectiveShape)
                 } else {
                     Modifier.drawWithContent {
@@ -903,11 +892,7 @@ fun GlassCard(
                             edgeKey = key
                             val w = size.width
                             val h = size.height
-                            val borderAlpha = ((if (isPressed) 0.55f else 0.40f) *
-                                if (quality == RenderQuality.MAX) 1.35f else 1f).coerceAtMost(0.8f)
-                            val borderWidthPx = 1.3.dp.toPx()
-                            val bevelWidthPx = 1.dp.toPx()
-                            // 用节点精确尺寸建 Outline（层尺寸向上取整仅防子像素裁边，不参与几何计算）
+                            val bevelWidthPx = if (isPressed) 1.dp.toPx() else .8.dp.toPx()
                             val outline = effectiveShape.createOutline(Size(w, h), layoutDirection, this)
 
                             edgeLayer.record(
@@ -916,24 +901,6 @@ fun GlassCard(
                                 density = this
                             ) {
                                 // 6. 全向水晶棱镜色散描边
-                                val prismBrush = Brush.sweepGradient(
-                                    colors = prismColors.map { it.copy(alpha = borderAlpha) },
-                                    center = Offset(w / 2f, h / 2f)
-                                )
-                                when (outline) {
-                                    is Outline.Rounded -> drawRoundRect(
-                                        brush = prismBrush,
-                                        cornerRadius = outline.roundRect.topLeftCornerRadius,
-                                        style = Stroke(width = borderWidthPx)
-                                    )
-                                    is Outline.Rectangle -> drawRect(
-                                        brush = prismBrush,
-                                        style = Stroke(width = borderWidthPx)
-                                    )
-                                    else -> Unit
-                                }
-
-                                // 物理倒角内凹高光边（Inner Bevel Light）—— 白 × 主题色混合
                                 val lightBrush = Brush.linearGradient(
                                     colors = listOf(
                                         strokeTint.copy(alpha = 0.35f),

@@ -50,11 +50,11 @@ internal fun Modifier.comicChapterEdgeSwipe(
     val scope = rememberCoroutineScope()
     val vertical = direction == ComicDirection.TTB
     val sign = if (direction == ComicDirection.RTL) -1f else 1f
-    pointerInput(direction, bounce) {
+    pointerInput(direction, bounce, nativeOnlyWithoutDistance) {
         val threshold = 48.dp.toPx()
         val slop = viewConfiguration.touchSlop
-        val span = (if (vertical) size.height else size.width).toFloat()
         awaitEachGesture {
+            val span = (if (vertical) size.height else size.width).toFloat().coerceAtLeast(1f)
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (down.isConsumed || latestZoomed()) return@awaitEachGesture
             val zone = latestZones.zoneAt(down.position, size)
@@ -114,4 +114,16 @@ internal fun Modifier.comicChapterEdgeSwipe(
     }.graphicsLayer {
         if (vertical) translationY = offset.value else translationX = offset.value
     }
+}
+
+/** An outward swipe starting in the system back strip is not a magnetic turn
+ * when both the next spread and the corresponding adjacent chapter are absent. */
+internal fun comicSwipeBelongsToSystem(
+    x: Float, width: Float, edge: Float, delta: Float, rtl: Boolean,
+    current: Int, count: Int, hasPrevious: Boolean, hasNext: Boolean
+): Boolean {
+    if (delta == 0f || count <= 0) return false
+    if (delta > 0f && x > edge || delta < 0f && x < width - edge) return false
+    val previous = (delta > 0f) != rtl
+    return if (previous) current == 0 && !hasPrevious else current == count - 1 && !hasNext
 }

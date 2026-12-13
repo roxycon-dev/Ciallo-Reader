@@ -15,11 +15,13 @@ import com.example.data.Chapter
 import com.example.data.decodeBookSpans
 import com.example.data.spansIn
 
-internal fun layoutBookSpans(chapter: Chapter?, indent: Boolean): List<BookTextSpan> {
+internal fun layoutBookSpans(
+    chapter: Chapter?, indent: Boolean, prepared: ReaderTextCoordinates? = null,
+): List<BookTextSpan> {
     val spans = decodeBookSpans(chapter?.formatting)
     val text = chapter?.content.orEmpty()
     if (!indent || spans.isEmpty()) return spans
-    val coordinates = ReaderTextCoordinates(text, indent)
+    val coordinates = prepared ?: ReaderTextCoordinates(text, indent)
     return spans.map {
         it.copy(start = coordinates.display(it.start), end = coordinates.display(it.end, includeIndent = false))
     }

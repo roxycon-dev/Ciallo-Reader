@@ -28,7 +28,7 @@ class SettingsBottomSpacingTest {
         val prefs = PreferencesManager(context)
         compose.setContent {
             MaterialTheme {
-                SettingsTabScreen(prefs, BackupManager(context, prefs), emptyList(), {},
+                SettingsTabScreen(prefs, emptyList(),
                     extraBottomPadding = 112.dp)
             }
         }

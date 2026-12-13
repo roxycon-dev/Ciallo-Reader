@@ -18,6 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class SourceNotice(val message: String, val failed: Boolean = false)
+enum class SourceRefresh { IDLE, BUSY, DONE }
+
 class SourceViewModel(
     application: Application,
     val sourceManager: SourceManager
@@ -49,8 +52,10 @@ class SourceViewModel(
         }
     }
 
-    private val _importStatus = MutableStateFlow<String?>(null)
-    val importStatus: StateFlow<String?> = _importStatus.asStateFlow()
+    private val _importStatus = MutableStateFlow<SourceNotice?>(null)
+    val importStatus = _importStatus.asStateFlow()
+    private val _refresh = MutableStateFlow(SourceRefresh.IDLE)
+    val refresh = _refresh.asStateFlow()
 
     internal data class ComicImport(
         val candidates: List<ImportedComicSources.Candidate> = emptyList(),
@@ -98,11 +103,11 @@ class SourceViewModel(
                 catch (_: Exception) { failures.add(definition.name) }
             }
             _comicImport.value = null
-            _importStatus.value = when {
+            _importStatus.value = SourceNotice(when {
                 failures.isEmpty() -> tr("已导入 %d 个漫画源").format(installed)
                 installed == 0 -> tr("漫画源导入失败") + " · " + failures.joinToString("、")
                 else -> tr("已导入 %d 个漫画源，%d 个失败").format(installed, failures.size) + " · " + failures.joinToString("、")
-            }
+            }, failures.isNotEmpty())
         }
     }
 
@@ -137,7 +142,7 @@ class SourceViewModel(
             if ((sourceManager.getSource(id) as? JsComicSource)?.isUserImported == true) {
                 try { withContext(Dispatchers.IO) { ImportedComicSources.remove(getApplication(), id) } }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { _importStatus.value = tr("删除漫画源失败"); return@launch }
+                catch (_: Exception) { _importStatus.value = SourceNotice(tr("删除漫画源失败"), failed = true); return@launch }
             }
             sourceManager.unregisterSource(id)
         }
@@ -147,12 +152,12 @@ class SourceViewModel(
         viewModelScope.launch {
             val result = SourceImporter.importBatchFromUri(getApplication(), uri)
             if (result.imported.isEmpty()) {
-                _importStatus.value = "导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}"
+                _importStatus.value = SourceNotice("导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}", failed = true)
             } else {
                 result.imported.forEach { (source, rawJson) ->
                     sourceManager.registerSource(source, defaultEnabled = true, rawJson = rawJson)
                 }
-                _importStatus.value = buildImportStatus(result)
+                _importStatus.value = SourceNotice(buildImportStatus(result))
             }
         }
     }
@@ -161,27 +166,27 @@ class SourceViewModel(
         viewModelScope.launch {
             val result = SourceImporter.importBatchFromJsonString(jsonStr)
             if (result.imported.isEmpty()) {
-                _importStatus.value = "导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}"
+                _importStatus.value = SourceNotice("导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}", failed = true)
             } else {
                 result.imported.forEach { (source, rawJson) ->
                     sourceManager.registerSource(source, defaultEnabled = true, rawJson = rawJson)
                 }
-                _importStatus.value = buildImportStatus(result)
+                _importStatus.value = SourceNotice(buildImportStatus(result))
             }
         }
     }
 
     fun importSourceFromUrl(url: String) {
         viewModelScope.launch {
-            _importStatus.value = "正在从网络获取书源..."
+            _importStatus.value = SourceNotice("正在从网络获取书源...")
             val result = SourceImporter.importBatchFromUrl(url)
             if (result.imported.isEmpty()) {
-                _importStatus.value = "网络导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}"
+                _importStatus.value = SourceNotice("网络导入失败: ${result.skipped.firstOrNull()?.second ?: "未找到可导入的书源"}", failed = true)
             } else {
                 result.imported.forEach { (source, rawJson) ->
                     sourceManager.registerSource(source, defaultEnabled = true, rawJson = rawJson)
                 }
-                _importStatus.value = buildImportStatus(result)
+                _importStatus.value = SourceNotice(buildImportStatus(result))
             }
         }
     }
@@ -202,26 +207,38 @@ class SourceViewModel(
 
     /** 刷新 Venera 源仓库：移除现有 JS 源并从远程仓库重新安装。 */
     fun refreshJsSources() {
+        if (_refresh.value != SourceRefresh.IDLE) return
+        _refresh.value = SourceRefresh.BUSY
         viewModelScope.launch {
-            _importStatus.value = "正在刷新 JS 源仓库…"
-            val prefs = com.example.data.PreferencesManager(getApplication())
-            val sources = JsSourceRepo.install(
-                context = getApplication(),
-                repoUrl = prefs.jsSourceRepoUrl,
-                includeAdult = prefs.showAdultSources
-            )
-            if (sources.isNotEmpty()) {
-                val installedIds = sources.mapTo(hashSetOf()) { it.id }
-                sourceManager.allSources.value
-                    .filterIsInstance<JsComicSource>()
-                    .filter { !it.isUserImported && it.id !in installedIds }
-                    .forEach { sourceManager.unregisterSource(it.id) }
-                sources.forEach { source ->
-                    sourceManager.registerSource(source, defaultEnabled = true)
+            try {
+                val prefs = com.example.data.PreferencesManager(getApplication())
+                val sources = JsSourceRepo.install(
+                    context = getApplication(),
+                    repoUrl = prefs.jsSourceRepoUrl,
+                    includeAdult = prefs.showAdultSources
+                )
+                if (sources.isNotEmpty()) {
+                    val installedIds = sources.mapTo(hashSetOf()) { it.id }
+                    sourceManager.allSources.value
+                        .filterIsInstance<JsComicSource>()
+                        .filter { !it.isUserImported && it.id !in installedIds }
+                        .forEach { sourceManager.unregisterSource(it.id) }
+                    sources.forEach { source ->
+                        sourceManager.registerSource(source, defaultEnabled = true)
+                    }
+                    _importStatus.value = SourceNotice(tr("源仓库刷新完成，共 %d 个漫画源").format(sources.size))
+                    _refresh.value = SourceRefresh.DONE
+                    kotlinx.coroutines.delay(1200)
+                } else {
+                    _importStatus.value = SourceNotice(tr("源仓库刷新失败或仓库为空，请检查网络后重试"), failed = true)
                 }
-                _importStatus.value = "源仓库刷新完成，共 ${sources.size} 个漫画源"
-            } else {
-                _importStatus.value = "源仓库刷新失败或仓库为空，请检查网络后重试"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _importStatus.value = SourceNotice(tr("源仓库刷新失败或仓库为空，请检查网络后重试"), failed = true)
+            } finally {
+                _refresh.compareAndSet(SourceRefresh.BUSY, SourceRefresh.IDLE)
+                _refresh.compareAndSet(SourceRefresh.DONE, SourceRefresh.IDLE)
             }
         }
     }

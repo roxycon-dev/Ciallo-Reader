@@ -171,7 +171,7 @@ class UnifiedPaperPageDeviceTest {
     }
     @Test fun discoverUsesTheWaterSelectorAndKeepsNovelAndComicResultsSeparate() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        DiscoverPartition.entries.forEach { p -> DiscoverStore(context, p).apply { prefs.edit().clear().putBoolean("cache", false).commit(); cache.edit().clear().commit() } }
+        DiscoverPartition.entries.forEach { p -> DiscoverStore(context, p).apply { prefs.edit().clear().putBoolean("cache", false).commit(); clearCache() } }
         val manager = SourceManager(); runBlocking { manager.registerSource(Source("comic", false)); manager.registerSource(Source("novel", true)) }
         compose.setContent { MyApplicationTheme { DiscoverScreen(manager, emptyList(), emptySet(), { _, _ -> }, {}, {}, {}) } }
         compose.waitUntil(10000) { compose.onAllNodesWithText("图片作品1").fetchSemanticsNodes().isNotEmpty() }

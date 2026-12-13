@@ -1,5 +1,10 @@
 package com.example.god
 
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.graphics.SolidColor
+import com.example.ui.theme.AppFonts
+import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.i18n.tr
 
 
@@ -80,15 +85,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -98,6 +102,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +114,6 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.example.ui.components.BottomSheetEntrance
 import com.example.ui.components.ScrimEntrance
-import com.example.ui.components.crystalInnerBevel
 import com.example.ui.components.filmGrain
 import com.example.ui.components.iridescentBorder
 import com.example.ui.components.radialGlassScrim
@@ -164,11 +169,12 @@ fun Modifier.godAcrylicPanel(
     val surface = MaterialTheme.colorScheme.surface
     // 不用"一块平铺半透明面"：上实下虚的微渐变 + 底部一丝金调，
     // 面板才有从光源方向被照到的层次，否则在浅背景上是一块发灰的板
+    val opacity = surfaceAlpha.coerceIn(.94f, 1f)
     val bodyGradient = Brush.verticalGradient(
         listOf(
-            surface.copy(alpha = (surfaceAlpha + 0.10f).coerceAtMost(1f)),
-            surface.copy(alpha = surfaceAlpha),
-            surface.copy(alpha = (surfaceAlpha - 0.06f).coerceAtLeast(0.5f)),
+            surface.copy(alpha = (opacity + 0.03f).coerceAtMost(1f)),
+            surface.copy(alpha = opacity),
+            surface.copy(alpha = opacity - 0.02f),
         ),
     )
     return this
@@ -187,20 +193,6 @@ fun Modifier.godAcrylicPanel(
         .clip(shape)
         .background(bodyGradient)
         .drawBehind {
-            // 顶棱抛光聚光带（与 acrylicPanel 同款，压到 2.5dp 的发丝亮边）
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.06f),
-                        Color.White.copy(alpha = 0.42f),
-                        Color.White.copy(alpha = 0.66f),
-                        Color.White.copy(alpha = 0.42f),
-                        Color.White.copy(alpha = 0.06f),
-                    )
-                ),
-                topLeft = Offset.Zero,
-                size = Size(size.width, 2.5.dp.toPx()),
-            )
             // 125° 对角镜面光束 + 底部金调微晕染
             drawRect(
                 brush = Brush.linearGradient(
@@ -217,8 +209,7 @@ fun Modifier.godAcrylicPanel(
             )
         }
         .filmGrain(alpha = 0.03f)
-        .iridescentBorder(shape = shape, colors = prism, width = 1.5.dp, alpha = 0.34f)
-        .crystalInnerBevel(shape = shape, width = 1.dp)
+        .iridescentBorder(shape = shape, colors = prism, width = 0.8.dp, alpha = 0.30f)
 }
 
 /* ══════════════ 神回窗口 ══════════════ */
@@ -244,7 +235,22 @@ fun GodMomentSheet(
     onDismiss: () -> Unit,
     onSaved: (GodMomentEntity) -> Unit,
 ) {
-    com.example.ui.components.PullOutInlineOverlay(onDismiss) { dismissPaper ->
+    com.example.ui.feedback.ProvideMotionIfUnhosted {
+        com.example.ui.components.PullOutInlineOverlay(onDismiss) { dismissPaper ->
+            GodEditor(request, existing, viewModel, remoteLoader, dismissPaper, onSaved)
+        }
+    }
+}
+
+@Composable
+private fun GodEditor(
+    request: GodMomentRequest,
+    existing: GodMomentEntity?,
+    viewModel: GodMomentViewModel,
+    remoteLoader: ImageLoader?,
+    dismissPaper: () -> Unit,
+    onSaved: (GodMomentEntity) -> Unit,
+) {
     val finishPaper = com.example.ui.components.LocalOverlayClose.current
     val savedAfterPaper: (GodMomentEntity) -> Unit = { entity -> finishPaper { onSaved(entity) } }
 
@@ -287,6 +293,7 @@ fun GodMomentSheet(
     var coverRetry by remember(coverSourceTag) { mutableIntStateOf(0) }
     var sourceBitmap by remember(coverSourceTag, coverRetry, request.pages, existing?.coverPath) { mutableStateOf<Bitmap?>(null) }
     var preview by remember(coverSourceTag, sourceBitmap, crop) { mutableStateOf<Bitmap?>(null) }
+    var previewPending by remember(coverSourceTag, sourceBitmap, crop) { mutableStateOf(sourceBitmap != null) }
     var loadingCover by remember(coverSourceTag, coverRetry, request.pages, existing?.coverPath) { mutableStateOf(true) }
     var showCrop by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -304,11 +311,11 @@ fun GodMomentSheet(
                     val ref = request.pages.getOrNull(s.pageIndex)
                         ?: request.pages.firstOrNull()
                     if (ref != null) GodCoverEngine.loadPage(context, ref, GodCoverEngine.DECODE_MAX_EDGE, remoteLoader)
-                    else existing?.coverPath?.let { android.graphics.BitmapFactory.decodeFile(it) }
+                    else existing?.coverPath?.let {
+                        GodCoverEngine.loadPage(context, GodPageRef(id = "saved", source = it, remote = false))
+                    }
                 }
-                is CoverSource.Album -> runCatching {
-                    GodCoverEngine.loadUri(context, android.net.Uri.parse(s.uri))
-                }.getOrNull()
+                is CoverSource.Album -> GodCoverEngine.loadUri(context, android.net.Uri.parse(s.uri))
                 is CoverSource.NovelExcerpt -> null
             }
         }
@@ -317,18 +324,23 @@ fun GodMomentSheet(
     }
 
     /* ── 预览合成（450×600，保证拖动裁剪时流畅） ── */
-    LaunchedEffect(sourceBitmap, crop) {
-        val src = sourceBitmap
-        preview = if (src == null) null
-        else withContext(Dispatchers.Default) {
-            runCatching {
-                GodCoverEngine.compose(
-                    GodCoverEngine.applyCrop(src, crop),
-                    GodCoverEngine.PREVIEW_W,
-                    GodCoverEngine.PREVIEW_H,
-                )
-            }.getOrNull()
+    LaunchedEffect(coverSourceTag, sourceBitmap, crop) {
+        val src = sourceBitmap ?: return@LaunchedEffect
+        preview = try {
+            withContext(Dispatchers.Default) {
+                val cropped = GodCoverEngine.applyCrop(src, crop)
+                try {
+                    GodCoverEngine.compose(cropped, GodCoverEngine.PREVIEW_W, GodCoverEngine.PREVIEW_H)
+                } finally {
+                    if (cropped !== src) cropped.recycle()
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
+        previewPending = false
     }
 
     /* ── 相册（Photo Picker，无需权限） ── */
@@ -343,10 +355,11 @@ fun GodMomentSheet(
         }
     }
 
-    val dirty = remember(editing, rating, titleCustom, titleText, note, coverSource, crop) {
+    val dirty = remember(existing, request.initialPageIndex, rating, titleCustom, titleText, note, coverSource, crop) {
         val base = existing
         if (base == null) {
-            rating != 5f || titleCustom || note.isNotBlank() || coverSource != CoverSource.ComicPage(request.initialPageIndex)
+            rating != 5f || titleCustom || note.isNotBlank() || crop != CropParams.DEFAULT ||
+                coverSource != CoverSource.ComicPage(request.initialPageIndex.coerceAtLeast(0))
         } else {
             rating != base.rating || titleCustom != base.titleIsCustom ||
                 titleText != (if (base.titleIsCustom) base.title else "") ||
@@ -354,40 +367,53 @@ fun GodMomentSheet(
         }
     }
 
-    /* ── 保存（防抖：saving 期间忽略重复点击） ── */
+    androidx.activity.compose.BackHandler(enabled = dirty || saving) {
+        if (!saving) confirmClose = true
+    }
     fun doSave() {
-        if (saving || loadingCover || sourceBitmap == null) return
+        val source = sourceBitmap ?: return
+        if (saving || loadingCover) return
         saving = true
+        // Snapshot all editor fields before yielding. The same crop must be
+        // reflected in the image and its persisted metadata.
+        val now = System.currentTimeMillis()
+        val entity = GodMomentEntity(
+            id = existing?.id ?: 0L,
+            contentType = request.contentType.code,
+            bookId = request.bookId,
+            chapterId = request.chapterId,
+            bookTitle = request.bookTitle,
+            chapterTitle = request.chapterTitle,
+            chapterNumber = request.chapterNumber,
+            title = if (titleCustom) titleText else defaultTitle,
+            titleIsCustom = titleCustom,
+            rating = rating,
+            note = note,
+            coverSource = coverSource.toTag(),
+            cropParams = crop.toTag(),
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
         scope.launch {
-            val cropped = withContext(Dispatchers.Default) {
-                sourceBitmap?.let { GodCoverEngine.applyCrop(it, crop) }
+            val saved = try {
+                viewModel.repository.saveWithCover(entity, source)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                saving = false
+                throw cancelled
+            } catch (_: Exception) {
+                saving = false
+                Toast.makeText(context, tr("保存失败，请重试"), Toast.LENGTH_SHORT).show()
+                return@launch
             }
-            val path = cropped?.let {
-                GodCoverEngine.composeAndSave(context, request.bookId, request.chapterId, it)
-            } ?: existing?.coverPath
-            val now = System.currentTimeMillis()
-            val entity = GodMomentEntity(
-                id = existing?.id ?: 0L,
-                contentType = request.contentType.code,
-                bookId = request.bookId,
-                chapterId = request.chapterId,
-                bookTitle = request.bookTitle,
-                chapterTitle = request.chapterTitle,
-                chapterNumber = request.chapterNumber,
-                title = if (titleCustom) titleText else defaultTitle,
-                titleIsCustom = titleCustom,
-                rating = rating,
-                note = note,
-                coverPath = path,
-                coverSource = coverSource.toTag(),
-                cropParams = crop.toTag(),
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-            )
-            val id = viewModel.repository.save(entity)
             burst = true
-            kotlinx.coroutines.delay(620)
-            savedAfterPaper(entity.copy(id = id))
+            try {
+                if (!reduce) kotlinx.coroutines.delay(620)
+                savedAfterPaper(saved)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                burst = false
+                saving = false
+                throw cancelled
+            }
         }
     }
 
@@ -445,26 +471,7 @@ fun GodMomentSheet(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
-                    // 底部渐隐：滚动内容在吸底操作栏上方柔和淡出。
-                    // 实现是"内容层自身淡出"（Offscreen 层 + DstIn 把尾部 alpha 压到 0，
-                    // 露出的就是亚克力面板本色）；旧实现叠一块比面板更不透明的
-                    // surface 色带，在半透明面板上会显出一圈更浅的硬边。
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        val band = 44.dp.toPx()
-                        val f = (band / size.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.4f)
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Black,
-                                    1f - f to Color.Black,
-                                    1f to Color.Transparent,
-                                ),
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    },
+                .padding(bottom = 16.dp),
             ) {
                 // ① 标题
                 GodSheetBlock(index = 0, reduce = reduce) {
@@ -482,19 +489,21 @@ fun GodMomentSheet(
                 GodSheetBlock(index = 1, reduce = reduce) {
                     GodCoverSection(
                         preview = preview,
-                        loading = loadingCover,
+                        loading = loadingCover || previewPending,
                         pages = request.pages,
                         selected = (coverSource as? CoverSource.ComicPage)?.pageIndex ?: -1,
                         albumSelected = coverSource is CoverSource.Album,
                         initialPage = request.initialPageIndex,
                         remoteLoader = remoteLoader,
                         reduce = reduce,
-                        onPickPage = { idx ->
+                        onPickPage = page@ { idx ->
+                            if (saving) return@page
                             if (coverSource == CoverSource.ComicPage(idx) && !loadingCover && sourceBitmap == null) coverRetry++
                             setCoverSource(CoverSource.ComicPage(idx))
                             setCrop(CropParams.DEFAULT)
                         },
-                        onPickAlbum = {
+                        onPickAlbum = album@ {
+                            if (saving) return@album
                             runCatching {
                                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }.onFailure {
@@ -502,7 +511,7 @@ fun GodMomentSheet(
                             }
                         },
                         onCrop = {
-                            if (sourceBitmap != null) showCrop = true
+                            if (!saving && sourceBitmap != null) showCrop = true
                             else Toast.makeText(context, tr("封面尚未就绪"), Toast.LENGTH_SHORT).show()
                         },
                     )
@@ -514,7 +523,7 @@ fun GodMomentSheet(
                     GodFormSection(number = "01", title = tr("为这一话打分"), caption = tr("半星也能准确表达喜欢的程度")) {
                         GodStarRating(
                             rating = rating,
-                            onRatingChange = { rating = it },
+                            onRatingChange = { if (!saving) rating = it },
                             reduceMotion = reduce,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -529,13 +538,15 @@ fun GodMomentSheet(
                             value = if (titleCustom) titleText else "",
                             placeholder = defaultTitle,
                             custom = titleCustom,
-                            onValueChange = { raw ->
+                            onValueChange = change@ { raw ->
+                                if (saving) return@change
                                 val v = raw.take(TITLE_MAX)
                                 titleText = v
                                 // 清空 = 放弃自定义 → 自动回退默认标题
                                 titleCustom = v.isNotBlank()
                             },
-                            onResetDefault = {
+                            onResetDefault = reset@ {
+                                if (saving) return@reset
                                 titleCustom = false
                                 titleText = ""
                             },
@@ -549,7 +560,7 @@ fun GodMomentSheet(
                     GodFormSection(number = "03", title = tr("这一刻的想法"), caption = tr("写给下次重读的自己")) {
                         GodNoteField(
                             value = note,
-                            onValueChange = { note = it.take(NOTE_MAX) },
+                            onValueChange = { if (!saving) note = it.take(NOTE_MAX) },
                             dark = dark,
                         )
                     }
@@ -606,7 +617,6 @@ fun GodMomentSheet(
         )
     }
 
-    }
 }
 
 /* ══════════════ ① 标题区 ══════════════ */
@@ -619,19 +629,11 @@ private fun GodSheetTitle(
     bookTitle: String,
     chapterTitle: String,
 ) {
-    val infinite = rememberInfiniteTransition(label = "godTitle")
     val gold = GodGold.goldGradient(dark)
-    val spanPx = with(LocalDensity.current) { 260.dp.toPx() }
-    val shift by infinite.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(GodMotion.SHINE_MS, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "goldShine",
-    )
-    val drift by infinite.animateFloat(
+    val glow = remember(gold) {
+        Brush.radialGradient(listOf(gold.first().copy(alpha = 0.13f), Color.Transparent), Offset.Zero, 1f)
+    }
+    val driftState = if (reduce) null else rememberInfiniteTransition(label = "godTitle").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
@@ -643,19 +645,15 @@ private fun GodSheetTitle(
             .fillMaxWidth()
             .heightIn(min = 110.dp)
             .drawBehind {
-                if (reduce) return@drawBehind
+            val drift = driftState?.value ?: return@drawBehind
                 // 缓慢漂移的渐变光斑（比原来更淡：0.20 → 0.13，不与金色标题抢焦点）
                 val cx = size.width * (0.25f + 0.5f * drift)
                 val cy = size.height * (0.3f + 0.4f * (1f - drift))
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(gold.first().copy(alpha = 0.13f), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = size.width * 0.55f,
-                    ),
-                    radius = size.width * 0.55f,
-                    center = Offset(cx, cy),
-                )
+            val radius = size.width * 0.55f
+            withTransform({
+                translate(cx, cy)
+                scale(radius, radius, Offset.Zero)
+            }) { drawCircle(glow, 1f, Offset.Zero) }
                 // 几颗闪烁星点（收在标题右侧空区，不压到文字上）
                 for (i in 0 until 4) {
                     val a = (drift * 2f * Math.PI + i * 1.7f).toFloat()
@@ -668,15 +666,7 @@ private fun GodSheetTitle(
         contentAlignment = Alignment.CenterStart,
     ) {
         // 流光：金色渐变沿水平方向缓慢平移（reduce 时退化为静态渐变）
-        val brush = if (reduce) {
-            Brush.linearGradient(gold)
-        } else {
-            Brush.linearGradient(
-                colors = listOf(gold[0], gold[1], gold[2], gold[1], gold[0]),
-                start = Offset(shift * spanPx, 0f),
-                end = Offset(shift * spanPx + spanPx, spanPx * 0.22f),
-            )
-        }
+        val brush = remember(gold) { Brush.linearGradient(gold) }
         Column {
             Text(
                 text = if (editing) "MOMENT / EDIT" else "MOMENT / NEW",
@@ -709,7 +699,7 @@ private fun GodSheetTitle(
 
 /**
  * Sheet 内部区块的错峰入场：淡入 + 上浮 26dp，每块延迟 [GodMotion.STAGGER_MS]。
- * 「减少动态效果」时退化为一次 120ms 淡入。
+ * 「减少动态效果」时不启动错峰或浮动时钟。
  */
 @Composable
 private fun GodSheetBlock(
@@ -717,18 +707,18 @@ private fun GodSheetBlock(
     reduce: Boolean,
     content: @Composable () -> Unit,
 ) {
+    if (reduce) {
+        content()
+        return
+    }
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (reduce) {
-            visible = true
-        } else {
-            delay(staggerDelay(index, 60).toLong())
-            visible = true
-        }
+    LaunchedEffect(index) {
+        delay(staggerDelay(index, 60).toLong())
+        visible = true
     }
     val f by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(if (reduce) 120 else 320),
+        animationSpec = tween(320),
         label = "sheetBlock",
     )
     val density = LocalDensity.current
@@ -867,30 +857,36 @@ private fun GodTiltCover(
         contentAlignment = Alignment.Center,
     ) {
         // 切换来源/裁剪结果时封面交叉淡入（不硬切）
-        androidx.compose.animation.Crossfade(
-            targetState = bitmap,
-            animationSpec = GodMotion.normal(),
-            label = "coverCrossfade",
-        ) { bmp ->
-            when {
-                bmp != null -> Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = tr("神回封面预览"),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                loading -> com.example.ui.components.AppProgressIndicator(
-                    modifier = Modifier.size(28.dp),
-                    strokeWidth = 2.5.dp,
-                    color = GodGold.LightMid,
-                )
-                else -> Text(
-                    "封面不可用",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        if (reduce) {
+            GodCoverPreview(bitmap, loading)
+        } else {
+            androidx.compose.animation.Crossfade(
+                targetState = bitmap,
+                animationSpec = GodMotion.normal(),
+                label = "coverCrossfade",
+            ) { bmp -> GodCoverPreview(bmp, loading) }
         }
+    }
+}
+
+@Composable
+private fun GodCoverPreview(bitmap: Bitmap?, loading: Boolean) {
+    when {
+        bitmap != null -> Image(
+            bitmap = remember(bitmap) { bitmap.asImageBitmap() },
+            contentDescription = tr("神回封面预览"),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        loading -> com.example.ui.components.AppProgressIndicator(
+            modifier = Modifier.size(28.dp),
+            strokeWidth = 2.5.dp,
+            color = GodGold.LightMid,
+        )
+        else -> Text(
+            tr("封面不可用"), fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -950,7 +946,10 @@ private fun GodPageThumb(
             )
             .border(if (selected) 2.dp else 1.dp, borderColor, RoundedCornerShape(8.dp))
             .semantics {
-                contentDescription = "第${indexLabel}页封面"
+                this.selected = selected
+                role = androidx.compose.ui.semantics.Role.Button
+                contentDescription = if (com.example.i18n.AppLocale.language == com.example.i18n.AppLanguage.EN)
+                    "Page $indexLabel cover" else "第${indexLabel}页封面"
                 stateDescription = when {
                     displayBitmap != null -> tr("已加载")
                     failed -> tr("加载失败，点按重试")
@@ -965,7 +964,7 @@ private fun GodPageThumb(
     ) {
         if (displayBitmap != null) {
             Image(
-                bitmap = displayBitmap.asImageBitmap(),
+                bitmap = remember(displayBitmap) { displayBitmap.asImageBitmap() },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1065,7 +1064,7 @@ private fun GodTitleField(
             singleLine = true,
             modifier = Modifier.weight(1f),
             shape = RoundedCornerShape(14.dp),
-            textStyle = TextStyle(fontSize = 15.sp),
+            textStyle = TextStyle(fontFamily = AppFonts.Default, fontSize = 15.sp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = GodGold.LightMid,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
@@ -1099,35 +1098,35 @@ private fun GodNoteField(
 ) {
     val paper = if (dark) Color(0xFF26282E) else Color(0xFFFBF6E9)
     val line = if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFFD9CDB4)
-    val lineHeight = 26.dp
-    val lineHeightPx = with(LocalDensity.current) { lineHeight.toPx() }
+    val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val ink = MaterialTheme.colorScheme.onSurface
+    val noteStyle = TextStyle(fontFamily = AppFonts.Default, color = ink, fontSize = 14.sp, lineHeight = 22.sp)
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(paper)
-            .drawBehind {
-                var y = lineHeightPx
-                while (y < size.height) {
-                    drawLine(line, Offset(12f, y), Offset(size.width - 12f, y), 1f)
-                    y += lineHeightPx
-                }
-            }
-            .padding(4.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(paper).padding(4.dp)
     ) {
-        OutlinedTextField(
+        // Scroll the text and its measured rules together. Keep the counter outside that viewport.
+        BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text(tr("写下这一话为什么是神回……"), fontSize = 14.sp) },
-            modifier = Modifier.fillMaxWidth().height(132.dp),
-            shape = RoundedCornerShape(12.dp),
-            textStyle = TextStyle(fontSize = 14.sp, lineHeight = 22.sp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color.Transparent,
-                unfocusedBorderColor = Color.Transparent,
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
-            ),
+            modifier = Modifier.fillMaxWidth().height(140.dp).padding(horizontal = 12.dp)
+                .padding(top = 10.dp, bottom = 26.dp)
+                .verticalScroll(rememberScrollState())
+                .drawBehind {
+                    val result = layout.value ?: return@drawBehind
+                    for (index in 0 until result.lineCount) {
+                        val y = result.getLineBaseline(index) + 3.dp.toPx()
+                        drawLine(line, Offset(0f, y), Offset(size.width, y), .6.dp.toPx())
+                    }
+                },
+            textStyle = noteStyle,
+            cursorBrush = SolidColor(ink),
+            onTextLayout = { layout.value = it },
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) Text(tr("写下这一话为什么是神回……"), style = noteStyle, color = ink.copy(alpha = .66f))
+                    inner()
+                }
+            }
         )
         Text(
             text = "${value.length}/$NOTE_MAX",
@@ -1196,8 +1195,7 @@ fun GodShineButton(
     reduce: Boolean = false,
     dark: Boolean = false,
 ) {
-    val infinite = rememberInfiniteTransition(label = "shine")
-    val sweep by infinite.animateFloat(
+    val sweepState = if (reduce || rememberReduceMotion() || loading || !enabled) null else rememberInfiniteTransition(label = "shine").animateFloat(
         initialValue = -0.4f,
         targetValue = 1.4f,
         animationSpec = infiniteRepeatable(tween(GodMotion.SHINE_MS, easing = LinearEasing)),
@@ -1210,32 +1208,32 @@ fun GodShineButton(
     PullOutButton(
         onClick = { if (!loading && enabled) onClick() },
         modifier = modifier
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .godPress(press, enabled = enabled && !loading),
         shape = shape,
-        enabled = enabled,
+        enabled = enabled && !loading,
         interactionSource = press,
         colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
                 .background(Brush.horizontalGradient(gold), shape)
                 .then(
-                    if (reduce) Modifier else Modifier.drawBehind {
-                        val w = size.width
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = 0.38f),
-                                    Color.Transparent,
-                                ),
-                                start = Offset(sweep * w, 0f),
-                                end = Offset(sweep * w + w * 0.45f, size.height),
-                            ),
+                    if (sweepState == null) Modifier else Modifier.drawWithCache {
+                        val shine = Brush.linearGradient(
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.38f), Color.Transparent),
+                            start = Offset.Zero,
+                            end = Offset(size.width * 0.45f, size.height),
                         )
+                        onDrawBehind {
+                            val dx = sweepState.value * size.width
+                            translate(left = dx) {
+                                drawRect(shine, topLeft = Offset(-dx, 0f), size = size)
+                            }
+                        }
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -1244,7 +1242,7 @@ fun GodShineButton(
             // 否则大面积纯金像一块贴纸
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .drawBehind {
                         drawRect(
                             brush = Brush.verticalGradient(
@@ -1328,6 +1326,7 @@ private fun GodChipButton(
 
 @Composable
 private fun GodBurstOverlay(preview: Bitmap?, reduce: Boolean) {
+    if (reduce || rememberReduceMotion()) return
     val infinite = rememberInfiniteTransition(label = "burst")
     val p by infinite.animateFloat(
         initialValue = 0f,
@@ -1340,7 +1339,7 @@ private fun GodBurstOverlay(preview: Bitmap?, reduce: Boolean) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height * 0.42f
-            val r = size.width * (if (reduce) 0.18f else 0.18f + 0.55f * p)
+            val r = size.width * (0.18f + 0.55f * p)
             for (i in 0 until 18) {
                 val a = i * (2 * Math.PI / 18)
                 val d = r * (0.6f + 0.4f * ((i % 3) / 3f))

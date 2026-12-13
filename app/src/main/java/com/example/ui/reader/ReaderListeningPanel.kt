@@ -1,5 +1,9 @@
 package com.example.ui.reader
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.example.ui.components.AppSwitch
 import android.content.Intent
 import android.speech.tts.TextToSpeech
 import androidx.compose.animation.AnimatedVisibility
@@ -41,13 +45,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ListeningChapter
-import com.example.data.ListeningState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.PreferencesManager
 import com.example.data.TtsManager
 import com.example.data.SpeechSource
 import com.example.data.CustomVoiceService
 import com.example.data.EdgeVoice
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.PullOutTextButton
@@ -59,10 +63,11 @@ import com.example.ui.wenku.WenkuSheetDialog
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderListeningPanel(
     manager: TtsManager,
-    state: ListeningState,
+    bookKey: String,
     chapter: ListeningChapter?,
     prefs: PreferencesManager,
     follow: Boolean,
@@ -71,12 +76,16 @@ internal fun ReaderListeningPanel(
     onPlayFromReading: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val live by manager.state.collectAsStateWithLifecycle()
+    val state = if (live.chapter?.bookKey == bookKey) live else live.copy(
+        chapter = null, paragraph = 0, playing = false, preparing = false,
+        buffering = null, error = null, finished = false,
+    )
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val motion = rememberWenkuAccessibility().decorativeMotion && LocalWenkuDecorativeMotion.current
     var close by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
-    var voices by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(prefs.ttsSpeed) }
     var pitch by remember { mutableFloatStateOf(prefs.ttsPitch) }
     var gap by remember { mutableIntStateOf(manager.gapMillis) }
@@ -85,24 +94,15 @@ internal fun ReaderListeningPanel(
     var showCustom by remember { mutableStateOf(false) }
     var edgeVoice by remember { mutableStateOf(manager.edgeVoice) }
     var edgeVoices by remember { mutableStateOf(emptyList<EdgeVoice>()) }
-    var edgeLoading by remember { mutableStateOf(false) }
-    var edgeError by remember { mutableStateOf(false) }
-    var edgeRetry by remember { mutableIntStateOf(0) }
-    var voicePicker by remember { mutableStateOf(false) }
-    LaunchedEffect(voices, provider, edgeRetry) {
-        if (!voices || provider != SpeechSource.Edge) return@LaunchedEffect
-        edgeLoading = true
-        edgeError = false
-        try {
-            edgeVoices = manager.availableEdgeVoices()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            edgeError = true
-        } finally {
-            edgeLoading = false
-        }
+    val edgeDefaults = remember {
+        listOf(
+            EdgeVoice("zh-CN-XiaoxiaoNeural", "zh-CN", "晓晓"),
+            EdgeVoice("zh-CN-YunxiNeural", "zh-CN", "云希"),
+            EdgeVoice("ja-JP-NanamiNeural", "ja-JP", "Nanami"),
+            EdgeVoice("en-US-EmmaMultilingualNeural", "en-US", "Emma"),
+        )
     }
+    var voicePicker by remember(manager) { mutableStateOf(false) }
     val target = state.chapter ?: chapter
     val playing = state.playing || state.preparing
     val count = target?.paragraphs?.size ?: 0
@@ -111,10 +111,6 @@ internal fun ReaderListeningPanel(
     var queued by remember(target) { mutableStateOf<Int?>(null) }
     val selected = preview ?: queued ?: paragraph
     val last = (count - 1).coerceAtLeast(0)
-    val systemVoices = remember(state.engineReady, voices) {
-        if (voices && state.engineReady) manager.availableVoices(refresh = true) else emptyList()
-    }
-
     LaunchedEffect(manager) { manager.prepare() }
     WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true) {
         Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState())
@@ -199,7 +195,7 @@ internal fun ReaderListeningPanel(
             }
             HorizontalDivider(color = colors.outlineVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                PullOutTextButton(onClick = { settings = !settings; if (!settings) voices = false }) {
+                PullOutTextButton(onClick = { settings = !settings; if (!settings) voicePicker = false }) {
                     Text(tr(if (settings) "收起播放设置" else "播放设置"))
                 }
                 Text("${String.format(Locale.ROOT, "%.2f", speed)}× · ${timerLabel(state.timer)}",
@@ -220,7 +216,7 @@ internal fun ReaderListeningPanel(
                         manager.setSpeech(speed, pitch)
                     }
                     Text(tr("段落间隔"), style = MaterialTheme.typography.labelLarge)
-                    Row {
+                    FlowRow(Modifier.fillMaxWidth()) {
                         listOf(0, 500, 1000, 2000).forEach { ms ->
                             ListeningOption(if (ms == 0) tr("无") else "${ms / 1000f}s", gap == ms) {
                                 gap = ms
@@ -228,24 +224,24 @@ internal fun ReaderListeningPanel(
                             }
                         }
                     }
-                    ListeningOption(tr("跟随朗读段落"), follow) { onFollow(!follow) }
+                    ListeningSwitch(tr("跟随朗读段落"), follow, onFollow)
                     Text(tr("定时停止"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
-                    Row {
+                    FlowRow(Modifier.fillMaxWidth()) {
                         listOf(0, 15, 30, 60).forEach { minutes ->
                             ListeningOption(if (minutes == 0) tr("关闭") else "$minutes min", state.timer == minutes) {
                                 manager.setTimer(minutes)
                             }
                         }
                     }
-                    ListeningOption(tr("本章结束"), state.timer == -1) { manager.setTimer(if (state.timer == -1) 0 else -1) }
+                    ListeningSwitch(tr("本章结束"), state.timer == -1) { manager.setTimer(if (it) -1 else 0) }
                     Text(tr("语音来源"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
-                    Row(Modifier.fillMaxWidth()) {
+                    FlowRow(Modifier.fillMaxWidth()) {
                         listOf(SpeechSource.System to "系统语音", SpeechSource.Edge to "Edge 语音",
                             SpeechSource.Custom to "自定义语音").forEach { (source, label) ->
                             // 三个 chip 等分宽度：不再让"自定义语音"挤到第二行被裁掉。
-                            ListeningOption(tr(label), provider == source, Modifier.weight(1f)) {
+                            ListeningOption(tr(label), provider == source) {
                                 provider = source
-                                voices = false
+                                voicePicker = false
                                 showCustom = false
                                 manager.selectSource(source)
                             }
@@ -271,34 +267,37 @@ internal fun ReaderListeningPanel(
                         // 音色列表改为独立全屏选择器：弹窗内联列表会被定高容器裁成半行。
                         PullOutTextButton(onClick = { voicePicker = true },
                             enabled = provider == SpeechSource.Edge || state.engineReady) {
-                            Text(tr("选择音色"))
+                            val name = if (provider == SpeechSource.Edge) {
+                                edgeVoices.firstOrNull { it.name == edgeVoice }?.label
+                                    ?: edgeDefaults.firstOrNull { it.name == edgeVoice }?.label ?: edgeVoice
+                            } else voice
+                            Text(tr("选择音色") + " · " + name.ifBlank { tr("自动匹配") },
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
         }
     }
-    if (voicePicker) {
-        val edgeDefaults = listOf(
-            EdgeVoice("zh-CN-XiaoxiaoNeural", "zh-CN", "晓晓"),
-            EdgeVoice("zh-CN-YunxiNeural", "zh-CN", "云希"),
-            EdgeVoice("ja-JP-NanamiNeural", "ja-JP", "Nanami"),
-            EdgeVoice("en-US-EmmaMultilingualNeural", "en-US", "Emma"),
-        )
-        val edgeRows = (edgeDefaults + edgeVoices).distinctBy { it.name }
-            .map { VoiceRow(it.name, it.label, it.locale) }
-        val systemRows = systemVoices.map { VoiceRow(it.name, it.locale.displayName, it.name) }
-        val isEdge = provider == SpeechSource.Edge
-        VoicePickerDialog(
-            title = tr("选择音色"),
-            rows = if (isEdge) edgeRows else systemRows,
-            selectedId = if (isEdge) edgeVoice else voice,
-            loading = isEdge && edgeLoading,
-            error = if (isEdge && edgeError) tr("在线音色列表加载失败") else null,
-            onRetry = if (isEdge) ({ edgeRetry++ }) else null,
-            autoLabel = tr("自动匹配"),
-            onPick = { id ->
-                if (isEdge) {
+    if (voicePicker && provider != SpeechSource.Custom) {
+        val edgeRows = remember(edgeDefaults) { edgeDefaults.map { VoiceRow(it.name, it.label, it.locale) } }
+        VoiceSourceDialog(
+            owner = manager,
+            provider = provider,
+            selectedId = if (provider == SpeechSource.Edge) edgeVoice else voice,
+            edgeDefaults = edgeRows,
+            load = { source ->
+                if (source == SpeechSource.Edge) {
+                    val available = manager.availableEdgeVoices()
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    edgeVoices = available
+                    available.map { VoiceRow(it.name, it.label, it.locale) }
+                } else {
+                    manager.availableVoices(refresh = true).map { VoiceRow(it.name, it.locale.displayName, it.name) }
+                }
+            },
+            onPick = { source, id ->
+                if (source == SpeechSource.Edge) {
                     edgeVoice = id
                     manager.selectEdgeVoice(id)
                 } else {
@@ -328,6 +327,16 @@ private fun ListeningValue(label: String, value: Float, range: ClosedFloatingPoi
         Text(String.format(Locale.ROOT, "%.2f", value), style = MaterialTheme.typography.labelMedium)
     }
     Slider(value.coerceIn(range), onChange, valueRange = range, steps = steps, onValueChangeFinished = onCommit)
+}
+
+@Composable
+private fun ListeningSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+        value = checked, role = Role.Switch, onValueChange = onChange
+    ), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        AppSwitch(checked, onChange, Modifier.clearAndSetSemantics { })
+    }
 }
 
 @Composable

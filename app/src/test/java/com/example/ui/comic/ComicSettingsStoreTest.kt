@@ -13,6 +13,15 @@ import org.robolectric.RobolectricTestRunner
 /** 预设系统 / 每漫画独立配置 / 阅读状态持久化 */
 @RunWith(RobolectricTestRunner::class)
 class ComicSettingsStoreTest {
+    @Test fun latestChapterResumeIsImmediatelyVisibleAfterLifecycleFlush() {
+        val s = store()
+        s.saveChapterResume("lifecycle", "one", ComicChapterResume(page = 7))
+        s.saveChapterResume("lifecycle", "one", ComicChapterResume(page = 14), flush = true)
+        assertEquals(14, store().loadChapterResume("lifecycle", "one")?.page)
+        s.saveChapterResume("lifecycle", "one", ComicChapterResume(page = 4))
+        assertEquals(4, store().loadChapterResume("lifecycle", "one")?.page)
+    }
+
 
     private fun store(): ComicSettingsStore =
         ComicSettingsStore(ApplicationProvider.getApplicationContext<Context>())

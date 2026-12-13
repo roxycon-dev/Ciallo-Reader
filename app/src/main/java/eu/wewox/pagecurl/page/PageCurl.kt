@@ -81,22 +81,20 @@ public fun PageCurl(
                     onTapBackward = state::prev,
                 )
         ) {
-            // Wrap in key to synchronize state updates
-            key(updatedCurrent, internalState.forward.value, internalState.backward.value) {
+            // Page identity changes on commit, not on every pointer sample or spring frame.
+            key(updatedCurrent) {
                 if (updatedCurrent + 1 < state.max) {
                     content(updatedCurrent + 1)
                 }
 
                 if (updatedCurrent < state.max) {
-                    val forward = internalState.forward.value
-                    Box(Modifier.drawCurl(updatedConfig, forward.top, forward.bottom)) {
+                    Box(Modifier.drawCurl(updatedConfig) { internalState.forward.value }) {
                         content(updatedCurrent)
                     }
                 }
 
                 if (updatedCurrent > 0) {
-                    val backward = internalState.backward.value
-                    Box(Modifier.drawCurl(updatedConfig, backward.top, backward.bottom)) {
+                    Box(Modifier.drawCurl(updatedConfig) { internalState.backward.value }) {
                         content(updatedCurrent - 1)
                     }
                 }

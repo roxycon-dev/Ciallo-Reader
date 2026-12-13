@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
@@ -36,7 +35,7 @@ class EpubCompatibilityTest {
             ZipOutputStream(archive.outputStream()).use { zip -> entries.forEach { (path, text) ->
                 zip.putNextEntry(ZipEntry(path)); zip.write(text.toByteArray()); zip.closeEntry()
             } }
-            val result = EpubParser.importEpub(context, Uri.fromFile(archive), archive.name, db.bookDao())
+            val result = EpubParser.importEpub(context, epubFixtureUri(archive), archive.name, db.bookDao())
             assertEquals(result.exceptionOrNull()?.message, valid, result.isSuccess)
             if (valid) {
                 val chapters = db.bookDao().getChaptersListForBook(result.getOrThrow().id)

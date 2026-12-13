@@ -78,9 +78,9 @@ class LlmBubbleTranslator(private val context: Context, private val clientOverri
     private val glossaryKey = if (glossaryScope == "global") "glossary" else "glossary_" +
         java.security.MessageDigest.getInstance("SHA-256").digest(glossaryScope.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
     /** 译名表（会话级持久，SharedPreferences 落盘），跨页积累保证人名一致。 */
-    private val glossary = LinkedHashMap<String, String>()
-
-    init {
+    // Constructing the reader must not touch translation storage when translation is off.
+    private val glossary by lazy {
+        val entries = LinkedHashMap<String, String>()
         runCatching {
             val prefs = context.getSharedPreferences("mt_llm", Context.MODE_PRIVATE)
             val raw = prefs.getString(glossaryKey, null) ?: return@runCatching
@@ -88,9 +88,10 @@ class LlmBubbleTranslator(private val context: Context, private val clientOverri
             val o = JSONObject(raw)
             o.keys().asSequence().take(128).forEach { k ->
                 val value=o.optString(k)
-                if(k.length<=80 && value.length<=120) glossary[k]=value
+                if(k.length<=80 && value.length<=120) entries[k]=value
             }
         }
+        entries
     }
 
     fun persistGlossary() {

@@ -75,7 +75,7 @@ class DownloadedComicShelfTest {
         val books = titles.mapIndexed { index, title ->
             chapter(6 - index, "截断").copy(comicChapterIndex = index, comicChapterTitle = title,
                 comicWorkTitle = "书 · 名", comicVolume = if (index < 4) "上" else "下",
-                coverUri = "file://$index").apply { isCoverValid = true }
+                coverUri = "file://$index", isCoverValid = true)
         }
         val entry = downloadedComicShelfEntries(books.reversed()).single()
         assertEquals("书 · 名", entry.card.title)

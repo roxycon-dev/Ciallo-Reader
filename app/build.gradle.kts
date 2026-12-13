@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 287
-    versionName = "1.7.1"
+    versionCode = 288
+    versionName = "1.7.2"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -245,7 +245,9 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  implementation(project(":liquidglass-compose"))
+  // Keep the original shader comparison fixtures out of production APKs.
+  testImplementation(project(":liquidglass-core"))
+  androidTestImplementation(project(":liquidglass-compose"))
   // 神回设置（排行榜风格 / 提示胶囊 / 陀螺仪视差）：小型 KV，与既有
   // SharedPreferences 体系并存，互不干扰。
   implementation(libs.androidx.datastore.preferences)
@@ -257,8 +259,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.navigation.compose)
-  implementation("dev.chrisbanes.haze:haze:1.1.1")
-    implementation(project(":backdrop"))
+  implementation(project(":backdrop"))
   // 第十一轮瘦身：flexible-bottomsheet-material3 引入后从未使用（全项目零 import），移除
   implementation("org.brotli:dec:0.1.2")
   implementation(libs.androidx.room.ktx)

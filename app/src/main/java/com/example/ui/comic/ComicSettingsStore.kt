@@ -1,4 +1,5 @@
-package com.example.ui.comic
+package com.example.ui.comic
+
 import com.example.i18n.tr
 
 
@@ -272,7 +273,11 @@ class ComicSettingsStore(context: Context) {
 
     internal fun saveChapterResume(bookKey: String, chapter: String, resume: ComicChapterResume, flush: Boolean = false) {
         val edit = prefs.edit().putString("resume_${bookKey}_$chapter", resume.toJson().toString())
-        if (flush) edit.commit() else edit.apply()
+        // apply() publishes synchronously in memory and queues the ordered disk write.
+        // ON_STOP and disposal run on main: never wait there for flush or pending edits.
+        if (flush && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            edit.commit()
+        } else edit.apply()
     }
 
     /** 阅读器启动时的有效配置：本漫画覆盖 > 全局。hasOverride 用于 UI 提示。 */

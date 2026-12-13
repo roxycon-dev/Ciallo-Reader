@@ -2,6 +2,15 @@
 
 package com.example.ui.comic
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import androidx.lifecycle.lifecycleScope
 import com.example.i18n.tr
 
 import androidx.compose.material3.MaterialTheme
@@ -184,15 +193,18 @@ private val AccentColor = ReadingPalette.WarmAccent
 // 自动/手势为 28 条修复演进出的超集能力（规范未设同名 Tab）。
 // 第七轮第 3 条：Tab 增加简洁线性图标（书页/眼睛/图片/调色板/时钟/手掌），
 // 作为完整导航区域设计——图标+文字+统一高度+明确但克制的选中反馈。
-private val SettingsTabs = listOf(
-    PanelTabData(tr("翻页"), WenkuSymbol.Book),
-    PanelTabData(tr("显示"), WenkuSymbol.Eye),
-    PanelTabData(tr("图像"), WenkuSymbol.Image),
-    PanelTabData(tr("翻译"), WenkuSymbol.Language),
-    PanelTabData(tr("主题"), WenkuSymbol.Sliders),
-    PanelTabData(tr("自动"), WenkuSymbol.Timer),
-    PanelTabData(tr("手势"), WenkuSymbol.Touch),
-)
+internal fun comicSettingsTabs(language: com.example.i18n.AppLanguage): List<PanelTabData> {
+    val strings = com.example.i18n.StringTable(language)
+    return listOf(
+        PanelTabData(strings.t("翻页"), WenkuSymbol.Book),
+        PanelTabData(strings.t("显示"), WenkuSymbol.Eye),
+        PanelTabData(strings.t("图像"), WenkuSymbol.Image),
+        PanelTabData(strings.t("翻译"), WenkuSymbol.Language),
+        PanelTabData(strings.t("主题"), WenkuSymbol.Sliders),
+        PanelTabData(strings.t("自动"), WenkuSymbol.Timer),
+        PanelTabData(strings.t("手势"), WenkuSymbol.Touch),
+    )
+}
 
 @Composable
 internal fun ComicSettingsSheet(
@@ -215,21 +227,28 @@ internal fun ComicSettingsSheet(
     initialTab: Int = 0,
     onEditTouchZones: () -> Unit = {},
 ) {
-    var tab by remember { mutableIntStateOf(initialTab.coerceIn(SettingsTabs.indices)) }
+    val language = com.example.i18n.AppLocale.language
+    val settingsTabs = remember(language) { comicSettingsTabs(language) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable(initialTab) {
+        mutableIntStateOf(initialTab.coerceIn(settingsTabs.indices))
+    }
     val update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit = { onConfigChange(it(config)) }
 
-    val scrollStates = SettingsTabs.map { rememberScrollState() }
+    val scrollStates = settingsTabs.map { rememberScrollState() }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val wide = maxWidth >= 600.dp || maxWidth > maxHeight
-        val rail = wide
         val compact = maxHeight < 480.dp
+        // At large font sizes the fixed header and footer can consume the entire
+        // rail. Let the footer scroll with the settings instead of hiding content.
+        val reflow = compact && maxHeight / androidx.compose.ui.platform.LocalDensity.current.fontScale < 260.dp
+        val rail = wide && !reflow
         val reduceMotion = LocalReduceMotion.current
         val sheetShape = RoundedCornerShape(DesignTokens.RadiusOverlay)
         Column(
             Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .padding(horizontal = if (wide) DesignTokens.SpaceLg else DesignTokens.SpaceSm, vertical = DesignTokens.SpaceSm)
-                .widthIn(max = if (rail) 620.dp else 560.dp)
+                .widthIn(max = if (wide) 620.dp else 560.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(if (wide) 0.96f else 0.82f)
                 .paperSurface()
@@ -256,9 +275,9 @@ internal fun ComicSettingsSheet(
                 )
             }
             Row(Modifier.fillMaxWidth().weight(1f)) {
-                if (rail) PanelTabRail(SettingsTabs, tab, { tab = it }, Modifier.padding(start = DesignTokens.SpaceMd, top = DesignTokens.SpaceSm))
+                if (rail) PanelTabRail(settingsTabs, tab, { tab = it }, Modifier.padding(start = DesignTokens.SpaceMd, top = DesignTokens.SpaceSm))
                 Column(Modifier.weight(1f)) {
-                    if (!rail) PanelTabRow(SettingsTabs, tab, { tab = it }, Modifier.padding(horizontal = DesignTokens.SpaceMd))
+                    if (!rail) PanelTabRow(settingsTabs, tab, { tab = it }, Modifier.padding(horizontal = DesignTokens.SpaceMd))
                     AnimatedContent(
                         targetState = tab,
                         transitionSpec = {
@@ -278,32 +297,20 @@ internal fun ComicSettingsSheet(
                             when (selectedTab) {
                                 0 -> ModeTab(config, update)
                                 1 -> PageTab(config, update, store)
-                                2 -> ImageTab(config, update, onOpenCrop, pages, loader, currentRawPage, bookState, onBookStateChange)
+                                2 -> ImageTab(config, update, onOpenCrop, pages, loader, currentRawPage, bookState, onBookStateChange, scrollStates[selectedTab])
                             3 -> TranslationTab(config, update, onDownloadTranslationModels, onTranslationRefresh)
                                 4 -> EffectTab(config, update)
                                 5 -> AutoTab(config, update)
                                 6 -> GestureTab(config, update, onEditTouchZones)
                             }
+                            if (reflow) CompactPresetBar(perBookConfig, onPerBookConfigChange, onOpenPreset)
                             Spacer(Modifier.height(DesignTokens.SpaceMd))
                         }
                     }
                 }
             }
         if (compact) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceCompact),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)) {
-                Row(Modifier.weight(0.8f).readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
-                    .clickableNoRipple(onOpenPreset).padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceComfortable),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Tune, null, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLoose))
-                    Spacer(Modifier.width(DesignTokens.SpaceSm))
-                    Text(tr("预设管理"), color = TextPrimary, fontSize = DesignTokens.TypeLabel)
-                }
-                Box(Modifier.weight(1f)) {
-                    SwitchRow(tr("独立设置"), if (perBookConfig) tr("仅当前漫画生效") else tr("跟随全局设置"),
-                        perBookConfig, onPerBookConfigChange)
-                }
-            }
+            if (!reflow) CompactPresetBar(perBookConfig, onPerBookConfigChange, onOpenPreset)
         } else {
         // 配置区（固定在底部；与滚动区分隔的细线增强层级）
         Column(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpaceLg)) {
@@ -349,6 +356,28 @@ internal fun ComicSettingsSheet(
     }
 }
 
+@Composable
+private fun CompactPresetBar(
+    perBookConfig: Boolean,
+    onPerBookConfigChange: (Boolean) -> Unit,
+    onOpenPreset: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceCompact),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)) {
+        Row(Modifier.weight(0.8f).readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
+            .clickableNoRipple(onOpenPreset).padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceComfortable),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Tune, null, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLoose))
+            Spacer(Modifier.width(DesignTokens.SpaceSm))
+            Text(tr("预设管理"), color = TextPrimary, fontSize = DesignTokens.TypeLabel)
+        }
+        Box(Modifier.weight(1f)) {
+            SwitchRow(tr("独立设置"), if (perBookConfig) tr("仅当前漫画生效") else tr("跟随全局设置"),
+                perBookConfig, onPerBookConfigChange)
+        }
+    }
+}
+
 /* ── Tab 3：翻译（第十五轮：离线 OCR + 离线/兜底机翻 + 逐页缓存） ── */
 
 @Composable
@@ -362,7 +391,7 @@ private fun TranslationTab(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val modelState by TranslateModelManager.state.collectAsStateWithLifecycle()
-    var modelsReady by remember { mutableStateOf(TranslateModelManager.isReady(context)) }
+    var modelsReady by remember { mutableStateOf(false) }
     var downloading by remember { mutableFloatStateOf(-1f) }   // -1=空闲，0..1=进度
     var downloadError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(modelState) {
@@ -370,7 +399,7 @@ private fun TranslationTab(
             TranslateModelManager.DownloadState.Ready -> { modelsReady = true; downloading = -1f; downloadError = null }
             is TranslateModelManager.DownloadState.Downloading -> { downloading = state.progress; downloadError = null }
             is TranslateModelManager.DownloadState.Failed -> { downloading = -1f; downloadError = state.reason }
-            TranslateModelManager.DownloadState.NotDownloaded -> { downloading = -1f; modelsReady = TranslateModelManager.isReady(context) }
+            TranslateModelManager.DownloadState.NotDownloaded -> { downloading = -1f; modelsReady = withContext(Dispatchers.IO) { TranslateModelManager.isReady(context) } }
         }
     }
     var cacheBytes by remember { mutableStateOf(0L) }
@@ -389,11 +418,14 @@ private fun TranslationTab(
 
     // Automatic downloads belong to the reader, so changing categories never cancels OCR setup.
 
-    val llmTranslator = remember { LlmBubbleTranslator(context) }
-    var llmUrl by remember { mutableStateOf(llmTranslator.loadConfig().apiUrl) }
-    var llmKey by remember { mutableStateOf(llmTranslator.loadConfig().apiKey) }
-    var llmModel by remember { mutableStateOf(llmTranslator.loadConfig().modelName) }
-    var llmGemini by remember { mutableStateOf(llmTranslator.loadConfig().geminiFormat) }
+    val app = context.applicationContext
+    val llmTranslator = remember(app) { LlmBubbleTranslator(app) }
+    var loadedConfig by remember { mutableStateOf<LlmBubbleTranslator.LlmConfig?>(null) }
+    var llmUrl by remember { mutableStateOf("") }
+    var llmKey by remember { mutableStateOf("") }
+    var llmModel by remember { mutableStateOf("") }
+    var llmGemini by remember { mutableStateOf(false) }
+    val ownerScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
     var showKey by remember { mutableStateOf(false) }
     var aiTesting by remember { mutableStateOf(false) }
     var aiTestResult by remember { mutableStateOf<String?>(null) }
@@ -412,28 +444,48 @@ private fun TranslationTab(
         saveLlm(url, if (sameHost) llmKey else "", model, false)
     }
     // Keep keystore writes and page invalidation out of the per-keystroke path.
-    LaunchedEffect(llmUrl, llmKey, llmModel, llmGemini) {
+    LaunchedEffect(llmTranslator) {
+        try {
+            val initial = withContext(translationStorage) { llmTranslator.loadConfig() }
+            llmUrl = initial.apiUrl
+            llmKey = initial.apiKey
+            llmModel = initial.modelName
+            llmGemini = initial.geminiFormat
+            loadedConfig = initial
+        } catch (e: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            aiTestResult = tr("配置未保存：系统安全存储不可用，请重新打开应用后再试")
+        }
+    }
+    val draft = LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini)
+    LaunchedEffect(draft, loadedConfig) {
+        if (loadedConfig == null || draft == loadedConfig) return@LaunchedEffect
         kotlinx.coroutines.delay(500)
-        val next = LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini)
-        if (next != llmTranslator.loadConfig()) {
-            try {
-                withContext(Dispatchers.IO) { llmTranslator.saveConfig(next) }
-                onRefresh(false)
-            } catch (e: Exception) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                aiTestResult = tr("配置未保存：系统安全存储不可用，请重新打开应用后再试")
+        try {
+            withContext(translationStorage) { llmTranslator.saveConfig(draft) }
+            loadedConfig = draft
+            onRefresh(false)
+        } catch (e: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            aiTestResult = tr("配置未保存：系统安全存储不可用，请重新打开应用后再试")
+        }
+    }
+    DisposableEffect(llmTranslator) {
+        onDispose {
+            val last = LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini)
+            if (loadedConfig != null && loadedConfig != last) {
+                ownerScope.launch {
+                    try {
+                        withContext(translationStorage) { llmTranslator.saveConfig(last) }
+                        onRefresh(false)
+                    } catch (e: Exception) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        android.util.Log.w("Translation", "Could not persist translation settings")
+                    }
+                }
             }
         }
     }
-    DisposableEffect(Unit) { onDispose {
-        val next = LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini)
-        runCatching {
-            if (next != llmTranslator.loadConfig()) {
-                llmTranslator.saveConfig(next)
-                onRefresh(false)
-            }
-        }
-    } }
 
     if (engineSubPage == "ai") {
         /* ── 二级页：自定义 AI 配置 ── */
@@ -441,6 +493,10 @@ private fun TranslationTab(
             PanelRow(tr("返回引擎列表"), Icons.AutoMirrored.Filled.ArrowBack) { engineSubPage = null }
             Spacer(Modifier.height(DesignTokens.SpaceCompact))
             PanelHint(tr("仅发送识别文字；额度由服务商决定"))
+            if (loadedConfig == null) {
+                PanelHint(aiTestResult ?: tr("加载中…"))
+                return@PanelSectionCard
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact)) {
                 PullOutTextButton(onClick = { useProvider("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct") }) { Text(tr("硅基流动"), color = MintPrimary) }
                 PullOutTextButton(onClick = { useProvider("https://api.deepseek.com/v1", "deepseek-chat") }) { Text("DeepSeek", color = MintPrimary) }
@@ -469,7 +525,7 @@ private fun TranslationTab(
                     onClick = {
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { llmTranslator.saveConfig(aiConfig) }
+                                withContext(translationStorage) { llmTranslator.saveConfig(aiConfig) }
                                 update { it.copy(translationEngine = "ai") }
                             } catch (e: Exception) {
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -483,8 +539,8 @@ private fun TranslationTab(
                 aiTesting = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { llmTranslator.saveConfig(LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini)) }
-                        val result = llmTranslator.testConnection()
+                        withContext(translationStorage) { llmTranslator.saveConfig(draft) }
+                        val result = withContext(Dispatchers.IO) { llmTranslator.testConnection() }
                         aiTestResult = result ?: llmTranslator.lastFailure?.description ?: "请求超时，请检查网络和接口设置"
                         onRefresh(false)
                     } catch (e: Exception) {
@@ -711,7 +767,7 @@ private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModeGrid(selected: ComicMode, onSelect: (ComicMode) -> Unit) {
+internal fun ModeGrid(selected: ComicMode, onSelect: (ComicMode) -> Unit) {
     // FlowRow：3 个一行网格；大字体下放不下的项自动换行，文字永不被压缩截断
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceXs).selectableGroup(),
@@ -751,7 +807,7 @@ private fun ModeGrid(selected: ComicMode, onSelect: (ComicMode) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DirectionGrid(selected: ComicDirection, onSelect: (ComicDirection) -> Unit) {
+internal fun DirectionGrid(selected: ComicDirection, onSelect: (ComicDirection) -> Unit) {
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceXs).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact),
@@ -964,6 +1020,7 @@ private fun ImageTab(
     currentRawPage: Int,
     bookState: ComicBookState,
     onBookStateChange: (ComicBookState) -> Unit,
+    scroll: ScrollState,
 ) {
     PanelSectionCard(tr("图片预加载"), Icons.Filled.Image) {
         SegmentRow(
@@ -1084,7 +1141,7 @@ private fun ImageTab(
         val enh = ComicEnhanceMode.entries[config.enhanceMode.ordinal]
         if (enh != ComicEnhanceMode.OFF) {
             if (enh.isJaNai) {
-                val state by (if (enh == ComicEnhanceMode.MANGAJANAI_FULL) MangaJaNaiFull.status else MangaJaNai.status).collectAsState()
+                val state by (if (enh == ComicEnhanceMode.MANGAJANAI_FULL) MangaJaNaiFull.status else MangaJaNai.status).collectAsStateWithLifecycle()
                 Text(state.ifBlank { enh.desc }, color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall)
             }
             SliderRow(
@@ -1095,8 +1152,27 @@ private fun ImageTab(
         }
     }
 
+    val page = pages.getOrNull(currentRawPage)
+    if (page != null && !com.example.ui.components.LocalRenderQuality.current.minimal) {
+        // Keep the same preview instance (including its decoded images) while scrolling.
+        // In very short windows let it scroll away so it can never cover the controls.
+        var top by remember(scroll) { mutableIntStateOf(0) }
+        var height by remember(scroll) { mutableIntStateOf(0) }
+        Column(
+            Modifier.fillMaxWidth().zIndex(1f)
+                .onPlaced { top = it.positionInParent().y.roundToInt() }
+                .onSizeChanged { height = it.height }
+                .offset {
+                    val pin = scroll.viewportSize >= height + 144.dp.roundToPx()
+                    IntOffset(0, if (pin) (scroll.value - top).coerceAtLeast(0) else 0)
+                }
+                .background(ReadingPalette.DialogSurface, RoundedCornerShape(DesignTokens.RadiusXl))
+                .padding(horizontal = DesignTokens.SpaceMd)
+        ) {
+            FilterPreview(page, loader, config, bookState.pageRotations[page.id] ?: 0)
+        }
+    }
     PanelSectionCard(tr("滤镜"), Icons.Filled.Tune) {
-        FilterPreview(pages.getOrNull(currentRawPage), loader, config, bookState.pageRotations[pages.getOrNull(currentRawPage)?.id] ?: 0)
         SliderRow(tr("亮度"), config.filterBrightness.toFloat(), -100f..100f, format = { "${it.toInt()}" }) { v ->
             update { it.copy(filterBrightness = v.toInt()) }
         }
@@ -2149,3 +2225,5 @@ private fun CropCanvas(
         }
     }
 }
+
+private val translationStorage = Dispatchers.IO.limitedParallelism(1)

@@ -17,7 +17,9 @@ internal object AliceSwDiscovery {
         val found = ArrayList<String>()
         for (match in BASE64_JUMP.findAll(html)) {
             val decoded = runCatching {
-                String(java.util.Base64.getDecoder().decode(match.groupValues[1]))
+                @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+                val bytes = kotlin.io.encoding.Base64.decode(match.groupValues[1])
+                bytes.decodeToString()
             }.getOrNull() ?: continue
             HTTPS_HOST.find(decoded)?.let { found.add(it.groupValues[1]) }
         }

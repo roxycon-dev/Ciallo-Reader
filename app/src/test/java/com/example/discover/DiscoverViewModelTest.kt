@@ -25,7 +25,7 @@ class DiscoverViewModelTest {
     }
     private suspend fun checkCacheNeedsRestart(truncated: Boolean) {
         val store = DiscoverStore(ApplicationProvider.getApplicationContext<Context>())
-        store.prefs.edit().clear().putBoolean("cache", true).apply(); store.cache.edit().clear().apply()
+        store.prefs.edit().clear().putBoolean("cache", true).apply(); store.clearCache()
         val manager = SourceManager()
         val dimension = if (truncated) DiscoverDimension.RANKING else DiscoverDimension.UPDATES
         val range = if (truncated) "热门" else "今日"
@@ -165,7 +165,7 @@ class DiscoverViewModelTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = DiscoverStore(context)
         store.prefs.edit().clear().putBoolean("cache", true).apply()
-        store.cache.edit().clear().apply()
+        store.clearCache()
         val manager1 = SourceManager()
         manager1.registerSource(object : DiscoverUiTest.FixtureSource("cached") {
             override suspend fun discover(query: DiscoverQuery) = page(id, "persistent-book")
@@ -204,7 +204,7 @@ class DiscoverViewModelTest {
     }
     @Test fun diskRankingCacheResumesTheSavedCursorWithoutLoadingPageOne() = runTest(dispatcher) {
         val store = DiscoverStore(ApplicationProvider.getApplicationContext<Context>())
-        store.prefs.edit().clear().putBoolean("cache", true).apply(); store.cache.edit().clear().apply()
+        store.prefs.edit().clear().putBoolean("cache", true).apply(); store.clearCache()
         val firstManager = SourceManager()
         firstManager.registerSource(object : DiscoverUiTest.FixtureSource("cursor") {
             override suspend fun discover(query: DiscoverQuery) = SourceResult.Success(DiscoverPage(

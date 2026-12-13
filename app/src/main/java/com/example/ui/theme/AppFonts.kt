@@ -1,41 +1,16 @@
 package com.example.ui.theme
 
+import android.os.Build
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import com.example.R
 
 /**
- * 全 App 字体族的**唯一出口**。
- *
- * 背景：此前 `FontFamily.Default / Serif / SansSerif / Monospace` 散落在
- * HomeScreen / LibraryScreen / TabScreenHeader / JsonSourceGuideCard /
- * ReaderScreen / Type.kt 等 8 个文件里共 30 余处硬编码。这些「通用字族」在
- * Android 上会解析到**各厂商自己的系统字体**（默认为 sans-serif，而 MIUI 把它
- * 指向 MiSans、HarmonyOS 指向 HarmonyOS Sans、OneUI 指向 OneUI Sans…），
- * 字形、字重、中文基线都不一样 —— 这是「同一份设计稿在不同手机上长得不一样」
- * 里最容易被忽略、却又最普遍的一条。
- *
- * 收敛分两步完成：
- *  1. **把出口收敛到这里**：语义名 → 同一个 androidx 常量，运行时行为与改前
- *     完全一致，不存在视觉回归风险；
- *  2. **把「阅读正文字族」换成真正打包进 APK 的字体**（本次改动，见下）。
- *
- * ## 本次改动：阅读正文改为自带字体
- *
- * 阅读器正文（`prefs.fontFamilyIndex` 的 0 / 1 / 2 三档）改为使用
- * `res/font/` 中随 APK 分发的 **Noto Serif SC / Noto Sans SC** 子集：
- *
- * - 授权：SIL OFL 1.1，可商用、可再分发（见 `docs/THIRD_PARTY_NOTICES_FONT.md`）；
- * - 字符集：GB2312 一级汉字 3755 个 + 拉丁 / 数字 / 常用中英文标点；
- * - 生僻字不在子集中，由 Android 的 Typeface fallback 自动补齐（自定义字体同样
- *   走 fallback 链），**不会出现豆腐块**；
- * - 体积：两个子集合计约 2.0 MB（未压缩），压缩进 APK 后增量约 1.5 MB。
- *
- * **UI 界面字体保持原样**（仍走系统通用族）：本次只解决「阅读正文跨机型不一致」，
- * 不动全 App 的中文观感，避免大范围视觉回归。
- *
- * 注意：**不要**在业务代码里重新出现 `FontFamily.XXX` 字面量，一律走这里。
+ * UI and reader use bundled Noto SC. Each subset covers the same 4,357 code points;
+ * Android provides fallback glyphs. OFL notices for both variable fonts are in assets/fonts.
  */
 object AppFonts {
 
@@ -43,42 +18,24 @@ object AppFonts {
     // 〇、打包字体装配（内部，必须最先声明：下面的公开字族都引用它们）
     // ------------------------------------------------------------------
 
-    /** 界面 / 阅读共用的 Noto Sans SC（Normal + Bold 两个槽位指向同一文件）。 */
-    private val uiSans: FontFamily = runCatching {
-        require(R.font.noto_sans_sc_regular != 0) { "font resource stripped" }
-        FontFamily(
-            Font(resId = R.font.noto_sans_sc_regular, weight = FontWeight.Normal),
-            // 子集无独立 Bold 文件：注册同文件到 Bold 槽位，粗体走合成加粗
-            Font(resId = R.font.noto_sans_sc_regular, weight = FontWeight.Bold)
+    // O+ resolves four distinct outlines from the same OFL subset. On older Android
+    // expose Regular only so Compose can synthesize bold instead of matching a fake 700.
+    @OptIn(ExperimentalTextApi::class)
+    private fun bundled(regular: Int, variable: Int, fallback: FontFamily): FontFamily = runCatching {
+        require(regular != 0 && variable != 0)
+        if (Build.VERSION.SDK_INT < 26) FontFamily(Font(regular)) else FontFamily(
+            listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
+                Font(
+                    resId = variable,
+                    weight = it,
+                    variationSettings = FontVariation.Settings(FontVariation.weight(it.weight))
+                )
+            }
         )
-    }.getOrDefault(FontFamily.SansSerif)
+    }.getOrDefault(fallback)
 
-    /** 界面 / 阅读共用的 Noto Serif SC（Normal + Bold）。 */
-    private val uiSerif: FontFamily = runCatching {
-        require(R.font.noto_serif_sc_regular != 0) { "font resource stripped" }
-        FontFamily(
-            Font(resId = R.font.noto_serif_sc_regular, weight = FontWeight.Normal),
-            Font(resId = R.font.noto_serif_sc_regular, weight = FontWeight.Bold)
-        )
-    }.getOrDefault(FontFamily.Serif)
-
-    // ------------------------------------------------------------------
-    // 一、界面字族（UI chrome）：2026-09-24 起同样使用打包字体
-    // ------------------------------------------------------------------
-    //
-    // 背景：v1.1.0 之前界面文字走 `FontFamily.Default` 等系统通用族，会解析到
-    // 各厂商自己的字体（HarmonyOS Sans / MiSans / OneUI Sans…），字形、字重、
-    // 基线全部不同 —— 实机对比确认「同一页面两台手机字体不一样」正是源于此。
-    //
-    // 现在界面字族与阅读正文字族共用 `res/font/` 里的 Noto CJK 子集：
-    //  - 跨机型字形完全一致；
-    //  - 子集未覆盖的生僻字 / emoji 由 Android 的 Typeface fallback 链补齐，
-    //    不会出现豆腐块；
-    //  - Noto 子集只有 Regular 一个字重文件，Bold / SemiBold / Medium 通过
-    //    注册同文件的 Bold 槽位走**合成粗体**（faux bold），字重观感略轻于
-    //    厂商真粗体，属于统一字形的代价。
-    //
-    // 注意：**不要**在业务代码里重新出现 `FontFamily.XXX` 字面量，一律走这里。
+    private val uiSans = bundled(R.font.noto_sans_sc_regular, R.font.noto_sans_sc_variable, FontFamily.SansSerif)
+    private val uiSerif = bundled(R.font.noto_serif_sc_regular, R.font.noto_serif_sc_variable, FontFamily.Serif)
 
     /** 界面默认体（正文、按钮、列表等一切 chrome）= Noto Sans SC。 */
     val Default: FontFamily = uiSans

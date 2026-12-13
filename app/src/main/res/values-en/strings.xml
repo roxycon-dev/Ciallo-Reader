@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ciallo Reader</string>
+    <string name="reader_chapter_progress">Chapter %1$d/%2$d</string>
+    <string name="reader_page_progress">Page %1$d/%2$d · Chapter %3$d/%4$d</string>
+    <string name="shared_work_title">Shared work</string>
+    <string name="shared_work_missing_source">Install and enable the matching source in Sources, then open this link again.</string>
+    <string name="reader_contents">Contents</string>
+    <string name="reader_listening">Text-to-speech</string>
+    <string name="reader_speaking">Reading aloud</string>
+    <string name="reader_day">Day mode</string>
+    <string name="reader_night">Night mode</string>
+    <string name="reader_typography">Typography</string>
+    <string name="reader_settings">Reading settings</string>
+    <string name="reader_prev">Previous page</string>
+    <string name="reader_next">Next page</string>
+    <string name="reader_auto_pause">Pause auto-read</string>
+    <string name="reader_auto_start">Start auto-read</string>
+    <string name="reader_top">Back to top</string>
+    <string name="reading_stats">Reading stats</string>
+    <string name="shelf_manage">Manage</string>
+    <string name="shelf_all">Showing the first %1$d books. Switch to grid to see all.</string>
+    <plurals name="shelf_book_count">
+        <item quantity="one">%1$d book</item>
+        <item quantity="other">%1$d books</item>
+    </plurals>
+    <plurals name="shelf_chapter_count">
+        <item quantity="one">%1$d chapter downloaded</item>
+        <item quantity="other">%1$d chapters downloaded</item>
+    </plurals>
+    <string name="voice_system_failure">Could not load the system voice list</string>
+    <string name="voice_system_retry">Retry system voice list</string>
+    <string name="reader_select_enabled">Hold text to select</string>
+    <string name="reader_select_hint_on">Hold a word to select text. In paged mode, hold a blank area for the page overview.</string>
+    <string name="reader_select_hint_off">With selection off, hold text or a blank area in paged mode for the page overview.</string>
+    <string name="reader_select_duration">Selection delay</string>
+    <string name="reader_select_ms">%1$d ms</string>
+    <string name="reader_select_system">Use system delay</string>
+</resources>

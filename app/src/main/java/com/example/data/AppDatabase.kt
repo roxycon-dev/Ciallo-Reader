@@ -53,6 +53,10 @@ interface BookDao {
     @Query("UPDATE books SET currentChapterIndex=:chapter,scrollOffset=:offset,isFinished=isFinished OR :finished,lastReadTime=:time WHERE id=:bookId")
     suspend fun updateProgress(bookId:Int,chapter:Int,offset:Int,finished:Boolean,time:Long)
 
+    // A shelf action must not jump the reader to an out-of-range "last chapter + 1".
+    @Query("UPDATE books SET isFinished = 1 WHERE id = :id AND filePath = :path AND addedTime = :added AND isFinished = 0")
+    suspend fun markBookFinished(id: Int, path: String, added: Long): Int
+
     @Delete
     suspend fun deleteBook(book: Book)
 

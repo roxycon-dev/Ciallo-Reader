@@ -6,11 +6,6 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.ensureActive
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -116,40 +111,12 @@ object ComicImagePipeline {
         return (kotlin.math.ceil(sec * 2) / 2).coerceAtLeast(0.5)
     }
 
-    /**
-     * 行条带并行（第六轮第 5 条性能）：重像素核（CAS/Unsharp/形态学/CNN/Lanczos）
-     * 按行分片到 Dispatchers.Default 多核执行。调用约束：body 只写 [y0,y1) 行、
+    /** 按行分片。调用约束：body 只写 [y0,y1) 行、
      * 只读共享输入（越界±1行读取安全——输入缓冲在处理期间不可变）。
      * 输入/输出为独立缓冲的核天然满足；同缓冲原位核不适用。
      */
-    internal fun parallelStripes(rows: Int, minParallelRows: Int = 768, body: (y0: Int, y1: Int) -> Unit) {
-        val cores = Runtime.getRuntime().availableProcessors()
-        val minChunk = 96
-        // 小任务串行：协程调度开销在小图上会倒挂（实测 CAS 1000x1400 +135ms）
-        if (Thread.currentThread().isInterrupted) throw InterruptedException("Image processing cancelled")
-        if (rows < minParallelRows || cores <= 1) {
-            body(0, rows)
-            return
-        }
-        val stripes = minOf(4, cores, max(2, rows / minChunk))
-        if (stripes <= 1) {
-            body(0, rows)
-            return
-        }
-        runBlocking {
-            val per = (rows + stripes - 1) / stripes
-            (0 until stripes).map { i ->
-                async(Dispatchers.Default) {
-                    val y0 = i * per
-                    val y1 = minOf(y0 + per, rows)
-                    for (start in y0 until y1 step 32) {
-                        ensureActive()
-                        body(start, minOf(start + 32, y1))
-                    }
-                }
-            }.awaitAll()
-        }
-    }
+    internal fun parallelStripes(rows: Int, minParallelRows: Int = 768, body: (y0: Int, y1: Int) -> Unit) =
+        ComicStripeRunner.run(rows, minParallelRows, body)
 
     /* ─────────────── 主入口 ─────────────── */
 
@@ -944,13 +911,17 @@ object ComicImagePipeline {
      */
     fun casSharpenEdges(src: Bitmap, amount: Float, edgeRange: Int = 34): Bitmap {
         if (amount <= 0f || src.width < 4 || src.height < 4) return src
-        val sharpened = casSharpen(src, amount)
         val w = src.width
         val h = src.height
         val orig = IntArray(w * h)
         src.getPixels(orig, 0, w, 0, 0, w, h)
         val sharped = IntArray(w * h)
-        sharpened.getPixels(sharped, 0, w, 0, 0, w, h)
+        val sharpened = casSharpen(src, amount)
+        try {
+            sharpened.getPixels(sharped, 0, w, 0, 0, w, h)
+        } finally {
+            if (sharpened !== src) sharpened.recycle()
+        }
         fun lum(p: Int) = ((p shr 16 and 0xFF) * 299 + (p shr 8 and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
         val out = orig.copyOf()
         for (y in 1 until h - 1) {
@@ -1194,19 +1165,23 @@ object ComicImagePipeline {
         } else src
 
         val hist = HashMap<Int, IntArray>(256) // key: 量化rgb, value: [count, rSum, gSum, bSum]
-        for (y in 0 until small.height) {
-            for (x in 0 until small.width) {
-                val p = small.getPixel(x, y)
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                val lum = (r * 299 + g * 587 + b * 114) / 1000
-                // 过滤近黑/近白（对背景无意义的极端色）
-                if (lum < 24 || lum > 238) continue
-                val key = ((r shr 5) shl 10) or ((g shr 5) shl 5) or (b shr 5)
-                val e = hist.getOrPut(key) { IntArray(4) }
-                e[0]++; e[1] += r; e[2] += g; e[3] += b
+        try {
+            for (y in 0 until small.height) {
+                for (x in 0 until small.width) {
+                    val p = small.getPixel(x, y)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    val lum = (r * 299 + g * 587 + b * 114) / 1000
+                    // 过滤近黑/近白（对背景无意义的极端色）
+                    if (lum < 24 || lum > 238) continue
+                    val key = ((r shr 5) shl 10) or ((g shr 5) shl 5) or (b shr 5)
+                    val e = hist.getOrPut(key) { IntArray(4) }
+                    e[0]++; e[1] += r; e[2] += g; e[3] += b
+                }
             }
+        } finally {
+            if (small !== src) small.recycle()
         }
         if (hist.isEmpty()) return 0xFF101014.toInt()
         val best = hist.maxByOrNull { it.value[0] }?.value ?: return 0xFF101014.toInt()

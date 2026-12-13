@@ -39,6 +39,14 @@ class CategoryProtectionViewModelTest {
             assertFalse(viewModel.removeCategoryProtection(id, "135790"))
             assertTrue(viewModel.enablePrivacyMode("135790"))
 
+            viewModel.setFavoritesProtected(true)
+            assertFalse(viewModel.unlockFavorites("246801"))
+            assertFalse(viewModel.favoritesUnlocked.value)
+            assertTrue(viewModel.unlockFavorites("135790"))
+            assertTrue(viewModel.favoritesUnlocked.value)
+            viewModel.setFavoritesProtected(false)
+            assertFalse(viewModel.favoritesUnlocked.value)
+
             assertTrue(viewModel.unlockCategory(id, "135790"))
             assertFalse(viewModel.removeCategoryProtection(id, "246801"))
             assertTrue(checkNotNull(dao.getCategoryById(id)).isProtected)

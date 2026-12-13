@@ -9,65 +9,72 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLog
 import java.io.File
 
-/**
- * 用用户提供的真实 EPUB（《败北女角太多了！》，z-library 来源）做全链路实测：
- * 1) 导入后图片占位符是否真的提取（用户实测：插图位置没有图片）；
- * 2) 搜索"插图"的结果里是否还存在不含关键词的条目（用户实测：仍有）。
- * 每一步打印真实数据，失败处即断点。
- */
+/** Use a self-contained EPUB by default. A real test book is opt-in; an invalid
+ * explicit path must fail instead of silently exercising the fallback. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class RealEpubPipelineTest {
 
-    private val realEpub = File(
-        "C:\\Users\\GuanXingRen\\Downloads\\败北女角太多了！(败犬女主太多了！) (作者：雨森たきび) (z-library.sk, 1lib.sk, z-lib.sk).epub"
-    )
+    private val externalEpub: File?
+        get() = System.getenv("CIALLO_TEST_EPUB_FILE")?.takeIf { it.isNotBlank() }?.let(::File)?.also {
+            require(it.isFile) { "CIALLO_TEST_EPUB_FILE is not a readable EPUB file" }
+        }
 
-    private fun fileUri(f: File) = android.net.Uri.parse("file://" + f.absolutePath.replace('\\', '/'))
+    private var database: AppDatabase? = null
+
+    @org.junit.After fun closeDatabase() { database?.close() }
+
+    @Test fun offlineThreeConsecutiveImagesPreserveEveryEntry(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epub = File.createTempFile("consecutive-", ".epub", context.cacheDir)
+        try {
+            buildEpubWithImage(epub, imageCount = 3)
+            val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+                .allowMainThreadQueries().build().also { database = it }
+            val book = EpubParser.importEpub(context, epubFixtureUri(epub), epub.name, db.bookDao()).getOrThrow()
+            val paths = db.bookDao().getChaptersListForBook(book.id).flatMap { chapter ->
+                NovelInlineImages.TOKEN_REGEX.findAll(chapter.content)
+                    .map { it.groupValues[1].substringAfterLast('/') }.toList()
+            }
+            org.junit.Assert.assertEquals(listOf("pic.png", "pic2.png", "pic3.png"), paths)
+        } finally {
+            epub.delete()
+        }
+    }
 
     @Test
     fun realEpubImportSearchMigrate() = runBlocking {
-        ShadowLog.stream = System.out
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertTrue("真实 EPUB 文件不存在: $realEpub", realEpub.exists())
+        val requested = externalEpub
+        val realEpub = File(context.cacheDir, "插图 fixture.epub").also { input ->
+            if (requested == null) buildEpubWithImage(input, "插图测试。")
+            else requested.copyTo(input, overwrite = true)
+        }
+        context.getSharedPreferences("book_migration", Context.MODE_PRIVATE).edit().clear().commit()
         // in-memory DB：磁盘单例在 Robolectric 线程池复用下偶发 "Illegal connection pointer"
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
-            .build()
+            .build().also { database = it }
 
         // ── 1. 全新导入：token 提取 ──
-        val imported = EpubParser.importEpub(context, fileUri(realEpub), realEpub.name, db.bookDao())
+        val imported = EpubParser.importEpub(context, epubFixtureUri(realEpub), realEpub.name, db.bookDao())
         assertTrue("导入失败: ${imported.exceptionOrNull()}", imported.isSuccess)
         val book = imported.getOrThrow()
         val chapters = db.bookDao().getChaptersListForBook(book.id)
-        val tokenChapters = chapters.filter { it.content.contains("[IMG:") }
         val tokenCount = chapters.sumOf { NovelInlineImages.TOKEN_REGEX.findAll(it.content).count() }
-        println("[REAL] 章节=${chapters.size} 含token章=${tokenChapters.size} token总数=$tokenCount")
-        tokenChapters.take(3).forEach { ch ->
-            NovelInlineImages.TOKEN_REGEX.findAll(ch.content).take(2).forEach {
-                val f = File(it.groupValues[1])
-                println("[REAL] token → exists=${f.exists()} len=${f.length()} path=${it.groupValues[1]}")
-            }
-        }
-        val epzipCount = chapters.sumOf { it.content.split("epzip:").size - 1 }
-        println("[REAL] epzip 引用数=$epzipCount")
-        println("[REAL] >>> 问题1判定：token总数 ${if (tokenCount > 0) "> 0（提取链路 OK）" else "== 0（解析层断）"}")
 
         // ── 2. 搜索"插图"：结果条目是否全部含关键词 ──
         val query = "插图"
         val matched = chapters.filter { it.content.contains(query, ignoreCase = true) }
-        println("[REAL] LIKE/contains 命中章数=${matched.size}")
         val results = SearchLocator.buildResults(matched, query, { it }, { null })
-        println("[REAL] 搜索结果条数=${results.size}")
+        if (requested == null) assertTrue("内置 EPUB 的搜索结果不应为空", results.isNotEmpty())
         val bad = results.filter { r ->
             val inner = r.snippet.trimStart('.').trimEnd('.')
             !inner.contains(query, ignoreCase = true)
         }
-        bad.take(5).forEach { println("[REAL] 无关键词条目: occ=${it.occurrence} ch=${it.chapterIndex} snippet=${it.snippet}") }
-        println("[REAL] >>> 问题2判定：无关键词条目 ${bad.size}/${results.size} ${if (bad.isEmpty()) "（数据层 OK，问题在 UI 层或旧包）" else "（数据层就有）"}")
 
         // ── 3. 旧书迁移：剥 token 后重解析恢复 ──
         db.bookDao().deleteChaptersForBook(book.id)
@@ -76,9 +83,7 @@ class RealEpubPipelineTest {
         val migrated = repo.migrateInlineImagesIfNeeded(book.copy(totalChapters = chapters.size))
         val after = db.bookDao().getChaptersListForBook(book.id)
         val afterTokens = after.sumOf { NovelInlineImages.TOKEN_REGEX.findAll(it.content).count() }
-        println("[REAL] 迁移执行=${migrated != null} 迁移后章=${after.size} token总数=$afterTokens")
-        println("[REAL] 迁移后 filePath=${db.bookDao().getBookById(book.id)?.filePath}".take(180))
-        println("[REAL] >>> 迁移判定 ${if (afterTokens > 0) "OK" else "失败"}")
+        assertTrue("旧书迁移未执行", migrated != null)
 
         // 数据层硬断言
         assertTrue("真实 EPUB 导入后没有提取到任何插图 token —— 插图位置必然空白", tokenCount > 0)

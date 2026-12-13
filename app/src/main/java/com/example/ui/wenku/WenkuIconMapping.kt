@@ -47,7 +47,8 @@ fun wenkuSymbolForIconName(name: String): WenkuSymbol? {
         // 阅读
         "Bookmark", "BookmarkBorder", "BookmarkOutline", "BookmarkAdded" -> WenkuSymbol.Bookmark
         "Headphones", "Headset" -> WenkuSymbol.Headphones
-        "VolumeUp", "VolumeOff", "VolumeMute", "VolumeDown" -> WenkuSymbol.Volume
+        "VolumeUp", "VolumeDown" -> WenkuSymbol.Volume
+        "VolumeOff", "VolumeMute", "Mute" -> WenkuSymbol.Muted
         "PlayArrow", "PlayCircle" -> WenkuSymbol.Play
         "Pause", "PauseCircle" -> WenkuSymbol.Pause
         "Stop", "StopCircle" -> WenkuSymbol.Stop
@@ -72,7 +73,8 @@ fun wenkuSymbolForIconName(name: String): WenkuSymbol? {
         "Apps", "Widgets" -> WenkuSymbol.DotsGrid
         "Add" -> WenkuSymbol.Add
         "AddCircle", "AddCircleOutline" -> WenkuSymbol.AddCircle
-        "Remove", "RemoveCircle", "RemoveCircleOutline", "Delete" -> WenkuSymbol.Delete
+        "Remove", "RemoveCircle", "RemoveCircleOutline" -> WenkuSymbol.RemoveCircle
+        "Delete", "DeleteOutline" -> WenkuSymbol.Delete
         "Check", "Done" -> WenkuSymbol.Check
         "CheckCircle", "TaskAlt" -> WenkuSymbol.CheckCircle
         "Edit", "Create", "DriveFileRenameOutline" -> WenkuSymbol.Edit

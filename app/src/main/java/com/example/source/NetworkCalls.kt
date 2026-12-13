@@ -49,8 +49,13 @@ internal object SharedHttpTransport {
         .addInterceptor { chain ->
             try { chain.proceed(chain.request()) }
             catch (e: java.io.IOException) {
-                throw java.io.IOException(
-                    com.example.source.network.NetworkErrorGuidance.message(e), e)
+                val hint = com.example.source.network.NetworkErrorGuidance.message(e)
+                // Keep certificate and hostname failures distinguishable in every locale.
+                throw when (e) {
+                    is javax.net.ssl.SSLHandshakeException -> javax.net.ssl.SSLHandshakeException(hint).apply { initCause(e) }
+                    is javax.net.ssl.SSLPeerUnverifiedException -> javax.net.ssl.SSLPeerUnverifiedException(hint).apply { initCause(e) }
+                    else -> java.io.IOException(hint, e)
+                }
             }
         }
         // Runs after cookie/application interceptors and on every redirect hop.

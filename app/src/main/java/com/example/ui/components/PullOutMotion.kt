@@ -86,9 +86,11 @@ internal class PullOutSource {
 internal object PullOutSources {
     var latest: PullOutSource? = null
     fun activate(source: PullOutSource) { latest = source; source.activatedAt = android.os.SystemClock.uptimeMillis(); source.claimed = false }
-    fun claim(): PullOutSource? = latest?.takeIf {
+    fun pending(): PullOutSource? = latest?.takeIf {
         it.bounds.width > 0 && it.bounds.height > 0 && !it.claimed && android.os.SystemClock.uptimeMillis() - it.activatedAt <= PullOutConfig.SOURCE_LIFETIME_MS
-    }?.also { it.claimed = true }?.let { if (it.frozenOpening) it else it.returnSource() }
+    }
+    fun claim(): PullOutSource? = pending()?.also { it.claimed = true }
+        ?.let { if (it.frozenOpening) it else it.returnSource() }
 }
 internal val LocalPaperOrigin = compositionLocalOf<PullOutSource?> { null }
 internal val LocalPaperOwner = compositionLocalOf<PaperLifecycle?> { null }
@@ -136,10 +138,10 @@ fun Modifier.pullOutCombinedClickable(enabled: Boolean = true, onClickLabel: Str
         onLongClickLabel = onLongClickLabel, onLongClick = onLongClick,
         onDoubleClick = onDoubleClick, onClick = onClick)
 fun Modifier.pullOutClickable(enabled: Boolean = true, onClickLabel: String? = null, role: Role? = null, onClick: () -> Unit): Modifier =
-    this.clickable(enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = onClick)
+    this.spaceActivation(enabled && role == Role.Button, onClick).clickable(enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = onClick)
 fun Modifier.pullOutClickable(interactionSource: MutableInteractionSource?, indication: Indication?, enabled: Boolean = true,
     onClickLabel: String? = null, role: Role? = null, onClick: () -> Unit): Modifier =
-    this.clickable(interactionSource = interactionSource, indication = indication, enabled = enabled,
+    this.spaceActivation(enabled && role == Role.Button, onClick).clickable(interactionSource = interactionSource, indication = indication, enabled = enabled,
         onClickLabel = onClickLabel, role = role, onClick = onClick)
 
 /** A single physical clock owns drawing, retention and action completion. No second exit timer. */
@@ -215,6 +217,21 @@ internal class PaperSpring {
 @Composable
 fun PullOutVisibility(visibleState: MutableTransitionState<Boolean>, modifier: Modifier = Modifier,
     deformContent: Boolean = true, content: @Composable AnimatedVisibilityScope.() -> Unit) {
+    val quality = LocalRenderQuality.current
+    val reduce = com.example.ui.feedback.LocalReduceMotion.current || quality.minimal
+    // Only a real, live source can deform a page. Keep that same owner through
+    // dismissal even when the quality changes while the page is open.
+    val life = rememberPaperLifecycle(visibleState)
+    if (life.retained || (visibleState.targetState && !visibleState.currentState &&
+            quality.enhancedMotion && !reduce && android.os.Build.VERSION.SDK_INT >= 33 &&
+            PullOutSources.pending()?.virtual == false)) {
+        PaperVisibilityLegacy(visibleState, modifier, deformContent, content)
+        return
+    }
+    if (reduce) {
+        AnimatedVisibility(visibleState, modifier, enter = EnterTransition.None, exit = ExitTransition.None, content = content)
+        return
+    }
     val enter = fadeIn(tween(420, easing = CubicBezierEasing(.215f, .61f, .355f, 1f))) +
         scaleIn(tween(420, easing = CubicBezierEasing(.2f, 1.08f, .34f, 1f)), initialScale = .985f)
     val exit = fadeOut(tween(320, easing = CubicBezierEasing(.55f, .055f, .675f, .19f))) +

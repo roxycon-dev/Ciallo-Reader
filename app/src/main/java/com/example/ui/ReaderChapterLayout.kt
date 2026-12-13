@@ -1,0 +1,51 @@
+package com.example.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import com.example.data.BookTextSpan
+import com.example.data.Chapter
+import com.example.ui.reader.ReaderTextCoordinates
+import com.example.ui.reader.layoutBookSpans
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+internal data class ReaderChapterLayout(
+    val formatted: String,
+    val chunks: List<String>,
+    val coordinates: ReaderTextCoordinates,
+    val spans: List<BookTextSpan>,
+)
+
+internal fun prepareChapterLayout(chapter: Chapter?, indent: Boolean, prefetch: Boolean,
+    checkActive: () -> Unit = {}): ReaderChapterLayout {
+    val raw = chapter?.content.orEmpty()
+    checkActive()
+    val formatted = formatForReader(raw, indent)
+    checkActive()
+    val chunks = if (prefetch) emptyList() else chunkForScroll(formatted, cancellationCheck = checkActive)
+    val coordinates = ReaderTextCoordinates(raw, indent)
+    checkActive()
+    return ReaderChapterLayout(formatted, chunks, coordinates,
+        layoutBookSpans(chapter, indent, coordinates))
+}
+
+@Composable
+internal fun rememberReaderLayout(chapter: Chapter?, indent: Boolean, prefetch: Boolean = false): ReaderChapterLayout? =
+    key(chapter, indent, prefetch) {
+        if (chapter == null || (!prefetch && chapter.content.length <= 8_192 &&
+                chapter.formatting.orEmpty().length <= 4_096)) {
+            remember { prepareChapterLayout(chapter, indent, prefetch) }
+        } else {
+            // New chapter/indent gets a fresh state, never a previous chapter's spans or chunks.
+            produceState<ReaderChapterLayout?>(null) {
+                value = withContext(Dispatchers.Default) {
+                    val job = currentCoroutineContext()
+                    prepareChapterLayout(chapter, indent, prefetch) { job.ensureActive() }
+                }
+            }.value
+        }
+    }

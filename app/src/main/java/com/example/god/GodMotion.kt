@@ -1,6 +1,5 @@
 package com.example.god
 
-import android.provider.Settings
 import androidx.compose.material3.MaterialTheme
 import com.example.ui.theme.luminance
 import androidx.compose.animation.core.AnimationSpec
@@ -13,13 +12,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 
 /**
  * 神回动效与视觉规范（需求第九节）。
@@ -142,24 +139,13 @@ object GodGold {
 @Composable
 fun godIsDark(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.4f
 
-/**
- * 系统「移除动画 / 动画时长缩放为 0」检查。
- * 命中时所有无限循环动画停用，转场降级为简单淡入淡出。
- */
+/** The host observes all three system animation scales and live quality changes. */
 @Composable
-fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            val resolver = context.contentResolver
-            val duration = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-            val transition = Settings.Global.getFloat(resolver, Settings.Global.TRANSITION_ANIMATION_SCALE, 1f)
-            duration == 0f || transition == 0f
-        }.getOrDefault(false)
-    }
-}
+fun rememberReduceMotion(): Boolean =
+    com.example.ui.feedback.LocalReduceMotion.current ||
+        com.example.ui.components.LocalRenderQuality.current.minimal ||
+        com.example.ui.feedback.systemReduceMotion()
 
-/** 减少动态效果时：用 120ms 纯淡入淡出代替弹簧/位移。 */
 @Composable
 fun <T> godSpec(reduce: Boolean, spec: () -> AnimationSpec<T>): AnimationSpec<T> =
     if (reduce) tween(120) else spec()
@@ -174,6 +160,9 @@ fun Modifier.godPress(
     scale: Float = GodMotion.PRESS_SCALE,
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
+    if (rememberReduceMotion()) return@composed this.graphicsLayer {
+        alpha = if (enabled && pressed) GodMotion.PRESS_ALPHA else 1f
+    }
     val target = if (enabled && pressed) scale else 1f
     val animated by androidx.compose.animation.core.animateFloatAsState(
         targetValue = target,

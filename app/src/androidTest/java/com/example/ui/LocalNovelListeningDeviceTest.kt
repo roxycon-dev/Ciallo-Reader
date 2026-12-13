@@ -2,6 +2,7 @@
 
 package com.example.ui
 
+import androidx.compose.ui.test.onAllNodesWithText
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -29,6 +30,48 @@ import org.junit.Test
 
 class LocalNovelListeningDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+
+    @Test fun pagedReaderRestoresTheOffsetBeforeSavingProgressOrAddingABookmark() {
+        val context = compose.activity.applicationContext
+        val prefs = PreferencesManager(context)
+        val previousMode = prefs.pageTurnMode
+        val tts = TtsManager(context)
+        val book = com.example.data.Book(id = 79, title = "Position", filePath = "", scrollOffset = 230)
+        val body = List(120) { "The reader returned to the library for another chapter." }.joinToString("\n")
+        val chapter = com.example.data.Chapter(bookId = book.id, chapterOrder = 0, title = "One", content = body)
+        val saved = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        var bookmark = -1
+        try {
+            prefs.pageTurnMode = com.example.ui.pageturn.PageTurnType.SLIDE.id
+            compose.setContent {
+                MyApplicationTheme {
+                    ReaderScreen(
+                        book = book, bookTitle = book.title, chapters = listOf(chapter),
+                        readerLoading = false, loadedChapterIndices = setOf(0), readerLoadError = null,
+                        onRetryLoad = {}, onEnsureChapterLoaded = { _, _ -> }, onBack = {},
+                        onUpdateProgress = { _, _, offset, _ -> saved.add(offset) }, prefs = prefs, ttsManager = tts,
+                        highlights = emptyList(), bookmarks = emptyList(),
+                        onAddBookmark = { _, _, offset, _, _ -> bookmark = offset },
+                        onDeleteBookmark = {}, onAddHighlight = { _, _, _, _, _ -> }, onDeleteHighlight = {},
+                        searchResults = emptyList(), isSearching = false, onSearch = {}, onRecordTime = {}
+                    )
+                }
+            }
+            compose.waitUntil(15_000) { saved.isNotEmpty() }
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("The reader", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onRoot().performTouchInput { click(center) }
+            compose.onNodeWithContentDescription("书签").performClick()
+            compose.runOnIdle {
+                org.junit.Assert.assertEquals(book.scrollOffset, bookmark)
+                org.junit.Assert.assertTrue(saved.all { it == book.scrollOffset })
+            }
+        } finally {
+            compose.runOnIdle { tts.release() }
+            prefs.pageTurnMode = previousMode
+        }
+    }
 
     @Test fun importedNovelOpensPlayerAndDictionaryFromReader() {
         val context = compose.activity.applicationContext

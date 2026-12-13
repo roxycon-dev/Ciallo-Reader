@@ -33,11 +33,12 @@ import kotlin.math.min
  */
 object OrtSessions {
     /** assets 模型落盘缓存根（BubbleDetector 等从 assets 复制到这里再建 session）。 */
-    lateinit var cacheRoot: File
+    @Volatile lateinit var cacheRoot: File
 
     /** 在引擎首次使用前注入（阅读器创建时）。 */
+    @Synchronized
     fun ensureCacheRoot(context: android.content.Context) {
-        if (!::cacheRoot.isInitialized) {
+        if (!::cacheRoot.isInitialized || !cacheRoot.isDirectory) {
             cacheRoot = File(context.cacheDir, "mt_models_cache").apply { mkdirs() }
         }
     }

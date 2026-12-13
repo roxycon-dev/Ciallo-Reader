@@ -75,13 +75,13 @@ internal fun ThemePaletteScreen(
                 if (!split) item("preview") { preview() }
                 item("primary") {
                     PaletteOptions(
-                        "02", "PRIMARY COLOR", com.example.i18n.tr("主色调"), BasePrimaryColors, primaryIndex,
+                        "02", "PRIMARY COLOR", com.example.i18n.tr("主色调"), if (com.example.ui.theme.LocalAppDarkTheme.current) com.example.ui.theme.darkPrimaryColors else BasePrimaryColors, primaryIndex,
                         Modifier.wenkuPagePart(2), onPrimaryChange,
                     )
                 }
                 item("secondary") {
                     PaletteOptions(
-                        "03", "ACCENT COLOR", com.example.i18n.tr("强调色"), BaseSecondaryColors, secondaryIndex,
+                        "03", "ACCENT COLOR", com.example.i18n.tr("强调色"), if (com.example.ui.theme.LocalAppDarkTheme.current) com.example.ui.theme.darkSecondaryColors else BaseSecondaryColors, secondaryIndex,
                         Modifier.wenkuPagePart(3), onSecondaryChange,
                     )
                 }

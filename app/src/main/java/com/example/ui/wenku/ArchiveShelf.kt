@@ -1,5 +1,13 @@
 package com.example.ui.wenku
 
+import com.example.R
+import com.example.i18n.readerStringResource
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import com.example.ui.feedback.LocalHapticsEnabled
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.LinearGradient
@@ -12,7 +20,6 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -36,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -180,6 +186,8 @@ fun ArchiveShelf(
     showChrome: Boolean = true,
     scopeKey: String = "shelf",
     downloadedComicIds: Set<Int> = emptySet(),
+    onManage: ((Book) -> Unit)? = null,
+    onShowAll: (() -> Unit)? = null,
 ) {
     if (books.isEmpty()) return
     val shelfBooks = remember(books) { books.take(60) }
@@ -189,6 +197,15 @@ fun ArchiveShelf(
     val a11y = rememberWenkuAccessibility()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val motion = remember { ShelfTravel() }
+    val tactile by rememberUpdatedState(LocalHapticsEnabled.current)
+    fun tick() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (tactile && now - motion.lastTick >= 45L) {
+            motion.lastTick = now
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
     val volumes = remember(shelfBooks) { shelfBooks.mapIndexed { index, book -> ShelfVolume.of(index, book) } }
     val covers = remember { ShelfCoverStore() }
     val scene = remember { ShelfScenePainter() }
@@ -227,7 +244,8 @@ fun ArchiveShelf(
     }
     // Only clamp when the collection shrinks; never reset the active book on a
     // background DB emission (the shelf must keep the user's swiped position).
-    LaunchedEffect(shelfBooks.size) {
+    LaunchedEffect(shelfBooks, a11y.reduceMotion) {
+        motion.job?.cancel()
         logicalFocus.snapTo(wrapFocus(logicalFocus.value, shelfBooks.size))
     }
     // 无限轮播：logicalFocus 可以无限增大/减小（12 后面就是 1、2、3…），
@@ -262,29 +280,46 @@ fun ArchiveShelf(
             val painter = androidx.compose.runtime.key(book.id, source, pixels) {
                 if (covers.ready(book.id, source, pixels)) null else rememberShelfPainter(book, context, pixels)
             }
-            ShelfCoverTarget(book, source, pixels, painter?.takeIf { it.state is AsyncImagePainter.State.Success })
+            // Never read a Compose painter or mutate Coil's drawable on the worker.
+            val success = painter?.state as? AsyncImagePainter.State.Success
+            val drawable = remember(source, success) {
+                success?.result?.drawable?.constantState?.newDrawable(context.resources)?.mutate()
+            }
+            ShelfCoverTarget(book, source, pixels, drawable)
         }
-        SideEffect {
+        LaunchedEffect(targets, generation, density.density) {
             val portrait = Density(density.density)
             covers.retain(targets)
             var budget = COVER_RASTER_BUDGET
-            for ((book, source, pixels, painter) in targets) {
+            for ((book, source, pixels, drawable) in targets) {
                 if (budget <= 0) break
-                if (covers.ready(book.id, source, pixels)) continue
-                val raster = rasterizeShelfCover(painter, pixels.width, pixels.height, portrait)
-                if (raster != null) {
-                    covers.put(book.id, source, raster)
-                    budget--
-                } else if (covers.get(book.id) == null || covers.placeholderNeedsResize(book.id, pixels)) {
-                    covers.put(book.id, source, generateShelfCover(
-                        title = book.title, author = book.author,
-                        tag = if (book.isComic) "COMIC" else "TXT",
-                        dark = colors.isDark, widthPx = pixels.width, heightPx = pixels.height, density = portrait
-                    ), placeholder = true)
-                    budget--
-                }
+                val existing = covers.get(book.id)
+                val shrink = existing != null && existing.width > pixels.width * 1.3f
+                val ready = covers.ready(book.id, source, pixels)
+                if (ready && !shrink) continue
+                val placeholder = existing == null || covers.placeholderNeedsResize(book.id, pixels)
+                if (drawable == null && !placeholder && !shrink) continue
+                val prepared = withContext(Dispatchers.Default) {
+                    val raster = rasterizeShelfCover(drawable, pixels.width, pixels.height)
+                    val image = raster ?: when {
+                        shrink -> android.graphics.Bitmap.createScaledBitmap(
+                            existing.asAndroidBitmap(), pixels.width, pixels.height, true
+                        ).asImageBitmap()
+                        placeholder -> generateShelfCover(
+                            title = book.title, author = book.author, tag = book.shelfFormat(),
+                            dark = source.dark, widthPx = pixels.width, heightPx = pixels.height, density = portrait
+                        )
+                        else -> return@withContext null
+                    }
+                    Triple(image, dominantEdgeColor(image), raster == null && !ready)
+                } ?: continue
+                covers.put(book.id, source, prepared.first, prepared.second, prepared.third)
+                budget--
             }
-            if (budget < COVER_RASTER_BUDGET) coverGeneration = generation + 1
+            if (budget < COVER_RASTER_BUDGET) {
+                withFrameNanos { }
+                coverGeneration++
+            }
         }
 
         val center = metrics.startXPx + metrics.pullPx * METRICS_DEPTH_X
@@ -345,7 +380,8 @@ fun ArchiveShelf(
             val k = ((logicalFocus.value - base) / count).roundToInt()
             val destination = base + k * count
             if (abs(logicalFocus.value - destination) < .01f) return
-            scope.launch {
+            motion.job?.cancel()
+            motion.job = scope.launch {
                 if (a11y.reduceMotion) {
                     logicalFocus.snapTo(wrapFocus(destination.toFloat(), count))
                 } else {
@@ -468,11 +504,14 @@ fun ArchiveShelf(
                         .fillMaxWidth()
                         .height(rowHeight)
                         .background(Color.Transparent)
-                        .pointerInput(shelfBooks.size, metrics.pitchPx, a11y.reduceMotion) {
+                        .pointerInput(shelfBooks, metrics, a11y.reduceMotion) {
                             val touchSlop = viewConfiguration.touchSlop
                             val densityScale = density.density
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                val stopping = motion.job?.isActive == true || logicalFocus.isRunning
+                                motion.job?.cancel()
+                                var nearest = logicalFocus.value.roundToInt()
                                 val tracker = VelocityTracker()
                                 tracker.addPosition(down.uptimeMillis, down.position)
                                 var horizontal = false
@@ -509,10 +548,20 @@ fun ArchiveShelf(
                                         change.consume()
                                         // 无限轮播：不夹在 0..last，划到最后一本继续划就是第 1 本。
                                         val next = logicalFocus.value - amount / metrics.pitchPx
+                                        if (nearest != next.roundToInt()) {
+                                            nearest = next.roundToInt()
+                                            tick()
+                                        }
                                         scope.launch { logicalFocus.snapTo(next) }
                                     }
                                 }
-                                if (!moved && !cancelled) {
+                                if (!moved && !cancelled && stopping) {
+                                    val nearestBook = logicalFocus.value.roundToInt().toFloat()
+                                    motion.job = scope.launch {
+                                        if (!a11y.reduceMotion) logicalFocus.animateTo(nearestBook, WenkuMotion.spring())
+                                        logicalFocus.snapTo(wrapFocus(nearestBook, shelfBooks.size))
+                                    }
+                                } else if (!moved && !cancelled) {
                                     tap(down.position)
                                 } else if (horizontal) {
                                     // ⚠️ 符号：拖拽里 `next = focus - amount/pitch`，即"手指往左
@@ -523,7 +572,6 @@ fun ArchiveShelf(
                                     val velocity = -tracker.calculateVelocity().x
                                     val from = logicalFocus.value
                                     if (a11y.reduceMotion) {
-                                        hapticsPerform(haptics)
                                         scope.launch { logicalFocus.snapTo(from.roundToInt().toFloat()) }
                                     } else {
                                         val simulation = ShelfScrollSimulation(
@@ -535,27 +583,23 @@ fun ArchiveShelf(
                                         val target = simulation.target / metrics.pitchPx
                                         val fromPx = from * metrics.pitchPx
                                         val toPx = target * metrics.pitchPx
-                                        hapticsPerform(haptics)
                                         if (abs(toPx - fromPx) < .01f) {
                                             scope.launch {
                                                 logicalFocus.snapTo(wrapFocus(target, shelfBooks.size))
                                             }
                                         } else {
-                                            val span = toPx - fromPx
-                                            val duration = simulation.durationSeconds()
-                                            scope.launch {
-                                                logicalFocus.animateTo(
-                                                    targetValue = target,
-                                                    animationSpec = tween(
-                                                        durationMillis = (duration * 1000f).roundToInt().coerceIn(1, 1400),
-                                                        easing = Easing { fraction ->
-                                                            ((simulation.x(fraction * duration) - fromPx) / span)
-                                                                .coerceIn(0f, 1f)
-                                                        }
-                                                    )
-                                                )
-                                                // 落定后折回 0..count，渲染对 ±count 平移不变，看不出跳变。
-                                                logicalFocus.snapTo(wrapFocus(logicalFocus.value, shelfBooks.size))
+                                            motion.job = scope.launch {
+                                                val start = withFrameNanos { it }
+                                                do {
+                                                    val seconds = (withFrameNanos { it } - start) / 1_000_000_000f
+                                                    val value = simulation.x(seconds) / metrics.pitchPx
+                                                    if (nearest != value.roundToInt()) {
+                                                        nearest = value.roundToInt()
+                                                        tick()
+                                                    }
+                                                    logicalFocus.snapTo(value)
+                                                } while (!simulation.isDone(seconds))
+                                                logicalFocus.snapTo(wrapFocus(target, shelfBooks.size))
                                             }
                                         }
                                     }
@@ -577,15 +621,22 @@ fun ArchiveShelf(
                     onNext = if (shelfBooks.size > 1) {
                         { centre((activeIndex + 1) % shelfBooks.size) }
                     } else null,
-                    onOpen = { openBook(shelfBooks[activeIndex]) }
+                    onOpen = { openBook(shelfBooks[activeIndex]) },
+                    onManage = onManage?.let { manage -> { manage(shelfBooks[activeIndex]) } }
                 )
+                if (books.size > shelfBooks.size && onShowAll != null) {
+                    androidx.compose.material3.TextButton(onClick = onShowAll) {
+                        Text(readerStringResource(R.string.shelf_all, shelfBooks.size))
+                    }
+                }
             }
         }
     }
 }
 
-private fun hapticsPerform(haptics: androidx.compose.ui.hapticfeedback.HapticFeedback) {
-    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+private class ShelfTravel {
+    var job: Job? = null
+    var lastTick = 0L
 }
 
 @Composable
@@ -596,7 +647,8 @@ private fun ArchiveShelfCaption(
     count: Int,
     onPrevious: (() -> Unit)?,
     onNext: (() -> Unit)?,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    onManage: (() -> Unit)?
 ) {
     val colors = wenkuColors()
     val str = com.example.i18n.LocalStrings.current
@@ -642,7 +694,12 @@ private fun ArchiveShelfCaption(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
+            if (onManage != null) {
+                com.example.ui.components.AppIconButton(
+                    icon = Icons.Filled.MoreHoriz, contentDescription = readerStringResource(R.string.shelf_manage),
+                    modifier = Modifier.size(48.dp), onClick = onManage, wenkuSymbol = WenkuSymbol.More
+                )
+            } else Icon(
                 imageVector = Icons.Filled.ArrowOutward,
                 contentDescription = null,
                 tint = colors.ink.copy(alpha = .82f),
@@ -1016,7 +1073,7 @@ private data class ShelfCoverSource(
 )
 
 private data class ShelfCoverTarget(
-    val book: Book, val source: ShelfCoverSource, val pixels: ShelfCoverPixels, val painter: AsyncImagePainter?,
+    val book: Book, val source: ShelfCoverSource, val pixels: ShelfCoverPixels, val drawable: android.graphics.drawable.Drawable?,
 )
 
 private class ShelfCoverStore {
@@ -1043,18 +1100,12 @@ private class ShelfCoverStore {
             val target = visible[id]
             if (target == null || entry.source != target.source) {
                 iterator.remove()
-            } else if (entry.image.width > target.pixels.width * 1.3f) {
-                // A book has just moved from the focus window to the spine-only area.
-                val image = android.graphics.Bitmap.createScaledBitmap(
-                    entry.image.asAndroidBitmap(), target.pixels.width, target.pixels.height, true
-                ).asImageBitmap()
-                entries[id] = entry.copy(image = image)
             }
         }
     }
 
-    fun put(bookId: Int, source: ShelfCoverSource, image: ImageBitmap, placeholder: Boolean = false) {
-        entries[bookId] = Entry(source, image, dominantEdgeColor(image), placeholder)
+    fun put(bookId: Int, source: ShelfCoverSource, image: ImageBitmap, tint: Int, placeholder: Boolean) {
+        entries[bookId] = Entry(source, image, tint, placeholder)
     }
 }
 
@@ -1363,17 +1414,17 @@ private fun Modifier.shelfSemanticBox(
             maxHeight = heightPx
         )
     )
-    val focus = metrics.focusOf(logicalFocus.value, count)
-    // 无限轮播：同号书在前后各有一份，取离焦点最近的那一份当语义盒。
-    val base = metrics.edgeSlots + index
-    val slot = if (count <= 1) 0 else {
-        val k = ((focus - base) / count.toFloat()).roundToInt()
-        base + k * count
-    }
-    val distance = slot - focus
-    val left = (metrics.startXPx + distance * metrics.pitchPx + metrics.originX(distance)).roundToInt()
-    val top = (metrics.railY(distance) + metrics.originY(distance) + metrics.coverPx * METRICS_DEPTH_Y).roundToInt()
     layout(widthPx, heightPx) {
+        val focus = metrics.focusOf(logicalFocus.value, count)
+        // 无限轮播：同号书在前后各有一份，取离焦点最近的那一份当语义盒。
+        val base = metrics.edgeSlots + index
+        val slot = if (count <= 1) 0 else {
+            val k = ((focus - base) / count.toFloat()).roundToInt()
+            base + k * count
+        }
+        val distance = slot - focus
+        val left = (metrics.startXPx + distance * metrics.pitchPx + metrics.originX(distance)).roundToInt()
+        val top = (metrics.railY(distance) + metrics.originY(distance) + metrics.coverPx * METRICS_DEPTH_Y).roundToInt()
         placeable.place(left, top)
     }
 }

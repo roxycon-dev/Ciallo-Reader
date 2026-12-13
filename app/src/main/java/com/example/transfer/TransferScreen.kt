@@ -119,7 +119,7 @@ fun TransferHost(backup:BackupManager,onEnablePrivacy:suspend(String)->Boolean={
         val prompt = state
         var opening by remember(prompt.peer?.id, prompt.verificationCode) { mutableStateOf(false) }
         TransferSheet(
-            title = com.example.i18n.peerWantsToSend(prompt.peer?.name ?: "附近设备"),
+            title = com.example.i18n.peerWantsToSend(prompt.peer?.name ?: tr("附近设备")),
             onDismiss = {
                 if (!opening && manager.state.value.matchesPrompt(prompt)) manager.confirm(false)
             }
@@ -153,7 +153,8 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     LaunchedEffect(selected) { estimate=null;runCatching {backup.estimateArchive(selected)}.onSuccess {estimate=it} }
     var localProgress by remember { mutableStateOf<TransferProgress?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
-    var pinPurpose by remember { mutableStateOf<String?>(null) }
+    var pendingImport by remember(manager) { mutableStateOf(manager.pendingProtection) }
+    var pinPurpose by remember(manager) { mutableStateOf(if (pendingImport != null) "receive" else null) }
     var pin by remember { mutableStateOf("") }; var pinAgain by remember { mutableStateOf("") }
     var pinBusy by remember { mutableStateOf(false) }
     var pinError by remember(pinPurpose) { mutableStateOf<String?>(null) }
@@ -163,7 +164,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     var showDetails by remember { mutableStateOf(false) }
     val permissions=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         manager.enable(true); manager.scan()
-        if(!TransferDiscovery.allowed(context))localError="附近直连未获授权，仍可使用同 Wi-Fi 互传或分享文件。"
+        if(!TransferDiscovery.allowed(context))localError=tr("附近直连未获授权，仍可使用同 Wi-Fi 互传或分享文件。")
     }
     fun discover() { sending=true
         if(!TransferDiscovery.allowed(context))permissions.launch(permissionRequests())else {manager.enable(true);manager.scan()} }
@@ -190,7 +191,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     var autoLast by remember { mutableStateOf(autoStore.lastSuccessAt) }
     val pickAutoFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if(uri!=null && autoBackup.attachFolder(uri)) { autoStore.enabled=true; autoEnabled=true; autoFolder=autoBackup.treeLabel() }
-        else if(uri!=null) localError="无法写入所选目录，请换一个文件夹"
+        else if(uri!=null) localError=tr("无法写入所选目录，请换一个文件夹")
     }
     val open=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null)manager.openShared(uri) }
     val activeState=localProgress?.let { TransferSessionState(it.phase,progress=it,message=it.message) }?:state
@@ -211,7 +212,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         Scaffold(containerColor=Color.Transparent,modifier=Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),topBar={
             Box {
                 GlassTopBarStrip((-scrollBehavior.state.contentOffset / headerTravel).coerceIn(0f, 1f),Modifier.fillMaxWidth().height(statusTop+GlassTokens.TopBarHeight))
-                GlassManagementTopBar("设备互传", "SYSTEM / DATA TRANSFER", scrollBehavior, closePage,
+                GlassManagementTopBar(tr("设备互传"), "SYSTEM / DATA TRANSFER", scrollBehavior, closePage,
                     actions={AppIconButton(icon=Icons.Default.History,contentDescription=tr("传输记录"),wenkuSymbol=WenkuSymbol.Timer,onClick={showHistory=true})})
             }
         }) { padding ->
@@ -235,8 +236,8 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     }
                     if(activeState.progress.totalBytes>0) {
                         Spacer(Modifier.height(D.SpaceMd))
-                        Text(if(activeState.phase==TransferPhase.IMPORTING)"${activeState.progress.completedBytes} / ${activeState.progress.totalBytes} 项数据" else "${bytes(activeState.progress.completedBytes)} / ${bytes(activeState.progress.totalBytes)}",style=MaterialTheme.typography.labelLarge)
-                        if(activeState.progress.bytesPerSecond>0)Text("${bytes(activeState.progress.bytesPerSecond)}/s  ·  约剩 ${activeState.progress.remainingSeconds?:0} 秒",style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
+                        Text(if(activeState.phase==TransferPhase.IMPORTING)tr("%s / %s 项数据").format(activeState.progress.completedBytes, activeState.progress.totalBytes) else "${bytes(activeState.progress.completedBytes)} / ${bytes(activeState.progress.totalBytes)}",style=MaterialTheme.typography.labelLarge)
+                        if(activeState.progress.bytesPerSecond>0)Text(tr("%s/s  ·  约剩 %s 秒").format(bytes(activeState.progress.bytesPerSecond), activeState.progress.remainingSeconds ?: 0),style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                     }
                 }
             }
@@ -270,10 +271,10 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                                     if (needsPin) {
                                         pin = ""
                                         pinAgain = ""
-                                        pinPurpose = "receive"
+                                        pendingImport = manager.requestProtection(state, manager.pendingReceiveMode)
+                                        if (pendingImport != null) pinPurpose = "receive"
                                     } else {
-                                        manager.importShared(ImportMode.MERGE)
-                                        manager.continueProtectedImport(ImportMode.MERGE)
+                                        manager.importShared(state, ImportMode.MERGE)
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -289,10 +290,10 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
             }
             if(state.phase==TransferPhase.COMPLETED) item(key = "result", span = { GridItemSpan(maxLineSpan) }, contentType = "result") {
                 GlassCard(Modifier.fillMaxWidth()) {Column(Modifier.padding(D.SpaceXl),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
-                    state.result?.let { Text("新增 ${it.added} 项 · 合并 ${it.merged} 项 · 跳过 ${it.skipped} 项",style=MaterialTheme.typography.bodyMedium) }
+                    state.result?.let { Text(tr("新增 %s 项 · 合并 %s 项 · 跳过 %s 项").format(it.added, it.merged, it.skipped),style=MaterialTheme.typography.bodyMedium) }
                     if(!state.incoming)Text(tr("对方已收到 ✓   对方已导入 ✓"),color=colors.primary)
                     state.result?.warnings?.forEach { Text(it,style=MaterialTheme.typography.bodySmall) }
-                    WenkuTextButton(text=if(manager.needsRestart())"完成并重新打开" else tr("完成"),onClick={if(manager.needsRestart())restart()else {manager.reset();sending=false}})
+                    WenkuTextButton(text=if(manager.needsRestart())tr("完成并重新打开") else tr("完成"),onClick={if(manager.needsRestart())restart()else {manager.reset();sending=false}})
                 } }
             }
             if(state.phase==TransferPhase.WAITING_TO_RESUME || state.phase==TransferPhase.FAILED) item(key = "retry", span = { GridItemSpan(maxLineSpan) }, contentType = "retry") {
@@ -349,7 +350,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                                 }
                             }
                         }
-                        Text("已选 ${selected.categories.size} 类 · "+(estimate?.let {"${it.books} 本书 · ${it.favorites} 项收藏 · 内容约 ${bytes(it.approximateBytes)}"}?:"正在计算数量与体积…"),style=MaterialTheme.typography.labelMedium,color=colors.primary)
+                        Text(tr("已选 %d 类 · ").format(selected.categories.size)+(estimate?.let {tr("%s 本书 · %s 项收藏 · 内容约 %s").format(it.books, it.favorites, bytes(it.approximateBytes))}?:tr("正在计算数量与体积…")),style=MaterialTheme.typography.labelMedium,color=colors.primary)
                         estimate?.warnings?.forEach {Text(it,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)}
                         if(PrivacyManager(context).hasPin())PullOutTextButton(onClick={if(selected.protectedAuthorized)selected=selected.copy(protectedAuthorized=false)else {pin="";pinPurpose="send"}}) {Text(if(selected.protectedAuthorized)tr("已解锁受保护内容 · 点击排除") else tr("解锁并加入受保护内容"))}
                     } }
@@ -392,9 +393,9 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     WenkuTextButton(tr("分享数据包"), modifier=Modifier.fillMaxWidth(), wenkuSymbol=WenkuSymbol.Share, enabled=selected.categories.isNotEmpty(), onClick={scope.launch {
                         try {localProgress=TransferProgress(TransferPhase.PREPARING);val file=prepare()
                             val preview=backup.inspectArchive(file)
-                            if(preview.warnings.isNotEmpty()) { localError=preview.warnings.joinToString("\n")+"\n请修复资源后重试，或使用本地备份保存当前可用内容。";file.delete();return@launch }
+                            if(preview.warnings.isNotEmpty()) { localError=preview.warnings.joinToString("\n")+tr("\n请修复资源后重试，或使用本地备份保存当前可用内容。");file.delete();return@launch }
                             val uri=FileProvider.getUriForFile(context,"${context.packageName}.fileprovider",file)
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {type=TRANSFER_MIME;putExtra(Intent.EXTRA_STREAM,uri);clipData=ClipData.newRawUri("Ciallo 数据包",uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)},"分享 Ciallo 数据"))
+                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {type=TRANSFER_MIME;putExtra(Intent.EXTRA_STREAM,uri);clipData=ClipData.newRawUri(tr("Ciallo 数据包"),uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)},tr("分享 Ciallo 数据")))
                         }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
                     }})
                     WenkuTextButton(tr("保存本地备份"), modifier=Modifier.fillMaxWidth(), wenkuSymbol=WenkuSymbol.Download, enabled=selected.categories.isNotEmpty(), onClick={save.launch("Ciallo-backup.ciallo")})
@@ -404,13 +405,13 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 item(key="auto_backup",contentType="backup") {GlassCard(Modifier.fillMaxWidth().wenkuPagePart(6)) {Column(Modifier.padding(D.SpaceLg),verticalArrangement=Arrangement.spacedBy(D.SpaceSm)) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("自动备份",style=MaterialTheme.typography.titleMedium)
+                            Text(tr("自动备份"),style=MaterialTheme.typography.titleMedium)
                             Text(
                                 when {
-                                    !autoEnabled -> "关闭后不会自动备份；卸载重装会丢掉书源和下载的书"
-                                    autoFolder==null -> "已开启，还需要选择一个备份目录"
-                                    autoLast>0L -> "已开启 · ${java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.US).format(java.util.Date(autoLast))} · ${autoFolder}"
-                                    else -> "已开启，尚未备份 · ${autoFolder}"
+                                    !autoEnabled -> tr("关闭后不会自动备份；卸载重装会丢掉书源和下载的书")
+                                    autoFolder==null -> tr("已开启，还需要选择一个备份目录")
+                                    autoLast>0L -> tr("已开启 · %s · %s").format(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(autoLast)), autoFolder)
+                                    else -> tr("已开启，尚未备份 · %s").format(autoFolder)
                                 },
                                 style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant
                             )
@@ -418,16 +419,16 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                         AppSwitch(checked=autoEnabled,onCheckedChange={autoEnabled=it;autoStore.enabled=it})
                     }
                     Row(horizontalArrangement=Arrangement.spacedBy(D.SpaceSm)) {
-                        PullOutTextButton(onClick={pickAutoFolder.launch(null)}) {Text(if(autoFolder==null)"选择备份目录" else "更换目录")}
+                        PullOutTextButton(onClick={pickAutoFolder.launch(null)}) {Text(if(autoFolder==null)tr("选择备份目录") else tr("更换目录"))}
                         PullOutTextButton(enabled=autoEnabled && autoFolder!=null,onClick={scope.launch {
                             try { localProgress=TransferProgress(TransferPhase.PREPARING)
                                 val outcome=autoBackup.backupNow()
                                 autoLast=autoStore.lastSuccessAt
                                 if(outcome.ok)Toast.makeText(context,outcome.message,Toast.LENGTH_SHORT).show() else localError=outcome.message
                             }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
-                        }}) {Text("立即备份")}
+                        }}) {Text(tr("立即备份"))}
                     }
-                    Text("备份内容与「保存本地备份」相同，保留最近 3 份。",style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
+                    Text(tr("备份内容与「保存本地备份」相同，保留最近 3 份。"),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
                 } } }
             }
             if(state.busy && state.phase!=TransferPhase.AWAITING_CONFIRMATION)item(key = "cancel", span = { GridItemSpan(maxLineSpan) }, contentType = "cancel") {
@@ -442,17 +443,17 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     }
     }
     localError?.let { error ->
-        TransferSheet("操作提示", onDismiss = { localError = null }) {
+        TransferSheet(tr("操作提示"), onDismiss = { localError = null }) {
             Text(error, color = colors.onSurfaceVariant)
             WenkuTextButton(tr("知道了"), onClick = paperDismiss {}, modifier = Modifier.fillMaxWidth())
         }
     }
     if (replaceConfirm) {
         val target = remember { state }
-        TransferSheet("确认整机迁移", onDismiss = { replaceConfirm = false }) {
+        TransferSheet(tr("确认整机迁移"), onDismiss = { replaceConfirm = false }) {
             Text(tr("将替换所选类别的本机内容，并暂停下载。替换书籍时也会替换其关联的标注与阅读记录。迁移前会保存回退快照。"))
             WenkuTextButton(
-                "确认迁移",
+                tr("确认迁移"),
                 onClick = paperDismiss {
                     val current = manager.state.value
                     if (!current.matchesPrompt(target)) return@paperDismiss
@@ -461,10 +462,10 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     } else if (current.preview?.containsProtected == true && !PrivacyManager(context).isEnabled()) {
                         pin = ""
                         pinAgain = ""
-                        pinPurpose = "receive"
+                        pendingImport = manager.requestProtection(current, ImportMode.REPLACE)
+                        if (pendingImport != null) pinPurpose = "receive"
                     } else {
-                        manager.importShared(ImportMode.REPLACE)
-                        manager.continueProtectedImport(ImportMode.REPLACE)
+                        manager.importShared(current, ImportMode.REPLACE)
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -475,10 +476,10 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         }
     }
     if (showUndo) {
-        TransferSheet("撤销整机迁移", onDismiss = { showUndo = false }) {
+        TransferSheet(tr("撤销整机迁移"), onDismiss = { showUndo = false }) {
             Text(tr("将恢复最近一次整机迁移前保存的快照，并重新打开应用。"))
             WenkuTextButton(
-                "确认撤销",
+                tr("确认撤销"),
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.error,
                 wenkuSymbol = WenkuSymbol.Refresh,
@@ -492,7 +493,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                             } catch (error: kotlinx.coroutines.CancellationException) {
                                 throw error
                             } catch (error: Exception) {
-                                localError = error.message ?: "撤销失败"
+                                localError = error.message ?: tr("撤销失败")
                             } finally {
                                 localProgress = null
                             }
@@ -507,7 +508,10 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         val unlock = purpose == "send"
         TransferSheet(
             title = if (unlock) tr("解锁受保护内容") else tr("设置本机隐私 PIN"),
-            onDismiss = { pinPurpose = null; pin = ""; pinAgain = "" },
+            onDismiss = {
+                pendingImport?.let(manager::cancelProtection)
+                pendingImport = null; pinPurpose = null; pin = ""; pinAgain = ""
+            },
             dismissGesturesEnabled = !pinBusy
         ) {
             Text(if (unlock) tr("验证本机 6 位 PIN 后，受保护内容才会加入本次发送。")
@@ -547,13 +551,16 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                                 if (unlock) selected = backup.authorizeProtectedExport(pin, selected)
                                 else {
                                     require(pin == pinAgain) { tr("两次 PIN 不一致") }
-                                    check(onEnablePrivacy(pin)) { "PIN 设置失败" }
+                                    val prompt = pendingImport
+                                    check(prompt != null && manager.pendingProtection === prompt) { tr("验证失败") }
+                                    check(onEnablePrivacy(pin)) { tr("PIN 设置失败") }
+                                    check(manager.continueProtectedImport(prompt)) { tr("验证失败") }
                                 }
                                 closeAfterSuccess()
                             } catch (error: kotlinx.coroutines.CancellationException) {
                                 throw error
                             } catch (error: Exception) {
-                                pinError = error.message ?: "验证失败"
+                                pinError = error.message ?: tr("验证失败")
                             } finally {
                                 pinBusy = false
                             }
@@ -566,17 +573,13 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     }
     if (showHistory) {
         val records = remember { manager.history() }
-        TransferSheet("最近传输", onDismiss = { showHistory = false }) {
+        TransferSheet(tr("最近传输"), onDismiss = { showHistory = false }) {
             if (records.isEmpty()) Text(tr("还没有传输记录"), color = colors.onSurfaceVariant)
             else records.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             WenkuTextButton(tr("关闭"), onClick = paperDismiss {}, modifier = Modifier.fillMaxWidth())
         }
     }
 }
-
-private fun TransferSessionState.matchesPrompt(other: TransferSessionState): Boolean =
-    phase == other.phase && peer?.id == other.peer?.id &&
-        verificationCode == other.verificationCode && preview?.packageId == other.preview?.packageId
 
 @Composable
 private fun TransferSheet(
@@ -598,7 +601,7 @@ private fun TransferSheet(
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     AppIconButton(
-                        Icons.Filled.Close, "关闭面板", onClick = paperDismiss {},
+                        Icons.Filled.Close, tr("关闭面板"), onClick = paperDismiss {},
                         enabled = dismissGesturesEnabled
                     )
                 }
@@ -623,7 +626,10 @@ internal fun TransferArtwork(state:TransferSessionState) {
         time = 0f
         if(!reduced && (transferring || discovery))owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var start=0L
-            while(true)withFrameNanos { now ->if(start==0L)start=now;time=((now-start)%2_600_000_000L)/2_600_000_000f }
+            while (true) androidx.compose.animation.core.withInfiniteAnimationFrameNanos { now ->
+                if (start == 0L) start = now
+                time = ((now - start) % 2_600_000_000L) / 2_600_000_000f
+            }
         }
     }
     val fraction by animateFloatAsState(state.progress.fraction,tween(if(reduced)0 else 280),label="real_transfer_progress")
@@ -695,5 +701,5 @@ internal fun TransferArtwork(state:TransferSessionState) {
     }
 }
 private fun bytes(value:Long):String = when {value>=1024L*1024*1024 -> "%.2f GiB".format(value/(1024.0*1024*1024));value>=1024L*1024 -> "%.1f MiB".format(value/(1024.0*1024));value>=1024 -> "%.0f KiB".format(value/1024.0);else -> "$value B"}
-private fun summary(preview:ArchivePreview?):String=preview?.let {"${it.counts["books"]?:0} 本书 · ${it.counts["favorites"]?:0} 项收藏\n${it.counts.values.sum()} 条数据 · 解包约 ${bytes(it.expandedBytes)}"}?:"正在检查内容"
+private fun summary(preview:ArchivePreview?):String=preview?.let {tr("%s 本书 · %s 项收藏\n%s 条数据 · 解包约 %s").format(it.counts["books"] ?: 0, it.counts["favorites"] ?: 0, it.counts.values.sum(), bytes(it.expandedBytes))}?:tr("正在检查内容")
 private fun permissionRequests():Array<String> = TransferDiscovery.permissions() + if(android.os.Build.VERSION.SDK_INT>=33)arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)else emptyArray()

@@ -315,7 +315,8 @@ fun Modifier.consistentShadow(
     ambientColor: Color = Color.Black.copy(alpha = 0.08f),
     spotColor: Color = Color.Black.copy(alpha = 0.15f),
     offsetY: Dp = 0.dp,
-    alpha: Float = 1f
+    alpha: Float = 1f,
+    drawOpacity: (() -> Float)? = null
 ): Modifier {
     // 空参数早退：避免在列表滚动场景为一个零尺寸阴影白白挂 draw 修饰符
     if (elevation <= 0.dp || alpha <= 0f) return this
@@ -381,8 +382,9 @@ fun Modifier.consistentShadow(
 
             // 绘制期：只贴图（无分配、无路径运算）
             onDrawBehind {
-                ambient?.let { drawResolvedBlurredShadow(it) }
-                spot?.let { drawResolvedBlurredShadow(it) }
+                val opacity = drawOpacity?.invoke() ?: 1f
+                ambient?.let { drawResolvedBlurredShadow(it, opacity) }
+                spot?.let { drawResolvedBlurredShadow(it, opacity) }
             }
         }
         // ⚠️ 关键：复刻 `Modifier.shadow(elevation, shape, clip = elevation > 0.dp)` 的裁剪语义。

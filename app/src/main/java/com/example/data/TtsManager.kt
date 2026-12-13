@@ -1,5 +1,7 @@
 package com.example.data
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -64,6 +66,14 @@ class TtsManager(context: Context) {
     private val network = NetworkSpeech()
     private val audioCache = LinkedHashMap<SpeechClip, File>(24, .75f, true)
     private val audioFolder by lazy { File(app.cacheDir, "reader-speech").apply { mkdirs() } }
+    private val clipSizes = mutableMapOf<File, Long>()
+
+    private fun discardClip(file: File?) {
+        if (file == null) return
+        clipSizes.remove(file)
+        // release() also calls this after cancelling the playback scope.
+        Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) { file.delete() }
+    }
 
     private data class SpeechClip(
         val text: String, val locale: Locale, val source: SpeechSource, val voice: String,
@@ -286,7 +296,7 @@ class TtsManager(context: Context) {
         if (pendingAudio?.clip != clip) cancelBuild()
         if (nextMedia?.clip != clip) closeNextMedia()
         val existing = audioCache[clip]
-        if (existing?.isFile == true) playClip(clip, existing)
+        if (existing != null) playClip(clip, existing, fromCache = true)
         else {
             closeMedia()
             update { copy(buffering = "正在准备语音") }
@@ -312,7 +322,7 @@ class TtsManager(context: Context) {
         val next = clipFor(text, start, speechChunkEnd(text, start, clipLimit))
         upcomingClip = next
         val cached = audioCache[next]
-        if (cached?.isFile == true) prepareNextPlayer(next, cached)
+        if (cached != null) prepareNextPlayer(next, cached)
         else if (pendingAudio == null) buildClip(next)
     }
 
@@ -353,24 +363,48 @@ class TtsManager(context: Context) {
                 return
             }
             try {
-                val voice = clip.voice.takeIf(String::isNotEmpty)?.let { name ->
-                    availableVoices().firstOrNull { it.name == name }
-                }
-                if (voice != null) engine.voice = voice
-                else if (engine.setLanguage(clip.locale) < 0) {
-                    if (wantedClip == clip) fail("请先安装系统朗读语音")
-                    return
-                }
-                engine.setSpeechRate(clip.pace)
-                engine.setPitch(clip.pitch)
-                val file = File.createTempFile("clip-", ".wav", audioFolder)
-                val build = SpeechBuild(id, clip, file)
-                pendingAudio = build
-                if (engine.synthesizeToFile(clip.text, null, file, id) != TextToSpeech.SUCCESS) {
-                    failBuild(build, "朗读请求失败")
+                val request = SpeechBuild(id, clip, null)
+                pendingAudio = request
+                buildJob = scope.launch {
+                    var created: File? = null
+                    try {
+                        val voice = clip.voice.takeIf(String::isNotEmpty)?.let { name ->
+                            availableVoices().firstOrNull { it.name == name }
+                        }
+                        if (pendingAudio !== request || engine !== tts) {
+                            if (pendingAudio === request) failBuild(request, "朗读请求失败")
+                            return@launch
+                        }
+                        if (voice != null) engine.voice = voice
+                        else if (engine.setLanguage(clip.locale) < 0) {
+                            failBuild(request, "请先安装系统朗读语音")
+                            return@launch
+                        }
+                        engine.setSpeechRate(clip.pace)
+                        engine.setPitch(clip.pitch)
+                        val file = withContext(Dispatchers.IO) {
+                            File.createTempFile("clip-", ".wav", audioFolder).also { created = it }
+                        }
+                        if (pendingAudio !== request || engine !== tts) {
+                            if (pendingAudio === request) failBuild(request, "朗读请求失败")
+                            return@launch
+                        }
+                        val build = request.copy(file = file)
+                        pendingAudio = build
+                        created = null
+                        if (engine.synthesizeToFile(clip.text, null, file, id) != TextToSpeech.SUCCESS) {
+                            failBuild(build, "朗读请求失败")
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        pendingAudio?.takeIf { it.id == id }?.let { failBuild(it, "朗读请求失败") }
+                    } finally {
+                        discardClip(created)
+                    }
                 }
             } catch (failure: Exception) {
-                pendingAudio?.file?.delete()
+                discardClip(pendingAudio?.file)
                 pendingAudio = null
                 if (wantedClip == clip) fail("朗读失败，请检查系统语音引擎")
                 StartupDiagnostics.record(app, "tts-speak", failure)
@@ -389,9 +423,12 @@ class TtsManager(context: Context) {
                         if (clip.source == SpeechSource.Edge) network.edge(clip.text, voice, clip.pace, clip.pitch)
                         else network.custom(clip.text, custom, clip.pace)
                     }
-                    val output = File.createTempFile("clip-", ".mp3", audioFolder)
-                    file = output
-                    withContext(Dispatchers.IO) { output.writeBytes(bytes) }
+                    val output = withContext(Dispatchers.IO) {
+                        File.createTempFile("clip-", ".mp3", audioFolder).also {
+                            file = it
+                            it.writeBytes(bytes)
+                        }
+                    }
                     if (pendingAudio === build) {
                         file = null
                         completeBuild(build, output)
@@ -403,7 +440,7 @@ class TtsManager(context: Context) {
                 } catch (_: Exception) {
                     failBuild(build, if (clip.source == SpeechSource.Edge) "Edge 语音连接失败" else "自定义语音请求失败")
                 } finally {
-                    file?.delete()
+                    discardClip(file)
                 }
             }
         }
@@ -411,34 +448,42 @@ class TtsManager(context: Context) {
 
     private fun completeBuild(build: SpeechBuild, file: File?) {
         if (pendingAudio !== build) return
-        if (file == null || file.length() <= 0L) {
-            file?.delete()
-            failBuild(build, "朗读请求失败")
-            return
+        if (file == null) return failBuild(build, "朗读请求失败")
+        scope.launch {
+            var retained = false
+            try {
+                val size = withContext(Dispatchers.IO) { file.length() }
+                if (pendingAudio !== build) return@launch
+                if (size <= 0L) return@launch failBuild(build, "朗读请求失败")
+                pendingAudio = null
+                buildJob = null
+                clipSizes[file] = size
+                cacheClip(build.clip, file)
+                retained = true
+                if (wantedClip == build.clip) playClip(build.clip, file)
+                else if (upcomingClip == build.clip) prepareNextPlayer(build.clip, file)
+            } finally {
+                if (!retained && file !in clipSizes) discardClip(file)
+            }
         }
-        pendingAudio = null
-        buildJob = null
-        cacheClip(build.clip, file)
-        if (wantedClip == build.clip) playClip(build.clip, file)
-        else if (upcomingClip == build.clip) prepareNextPlayer(build.clip, file)
     }
 
     private fun failBuild(build: SpeechBuild, message: String) {
         if (pendingAudio !== build) return
         pendingAudio = null
         buildJob = null
-        build.file?.delete()
+        discardClip(build.file)
         if (wantedClip == build.clip) fail(message)
     }
 
     private val clipLimit: Int get() = minOf(TextToSpeech.getMaxSpeechInputLength(), 480)
 
     private fun cacheClip(key: SpeechClip, file: File) {
-        audioCache.put(key, file)?.takeUnless { it == file }?.delete()
-        while (audioCache.size > 24 || audioCache.values.sumOf { it.length() } > 32L * 1024 * 1024) {
+        discardClip(audioCache.put(key, file)?.takeUnless { it == file })
+        while (audioCache.size > 24 || clipSizes.values.sum() > 32L * 1024 * 1024) {
             val first = audioCache.entries.first()
             if (first.value == file) break
-            audioCache.remove(first.key)?.delete()
+            discardClip(audioCache.remove(first.key))
         }
     }
 
@@ -470,7 +515,7 @@ class TtsManager(context: Context) {
                 if (media === failed) fail("无法播放语音音频")
                 else if (nextMedia?.player === failed) {
                     closeNextMedia()
-                    audioCache.remove(clip)?.delete()
+                    discardClip(audioCache.remove(clip))
                 }
                 true
             }
@@ -482,15 +527,17 @@ class TtsManager(context: Context) {
         }
     }
 
-    private fun playClip(clip: SpeechClip, file: File) {
+    private fun playClip(clip: SpeechClip, file: File, fromCache: Boolean = false) {
         val matched = nextMedia?.takeIf { it.clip == clip }
         val autoStarted = matched != null && linkedPlayer === matched.player
         if (matched != null) nextMedia = null
         closeMedia()
         val prepared = matched ?: makePlayer(clip, file)
         if (prepared == null) {
-            audioCache.remove(clip)?.delete()
-            fail("无法播放语音音频")
+            discardClip(audioCache.remove(clip))
+            // A cached file can be evicted by Android between synthesis and playback.
+            // Retry once, without a blocking file check on the main thread.
+            if (fromCache && wantedClip == clip) speak() else fail("无法播放语音音频")
             return
         }
         media = prepared.player
@@ -638,18 +685,35 @@ class TtsManager(context: Context) {
         require(value.valid())
         pause()
         customService = value
-        audioCache.values.forEach(File::delete)
+        audioCache.values.forEach(::discardClip)
         audioCache.clear()
         update { copy(error = null) }
     }
 
     private var voiceInventory: List<Voice>? = null
-    fun availableVoices(refresh: Boolean = false): List<Voice> {
-        if (refresh) voiceInventory = null
-        if (!_state.value.engineReady) return emptyList()
-        return voiceInventory ?: runCatching {
-            tts?.voices.orEmpty().sortedWith(compareBy({ it.locale.displayName }, { it.isNetworkConnectionRequired }, { it.name }))
-        }.getOrDefault(emptyList()).also { voiceInventory = it }
+    private val inventoryLock = Mutex()
+
+    // getVoices is a service call, not a cheap property read. Never execute
+    // it while composing the picker; bind the result to the requesting engine.
+    suspend fun availableVoices(refresh: Boolean = false): List<Voice> = inventoryLock.withLock {
+        val engine = tts ?: return@withLock emptyList()
+        if (released || !_state.value.engineReady) return@withLock emptyList()
+        if (!refresh) voiceInventory?.let { return@withLock it }
+        val voices = withContext(Dispatchers.IO) {
+            try {
+                engine.voices.orEmpty().sortedWith(
+                    compareBy({ it.locale.displayName }, { it.isNetworkConnectionRequired }, { it.name })
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        if (engine !== tts || released) return@withLock emptyList()
+        // A transient empty response must not poison the retry or audio cache.
+        if (voices.isNotEmpty()) voiceInventory = voices
+        voices
     }
 
     fun selectVoice(name: String) {
@@ -802,9 +866,11 @@ class TtsManager(context: Context) {
 
     fun release() {
         released = true
+        voiceInventory = null
+        edgeVoices = emptyList()
         stop()
         scope.cancel()
-        audioCache.values.forEach(File::delete)
+        audioCache.values.forEach(::discardClip)
         audioCache.clear()
         tts?.shutdown()
         tts = null
@@ -839,7 +905,7 @@ class TtsManager(context: Context) {
         buildJob = null
         if (build?.file != null) {
             tts?.stop()
-            build.file.delete()
+            discardClip(build.file)
         }
     }
 

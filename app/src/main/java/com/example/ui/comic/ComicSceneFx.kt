@@ -9,7 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -67,6 +67,14 @@ private class FxParticle(
     var depth: Float = 1f,      // 景深 0(远)..1(近)
 ) {
     val alphaFrac: Float get() = (life / maxLife).coerceIn(0f, 1f)
+    val snowHalo by lazy(LazyThreadSafetyMode.NONE) {
+        val sigmoid = 1f / (1f + kotlin.math.exp(-(depth * 2f - 1f)))
+        val core = Color(0xFFC9D9EA)
+        Brush.radialGradient(
+            0f to core, (0.15f + sigmoid * 0.30f) to core.copy(alpha = 0.6f),
+            1f to Color.Transparent, center = Offset.Zero, radius = 1f,
+        )
+    }
 }
 
 /** 雨滴落地涟漪（独立短命实体） */
@@ -111,7 +119,7 @@ private val sakuraPetalShapes: List<Path> = (0 until 24).map { i ->
 
 @Composable
 fun ComicSceneEffectOverlay(scene: ComicScene, modifier: Modifier = Modifier) {
-    if (scene == ComicScene.NONE) return
+    if (scene == ComicScene.NONE || com.example.ui.feedback.LocalReduceMotion.current) return
     val currentScene by rememberUpdatedState(scene)
     // 模拟状态：场景变化时整体重建（引擎持粒子数组，帧内原地变异，零分配）
     var engine by remember { mutableStateOf(ComicSceneFxEngine(currentScene)) }
@@ -121,7 +129,7 @@ fun ComicSceneEffectOverlay(scene: ComicScene, modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         var last = 0L
         while (true) {
-            withFrameNanos { now ->
+            withInfiniteAnimationFrameNanos { now ->
                 if (last != 0L) {
                     val dt = ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
                     // 模拟在 Default 线程（ParticleEmitter CanvasEmitter 同款线程模型）
@@ -151,6 +159,27 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
     private var time = 0f
     private var scene: ComicScene = initialScene
     private var spawned = false
+
+    private val path = Path()
+    private val tongues = intArrayOf(0xFFE25822.toInt(), 0xFFF77622.toInt(), 0xFFFFC53D.toInt())
+    private fun halo(color: Color) = Brush.radialGradient(listOf(color, Color.Transparent), Offset.Zero, 1f)
+    private val snow = halo(Color(0x40FFFFFF))
+    private val firefly = halo(Color(0xFFD8FF9E))
+    private val embers = halo(Color(0xFFFFB25E))
+    private val rain = Brush.linearGradient(
+        0f to Color(0x00B8C8DC), 0.45f to Color(0xFFD6E4F2),
+        0.55f to Color(0xFFE8F0FA), 1f to Color(0x00B8C8DC),
+        start = Offset(-1f, 0f), end = Offset(1f, 0f),
+    )
+
+    private fun DrawScope.drawHalo(
+        brush: Brush, x: Float, y: Float, radius: Float, alpha: Float = 1f, mode: BlendMode = BlendMode.SrcOver,
+    ) {
+        withTransform({
+            translate(x, y)
+            scale(radius, radius, Offset.Zero)
+        }) { drawCircle(brush, 1f, Offset.Zero, alpha = alpha, blendMode = mode) }
+    }
 
     /** 主导风（px/s）：场景级慢变阵风（blow 模型：定向下限 + 缓慢起伏） */
     private var wind = 0f
@@ -384,27 +413,16 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
     private fun DrawScope.drawRain() {
         for (p in particles) {
             val stretch = (10f + 14f * p.depth) * (0.7f + 0.6f * p.seed)
-            val len = kotlin.math.hypot(p.vx, p.vy).coerceAtLeast(1f)
-            val ux = p.vx / len
-            val uy = p.vy / len
-            val x1 = p.x - ux * stretch
-            val y1 = p.y - uy * stretch
-            val x2 = p.x + ux * stretch
-            val y2 = p.y + uy * stretch
             val a = (0.24f + 0.4f * p.depth) * (0.7f + 0.3f * p.seed)
-            drawLine(
-                brush = Brush.linearGradient(
-                    0f to Color(0xFFB8C8DC).copy(alpha = 0f),
-                    0.45f to Color(0xFFD6E4F2).copy(alpha = a),
-                    0.55f to Color(0xFFE8F0FA).copy(alpha = a),
-                    1f to Color(0xFFB8C8DC).copy(alpha = 0f),
-                    start = Offset(x1, y1),
-                    end = Offset(x2, y2),
-                ),
-                start = Offset(x1, y1),
-                end = Offset(x2, y2),
-                strokeWidth = (0.9f + 0.9f * p.depth) * (0.8f + 0.4f * p.seed),
-            )
+            val angle = kotlin.math.atan2(p.vy, p.vx) * (180f / PI.toFloat())
+            withTransform({
+                translate(p.x, p.y)
+                rotate(angle, Offset.Zero)
+                scale(stretch, 1f, Offset.Zero)
+            }) {
+                drawLine(rain, Offset(-1f, 0f), Offset(1f, 0f),
+                    strokeWidth = (0.9f + 0.9f * p.depth) * (0.8f + 0.4f * p.seed), alpha = a)
+            }
         }
         // 落地涟漪（扩散椭圆 + 渐隐）
         for (r in ripples) {
@@ -424,27 +442,10 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
             val near = p.depth > 0.6f
             val radius = if (near) 3.2f + p.seed * 3.4f else 1.3f + p.seed * 2.1f
             if (near) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0x40FFFFFF), Color.Transparent),
-                        center = Offset(p.x, p.y), radius = radius * 2.2f,
-                    ),
-                    radius = radius * 2.2f, center = Offset(p.x, p.y),
-                )
+                drawHalo(snow, p.x, p.y, radius * 2.2f)
                 drawCircle(Color.White.copy(alpha = 0.65f + p.seed * 0.3f), radius, Offset(p.x, p.y))
             } else {
-                // 远景：径向渐变软圆（透明带随深度 sigmoid 前移——WeatherView 模型）
-                val sigmoid = 1f / (1f + kotlin.math.exp(-(p.depth * 2f - 1f)))
-                val coreStop = 0.15f + sigmoid * 0.30f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0f to Color(0xFFC9D9EA).copy(alpha = 0.16f + p.seed * 0.26f),
-                        coreStop to Color(0xFFC9D9EA).copy(alpha = (0.16f + p.seed * 0.26f) * 0.6f),
-                        1f to Color.Transparent,
-                        center = Offset(p.x, p.y), radius = radius * 1.6f,
-                    ),
-                    radius = radius * 1.6f, center = Offset(p.x, p.y),
-                )
+                drawHalo(p.snowHalo, p.x, p.y, radius * 1.6f, 0.16f + p.seed * 0.26f)
             }
         }
     }
@@ -472,14 +473,7 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
             val pulse = 0.5f + 0.5f * sin(time * (1.1f + p.seed * 2.2f) + p.seed * 30f)
             val glowA = 0.12f + 0.75f * pulse
             val glowR = 7f + 6f * pulse + p.depth * 4f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0xFFD8FF9E).copy(alpha = glowA), Color.Transparent),
-                    center = Offset(p.x, p.y), radius = glowR * 2.4f,
-                ),
-                radius = glowR * 2.4f, center = Offset(p.x, p.y),
-                blendMode = BlendMode.Plus,
-            )
+            drawHalo(firefly, p.x, p.y, glowR * 2.4f, glowA, BlendMode.Plus)
             drawCircle(Color(0xFFF4FFD0).copy(alpha = 0.35f + 0.6f * pulse), 1.6f + p.depth, Offset(p.x, p.y), blendMode = BlendMode.Plus)
         }
     }
@@ -489,13 +483,12 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
         val cx = w * 0.5f
         val baseY = h * 0.965f
         // 火焰本体：3 层舌尖，控制点随时间正弦摆动（skydoves Canvas 物理动效思路）
-        val tongues = listOf(0xFFE25822.toInt(), 0xFFF77622.toInt(), 0xFFFFC53D.toInt())
         tongues.forEachIndexed { layer, color ->
             val tW = w * (0.10f + 0.055f * layer)          // 逐层收窄
             val tH = (110f + 50f * (2 - layer)) * (1f + 0.08f * sin(time * 5.1f + layer * 2.1f))
             val swayX = sin(time * (3.4f + layer * 0.8f) + layer * 1.7f) * (14f + 7f * (2 - layer))
             val flicker = 0.82f + 0.18f * sin(time * 9.3f + layer * 4.4f)
-            val path = Path()
+            path.reset()
             path.moveTo(cx - tW, baseY)
             path.quadraticBezierTo(
                 cx - tW * 0.8f + swayX * 0.4f, baseY - tH * 0.45f,
@@ -509,25 +502,12 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
             drawPath(path, Color(color).copy(alpha = (0.5f - 0.12f * layer)))
         }
         // 火焰辉光
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color(0x30FFB25E), Color.Transparent),
-                center = Offset(cx, baseY - 40f), radius = w * 0.32f,
-            ),
-            radius = w * 0.32f, center = Offset(cx, baseY - 40f),
-        )
+        drawHalo(embers, cx, baseY - 40f, w * 0.32f, 48f / 255f)
         // 火星：上飘 + 发光 + 渐隐（生命 (1-frac) 淡出）
         for (p in particles) {
             val fade = (1f - p.alphaFrac).coerceIn(0f, 1f)
             val a = 0.75f * fade * fade
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0xFFFFB25E).copy(alpha = a), Color.Transparent),
-                    center = Offset(p.x, p.y), radius = (2.2f + 2.6f * p.depth),
-                ),
-                radius = 2.2f + 2.6f * p.depth, center = Offset(p.x, p.y),
-                blendMode = BlendMode.Plus,
-            )
+            drawHalo(embers, p.x, p.y, 2.2f + 2.6f * p.depth, a, BlendMode.Plus)
             drawCircle(Color(0xFFFFD9A0).copy(alpha = a), 1.1f + p.depth * 0.9f, Offset(p.x, p.y), blendMode = BlendMode.Plus)
         }
     }
@@ -554,7 +534,7 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
             val baseColor = lerp(WaveFront, WaveBack, layerT)
             // 氛围层：整体 α 压低（0.34 前 → 0.12 后），漫画保持可读
             val layerColor = baseColor.copy(alpha = 0.12f + 0.22f * (1f - layerT))
-            val path = Path()
+            path.reset()
             var x = 0f
             path.moveTo(0f, waveY(x, baseline0 - layer * h * 0.012f, freq, ampl, phase))
             while (x < w) {
@@ -599,13 +579,7 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
                 // 萤火点缀（下半屏，呼吸发光）
                 val y = p.y * 0.5f + h * 0.5f
                 val glowA = (0.1f + 0.5f * twinkle) * p.depth
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0xFFD8FF9E).copy(alpha = glowA), Color.Transparent),
-                        center = Offset(p.x, y), radius = 9f,
-                    ),
-                    radius = 9f, center = Offset(p.x, y), blendMode = BlendMode.Plus,
-                )
+                drawHalo(firefly, p.x, y, 9f, glowA, BlendMode.Plus)
             }
         }
         // 薄云：2-3 团椭圆雾缓慢漂移（flux Clouds 意象的程序化实现）

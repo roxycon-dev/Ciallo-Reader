@@ -1,5 +1,15 @@
 package me.trishiraj.shadowglow
 
+import android.os.Build
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Paint
+import android.graphics.Shader
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import kotlin.math.ceil
+import kotlin.math.floor
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.RectF
@@ -23,6 +33,7 @@ internal class RoundRectGlowDrawCache(
 ) {
     private val path = Path()
     private val bounds = RectF()
+    private val gpu = HardwareGlow()
     private var previousLeft = Float.NaN
     private var previousTop = Float.NaN
     private var previousRight = Float.NaN
@@ -53,6 +64,7 @@ internal class RoundRectGlowDrawCache(
         if (sigma.isNaN() || sigma < 0f) { shadow = null; previousSigma = Int.MIN_VALUE; return }
         // resolveBlurredShadow uses only this quantized sigma thereafter. Reusing
         // the resolved wrapper within the same bucket cannot alter a single pixel.
+        if (gpu.draw(scope, path, bounds, color.copy(alpha = color.alpha * alpha), sigma, 0f)) return
         val sigmaKey = (sigma * 2f).roundToInt()
         if (changed || sigmaKey != previousSigma) {
             previousSigma = sigmaKey
@@ -78,6 +90,7 @@ internal class GlowTrailDrawCache(
     private val segment = Path()
     private val bounds = RectF()
     private val stroke = Stroke(strokeWidth)
+    private val gpu = HardwareGlow()
 
     fun draw(scope: DrawScope, progress: Float, color: Color) {
         if (length <= 0f) return
@@ -92,8 +105,70 @@ internal class GlowTrailDrawCache(
         }
         @Suppress("DEPRECATION")
         segment.computeBounds(bounds, true)
+        if (gpu.draw(scope, segment, bounds, color.copy(alpha = alpha), sigma, stroke.width)) return
         val resolved = resolveBlurredShadow(segment, bounds, "TRAIL", color.copy(alpha = alpha), sigma,
             0f, 0f, stroke.width, stroke, useCache = false, bucket = ShadowCacheBucket.ANIMATED) ?: return
         with(scope) { drawResolvedBlurredShadow(resolved) }
+    }
+}
+
+/** HWUI filters the actual outline, including custom shapes and wraparound segments.
+ * Never record the surrounding content into the blurred node. Software canvases, old
+ * Android and failed effects retain the deterministic CPU fallback. */
+private class HardwareGlow {
+    private var renderer: RenderGlow? = null
+    private var failed = false
+
+    fun draw(scope: DrawScope, path: Path, bounds: RectF, color: Color, sigma: Float, width: Float): Boolean {
+        if (Build.VERSION.SDK_INT < 31 || failed || !sigma.isFinite() || sigma <= 0f) return false
+        val canvas = scope.drawContext.canvas.nativeCanvas
+        if (!canvas.isHardwareAccelerated) return false
+        return try {
+            val gpu = renderer ?: RenderGlow().also { renderer = it }
+            gpu.draw(canvas, path, bounds, color.toArgb(), sigma, width)
+        } catch (_: RuntimeException) {
+            failed = true
+            renderer = null
+            false
+        }
+    }
+}
+
+@RequiresApi(31)
+private class RenderGlow {
+    private val node = RenderNode("Ciallo glow")
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val effects = android.util.LruCache<Int, RenderEffect>(64)
+    private var lastRadius = -1
+
+    fun draw(canvas: android.graphics.Canvas, path: Path, bounds: RectF, argb: Int, sigma: Float, width: Float): Boolean {
+        // Same half-pixel sigma buckets as the software cache; DECAL prevents smearing edges.
+        val bucket = (sigma * 2).roundToInt().coerceAtLeast(1)
+        val pad = ceil(3f * sigma + width / 2f).toInt() + 1
+        val left = floor(bounds.left).toInt() - pad
+        val top = floor(bounds.top).toInt() - pad
+        val right = ceil(bounds.right).toInt() + pad
+        val bottom = ceil(bounds.bottom).toInt() + pad
+        if (right - left !in 1..canvas.maximumBitmapWidth || bottom - top !in 1..canvas.maximumBitmapHeight) return false
+        if (bucket != lastRadius) {
+            val radius = bucket / 2f
+            val effect = effects.get(bucket)
+                ?: RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL).also { effects.put(bucket, it) }
+            node.setRenderEffect(effect)
+            lastRadius = bucket
+        }
+        node.setPosition(left, top, right, bottom)
+        paint.color = argb
+        paint.style = if (width > 0f) Paint.Style.STROKE else Paint.Style.FILL
+        paint.strokeWidth = width
+        val recording = node.beginRecording()
+        try {
+            recording.translate(-left.toFloat(), -top.toFloat())
+            recording.drawPath(path, paint)
+        } finally {
+            node.endRecording()
+        }
+        canvas.drawRenderNode(node)
+        return true
     }
 }

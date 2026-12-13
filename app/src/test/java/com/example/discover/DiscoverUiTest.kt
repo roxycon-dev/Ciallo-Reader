@@ -153,7 +153,7 @@ class DiscoverUiTest {
         store.prefs.edit().clear().putString("layout", layout.name).putString("last_dimension", dimension.name)
             .putString("feed_aggregate", if (dimension == DiscoverDimension.RANKING) "" else "native")
             .putBoolean("cache", false).apply()
-        store.cache.edit().clear().apply()
+        store.clearCache()
         val manager = SourceManager()
         coil.Coil.setImageLoader(coil.ImageLoader.Builder(context).components {
             add(coil.intercept.Interceptor { chain ->
@@ -312,7 +312,7 @@ class DiscoverUiTest {
                     Surface(Modifier.fillMaxSize()) {
                         DiscoverSourceStatusSheet(true, sources, emptyList(),
                             DiscoverState(errors = mapOf("22" to "源站限制了当前地区的访问（HTTP 451）")),
-                            "全部", {}, {})
+                            SerialStatus.ALL, {}, {})
                     }
                 }
             }

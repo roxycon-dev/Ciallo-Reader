@@ -126,7 +126,7 @@ internal fun LiquidSegmentedSelector(
         )
         // Transparent text retains the same labels and accessibility without painting them twice.
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            options.forEachIndexed { index, option ->
+            translated.forEachIndexed { index, option ->
                 Box(Modifier.weight(1f).fillMaxHeight()
                     .focusRequester(focus[index])
                     .onPreviewKeyEvent { event ->

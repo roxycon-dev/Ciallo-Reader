@@ -1,5 +1,6 @@
 package com.example.ui.comic
 
+import kotlinx.coroutines.flow.map
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutTextButton
@@ -101,7 +102,6 @@ import com.kashif_e.backdrop.backdrops.layerBackdrop
 import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
 import com.example.mangatranslate.LlmBubbleTranslator
 import com.example.mangatranslate.OnlineFallbackTranslator
-import com.example.mangatranslate.OrtSessions
 import com.example.mangatranslate.TranslationCoordinator
 import com.example.mangatranslate.TranslateModelManager
 import kotlinx.coroutines.CoroutineScope
@@ -226,11 +226,22 @@ fun ComicReaderCore(
     var previewTouchActive by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val store = remember { ComicSettingsStore(context) }
-
-    /* ── 配置与每漫画状态 ── */
+    // Load the first preference snapshot off main. Never emit a default page/resume
+    // before the persisted config is available, or a slow cold start can overwrite it.
+    var seed by remember(context, bookKey) {
+        mutableStateOf<Pair<ComicSettingsStore, ComicSettingsStore.EffectiveConfig>?>(null)
+    }
+    LaunchedEffect(context, bookKey) {
+        seed = withContext(Dispatchers.IO) {
+            val store = ComicSettingsStore(context.applicationContext)
+            store to store.effectiveConfig(bookKey)
+        }
+    }
+    val (store, effective) = seed ?: run {
+        Box(modifier.fillMaxSize())
+        return
+    }
     val minimal = com.example.ui.components.LocalRenderQuality.current.minimal
-    val effective = remember(bookKey) { store.effectiveConfig(bookKey) }
     var config by remember(bookKey) { mutableStateOf(effective.config) }
     var bookState by remember(bookKey, pages.firstOrNull()?.id) {
         val saved = store.loadBookState(bookKey ?: "")
@@ -302,25 +313,27 @@ fun ComicReaderCore(
     }
 
     /* ── 加载器与布局 ── */
-    val loader = remember(remoteImageLoader, minimal) { ComicPageLoader(context, remoteImageLoader, minimal) }
+    val loader = remember(bookKey, remoteImageLoader, minimal) { ComicPageLoader(context, remoteImageLoader, minimal) }
     DisposableEffect(loader) {
         onDispose {
             loader.clearProcessedCache()
             loader.shutdown()
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { ComicNeuralBackend.release(); MangaJaNai.release(); MangaJaNaiFull.release() }
+            // Neural sessions are shared. Their idle timers and memory callbacks own cleanup.
         }
     }
 
     /* ── 漫画翻译协调器（第十五/十六/十八轮）：YOLO 气泡+离线 OCR → 用户选定引擎 → 形状烘焙回缓存 ── */
-    OrtSessions.ensureCacheRoot(context)
-    val translationCoordinator = remember(bookKey, title) {
+    val translationCoordinator = remember(loader, bookKey, title) {
         TranslationCoordinator(context, OnlineFallbackTranslator(context.applicationContext), LlmBubbleTranslator(context, glossaryScope = bookKey ?: title))
     }
     // 用户显式选择的引擎（第十八轮）随配置同步；换引擎同页自动重译（缓存 key 含引擎标识）
     translationCoordinator.selectedEngine = config.translationEngine
-    val translationScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    val translationScope = remember(translationCoordinator) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
     LaunchedEffect(config.translationEnabled, minimal) {
-        if (!minimal && config.translationEnabled && !TranslateModelManager.isReady(context)) {
+        // ensureDownloaded performs its own integrity/readiness check on IO.
+        if (!minimal && config.translationEnabled) {
             TranslateModelManager.ensureDownloaded(context) { }
         }
     }
@@ -338,12 +351,12 @@ fun ComicReaderCore(
         }
     }
     // 开关/字号/语言/引擎变化：解除烘焙页驻留 → epoch+1 触发重播种（关闭=回原文；改字号=重烘焙）
-    var lastTranslationSig by remember {
+    var lastTranslationSig by remember(translationCoordinator) {
         mutableStateOf(
             listOf(config.translationEnabled, config.translationTextScale, config.translationLang, config.translationEngine)
         )
     }
-    LaunchedEffect(config.translationEnabled, config.translationTextScale, config.translationLang, config.translationEngine) {
+    LaunchedEffect(translationCoordinator, config.translationEnabled, config.translationTextScale, config.translationLang, config.translationEngine) {
         val prev = lastTranslationSig
         val now = listOf(config.translationEnabled, config.translationTextScale, config.translationLang, config.translationEngine)
         lastTranslationSig = now
@@ -385,7 +398,7 @@ fun ComicReaderCore(
     val sizeUpdates = remember(loader) { loader.layoutSizes.debounce(120) }
     val sizes by sizeUpdates.produceState0(emptyMap())
     // 本地页批量预取原始尺寸（宽页拆分判定需要；顺序探测避免抢占 CPU）
-    LaunchedEffect(pages) {
+    LaunchedEffect(loader, pages) {
         loader.probeSizes(pages.take(600))
     }
 
@@ -620,9 +633,11 @@ fun ComicReaderCore(
 
     /* ── 动态背景主色 ── */
     var dynamicBg by remember { mutableStateOf(Color(0xFF101014)) }
+    var colorJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun feedDynamicBg(bmp: Bitmap) {
         if (minimal || config.bgType != ComicBgType.DYNAMIC) return
-        scope.launch(Dispatchers.Default) {
+        colorJob?.cancel()
+        colorJob = scope.launch(Dispatchers.Default) {
             val c = runCatching { ComicImagePipeline.dominantBackground(bmp) }.getOrNull()
             if (com.example.BuildConfig.DEBUG) {
                 android.util.Log.d(
@@ -640,7 +655,7 @@ fun ComicReaderCore(
      *  下一跨最后槽位真正预载、后退几乎从不预载）+ 主 LRU 上限装不下窗口
      *  字节（增强页 ~29MB×6 槽）→ 翻页时重新解码 = 偶现加载圈。 */
     val translationModelState by com.example.mangatranslate.TranslateModelManager.state.collectAsStateWithLifecycle()
-    LaunchedEffect(currentSpread, layout, displayConfig, translationModelState, translationEpoch) {
+    LaunchedEffect(loader, translationCoordinator, currentSpread, layout, displayConfig, translationModelState, translationEpoch) {
         if (!verticalMode) {
             val entries = ArrayList<ComicPageLoader.WindowEntry>(6)
             // 驻留优先级序：当前 → 下一 → 上一（预算不足时当前/下一页优先保活）。
@@ -783,6 +798,8 @@ fun ComicReaderCore(
                 autoIntervalSec = config.autoPageIntervalSec,
                 goNext = { goNext() },
                 goPrev = { goPrev() },
+                        hasPrevChapter = onPrevChapter != null,
+                        hasNextChapter = onNextChapter != null,
             )
             else -> ComicPagedReader(
                 layout = layout, config = displayConfig, loader = loader, bookState = bookState,
@@ -945,7 +962,7 @@ fun ComicReaderCore(
         onJumpToChapter = onJumpToChapter,
         onPrevChapter = onPrevChapter?.let { { navigateChapter(next = false); Unit } },
         onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
-        onGodMoment = onGodMoment?.let { open -> { autoRead = false; open() } },
+        onGodMoment = onGodMoment?.let { open -> { autoRead = false; controlsVisible = false; open() } },
         chapterNavLabel = chapterNavLabel,
         pages = pages,
         loader = loader,
@@ -1082,8 +1099,10 @@ fun rememberPageBitmap(
     val rotation = ((config.bookRotation + pageRot) % 360 + 360) % 360
     val cacheKey = "${slot.ref.id}|${slot.half}|${config.imagePipelineFingerprint()}|r$rotation"
     // 第 19 条：拆分位置 = 检测缝位置 + 用户微调（loader.sizes 有探测结论时）
-    val pageSizes by loader.sizes.collectAsStateWithLifecycle()
-    val splitPos = effectiveSplitPosition(config, pageSizes[slot.ref.id]?.gutterPos)
+    val gutter by remember(loader, slot.ref.id) {
+        loader.sizes.map { it[slot.ref.id]?.gutterPos }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(loader, slot.ref.id) { loader.initialGutter(slot.ref.id) })
+    val splitPos = effectiveSplitPosition(config, gutter)
     // 第六轮族 A 根治：初值同步读缓存——loader 缓存是页面位图状态的单一数据源，
     // 缓存命中时第一帧即 Ready，不存在"先 Loading 占位、加载完再纠正"的中间态。
     // （磁吸 for+key 窗口平移时 remember 实测全部重建——KeyMoveSemanticsTest——
@@ -1281,14 +1300,12 @@ private fun ComicPagedReader(
                 // 第三轮逐帧复审实测旧页 +2/+14/+60px 递增漂移即此因）。
                 // alpha 走真交叉淡化：进场页前半段淡入，离场页后半段淡出；
                 // 进场页不透明后旧页才退场，既不发黑也不在落定时瞬间消失。
-                val fadeOffsetForOrder = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
-                    .coerceIn(-1.5f, 1.5f)
                 Box(
                     Modifier
                         .fillMaxSize()
                         .padding(horizontal = spacingHalf)
                         // D4：进场页恒在上层，后退方向不再依赖索引顺序
-                        .zIndex(fadeZIndex(fadeOffsetForOrder))
+                        .zIndex(idx.toFloat())
                         .graphicsLayer {
                             val pageOffset = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
                                 .coerceIn(-1.5f, 1.5f)
@@ -1322,8 +1339,8 @@ private fun ComicPagedReader(
         enabled = config.gestureSwipe,
         zones = config.touchZones, nativeOnlyWithoutDistance = true,
         direction = config.direction,
-        atStart = { pagerState.settledPage == 0 && !pagerState.isScrollInProgress },
-        atEnd = { pagerState.settledPage == layout.spreadCount - 1 && !pagerState.isScrollInProgress },
+        atStart = { hasPrevChapter && pagerState.settledPage == 0 && !pagerState.isScrollInProgress },
+        atEnd = { hasNextChapter && pagerState.settledPage == layout.spreadCount - 1 && !pagerState.isScrollInProgress },
         zoomed = { childZoomed.value },
         bounce = isSlide,
         onPrevious = goPrev,
@@ -1408,17 +1425,24 @@ private fun ComicMagneticPager(
     autoIntervalSec: Float,
     goNext: () -> Unit,
     goPrev: () -> Unit,
+    hasPrevChapter: Boolean,
+    hasNextChapter: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val rtl = config.direction == ComicDirection.RTL
     val ttb = config.direction == ComicDirection.TTB
     val dirSign = if (rtl) -1f else 1f
-    val drag = remember { Animatable(0f) }
-    val childZoomed = remember { mutableStateOf(false) }
+    val lane = remember(loader, layout.spreadCount, layout.spreads.firstOrNull()?.slots?.firstOrNull()?.ref?.id,
+        config.direction, containerW, containerH) { Any() }
+    val liveLane by rememberUpdatedState(lane)
+    val livePrevChapter by rememberUpdatedState(hasPrevChapter)
+    val liveNextChapter by rememberUpdatedState(hasNextChapter)
+    val drag = remember(lane) { Animatable(0f) }
+    val childZoomed = remember(lane) { mutableStateOf(false) }
     // 第 6 节：磁吸吸附成功的轻触觉
     val hapticView = androidx.compose.ui.platform.LocalView.current
     // 磁吸拖拽进行中（auto-read 避让 + spread 变化不复位，与卷页 dragActive 同语义）
-    val magDragActive = remember { mutableStateOf(false) }
+    val magDragActive = remember(lane) { mutableStateOf(false) }
     // 手势协程内始终读取最新页码/配置
     val latestCurrentSpread by rememberUpdatedState(currentSpread)
     val latestConfig by rememberUpdatedState(config)
@@ -1433,7 +1457,7 @@ private fun ComicMagneticPager(
     }
 
     if (autoRead && !childZoomed.value) {
-        LaunchedEffect(autoRead, autoIntervalSec, currentSpread) {
+        LaunchedEffect(lane, autoRead, autoIntervalSec, currentSpread) {
             delay((autoIntervalSec * 1000).toLong())
             // 用户拖拽中不抢页（与卷页引擎同款避让）。等待而非直接放弃：
             // 直接 return 时若拖拽最终未改页（回弹/双指中止），三个 key 均不变、
@@ -1452,19 +1476,17 @@ private fun ComicMagneticPager(
                 enabled = config.gestureSwipe,
                 zones = config.touchZones,
                 direction = config.direction,
-                atStart = { latestCurrentSpread == 0 && !magDragActive.value },
-                atEnd = { latestCurrentSpread == layout.spreadCount - 1 && !magDragActive.value },
+                atStart = { hasPrevChapter && latestCurrentSpread == 0 && !magDragActive.value },
+                atEnd = { hasNextChapter && latestCurrentSpread == layout.spreadCount - 1 && !magDragActive.value },
                 zoomed = { childZoomed.value },
                 bounce = true,
                 onPrevious = goPrev,
                 onNext = goNext,
             )
-            .pointerInput(layout.spreadCount, rtl, ttb) {
-                val w = size.width.toFloat()
-                val h = size.height.toFloat()
-                val span = if (ttb) h else w
+            .pointerInput(lane, config.gestureSwipe) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
+                    val span = (if (ttb) size.height else size.width).toFloat().coerceAtLeast(1f)
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val zone = latestConfig.touchZones.zoneAt(down.position, size)
                     if (!zone.allowsNativeSwipe()) return@awaitEachGesture
@@ -1475,35 +1497,52 @@ private fun ComicMagneticPager(
                     var resumeBase = 0f
                     val tracker = VelocityTracker()
                     tracker.addPosition(down.uptimeMillis, down.position)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        tracker.addPosition(change.uptimeMillis, change.position)
-                        val delta = if (ttb) change.positionChange().y else change.positionChange().x
-                        total += delta
-                        if (!dragging && abs(total) > slop && latestConfig.gestureSwipe &&
-                            !childZoomed.value && !event.changes.any { it.isConsumed }
-                        ) {
-                            dragging = true
-                            magDragActive.value = true
-                            resumeBase = drag.value
-                            scope.launch { drag.stop() }
-                        }
-                        if (dragging) {
-                            // 拖拽期间复查子层状态：双指捏合/长按放大接管（或其事件被消费）
-                            // 时中止磁吸并回弹——对照卷页引擎的每事件复查
-                            if (childZoomed.value || event.changes.count { it.pressed } > 1 || event.changes.any { it.isConsumed && it.id != down.id }) {
-                                scope.launch {
-                                    drag.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                }
-                                magDragActive.value = false
+                    val origin = latestCurrentSpread
+                    var released = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                            if (event.changes.size != 1 || change.isConsumed || latestCurrentSpread != origin) {
                                 return@awaitEachGesture
                             }
-                            val damped = resumeBase + dampEdgeDrag(total, latestCurrentSpread, layout.spreadCount, span)
-                            scope.launch { drag.snapTo(damped) }
-                            change.consume()
+                            if (!change.pressed) break
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val delta = if (ttb) change.positionChange().y else change.positionChange().x
+                            total += delta
+                            if (!dragging && abs(total) > slop && latestConfig.gestureSwipe &&
+                                !childZoomed.value && !event.changes.any { it.isConsumed }
+                            ) {
+                                if (!ttb && comicSwipeBelongsToSystem(
+                                    down.position.x, size.width.toFloat(), 24.dp.toPx(), total, rtl,
+                                    origin, layout.spreadCount, livePrevChapter, liveNextChapter
+                                )) return@awaitEachGesture
+                                dragging = true
+                                magDragActive.value = true
+                                resumeBase = drag.value
+                                scope.launch { drag.stop() }
+                            }
+                            if (dragging) {
+                                // 拖拽期间复查子层状态：双指捏合/长按放大接管（或其事件被消费）
+                                // 时中止磁吸并回弹——对照卷页引擎的每事件复查
+                                if (childZoomed.value) {
+                                    scope.launch {
+                                        drag.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                    }
+                                    magDragActive.value = false
+                                    return@awaitEachGesture
+                                }
+                                val damped = resumeBase + dampEdgeDrag(total, latestCurrentSpread, layout.spreadCount, span)
+                                scope.launch { drag.snapTo(damped) }
+                                change.consume()
 
+                            }
+                        }
+                        released = true
+                    } finally {
+                        if (!released && magDragActive.value) {
+                            magDragActive.value = false
+                            scope.launch { drag.snapTo(0f) }
                         }
                     }
                     if (dragging) {
@@ -1533,8 +1572,10 @@ private fun ComicMagneticPager(
                                 initialVelocity = vClamped,
                             )
                             // 提交前校验动画未被中断（被新手势 stop 的 animateTo 会"正常返回"）
-                            if (abs(drag.value - targetOffset) < span * 0.02f) {
+                            if (liveLane === lane && origin == latestCurrentSpread &&
+                                abs(drag.value - targetOffset) < span * 0.02f) {
                                 drag.snapTo(0f)
+                                if (targetPage == origin) return@launch
                                 latestOnSpreadChanged(targetPage)
                                 // 第 6 节：磁吸吸附成功轻触觉
                                 if (com.example.ui.feedback.HapticsGate.enabled) {
@@ -1563,10 +1604,11 @@ private fun ComicMagneticPager(
             val idx = currentSpread + window
             val spread = layout.spreads.getOrNull(idx) ?: continue
             val base = window * (if (ttb) containerH else containerW) * dirSign
-            val x = if (ttb) 0f else base + drag.value
-            val y = if (ttb) base + drag.value else 0f
             androidx.compose.runtime.key(idx) {
-                Box(Modifier.fillMaxSize().offset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
+                Box(Modifier.fillMaxSize().offset {
+                        val shift = (base + drag.value).roundToInt()
+                        if (ttb) IntOffset(0, shift) else IntOffset(shift, 0)
+                    }) {
                     ComicSpreadCell(
                         spread = spread, config = config, loader = loader, bookState = bookState,
                         gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
@@ -1851,7 +1893,7 @@ private fun ComicVerticalItem(
     // 位图状态按 cacheKey 键控：换页/换管线指纹时旧页位图立即失效——
     // 无 key 的 remember 会在 Loading 期间残留上一页画面（快速滚动闪错帧的根因）。
     // 第六轮族 A：初值同步取播种后的 state（缓存命中 ⇒ 第一帧即内容）。
-    val imageBitmap = (state as? PageBitmapState.Ready)?.bitmap?.asImageBitmap()
+    val imageBitmap = remember(state) { (state as? PageBitmapState.Ready)?.bitmap?.asImageBitmap() }
 
     // effect 键含 isCurrentPage：item 晋升为最可见项时位图早已 Ready 也会补喂主色
     LaunchedEffect(state, isCurrentPage) {
@@ -2099,7 +2141,7 @@ internal fun SinglePageContent(
         // 第六轮族 A：初值同步取自播种后的 state（缓存命中 ⇒ 第一帧即内容），
         // 不再等 LaunchedEffect 下一拍赋值（那一拍 = 闪烁帧）。
         val ready = state as? PageBitmapState.Ready
-        val imageBitmap = ready?.bitmap?.asImageBitmap()
+        val imageBitmap = remember(ready?.bitmap) { ready?.bitmap?.asImageBitmap() }
         val intrinsic = ready?.let { slot.displaySize(Size(it.bitmap.width.toFloat(), it.bitmap.height.toFloat())) } ?: Size.Zero
         val pageFit = if (slot.slice != null) ComicFit.FIT_PAGE else config.fit
         val cacheKey = "${slot.ref.id}|${slot.half}|${config.imagePipelineFingerprint()}|" +
@@ -2135,10 +2177,12 @@ internal fun SinglePageContent(
         // 保证 hiRes 内容与底层视觉一致。
         var hiRes by remember(slot, cacheKey) { mutableStateOf<ImageBitmap?>(null) }
         var hiResRect by remember(slot, cacheKey) { mutableStateOf(RectF()) }
-        val regionSizes by loader.sizes.collectAsStateWithLifecycle()
+    val regionGutter by remember(loader, slot.ref.id) {
+        loader.sizes.map { it[slot.ref.id]?.gutterPos }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(loader, slot.ref.id) { loader.initialGutter(slot.ref.id) })
         val geoForRegion = ComicImagePipeline.Geometry(
             half = slot.half,
-            splitPosition = effectiveSplitPosition(config, regionSizes[slot.ref.id]?.gutterPos),
+            splitPosition = effectiveSplitPosition(config, regionGutter),
             rotationDeg = ((config.bookRotation + (bookState.pageRotations[slot.ref.id] ?: 0)) % 360 + 360) % 360,
             cropMode = config.cropMode,
             manualCrop = config.manualCrop,
@@ -2334,7 +2378,7 @@ internal fun DoubleSpreadContent(
             val sz = if (slotIdx == 0) size0 else size1
                 if (ready != null && sz != Size.Zero) {
                     androidx.compose.foundation.Image(
-                        bitmap = ready.bitmap.asImageBitmap(),
+                        bitmap = remember(ready.bitmap) { ready.bitmap.asImageBitmap() },
                         contentDescription = com.example.i18n.pageOf("${slot.rawIndex + 1}"),
                         modifier = Modifier
                             .requiredWidth(with(density) { sz.width.toDp() })

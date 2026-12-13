@@ -108,13 +108,15 @@ internal fun OnlineBookReader(
         revision++
     }
     var query by remember { mutableStateOf("") }
-    val results by produceState<List<SearchResultItem>?>(emptyList(), query, rendered) {
-        value = if (query.isBlank()) emptyList() else {
-            value = null
-            delay(150)
-            withContext(Dispatchers.Default) {
-                SearchLocator.buildResults(ready.map(chapters::get), query, { it }, { chapters[it].title })
-            }
+    val term = query
+    var results by remember(term, rendered) {
+        mutableStateOf<List<SearchResultItem>?>(if (term.isBlank()) emptyList() else null)
+    }
+    LaunchedEffect(term, rendered) {
+        if (term.isBlank()) return@LaunchedEffect
+        delay(150)
+        results = withContext(Dispatchers.Default) {
+            SearchLocator.buildResults(ready.map(chapters::get), term, { it }, { chapters[it].title })
         }
     }
     val selected = ordered[current]

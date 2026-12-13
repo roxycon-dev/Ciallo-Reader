@@ -105,6 +105,7 @@ class GpuAbTestActivity : Activity() {
     }
 
     /** 离屏硬件渲染 + 读回（ImageReader），RenderNode 上挂 RenderEffect */
+    @androidx.annotation.RequiresApi(31)
     private fun renderWithEffect(w: Int, h: Int, src: Bitmap, effect: android.graphics.RenderEffect?): Bitmap? {
         val reader = ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2,
             HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE

@@ -1,5 +1,6 @@
 package com.example.library
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.i18n.tr
 
 import com.example.ui.wenku.wenkuReveal
@@ -484,8 +485,8 @@ fun NovelUpdateSheet(update: LibraryViewModel.NovelUpdate, state: DownloadState,
 
 @Composable
 fun NovelUpdatePanel(viewModel: LibraryViewModel, localBook: com.example.data.Book?) {
-    val update by viewModel.novelUpdate.collectAsState()
-    val states by viewModel.downloadStates.collectAsState()
+    val update by viewModel.novelUpdate.collectAsStateWithLifecycle()
+    val states by viewModel.downloadStates.collectAsStateWithLifecycle()
     val current = update ?: return
     if (localBook?.id != current.local.id) {
         LaunchedEffect(current.local.id, localBook?.id) { viewModel.dismissNovelUpdate() }

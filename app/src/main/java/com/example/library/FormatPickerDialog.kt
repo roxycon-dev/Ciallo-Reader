@@ -38,7 +38,6 @@ import com.example.ui.components.DialogLiquidGlass
 import com.example.ui.components.GlassDialogWindowEffect
 import com.example.ui.components.iridescentBorder
 import com.example.ui.components.rememberIridescentColors
-import dev.chrisbanes.haze.HazeState
 import me.trishiraj.shadowglow.consistentShadow
 import com.example.ui.adaptive.AdaptiveSpec
 
@@ -53,7 +52,6 @@ fun FormatPickerDialog(
     loading: Boolean,
     onPick: (BookFormat) -> Unit,
     onDismiss: () -> Unit,
-    hazeState: HazeState? = null
 ) {
     val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
     val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }

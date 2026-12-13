@@ -65,9 +65,9 @@ internal object MangaJaNai {
         MangaJaNaiFull.configure(app)
         app.registerComponentCallbacks(object : android.content.ComponentCallbacks2 {
             override fun onConfigurationChanged(config: android.content.res.Configuration) = Unit
-            override fun onLowMemory() { cleanup.execute { release(); MangaJaNaiFull.release() } }
+            override fun onLowMemory() { cleanup.execute { release(); MangaJaNaiFull.release(); ComicNeuralBackend.release() } }
             override fun onTrimMemory(level: Int) {
-                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cleanup.execute { release(); MangaJaNaiFull.release() }
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) cleanup.execute { release(); MangaJaNaiFull.release(); ComicNeuralBackend.release() }
             }
         })
     }

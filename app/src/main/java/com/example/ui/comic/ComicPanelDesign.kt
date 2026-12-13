@@ -1,5 +1,6 @@
 package com.example.ui.comic
 
+import androidx.compose.foundation.layout.widthIn
 import com.example.ui.design.DesignTokens
 import com.example.ui.design.ReadingPalette
 
@@ -160,7 +161,7 @@ internal fun PanelTabRow(
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceXs)
     ) {
         tabs.forEachIndexed { index, tab ->
-            PanelTab(tab, index == selected, { onSelect(index) }, Modifier.width(58.dp), compact = true)
+            PanelTab(tab, index == selected, { onSelect(index) }, Modifier.widthIn(min = 58.dp).padding(horizontal = 2.dp), compact = true)
         }
     }
 }
@@ -222,8 +223,7 @@ private fun PanelTab(tab: PanelTabData, active: Boolean, onSelect: () -> Unit, m
             tab.label,
             color = tint,
             fontSize = if (compact) DesignTokens.TypeCaption else DesignTokens.TypeLabel,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
         )
     }
 }
@@ -242,7 +242,7 @@ internal fun PanelSlider(
 ) {
     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides TextPrimary) {
     com.example.ui.components.LiquidSlider(value, onValueChange, modifier, valueRange, steps, enabled, reverse,
-        onValueChangeFinished = onValueChangeFinished, formatLabel = formatLabel)
+        onValueChangeFinished = onValueChangeFinished, compact = true, formatLabel = formatLabel)
     }
 }
 

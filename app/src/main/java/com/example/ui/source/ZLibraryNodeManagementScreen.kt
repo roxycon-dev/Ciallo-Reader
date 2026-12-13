@@ -1,5 +1,8 @@
 package com.example.ui.source
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.example.i18n.tr
 
 import android.widget.Toast
@@ -72,7 +75,7 @@ fun ZLibraryNodeManagementScreen(
     var showReplaceDialog by remember { mutableStateOf(false) }
     var foundNodes by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    val statuses = remember { mutableStateMapOf<String, String>() }
+    val statuses = remember { mutableStateMapOf<String, ProbeResult>() }
     var testingNodes by remember { mutableStateOf(setOf<String>()) }
     var batchProgress by remember { mutableStateOf<String?>(null) }
 
@@ -83,7 +86,7 @@ fun ZLibraryNodeManagementScreen(
     fun testNode(node: String) {
         if (node in testingNodes) return
         testingNodes = testingNodes + node
-        statuses[node] = "测试中…"
+        statuses[node] = ProbeResult(NodeProbe.TESTING)
         scope.launch {
             val result = withContext(Dispatchers.IO) { probeNode(context, node, 12_000, useWebView = true) }
             statuses[node] = result
@@ -97,7 +100,7 @@ fun ZLibraryNodeManagementScreen(
         if (nodes.isEmpty()) return
         scope.launch {
             batchProgress = "检测中 0/${nodes.size}"
-            nodes.forEach { statuses[it] = "排队中…" }
+            nodes.forEach { statuses[it] = ProbeResult(NodeProbe.QUEUED) }
             val gate = Semaphore(3)
             val done = java.util.concurrent.atomic.AtomicInteger(0)
             coroutineScope {
@@ -105,7 +108,7 @@ fun ZLibraryNodeManagementScreen(
                     async {
                         gate.withPermit {
                             testingNodes = testingNodes + node
-                            statuses[node] = "测试中…"
+                            statuses[node] = ProbeResult(NodeProbe.TESTING)
                             val result = withContext(Dispatchers.IO) { probeNode(context, node, 8_000, useWebView = false) }
                             statuses[node] = result
                             testingNodes = testingNodes - node
@@ -115,8 +118,8 @@ fun ZLibraryNodeManagementScreen(
                 }.awaitAll()
             }
             batchProgress = null
-            val ok = nodes.count { (statuses[it] ?: "").startsWith("可用") || (statuses[it] ?: "").startsWith("站点可达") }
-            AppToast.makeText(context, tr("检测完成：$ok/${nodes.size} 个节点可用"), Toast.LENGTH_LONG).show()
+            val ok = nodes.count { statuses[it]?.state?.ok == true }
+            AppToast.makeText(context, tr("检测完成：%d/%d 个节点可用").format(ok, nodes.size), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -225,7 +228,7 @@ fun ZLibraryNodeManagementScreen(
                         node = node,
                         label = label,
                         isSelected = selectedNode == node,
-                        status = statuses[node] ?: "未测试",
+                        status = statuses[node] ?: ProbeResult(NodeProbe.IDLE),
                         isTesting = node in testingNodes,
                         canDelete = false,
                         modifier = Modifier.wenkuPagePart(index + 3),
@@ -256,7 +259,7 @@ fun ZLibraryNodeManagementScreen(
                         node = node,
                         label = tr("自定义节点"),
                         isSelected = selectedNode == node,
-                        status = statuses[node] ?: "未测试",
+                        status = statuses[node] ?: ProbeResult(NodeProbe.IDLE),
                         isTesting = node in testingNodes,
                         canDelete = true,
                         modifier = Modifier.wenkuPagePart(builtinNodes.size + index + 4),
@@ -328,98 +331,72 @@ fun ZLibraryNodeManagementScreen(
     }
 }
 
-/** 单节点检测：真实搜索“三体”并校验。callTimeoutMs 控制 HTTP 限时；
- *  useWebView=true 时对不可用/需验证/异常再走 WebView 兜底（批量检测关闭以提速）。 */
+internal enum class NodeProbe(val message: String, val ok: Boolean = false, val failed: Boolean = false) {
+    IDLE("未测试"), QUEUED("排队中…"), TESTING("测试中…"),
+    MATCH("可用（搜索到 %s 本）", ok = true),
+    REACHABLE("可用（站点可达）", ok = true),
+    OPEN("可用（页面可打开）", ok = true),
+    OUTAGE("站点可达，搜索服务暂不可用（官网故障）", ok = true),
+    REDIRECT("不可用（搜索被重定向到主页，非真实镜像）", failed = true),
+    UNRELATED("不可用（结果与关键词无关，疑似主页充数）", failed = true),
+    CHALLENGE("需验证（无法自动搜索）", failed = true),
+    EMPTY("不可用（无搜索结果）", failed = true),
+    ERROR("不可用（%s）", failed = true)
+}
+
+private data class ProbeResult(val state: NodeProbe, val detail: String = "") {
+    val label get() = tr(state.message).replace("%s", detail)
+}
+
+private suspend fun probeHttp(context: android.content.Context, node: String, callTimeoutMs: Long): ProbeResult {
+    val httpClient = ZLibraryHttpClient(credentialStorage = ZLibraryCredentialStorage(context), context = context)
+    val encodedKw = URLEncoder.encode("三体", "UTF-8").replace("+", "%20")
+    val response = httpClient.get("https://$node/s/$encodedKw", referer = "https://$node/", callTimeoutMs = callTimeoutMs)
+    val html = response.use { it.body?.string().orEmpty() }
+    if (html.contains("Search service temporary unavailable", ignoreCase = true)) return ProbeResult(NodeProbe.OUTAGE)
+    if (!response.request.url.encodedPath.startsWith("/s/")) return ProbeResult(NodeProbe.REDIRECT)
+    if (response.code !in 200..299) return ProbeResult(NodeProbe.ERROR, "HTTP ${response.code}")
+    if (listOf("Verifying your browser", "Checking your browser", "Just a moment", "solve this captcha", "cpt.lib")
+            .any { html.contains(it, ignoreCase = true) }) return ProbeResult(NodeProbe.CHALLENGE)
+    val books = ZLibraryParserManager.parseSearchPage(html, "https://$node", "zlibrary")
+    return when {
+        books.isNotEmpty() && (html.contains("三体") || books.any { it.title.contains("三体") }) ->
+            ProbeResult(NodeProbe.MATCH, books.size.toString())
+        books.isNotEmpty() -> ProbeResult(NodeProbe.UNRELATED)
+        listOf("/book/", "z-bookcard", "resItemBox", "book-item").any { it in html } -> ProbeResult(NodeProbe.OPEN)
+        html.contains("Z-Library", ignoreCase = true) -> ProbeResult(NodeProbe.REACHABLE)
+        else -> ProbeResult(NodeProbe.EMPTY)
+    }
+}
 private suspend fun probeNode(
     context: android.content.Context,
     node: String,
     callTimeoutMs: Long,
     useWebView: Boolean
-): String {
+): ProbeResult {
+    val result = try {
+        probeHttp(context, node, callTimeoutMs)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        ProbeResult(NodeProbe.ERROR, failure.message?.take(40) ?: tr("连接失败"))
+    }
+    if (!useWebView || !result.state.failed || result.state == NodeProbe.REDIRECT) return result
+    currentCoroutineContext().ensureActive()
     return try {
-        val httpClient = ZLibraryHttpClient(
-            credentialStorage = ZLibraryCredentialStorage(context),
-            context = context
+        val web = ZLibraryWebViewHelper.searchViaWebView(
+            context, node, "三体", cookies = ZLibraryCredentialStorage(context).getCookies()
         )
-        val encodedKw = URLEncoder.encode("三体", "UTF-8").replace("+", "%20")
-        val url = "https://$node/s/$encodedKw"
-        val response = httpClient.get(url, referer = "https://$node/", callTimeoutMs = callTimeoutMs)
-        val code = response.code
-        val html = response.body?.string() ?: ""
-        // 修复"搜索出40本"假通过：入口跳转域会把 /s/{kw} 302 丢路径跳到
-        // 主页，主页书卡片被当搜索结果充数。真实搜索 ① 最终 URL 仍在 /s/
-        // ② 结果与关键词相关（命中书名含"三体"）。
-        val finalPath = response.request.url.encodedPath
-        val redirectedOffSearch = !finalPath.startsWith("/s/")
-        response.close()
-
-        // 官网搜索服务故障（2026-08 全站性）：节点本身可达但搜索不可用。
-        if (html.contains("Search service temporary unavailable", ignoreCase = true)) {
-            return "站点可达，搜索服务暂不可用（官网故障）"
+        when {
+            web.books.isNotEmpty() -> ProbeResult(NodeProbe.MATCH, web.books.size.toString())
+            web.pageHasZlibMarkers -> ProbeResult(NodeProbe.OPEN)
+            web.stillChallenged -> ProbeResult(NodeProbe.CHALLENGE)
+            else -> result
         }
-        if (redirectedOffSearch) {
-            return "不可用（搜索被重定向到主页，非真实镜像）"
-        }
-
-        val httpResult = if (code !in 200..299) {
-            "不可用（HTTP $code）"
-        } else if (
-            html.contains("Verifying your browser", ignoreCase = true) ||
-            html.contains("Checking your browser", ignoreCase = true) ||
-            html.contains("Just a moment", ignoreCase = true) ||
-            html.contains("solve this captcha", ignoreCase = true) ||
-            html.contains("cpt.lib")
-        ) {
-            "需验证（无法自动搜索）"
-        } else {
-            val books: List<SearchBook> = try {
-                ZLibraryParserManager.parseSearchPage(html, "https://$node", "zlibrary")
-            } catch (e: Exception) {
-                emptyList()
-            }
-            val relevant = books.isNotEmpty() &&
-                (html.contains("三体") || books.any { it.title.contains("三体") })
-            when {
-                books.isNotEmpty() && relevant -> "可用（搜索到 ${books.size} 本）"
-                books.isNotEmpty() -> tr("不可用（结果与关键词无关，疑似主页充数）")
-                html.contains("/book/") ||
-                html.contains("z-bookcard") ||
-                html.contains("resItemBox") ||
-                html.contains("book-item") -> tr("可用（页面可打开）")
-                html.contains("Z-Library", ignoreCase = true) -> tr("可用（站点可达）")
-                else -> tr("不可用（无搜索结果）")
-            }
-        }
-        if (useWebView && (httpResult.startsWith("不可用") || httpResult.startsWith("需验证"))) {
-            val web = ZLibraryWebViewHelper.searchViaWebView(
-                context, node, "三体",
-                cookies = ZLibraryCredentialStorage(context).getCookies()
-            )
-            when {
-                web.books.isNotEmpty() -> "可用（搜索到 ${web.books.size} 本）"
-                web.pageHasZlibMarkers -> tr("可用（页面可打开）")
-                web.stillChallenged -> tr("需验证（无法自动搜索）")
-                else -> httpResult
-            }
-        } else {
-            httpResult
-        }
-    } catch (e: Exception) {
-        if (useWebView) {
-            val web = runCatching {
-                ZLibraryWebViewHelper.searchViaWebView(
-                    context, node, "三体",
-                    cookies = ZLibraryCredentialStorage(context).getCookies()
-                )
-            }.getOrNull()
-            when {
-                web != null && web.books.isNotEmpty() -> "可用（搜索到 ${web.books.size} 本）"
-                web != null && web.pageHasZlibMarkers -> tr("可用（页面可打开）")
-                else -> "不可用（${e.message?.take(40) ?: "连接失败"}）"
-            }
-        } else {
-            "不可用（${e.message?.take(40) ?: "连接失败"}）"
-        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        result
     }
 }
 
@@ -428,7 +405,7 @@ private fun NodeCard(
     node: String,
     label: String,
     isSelected: Boolean,
-    status: String,
+    status: ProbeResult,
     isTesting: Boolean,
     canDelete: Boolean,
     onTest: () -> Unit,
@@ -436,8 +413,8 @@ private fun NodeCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isOk = status.startsWith("可用") || status.startsWith("站点可达")
-    val isFail = status == "不可用" || status.startsWith("需验证") || status == "初始化失败"
+    val isOk = status.state.ok
+    val isFail = status.state.failed
     val colors = MaterialTheme.colorScheme
     GlassKitCard(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -477,7 +454,7 @@ private fun NodeCard(
                             Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Text("$label · $status", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        Text("$label · ${status.label}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
             }

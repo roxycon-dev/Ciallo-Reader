@@ -7,12 +7,60 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.source.ComicInfo
 import com.example.source.NovelInfo
 import com.example.source.SearchBook
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 class DiscoverStore(context: Context, val partition: DiscoverPartition = DiscoverPartition.COMIC) {
     val prefs: SharedPreferences = context.getSharedPreferences("discover_preferences${partition.preferenceSuffix}", Context.MODE_PRIVATE)
-    val cache: SharedPreferences = context.getSharedPreferences("discover_cache${partition.preferenceSuffix}", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val cacheDir get() = java.io.File(app.cacheDir, "discover${partition.preferenceSuffix}")
+    private val legacy by lazy { app.getSharedPreferences("discover_cache${partition.preferenceSuffix}", Context.MODE_PRIVATE) }
+
+    private fun cacheFile(key: String) = java.io.File(cacheDir,
+        com.example.download.downloadSha256(key.toByteArray()) + ".json")
+
+    // All cache operations run on IO. Keep readers, eviction and cleanup across instances serialized.
+    private companion object {
+        val cacheLock = Any()
+        val writes = Array(DiscoverPartition.entries.size) { Mutex() }
+        val generations = java.util.concurrent.atomic.AtomicLongArray(DiscoverPartition.entries.size)
+    }
+
+    internal val generation: Long get() = generations.get(partition.ordinal)
+
+    // Serialize submissions before dispatching to IO. An older, slower serializer
+    // must not replace the last metadata-enriched version of the same page.
+    internal suspend fun persistPage(
+        key: String, entries: List<DiscoverEntry>, navigation: JSONObject, submitted: Long
+    ) = writes[partition.ordinal].withLock {
+        if (submitted != generation) return@withLock
+        withContext(Dispatchers.IO) {
+            writeSnapshot(key, entries, navigation, submitted) { ensureActive() }
+        }
+    }
+
+    private fun readSnapshot(key: String): JSONObject {
+        val raw = synchronized(cacheLock) {
+            // AtomicFile may still have a recoverable .bak when the primary is absent.
+            try {
+                android.util.AtomicFile(cacheFile(key)).readFully().decodeToString()
+            } catch (_: java.io.FileNotFoundException) {
+                legacy.getString(key, null) ?: "{}"
+            }
+        }
+        return JSONObject(raw)
+    }
+
+    fun clearCache() = synchronized(cacheLock) {
+        generations.incrementAndGet(partition.ordinal)
+        legacy.edit().clear().apply()
+        cacheDir.listFiles()?.forEach { it.delete() }
+    }
     fun string(key: String, default: String) = prefs.getString(key, default) ?: default
     fun flag(key: String, default: Boolean = true) = prefs.getBoolean(key, default)
     fun selection(key: String) = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
@@ -53,11 +101,16 @@ class DiscoverStore(context: Context, val partition: DiscoverPartition = Discove
             (selection("blocked") - grouped).map { it to it.removePrefix("title:").substringBefore('|') }
     }
     fun clearBlocked() { prefs.edit().remove("blocked").remove("blocked_groups").remove("blocked_labels").apply() }
-    fun readCache(key: String): List<DiscoverEntry> = runCatching {
-        val json = JSONObject(cache.getString(key, "{}") ?: "{}")
-        if (System.currentTimeMillis() - json.optLong("savedAt") > string("cache_hours", "24").toLong() * 3_600_000) return@runCatching emptyList()
+    internal data class CachedPage(val entries: List<DiscoverEntry>, val navigation: JSONObject?)
+
+    fun readCache(key: String): List<DiscoverEntry> = readPage(key)?.entries.orEmpty()
+
+    // Read the rows and their cursor from the same atomic version, and parse once.
+    internal fun readPage(key: String): CachedPage? = runCatching {
+        val json = readSnapshot(key)
+        if (System.currentTimeMillis() - json.optLong("savedAt") > string("cache_hours", "24").toLong() * 3_600_000) return@runCatching null
         val rows = json.optJSONArray("entries") ?: JSONArray()
-        (0 until rows.length()).map { i ->
+        val entries = (0 until rows.length()).map { i ->
             val row = rows.getJSONObject(i)
             val tags = row.optJSONArray("tags") ?: JSONArray()
             val aliases = row.optJSONArray("aliases") ?: JSONArray()
@@ -82,16 +135,25 @@ class DiscoverStore(context: Context, val partition: DiscoverPartition = Discove
                 canonicalId = row.optString("canonicalId").ifBlank { null }, nativeOrder = long("nativeOrder")?.toInt(),
                 origin = row.optString("origin").ifBlank { null }, subtitle = row.optString("subtitle").ifBlank { null }, native = row.optBoolean("native"), statistic = row.optString("statistic").ifBlank { null })
         }
-    }.getOrDefault(emptyList())
+        CachedPage(entries, json.optJSONObject("navigation"))
+    }.getOrNull()
     fun readNavigation(key: String): JSONObject? = runCatching {
-        val json = JSONObject(cache.getString(key, "{}") ?: "{}")
+        val json = readSnapshot(key)
         if (System.currentTimeMillis() - json.optLong("savedAt") > string("cache_hours", "24").toLong() * 3_600_000) null
         else json.optJSONObject("navigation")
     }.getOrNull()
-    fun writeCache(key: String, entries: List<DiscoverEntry>, navigation: JSONObject? = null) {
-        if (!flag("cache")) return
+    fun writeCache(key: String, entries: List<DiscoverEntry>, navigation: JSONObject? = null) =
+        writeSnapshot(key, entries, navigation, generation) {}
+
+    private inline fun writeSnapshot(
+        key: String, entries: List<DiscoverEntry>, navigation: JSONObject?,
+        submitted: Long, checkActive: () -> Unit
+    ) {
+        if (submitted != generation || !flag("cache")) return
         val rows = JSONArray()
-        entries.take(300).forEach { e -> rows.put(JSONObject().put("id", e.book.id).put("source", e.book.sourceId)
+        entries.take(300).forEach { e ->
+            checkActive()
+            rows.put(JSONObject().put("id", e.book.id).put("source", e.book.sourceId)
             .put("format", e.book.format).put("comicId", e.book.comicId.orEmpty())
             .put("description", e.book.description.orEmpty()).put("language", e.book.language.orEmpty()).put("downloadUrl", e.book.downloadUrl.orEmpty())
             .put("novel", e.book.novelInfo?.let { n -> JSONObject().put("synopsis", n.synopsis.orEmpty()).put("status", n.status.orEmpty())
@@ -103,10 +165,30 @@ class DiscoverStore(context: Context, val partition: DiscoverPartition = Discove
             .put("clicks", e.clicks).put("rank", e.rank).put("rankChange", e.rankChange).put("growth", e.growth)
             .put("newEntry", e.newEntry).put("hotComment", e.hotComment).put("canonicalId", e.canonicalId)
             .put("nativeOrder", e.nativeOrder).put("origin", e.origin).put("subtitle", e.subtitle).put("native", e.native).put("statistic", e.statistic)) }
-        val editor = cache.edit()
-        if (cache.all.size >= 24 && !cache.contains(key)) cache.all.keys.firstOrNull()?.let { editor.remove(it) }
-        editor.putString(key, JSONObject().put("savedAt", System.currentTimeMillis()).put("entries", rows)
-            .put("navigation", navigation ?: readNavigation(key)).toString()).apply()
+        val json = JSONObject().put("savedAt", System.currentTimeMillis()).put("entries", rows)
+            .put("navigation", navigation ?: readNavigation(key)).toString()
+        synchronized(cacheLock) {
+            checkActive()
+            if (submitted != generation || !flag("cache")) return
+            try {
+                val target = cacheFile(key)
+                val atomic = android.util.AtomicFile(target)
+                val stream = atomic.startWrite()
+                try {
+                    stream.write(json.toByteArray())
+                    checkActive()
+                    atomic.finishWrite(stream)
+                } catch (failure: Throwable) {
+                    atomic.failWrite(stream)
+                    throw failure
+                }
+                if (legacy.contains(key)) legacy.edit().remove(key).apply()
+                cacheDir.listFiles().orEmpty().filter { it.extension == "json" && it != target }
+                    .sortedByDescending { it.lastModified() }.drop(23).forEach { it.delete() }
+            } catch (_: java.io.IOException) {
+                // Running out of cache space must not fail a successful source request.
+            }
+        }
     }
 }
 

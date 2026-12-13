@@ -1,5 +1,6 @@
 package com.example.discover
 
+import com.example.ui.components.buttonContract
 import com.example.i18n.tr
 
 import com.example.ui.components.pullOutCombinedClickable
@@ -55,7 +56,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
 ) {
     val reduce = LocalReduceMotion.current
     val haptics = rememberAppHaptics()
-    var bounds by remember { mutableStateOf(Rect.Zero) }
+    val anchor = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val scale by animateFloatAsState(if (menuActive) .97f else 1f, tween(if (reduce) 0 else 120), label = "discoverPress")
     val primary = MaterialTheme.colorScheme.primary
     val sourceCount = work.variants.map { it.book.sourceId }.distinct().size
@@ -63,12 +64,12 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
     val medal = rank?.takeIf { it in 1..3 }?.let { DiscoverMedals[it - 1] }
     val shape = RoundedCornerShape(if (layout == DiscoverLayout.LARGE) 24.dp else if (layout == DiscoverLayout.GRID) 16.dp else 20.dp)
     Box(Modifier.fillMaxWidth().wenkuReveal(entryIndex).graphicsLayer { scaleX = scale; scaleY = scale }
-        .onGloballyPositioned { bounds = it.boundsInWindow() }) {
+        .onGloballyPositioned { anchor[0] = it }) {
         val cardModifier = Modifier.fillMaxWidth()
             .then(if (rank == 1 && medal != null) Modifier.shadow(8.dp, shape, ambientColor = medal.copy(alpha = .16f), spotColor = medal.copy(alpha = .24f)) else Modifier)
             .then(if (medal != null) Modifier.border(if (rank == 1) 1.5.dp else 1.dp, Brush.linearGradient(listOf(medal.copy(alpha = .40f), medal, medal.copy(alpha = .56f))), shape) else Modifier)
             .clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f))
-            .pullOutCombinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = { onMenu(bounds); haptics.perform(HapticKind.MEDIUM) })
+            .pullOutCombinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = { anchor[0]?.takeIf { it.isAttached }?.let { onMenu(it.boundsInWindow()); haptics.perform(HapticKind.MEDIUM) } })
             // Consume a horizontal drag after touch slop so releasing it cannot open a work.
             .pointerInput(Unit) { detectHorizontalDragGestures { change, _ -> change.consume() } }
         Column(cardModifier) {
@@ -92,15 +93,14 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                                 Text(chapter, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = discoverAccentText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             CardDataLine(work, dimension)
-                            TagRow(work.tags, workStatus(work).takeUnless { it == "状态未知" })
+                            TagRow(work.tags, workSerialStatus(work).takeUnless { it == SerialStatus.UNKNOWN }?.label)
                             if (!largeText) Text(source, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .75f))
                         }
                     }
                 }
                 DiscoverLayout.GRID -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f)) {
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount)
-                        SourceBadge(source, Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = if ((work.updatedAt ?: 0) >= (DiscoverEngine.rangeStart("今日", System.currentTimeMillis()) ?: Long.MAX_VALUE)) 32.dp else 8.dp))
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source)
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed); haptics.perform(HapticKind.SUCCESS) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.45f).align(Alignment.BottomCenter)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))))
@@ -119,9 +119,11 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                 }
                 DiscoverLayout.LARGE -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f)) {
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount)
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source)
+                        FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) {
+                            onFollow(!followed); haptics.perform(HapticKind.SUCCESS)
+                        }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .90f)))))
-                        SourceBadge(source, Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 32.dp))
                         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                             Text(work.book.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -133,8 +135,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                     Column(Modifier.padding(10.dp)) {
                         TagRow(work.tags)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(listOfNotNull(work.book.author.takeIf { it.isNotBlank() }, work.book.discoverStatus?.let(::serialLabel)).joinToString(" · "), Modifier.weight(1f), fontSize = 13.sp, color = discoverInk())
-                            FollowButton(followed, false) { onFollow(!followed); haptics.perform(HapticKind.SUCCESS) }
+                            Text(listOfNotNull(work.book.author.takeIf { it.isNotBlank() }, work.book.discoverStatus?.takeIf { serialStatus(it) != SerialStatus.UNKNOWN }?.let(::serialLabel)).joinToString(" · "), Modifier.weight(1f), fontSize = 13.sp, color = discoverInk())
                         }
                     }
                 }
@@ -154,6 +155,7 @@ private fun Cover(
     source: BookSource?,
     requests: LruCache<String, ImageRequest>,
     resumeCount: Int,
+    sourceLabel: String? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val url = book.cover?.takeIf(String::isNotBlank)
@@ -220,10 +222,18 @@ private fun Cover(
                 },
             )
         }
-        if ((updatedAt ?: 0) >= (DiscoverEngine.rangeStart("今日", System.currentTimeMillis()) ?: Long.MAX_VALUE))
-            Box(Modifier.align(Alignment.TopStart).padding(4.dp).size(16.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                Text(tr("今"), fontSize = 10.sp, color = contrastInk(MaterialTheme.colorScheme.primary), fontWeight = FontWeight.Medium)
-            }
+        val today = (updatedAt ?: 0) >= (DiscoverEngine.rangeStart("今日", System.currentTimeMillis()) ?: Long.MAX_VALUE)
+        if (sourceLabel != null || today) Row(
+            Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 48.dp)
+                .background(Color.Black.copy(alpha = .66f), CircleShape)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (today) Text(tr("今"), color = Color(0xFF9CF0C7), fontSize = 11.sp,
+                lineHeight = 13.sp, fontWeight = FontWeight.Bold)
+            if (sourceLabel != null) Text(sourceLabel, color = Color.White, fontSize = 10.sp,
+                lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (unread) SourceBadge(tr("● 未读"), Modifier.align(Alignment.BottomEnd).padding(4.dp))
         if (rank != null && medal != null) Box(Modifier.align(Alignment.TopStart).size(28.dp).background(Brush.linearGradient(listOf(medal, medal.copy(alpha = .64f))), CircleShape), contentAlignment = Alignment.Center) {
             Text(rank.toString(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = contrastInk(medal))
@@ -238,10 +248,26 @@ private fun SourceBadge(label: String, modifier: Modifier) {
 @Composable
 private fun FollowButton(followed: Boolean, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // Foundation expands the small visual icon's touch target without stretching the title row.
-    Box(modifier.size(if (compact) 48.dp else 28.dp).pullOutClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.buttonContract(selectedState = followed).size(48.dp).pullOutClickable(
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClick = onClick,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
         com.example.ui.components.AnimatedStateIcon(if (followed) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
-            if (followed) tr("取消喜欢") else tr("加入我喜欢的"), Modifier.size(20.dp),
-            tint = if (followed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (followed) tr("取消喜欢") else tr("加入我喜欢的"),
+            if (compact) Modifier.size(32.dp).background(Color.Black.copy(alpha = .62f), CircleShape)
+                .border(.5.dp, Color.White.copy(alpha = .40f), CircleShape).padding(6.dp)
+            else Modifier.size(20.dp),
+            tint = when {
+                compact && followed -> Color(0xFFFFB5CB)
+                compact -> Color.White
+                followed -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            })
     }
 }
 @Composable

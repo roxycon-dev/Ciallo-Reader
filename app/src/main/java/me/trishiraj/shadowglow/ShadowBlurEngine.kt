@@ -303,14 +303,14 @@ internal fun resolveBlurredShadow(
 }
 
 /** 绘制期唯一要做的事：把已解析的阴影贴上去（零分配、无路径运算）。 */
-internal fun DrawScope.drawResolvedBlurredShadow(s: ResolvedBlurredShadow) {
+internal fun DrawScope.drawResolvedBlurredShadow(s: ResolvedBlurredShadow, opacity: Float = 1f) {
     drawImage(
         image = s.image,
         srcOffset = IntOffset.Zero,
         srcSize = s.srcSize,
         dstOffset = s.dstOffset,
         dstSize = s.dstSize,
-        alpha = 1f,
+        alpha = opacity.coerceIn(0f, 1f),
         style = Fill,
         colorFilter = null,
         filterQuality = FilterQuality.Low,

@@ -139,6 +139,9 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
     var onZoomStart: ((String, Float, Float) -> Unit)? = null
     var onZoomMotion: ((MotionEvent) -> Unit)? = null
     var onZoomEnd: (() -> Unit)? = null
+    var onZoomPanRelease: ((Float, Float) -> Unit)? = null
+    var onZoomTouch: (() -> Unit)? = null
+    private var edgeTicked = false
     var edgeSwipeEnabled = false
     var onEdgeBack: (() -> Unit)? = null
     private var edgeClosing = false
@@ -291,7 +294,10 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
     private val longPressRunnable = Runnable {
         if (!dragForwarded && !autoFlipping) {
             longPressFired = true
-            if (longPressZoomEnabled) beginZoom("hold", downX, downY)
+            if (longPressZoomEnabled) {
+                if (com.example.ui.feedback.HapticsGate.enabled) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                beginZoom("hold", downX, downY)
+            }
             else if (longPressPanelEnabled) onLongPress?.invoke(downX, downY)
         }
     }
@@ -411,6 +417,8 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
         }
         when (me.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                edgeTicked = false
+                onZoomTouch?.invoke()
                 val location = IntArray(2); getLocationInWindow(location)
                 com.example.ui.components.recordPaperTouch(Offset(me.x + location[0], me.y + location[1]), resources.displayMetrics.density)
                 isTouchActive = true
@@ -566,6 +574,11 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                 }
                 if (edgeClosing) return true
                 if (chapterEdgeActive) {
+                    val ready = comicChapterEdgeTarget(-(me.x - downX) * forwardSign,
+                        startedAtBackwardEdge, startedAtForwardEdge, 48f * resources.displayMetrics.density) != 0
+                    if (ready && !edgeTicked && com.example.ui.feedback.HapticsGate.enabled)
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    edgeTicked = ready
                     return true
                 }
                 if (!dragForwarded) {
@@ -641,6 +654,8 @@ class ComicCurlView(context: Context, translucent: Boolean = false) : CurlView(c
                     resetZoomEdgeState()
                     if (turnDir != 0) {
                         onZoomedEdgeTurn?.invoke(turnDir)
+                    } else if (realZoom && me.actionMasked == MotionEvent.ACTION_UP && onZoomPanRelease != null) {
+                        onZoomPanRelease?.invoke(releaseVelocity, releaseVelocityY)
                     } else {
                         // 放大平移松手：交给 ComicZoomState 的惯性/回弹收尾（与其他模式一致）
                         onZoomEnd?.invoke()
@@ -782,6 +797,9 @@ internal fun zoomedEdgeTurnThresholdPx(startedAtEdge: Boolean, density: Float): 
     (if (startedAtEdge) 36f else 56f) * density
 
 /** 页面矩形 → 纹理合成尺寸：始终使用实际像素，不降采样。 */
+internal fun useFullColorCurl(active: Boolean, w: Int, h: Int): Boolean =
+    active && w > 0 && h > 0 && w.toLong() * h <= 3L * 1024 * 1024
+
 internal fun curlTextureSize(w: Int, h: Int): Pair<Int, Int> =
     if (w <= 0 || h <= 0) 8 to 8 else w to h
 
@@ -1038,9 +1056,12 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         val cfg = config ?: return null
         val spread = lay.spreads.getOrNull(toOur(hIdx)) ?: return null
         // 始终按页面矩形实际像素合成（POT 扩容交给 CurlPage），不降采样。
-        // RGB_565 保留（漫画以线稿为主）。
+        // Match the static Compose image on handoff. RGB565 quantization otherwise
+        // shifts even stationary pixels during a drag. Bound the 32-bit surface to 12 MiB.
         val (bw, bh) = curlTextureSize(w, h)
-        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
+        val format = if (useFullColorCurl(toOur(hIdx) == currentSpreadHint, bw, bh)) Bitmap.Config.ARGB_8888
+            else Bitmap.Config.RGB_565
+        val bmp = Bitmap.createBitmap(bw, bh, format)
         val canvas = Canvas(bmp)
         canvas.drawColor(0xFFFAFAF7.toInt())
         if (reversed && mirrorForRenderer) canvas.scale(-1f, 1f, bw / 2f, bh / 2f)
@@ -1173,20 +1194,17 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
         if (front != null) {
             // 1/6 降采样再放大 = 轻模糊（透纸的柔化观感），避免逐像素高斯开销
             val small = Bitmap.createScaledBitmap(front, max(2, bw / 6), max(2, bh / 6), true)
-            var soft: Bitmap? = null
             try {
-                val softened = Bitmap.createScaledBitmap(small, bw, bh, true)
-                soft = softened
                 val paint = Paint().apply {
                     isFilterBitmap = true
                     alpha = (0.20f * 255).toInt()   // 20%：透过纸张隐约可见
                     isDither = true
                 }
-                canvas.drawBitmap(softened, 0f, 0f, paint)
+                canvas.drawBitmap(small, null, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), paint)
             } finally {
                 // Software Canvas consumes these pixels synchronously. They are
                 // private intermediates, never loader/source or published textures.
-                if (soft !== small && soft !== front) soft?.recycle()
+
                 if (small !== front) small.recycle()
             }
         }
@@ -1702,7 +1720,7 @@ internal fun ComicHarismCurlReader(
     var activeCurlSession by remember { mutableLongStateOf(0L) }
     var staticVisible by remember { mutableStateOf(true) }
     var staticSpread by remember { mutableIntStateOf(currentSpread) }
-    var glEpoch by remember { mutableLongStateOf(0L) }
+    val glEpoch = remember(controller) { kotlinx.coroutines.flow.MutableStateFlow(0L) }
     var awaitingCurlFrame by remember { mutableStateOf(false) }
     var pendingStaticShow by remember { mutableStateOf(false) }
     var curlRequestedSpread by remember { mutableStateOf<Int?>(null) }
@@ -1733,20 +1751,23 @@ internal fun ComicHarismCurlReader(
      * 100ms 超时兜底：宁可静态层多盖几帧，绝不露出背景空窗。
      * 退出 CURL：先换回静态层（新页位图已在 loader 缓存），下一帧再撤页面网格。
      */
-    LaunchedEffect(awaitingCurlFrame) {
+    LaunchedEffect(awaitingCurlFrame, activeCurlSession, controller) {
         if (!awaitingCurlFrame) return@LaunchedEffect
-        // 超时兜底：epoch 未前进时保持静态层可见并继续等——宁可多盖几帧，
-        // 绝不允许"背景空窗"（§3.1 第 3 条）。
-        while (awaitingCurlFrame && curlActive) {
-            val startEpoch = glEpoch
-            val advanced = withTimeoutOrNull(100L) {
-                snapshotFlow { glEpoch }.first { it > startEpoch }
-            } != null
-            if (advanced && awaitingCurlFrame && curlActive) {
+        val view = controller.view ?: return@LaunchedEffect
+        val startEpoch = view.glFrameEpoch
+        glEpoch.value = startEpoch
+        val listener: (Long) -> Unit = { glEpoch.value = it }
+        view.frameEpochListener = listener
+        try {
+            view.requestRender()
+            glEpoch.first { it > startEpoch }
+            if (awaitingCurlFrame && curlActive) {
                 staticVisible = false
                 staticDrawn = false
                 awaitingCurlFrame = false
             }
+        } finally {
+            if (view.frameEpochListener === listener) view.frameEpochListener = null
         }
     }
     LaunchedEffect(pendingStaticShow, staticSpread, staticPageReady) {
@@ -1869,6 +1890,9 @@ internal fun ComicHarismCurlReader(
                     // 跳转的 Loading 占位语义一致，既不超预算也不会闪错误内容。
                     // 注：CancellationException 必须穿透 runCatching，否则超时取消被吞、
                     // 等待上限失效。
+                    val layout = latestLayout
+                    val config = latestConfig
+                    val bookState = latestBookState
                     withTimeoutOrNull(CURL_IMMEDIATE_WAIT_MS.toLong()) {
                         withContext(Dispatchers.Default) {
                             layout.spreads.getOrNull(sp)?.slots?.forEach { slot ->
@@ -2066,14 +2090,13 @@ internal fun ComicHarismCurlReader(
                     setSpreadStep(if (twoPageMode) 2 else 1)
                     // StPageFlip 硬页模型：首/末页（封面封底）刚体翻转（无弯折）
                     setRigidPageDecider(CurlView.RigidPageDecider { idx ->
-                        val count = if (controller.twoPage) controller.flatUnits.size else layout.spreadCount
+                        val count = if (controller.twoPage) controller.flatUnits.size else latestLayout.spreadCount
                         idx == 0 || idx == count - 1
                     })
                     setMargins(0f, 0f, 0f, 0f)
                     // S5：IDLE/ZOOM 由 Compose 静态层画页面，GL 只画背景。
                     // 网格默认隐藏，进入卷页时由 View 层 setPageMeshesVisible(true)。
                     setPageMeshesVisible(false)
-                    frameEpochListener = { epoch -> glEpoch = epoch }
                     // 第六轮第 2 条：背景在 GL 场景内部（背景 effect 推送，见上），
                     // clear color 不再透明——透明清屏在窗口打孔下露出的是纯黑
                     // 视口（尺寸/旋转）变化后重推页面矩形（px→view 坐标换算失效）
@@ -2193,6 +2216,18 @@ internal fun ComicHarismCurlReader(
                             }
                         }
                         zoomTouch[0] = point.x; zoomTouch[1] = point.y
+                    }
+                    onZoomTouch = { if (zoomKind.isEmpty()) curlZoom.releaseJob?.cancel() }
+                    onZoomPanRelease = { vx, vy ->
+                        zoomKind = ""
+                        zoomPointerCount = 0
+                        if (!curlActive) {
+                            curlZoom.releaseJob?.cancel()
+                            curlZoom.releaseJob = zoomScope.launch {
+                                val velocity = Offset(vx, vy)
+                                if (!curlZoom.fling(velocity, androidx.compose.ui.unit.Density(density))) curlZoom.settle()
+                            }
+                        }
                     }
                     onZoomEnd = zoomEnd@{
                         if (curlActive) return@zoomEnd

@@ -229,7 +229,7 @@ class Release132Test {
         val prefs = PreferencesManager(context)
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MINIMAL, LocalReduceMotion provides true) {
-                com.example.ui.SettingsTabScreen(prefs, com.example.data.BackupManager(context, prefs), emptyList(), {})
+                com.example.ui.SettingsTabScreen(prefs, emptyList())
             }
         } }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("software-info"))

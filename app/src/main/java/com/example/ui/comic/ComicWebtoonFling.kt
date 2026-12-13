@@ -1,7 +1,7 @@
 package com.example.ui.comic
 
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -31,7 +31,8 @@ internal class ComicWebtoonFling(
         val delta = webtoonSnapDistance(moved.toFloat(), initialVelocity, viewport.toFloat(), density)
         if (abs(delta) >= 1f) {
             var last = 0f
-            animate(0f, delta, animationSpec = tween(220)) { value, _ ->
+            val speed = initialVelocity.takeIf(Float::isFinite)?.coerceIn(-viewport * 5f, viewport * 5f) ?: 0f
+            animate(0f, delta, initialVelocity = speed, animationSpec = spring(dampingRatio = 1f, stiffness = 480f)) { value, _ ->
                 scrollBy(value - last)
                 last = value
             }

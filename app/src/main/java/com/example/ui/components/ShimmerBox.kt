@@ -25,7 +25,7 @@ fun ShimmerBox(
     modifier: Modifier = Modifier,
     cornerRadius: Int = 12
 ) {
-    if (LocalRenderQuality.current.minimal) {
+    if (LocalRenderQuality.current.minimal || com.example.ui.feedback.LocalReduceMotion.current) {
         Box(modifier.clip(RoundedCornerShape(cornerRadius.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
         return
     }

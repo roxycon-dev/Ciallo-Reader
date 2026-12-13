@@ -7,7 +7,7 @@ uniform shader labels;
 uniform float2 resolution;
 uniform float density;
 uniform float leftEdge, rightEdge, velocity, wobble, press;
-uniform float3 accent, ink, glow;
+uniform float3 accent, ink, glow, shadowTint;
 uniform float3 satellite0, satellite1, satellite2;
 uniform float slotWidth, lip;
 uniform float selectionActive;
@@ -70,7 +70,7 @@ half4 main(float2 pixel) {
     float sd = shape(p - off);
     float shadow = (1.0 - smoothstep(-5.0, 9.0 + 4.0 * press + abs(dir) * 5.0, sd)) * (.20 - .04 * press);
     float core = (1.0 - smoothstep(-2.0, 5.0, sd + 9.0)) * .28;
-    float4 base = b * (1.0 - shadow) + float4(float3(.22, .09, .05) * shadow, shadow);
+    float4 base = b * (1.0 - shadow) + float4(shadowTint * shadow, shadow);
     base.rgb += glow * core * .75 * mask;
     base.a = max(base.a, core * .45 * mask);
     float d = shape(p);

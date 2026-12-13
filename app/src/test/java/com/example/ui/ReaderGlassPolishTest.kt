@@ -44,4 +44,23 @@ class ReaderGlassPolishTest {
     @Test fun phoneTypographyRetainsControlsAndWaitsForExit() = probe("novel-glass-phone")
     @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-160dpi")
     fun tabletTypographyUsesTheRightPanelAndKeepsTextReadable() = probe("novel-glass-tablet")
+
+    @Test fun bottomDockKeepsPaperThemeAndGetsOutOfTheWay() {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onRoot().performTouchInput { click() }
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("夜间模式").fetchSemanticsNodes().isNotEmpty() }
+        val prefs = com.example.data.PreferencesManager(compose.activity)
+        compose.onNodeWithContentDescription("目录").assertIsDisplayed()
+        compose.onNodeWithContentDescription("听书").assertIsDisplayed()
+        compose.onNodeWithContentDescription("夜间模式").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(3, prefs.readerTheme) }
+        compose.onNodeWithContentDescription("日间模式").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(2, prefs.readerTheme) }
+        compose.onNodeWithContentDescription("排版设置").performClick()
+        compose.onNodeWithText("阅读排版").assertExists()
+        compose.onNodeWithContentDescription("更多").assertDoesNotExist()
+        compose.onNodeWithContentDescription("关闭阅读排版").performClick()
+        compose.onNodeWithContentDescription("排版设置").assertIsDisplayed()
+    }
 }

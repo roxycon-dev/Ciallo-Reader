@@ -2,6 +2,9 @@
 
 package com.example.ui.source
 
+import com.example.ui.components.spaceActivation
+import com.example.ui.components.buttonContract
+import com.example.source.SourceRefresh
 import com.example.i18n.tr
 
 import androidx.compose.runtime.CompositionLocalProvider
@@ -197,8 +200,8 @@ private val SourceRowDividerIndent = 64.dp
 private val SourceQuickCardMinHeight = 84.dp  // A 快捷入口卡（minHeight，内容撑开）
 private val SourceQuickIconBox = 40.dp        // A 卡内的淡染圆角方形底
 private val SourceQuickIconSize = 28.dp       // A 卡内的图标
-private val SourceChipHeight = 26.dp          // 「登录 / 节点」小胶囊
-private val SourceExpandRowHeight = 44.dp     // 「展开其余 N 个」
+private val SourceChipHeight = 48.dp          // 「登录 / 节点」小胶囊
+private val SourceExpandRowHeight = 48.dp     // 「展开其余 N 个」
 private val SourceImportRowHeight = 48.dp     // D 导入行
 private val SourceDividerWidth = 0.5.dp       // 细分割线（卡内）
 /** Material3 LargeTopAppBar 展开态高度（用于顶部渐变遮罩的高度计算）。 */
@@ -341,13 +344,13 @@ fun SourceManagementScreen(
 
     LaunchedEffect(importStatus) {
         importStatus?.let {
-            if (it.contains("失败") || it.contains("错误")) {
+            if (it.failed) {
                 snackbarHostState.showSnackbar(
-                    message = it,
+                    message = it.message,
                     duration = SnackbarDuration.Short
                 )
             } else {
-                AppToast.makeText(context, it, Toast.LENGTH_SHORT).show()
+                AppToast.makeText(context, it.message, Toast.LENGTH_SHORT).show()
             }
             viewModel.clearImportStatus()
         }
@@ -465,6 +468,7 @@ fun SourceManagementScreen(
                                 showLoginDialog = true
                             },
                             onRefreshVenera = { viewModel.refreshJsSources() },
+                    refreshPhase = viewModel.refresh.collectAsStateWithLifecycle().value,
                             onOpenDebugLog = {
                                 debugLogText = com.example.source.SourceLog.dump()
                                 showDebugLog = true
@@ -697,11 +701,6 @@ private fun SourceCollapsingTopBar(
  * ④ A 快捷入口卡
  * ══════════════════════════════════════════════════════════════════════════ */
 
-/** Venera 砖的状态机：0 待机 / 1 更新中 / 2 刚完成。 */
-private const val VENERA_IDLE = 0
-private const val VENERA_BUSY = 1
-private const val VENERA_DONE = 2
-
 /** Z-Library、Venera 与日志共享一张玻璃卡。 */
 @Composable
 private fun SourceQuickTilesRow(
@@ -709,6 +708,7 @@ private fun SourceQuickTilesRow(
     loggedIn: Boolean,
     onLoginClick: () -> Unit,
     onRefreshVenera: () -> Unit,
+    refreshPhase: SourceRefresh,
     onOpenDebugLog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -757,6 +757,7 @@ private fun SourceQuickTilesRow(
             SourceTileDivider()
             SourceVeneraTile(
                 onRefresh = onRefreshVenera,
+                phase = refreshPhase,
                 modifier = Modifier.weight(1f)
             )
 
@@ -884,10 +885,9 @@ private fun SourceQuickTile(
 @Composable
 private fun SourceVeneraTile(
     onRefresh: () -> Unit,
+    phase: SourceRefresh,
     modifier: Modifier = Modifier,
 ) {
-    var phase by rememberSaveable { mutableIntStateOf(VENERA_IDLE) }
-    val scope = rememberCoroutineScope()
 
     SourceQuickTile(
         icon = {
@@ -897,9 +897,9 @@ private fun SourceVeneraTile(
                 label = "venera_icon"
             ) { state ->
                 when (state) {
-                    VENERA_BUSY -> VeneraSpinningIcon()
+                    SourceRefresh.BUSY -> VeneraSpinningIcon()
                     else -> WenkuIcon(
-                        if (state == VENERA_DONE) WenkuSymbol.CheckCircle else WenkuSymbol.Link,
+                        if (state == SourceRefresh.DONE) WenkuSymbol.CheckCircle else WenkuSymbol.Link,
                         size = SourceQuickIconSize,
                         tint = MaterialTheme.colorScheme.primary,
                         entrance = false,
@@ -908,31 +908,17 @@ private fun SourceVeneraTile(
             }
         },
         name = com.example.i18n.tr("Venera 源"),
-        enabled = phase != VENERA_BUSY,
+        enabled = phase == SourceRefresh.IDLE,
         status = {
             SourceTileStatusText(
                 text = when (phase) {
-                    VENERA_BUSY -> tr("更新中…")
-                    VENERA_DONE -> tr("已更新")
+                    SourceRefresh.BUSY -> tr("更新中…")
+                    SourceRefresh.DONE -> tr("已更新")
                     else -> tr("点击更新")
                 }
             )
         },
-        onClick = {
-            // 更新中重复点击无效，避免连开两个「完成」计时器互相打架
-            if (phase != VENERA_BUSY) {
-                phase = VENERA_BUSY
-                onRefresh()
-                scope.launch {
-                    // 至少转 900ms，避免「闪一下就停」让人怀疑到底有没有点中；
-                    // 之后收 ✓ 停 1200ms 再回到常态。
-                    delay(900)
-                    phase = VENERA_DONE
-                    delay(1200)
-                    phase = VENERA_IDLE
-                }
-            }
-        },
+        onClick = onRefresh,
         modifier = modifier
     )
 }
@@ -1424,8 +1410,10 @@ private fun SourceMiniActionChip(
 ) {
     Box(
         modifier = modifier
+            .buttonContract()
+            .spaceActivation(true, onClick)
             .clip(PillShape)
-            .height(SourceChipHeight)
+            .heightIn(min = SourceChipHeight)
             .background(accentContainer())
             .pressScale(scale = 0.96f, onTap = onClick)
             .padding(horizontal = 12.dp),

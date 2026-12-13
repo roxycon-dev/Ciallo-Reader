@@ -33,6 +33,15 @@ private fun OverlayEntrance(
 ) {
     val state = visibility ?: LocalPaperVisibility.current ?: remember { MutableTransitionState(false).apply { targetState = true } }
     val reduced = rememberWenkuAccessibility().reduceMotion
+    val owner = rememberPaperLifecycle(state)
+    val flat = state.isIdle && state.currentState && state.targetState
+    val closed = state.isIdle && !state.currentState && !state.targetState
+    SideEffect {
+        owner.flat = flat
+        owner.closed = closed
+        owner.retained = !closed
+        owner.inputBlocked = !flat
+    }
     AnimatedVisibility(state, modifier, enter = EnterTransition.None, exit = ExitTransition.None) {
         val progress = transition.animateFloat(
             transitionSpec = {
@@ -43,6 +52,9 @@ private fun OverlayEntrance(
             },
             label = "glassWindowPlane",
         ) { phase -> if (phase == EnterExitState.Visible) 1f else 0f }
+        LaunchedEffect(owner, progress) {
+            snapshotFlow { progress.value }.collect { owner.progress = it }
+        }
         Box(Modifier.graphicsLayer {
             val raw = progress.value.coerceIn(0f, 1f)
             val plane = WenkuMotion.plane.transform(raw)
@@ -53,7 +65,9 @@ private fun OverlayEntrance(
                 20.dp.toPx() * (1f - WenkuMotion.settle.transform(raw))
             }
         }) {
-            if (reduced) content() else WenkuContentClock(progress, content)
+            CompositionLocalProvider(LocalPaperOwner provides owner) {
+                if (reduced) content() else WenkuContentClock(progress, content)
+            }
         }
     }
 }

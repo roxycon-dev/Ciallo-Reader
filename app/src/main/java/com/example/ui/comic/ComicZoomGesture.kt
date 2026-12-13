@@ -1,5 +1,7 @@
 package com.example.ui.comic
 
+import kotlinx.coroutines.coroutineScope
+import androidx.compose.animation.core.animate
 import com.example.ui.reader.TouchZone
 import com.example.ui.reader.allowsNativeSwipe
 import com.example.ui.reader.zoneAt
@@ -426,37 +428,48 @@ class ComicZoomState(
         val minSpeed = with(density) { 150.dp.toPx() }
         val vCap = with(density) { 8000.dp.toPx() }
         val speed = velocity.getDistance()
-        if (speed < minSpeed || !canPan) return false
+        if (!speed.isFinite() || speed < minSpeed || !canPan) return false
         // 按模长截断（保持方向）：逐轴独立 clamp 会把对角高速 fling 扭向轴对齐
         val v = if (speed > vCap) Offset(velocity.x * vCap / speed, velocity.y * vCap / speed) else velocity
-        var hitWall = false
-        val state = AnimationState(
-            typeConverter = Offset.VectorConverter,
-            initialValue = Offset(offsetX, offsetY),
-            initialVelocity = v,
-        )
-        try {
+        // Decay each component independently. Reaching a horizontal edge must not
+        // cancel vertical motion (or vice versa). Both children cancel on a new gesture.
+        suspend fun axis(start: Float, speed: Float, bounds: () -> ClosedFloatingPointRange<Float>, set: (Float) -> Unit) {
+            if (kotlin.math.abs(speed) < 1f) {
+                set(start.coerceIn(bounds()))
+                return
+            }
+            var hit: Float? = null
+            var impact = 0f
+            val state = AnimationState(initialValue = start, initialVelocity = speed)
             state.animateDecay(splineBasedDecay(density)) {
-                val rx = panRangeX()
-                val ry = panRangeY()
-                if (value.x !in rx || value.y !in ry) {
-                    offsetX = value.x.coerceIn(rx)
-                    offsetY = value.y.coerceIn(ry)
-                    hitWall = true
+                val limit = value.coerceIn(bounds())
+                set(limit)
+                if (limit != value) {
+                    hit = limit
+                    impact = this.velocity
                     cancelAnimation()
-                } else {
-                    offsetX = value.x
-                    offsetY = value.y
                 }
             }
+            val wall = hit ?: return
+            val maxImpact = with(density) { 360.dp.toPx() }
+            // A bounded, critically damped contact pulse, never a second fling.
+            if (bounds().let { it.start != it.endInclusive }) {
+                val recoil = impact.coerceIn(-maxImpact, maxImpact)
+                animate(wall, wall, initialVelocity = recoil,
+                    animationSpec = spring<Float>(dampingRatio = 1f, stiffness = 560f)) { value, _ -> set(value) }
+            }
+        }
+        try {
+            coroutineScope {
+                launch { axis(offsetX, v.x, { panRangeX() }) { offsetX = it } }
+                launch { axis(offsetY, v.y, { panRangeY() }) { offsetY = it } }
+            }
+            clampOffsets()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            // 布局变化导致 limit 异常时直接钳制收场
             clampOffsets()
         }
-        // 撞墙即停后：把 panBy 橡胶带留下的越界量用弹簧拉回（无跳变收尾）
-        if (hitWall) settleOffsets()
         return true
     }
 

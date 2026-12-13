@@ -123,6 +123,39 @@ class TabBarMotionTest {
         compose.onRoot().captureRoboImage(File(folder,name).absolutePath)
     }
 
+    @Test fun interruptedAndMultitouchDragsNeverSelectOrLeaveTheIndicatorStranded() {
+        val selected = mutableStateOf(0)
+        val callbacks = mutableListOf<Int>()
+        compose.setContent { MyApplicationTheme(darkTheme = false) {
+            CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MID) {
+                AppBottomTabBar(
+                    listOf("A", "B", "C", "D").map { AppTabItem(it, Icons.Default.Home) },
+                    selected.value, { selected.value = it; callbacks += it },
+                    collapseState = remember { TabBarCollapseState() }
+                )
+            }
+        } }
+        val bar = compose.onNodeWithTag("app_tab_bar_surface")
+        val first = indicatorCenter()
+        bar.performTouchInput {
+            down(0, centerLeft + Offset(width * .12f, 0f))
+            moveBy(0, Offset(width * .50f, 0f))
+            down(1, center)
+            up(1)
+            up(0)
+        }
+        compose.waitForIdle()
+        assertTrue("Unexpected callbacks $callbacks", callbacks.isEmpty())
+        assertEquals(first, indicatorCenter(), 2f)
+        bar.performTouchInput { down(center); moveBy(Offset(width * .25f, 0f)); cancel() }
+        compose.waitForIdle()
+        assertTrue(callbacks.isEmpty())
+        assertEquals(first, indicatorCenter(), 2f)
+        compose.runOnIdle { selected.value = 3 }
+        compose.waitForIdle()
+        assertEquals(bar.fetchSemanticsNode().boundsInRoot.width * .875f, indicatorCenter(), 2f)
+    }
+
     @Test fun indicatorSpringsBetweenEqualSlotsAndStaysAlignedWhenCollapsed() {
         val selected = mutableStateOf(0)
         val collapse = TabBarCollapseState()

@@ -27,7 +27,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val backupManager by lazy { BackupManager(application, prefs, godRepository) }
     val ttsManager = TtsManager(application)
     private val readingTimeMutex = kotlinx.coroutines.sync.Mutex()
-    val downloadManager = com.example.download.DownloadManager(application)
     val repository = BookRepository(application, database.bookDao())
 
     /* ══════════════ 神回（GodMoment） ══════════════
@@ -160,7 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val favoriteAddRequest = _favoriteAddRequest.asStateFlow()
     private val _favoriteActionMessage = MutableStateFlow<String?>(null)
     val favoriteActionMessage = _favoriteActionMessage.asStateFlow()
-    fun clearFavoriteActionMessage() { _favoriteActionMessage.value = null }
+    internal fun consumeFavoriteMessage(expected: String) = _favoriteActionMessage.compareAndSet(expected, null)
     fun dismissFavoriteAdd() {
         if (_favoriteAddRequest.value?.busy == true) return
         favoriteAddJob?.cancel()
@@ -509,18 +508,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (hiddenIds.isEmpty()) books else books.filter { it.id !in hiddenIds }
     }
         .map { books ->
-            books.forEach { book ->
-                if (!book.coverUri.isNullOrEmpty()) {
-                    val key = book.coverUri
-                    book.isCoverValid = coverValidCache.getOrPut(key) {
-                        val path = if (key.startsWith("file://")) key.substring(7) else key
-                        java.io.File(path).exists()
-                    }
-                } else {
-                    book.isCoverValid = false
+            books.map { book ->
+                val key = book.coverUri
+                val valid = !key.isNullOrEmpty() && coverValidCache.getOrPut(key) {
+                    java.io.File(key.removePrefix("file://")).exists()
                 }
+                if (valid == book.isCoverValid) book else book.copy(isCoverValid = valid)
             }
-            books
         }
         .flowOn(kotlinx.coroutines.Dispatchers.IO)
         .stateIn(
@@ -660,7 +654,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun restoreReader(bookId: Int): Boolean {
+        if (_selectedBook.value?.id == bookId) return true
+        val book = database.bookDao().getBookById(bookId) ?: return false
+        selectBook(book)
+        return true
+    }
+
+    private var selectionEpoch = ContentMutationGate.epoch
+
     fun selectBook(book: Book) {
+        selectionEpoch = ContentMutationGate.epoch
+        selectWithPosition(progress.restore(book))
+    }
+
+    private fun selectWithPosition(book: Book) {
         searchJob?.cancel()
         _searchResults.value = emptyList()
         _isSearching.value = false
@@ -846,9 +854,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearImportMessage() {
-        _importStatusMessage.value = null
-    }
+    internal fun consumeImportMessage(expected: String) = _importStatusMessage.compareAndSet(expected, null)
 
     /** 启动阶段调用：能自动备份就备一份，书架为空且目录里有备份时提示恢复。 */
     suspend fun offerRestoreIfNeeded() {
@@ -910,18 +916,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val progressSaveJobs = java.util.concurrent.ConcurrentHashMap<Int, Job>()
-    fun updateProgress(bookId: Int, chapterIndex: Int, scrollOffset: Int, isFinished: Boolean) {
-        if (_selectedBook.value?.id != bookId) return
-        val physicalIndex=chapterMapping?.physicalIndexFor(chapterIndex) ?: chapterIndex
+    private val progress = ReaderProgressBuffer(CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO)) { p ->
+        repository.updateBookProgress(p.bookId, p.chapter, p.offset, p.finished, p.epoch)
+    }
+
+    fun updateProgress(bookId: Int, chapterIndex: Int, scrollOffset: Int, isFinished: Boolean,
+        checkpoint: Boolean = false) {
+        val selected = _selectedBook.value?.takeIf { it.id == bookId } ?: return
+        if (selectionEpoch != ContentMutationGate.epoch) return
+        val physical = chapterMapping?.physicalIndexFor(chapterIndex) ?: chapterIndex
+        progress.submit(selected, physical, scrollOffset, isFinished, checkpoint)
+    }
+
+    // This is an explicit per-item shelf action, not an event from the active reader.
+    fun markBookFinished(book: Book) {
         val epoch = ContentMutationGate.epoch
-        progressSaveJobs.remove(bookId)?.cancel()
-        val job=viewModelScope.launch(Dispatchers.IO) {
-            if(!isFinished) delay(400)
-            repository.updateBookProgress(bookId,physicalIndex,scrollOffset,isFinished,epoch)
-        }
-        progressSaveJobs[bookId]=job
-        job.invokeOnCompletion { progressSaveJobs.remove(bookId,job) }
+        viewModelScope.launch(Dispatchers.IO) { repository.markBookFinished(book, epoch) }
     }
 
     /**
@@ -1081,6 +1091,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (ok) {
             _privacyModeEnabled.value = false
             _unlockedCategoryIds.value = emptySet()
+            _favoritesUnlocked.value = false
         }
         return ok
     }
@@ -1138,10 +1149,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /* ── 「我喜欢的」密码保护（与书架受保护分类同一套 PIN） ── */
 
+    private val _favoritesUnlocked = MutableStateFlow(false)
+    val favoritesUnlocked = _favoritesUnlocked.asStateFlow()
+
+    suspend fun unlockFavorites(pin: String): Boolean {
+        if (!_privacyModeEnabled.value || !verifyPrivacyPin(pin) || !_privacyModeEnabled.value) return false
+        _favoritesUnlocked.value = true
+        return true
+    }
+
     private val _favoritesProtected = MutableStateFlow(prefs.favoritesProtected)
     val favoritesProtected: StateFlow<Boolean> = _favoritesProtected.asStateFlow()
 
     fun setFavoritesProtected(enabled: Boolean) {
+        _favoritesUnlocked.value = false
         _favoritesProtected.value = enabled
         prefs.favoritesProtected = enabled
     }

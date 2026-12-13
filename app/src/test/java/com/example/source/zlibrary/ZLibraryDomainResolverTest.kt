@@ -31,22 +31,16 @@ class ZLibraryDomainResolverTest {
         endpointProvider = ZLibraryEndpointProvider(context, credentials)
         endpointProvider.invalidateCache()
         endpointProvider.setCustomEndpoint(null)
-        // Exercise the production quick-probe and precedence logic with actual
-        // structured Z-Library responses, without depending on example.com's live
-        // HTML/network or treating any HTTP 200 as a healthy library endpoint.
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            probed += chain.request().url.host
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(200).message("fixture")
-                .body("<script src='/js/zlibrary.js'></script>".toResponseBody()).build()
-        }.build()
-        ZLibraryEndpointProvider::class.java.getDeclaredField("quickCheckClient").apply {
-            isAccessible = true
-            set(endpointProvider, client)
-        }
+        endpointProvider.useEndpointFixture { probed += it }
     }
 
-    @After fun restoreSelection() { ZLibraryNodeConfig.domain = previousSelection }
+    @After fun restoreSelection() {
+        if (::endpointProvider.isInitialized) {
+            endpointProvider.invalidateCache()
+            endpointProvider.setCustomEndpoint(null)
+        }
+        ZLibraryNodeConfig.domain = previousSelection
+    }
 
     @Test fun validCachedEndpointIsProbedAndReused() = runBlocking {
         endpointProvider.saveCache("cached-zlib.example")
@@ -67,5 +61,24 @@ class ZLibraryDomainResolverTest {
         ZLibraryNodeConfig.domain = "selected-zlib.example"
         assertEquals("selected-zlib.example", endpointProvider.getEndpoint())
         assertEquals(listOf("selected-zlib.example"), probed)
+    }
+}
+
+/** JUnit category for the existing external-service cases. Not ignored or stubbed. */
+interface ExternalZLibrary
+
+internal fun ZLibraryEndpointProvider.useEndpointFixture(onProbe: (String) -> Unit) {
+    // Exercise the production quick-probe and precedence logic with actual
+    // structured Z-Library responses, without depending on example.com's live
+    // HTML/network or treating any HTTP 200 as a healthy library endpoint.
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+        onProbe(chain.request().url.host)
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+            .code(200).message("fixture")
+            .body("<script src='/js/zlibrary.js'></script>".toResponseBody()).build()
+    }.build()
+    ZLibraryEndpointProvider::class.java.getDeclaredField("quickCheckClient").apply {
+        isAccessible = true
+        set(this@useEndpointFixture, client)
     }
 }

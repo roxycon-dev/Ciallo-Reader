@@ -79,7 +79,7 @@ class AdultSourceDefaultsTest {
                         )
                     } else {
                         SettingsTabScreen(
-                            prefs, BackupManager(context, prefs), emptyList(), {},
+                            prefs, emptyList(),
                             onAdultSourcesChange = { callbacks.add(it) },
                             onOpenThemePalette = { showingPalette = true },
                         )

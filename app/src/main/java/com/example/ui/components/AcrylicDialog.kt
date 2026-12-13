@@ -48,9 +48,8 @@ fun Modifier.acrylicPanel(
 ): Modifier {
     if (LocalRenderQuality.current.minimal) return clip(shape).background(MaterialTheme.colorScheme.surface)
     val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
     val prismColors = rememberCrystalPrismColors()
-    val surface = MaterialTheme.colorScheme.surface.copy(alpha = surfaceAlpha)
+    val surface = MaterialTheme.colorScheme.surface.copy(alpha = surfaceAlpha.coerceIn(.92f, 1f))
     return this
         .consistentShadow(
             elevation = 32.dp,
@@ -70,8 +69,8 @@ fun Modifier.acrylicPanel(
         .iridescentBorder(
             shape = shape,
             colors = prismColors,
-            width = 1.5.dp,
-            alpha = 0.38f
+            width = 0.8.dp,
+            alpha = 0.30f
         )
 }
 

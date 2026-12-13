@@ -16,7 +16,7 @@ enum class ContentType {
 }
 
 @Entity(tableName = "books")
-data class Book(
+data class Book @androidx.room.Ignore constructor(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val title: String,
     val author: String = "未知作者",
@@ -43,12 +43,27 @@ data class Book(
     val comicVolume: String? = null,
     val comicChapterTitle: String? = null,
     val comicWorkTitle: String? = null,
+    @field:androidx.room.Ignore val isCoverValid: Boolean = false,
 ) {
+    // Cover availability is derived on the IO dispatcher, never persisted in Room.
+    constructor(
+        id: Int, title: String, author: String,
+        filePath: String, coverUri: String?, category: String,
+        currentChapterIndex: Int, scrollOffset: Int, isFinished: Boolean,
+        totalChapters: Int, contentType: String, addedTime: Long,
+        lastReadTime: Long, sourceId: String?, comicId: String?,
+        comicChapterId: String?, comicChapterIndex: Int?, comicVolume: String?,
+        comicChapterTitle: String?, comicWorkTitle: String?,
+    ) : this(
+        id, title, author, filePath, coverUri,
+        category, currentChapterIndex, scrollOffset, isFinished, totalChapters,
+        contentType, addedTime, lastReadTime, sourceId, comicId,
+        comicChapterId, comicChapterIndex, comicVolume, comicChapterTitle, comicWorkTitle,
+        isCoverValid = false,
+    )
     val isComic: Boolean
         get() = contentType == "COMIC"
 
-    @androidx.room.Ignore
-    var isCoverValid: Boolean = false
 }
 
 /** Lightweight query result; reading offsets never enter the favorite download-count flow. */

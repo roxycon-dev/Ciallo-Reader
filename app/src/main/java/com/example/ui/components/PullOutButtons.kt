@@ -1,11 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuSymbol
 
 import androidx.compose.foundation.BorderStroke
@@ -25,18 +24,20 @@ import androidx.compose.ui.graphics.graphicsLayer
 
 /** Reference LiquidGlass press: scale .97, 120ms in / 420ms settle out, no paper source. */
 @Composable
-private fun rememberPressScale(source: MutableInteractionSource): Float {
+private fun rememberPressScale(source: MutableInteractionSource): androidx.compose.runtime.State<Float> {
+    if (com.example.ui.feedback.LocalReduceMotion.current || LocalRenderQuality.current.minimal) {
+        return androidx.compose.runtime.rememberUpdatedState(1f)
+    }
     val pressed by source.collectIsPressedAsState()
-    val reduce = com.example.ui.feedback.LocalReduceMotion.current
     return animateFloatAsState(
-        targetValue = if (pressed && !reduce) .97f else 1f,
+        targetValue = if (pressed) .97f else 1f,
         animationSpec = if (pressed) {
             tween(120, easing = CubicBezierEasing(.215f, .61f, .355f, 1f))
         } else {
             tween(420, easing = CubicBezierEasing(.2f, 1.08f, .34f, 1f))
         },
         label = "referencePressScale"
-    ).value
+    )
 }
 
 /** Standard Material semantics and appearance, with automatic paper source registration. */
@@ -47,8 +48,8 @@ fun PullOutButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: B
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding, interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    Button(onClick, modifier.graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
+    val scale by rememberPressScale(source)
+    Button(onClick, modifier.spaceActivation(enabled, onClick).graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
 }
 @Composable
 fun PullOutTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -57,8 +58,8 @@ fun PullOutTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enable
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding, interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    TextButton(onClick, modifier.graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
+    val scale by rememberPressScale(source)
+    TextButton(onClick, modifier.spaceActivation(enabled, onClick).graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
 }
 @Composable
 fun PullOutOutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -67,8 +68,8 @@ fun PullOutOutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, en
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding, interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    OutlinedButton(onClick, modifier.graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
+    val scale by rememberPressScale(source)
+    OutlinedButton(onClick, modifier.spaceActivation(enabled, onClick).graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
 }
 @Composable
 fun PullOutFilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -77,16 +78,16 @@ fun PullOutFilledTonalButton(onClick: () -> Unit, modifier: Modifier = Modifier,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding, interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    FilledTonalButton(onClick, modifier.graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
+    val scale by rememberPressScale(source)
+    FilledTonalButton(onClick, modifier.spaceActivation(enabled, onClick).graphicsLayer { scaleX = scale; scaleY = scale }, enabled, shape, colors, elevation, border, contentPadding, source, content)
 }
 @Composable
 fun PullOutIconButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     colors: IconButtonColors = IconButtonDefaults.iconButtonColors(), interactionSource: MutableInteractionSource? = null,
     content: @Composable () -> Unit) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    IconButton(onClick, modifier.graphicsLayer { scaleX = scale; scaleY = scale }, enabled, colors, source, content = content)
+    val scale by rememberPressScale(source)
+    IconButton(onClick, modifier.spaceActivation(enabled, onClick).graphicsLayer { scaleX = scale; scaleY = scale }, enabled, colors, source, content = content)
 }
 
 /**
@@ -124,8 +125,23 @@ fun PullOutDropdownMenuItem(text: @Composable () -> Unit, onClick: () -> Unit, m
     contentPadding: PaddingValues = MenuDefaults.DropdownMenuItemContentPadding,
     interactionSource: MutableInteractionSource? = null) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale = rememberPressScale(source)
-    DropdownMenuItem(text, onClick, modifier.graphicsLayer {
+    val scale by rememberPressScale(source)
+    // A menu window may be disposed on the same click. Freeze only explicit page
+    // transitions; normal items preserve their existing focus, press and close behavior.
+    val trigger = if (onClick is PaperOpenAction) rememberPaperTrigger() else null
+    val view = LocalView.current
+    val anchored = if (trigger == null) modifier else modifier.onGloballyPositioned {
+        trigger.bounds = it.boundsInWindow().translate(view.paperWindowOffset())
+    }
+    val activate: () -> Unit = if (trigger == null) onClick else {
+        {
+            if (trigger.bounds.width > 0f && trigger.bounds.height > 0f) {
+                PullOutSources.activate(trigger.freezeForHandoff())
+            }
+            onClick()
+        }
+    }
+    DropdownMenuItem(text, activate, anchored.spaceActivation(enabled, activate).graphicsLayer {
         scaleX = scale
         scaleY = scale
     }, leadingIcon, trailingIcon, enabled, colors, contentPadding, source)

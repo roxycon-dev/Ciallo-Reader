@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@org.junit.experimental.categories.Category(ExternalZLibrary::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE)
 class ZLibraryRealIntegrationTest {
