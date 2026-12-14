@@ -194,3 +194,12 @@ Built with Kotlin, Jetpack Compose, Material 3, Room, and WorkManager. Use JDK 1
 Thanks to the readers and contributors who reported issues, and to the Wenku8 Flutter contributors for sharing reader UI and interaction references. [GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [Contributors](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter)
 
 Original project code is MIT licensed. Third-party components and content follow their respective terms. The translation screenshots show page 2 from episode 1 of David Revoy’s *Pepper&Carrot*. [MIT license](LICENSE) · [Third-party licenses](docs/vendor-licenses/README.md) · [Original comic](https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Star History
+
+<a href="https://www.star-history.com/#roxycon-dev/Ciallo-Reader&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=roxycon-dev/Ciallo-Reader&amp;type=Date&amp;theme=dark">
+    <img src="https://api.star-history.com/svg?repos=roxycon-dev/Ciallo-Reader&amp;type=Date" alt="GitHub stars over time for Ciallo-Reader" width="800">
+  </picture>
+</a>

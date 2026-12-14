@@ -198,3 +198,12 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 欢迎报告问题和补充复现步骤。感谢所有参与反馈的读者、贡献者，以及分享阅读界面与交互参考的 Wenku8 Flutter 作者和贡献者。[GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [贡献者](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter)
 
 原创源代码采用 MIT。第三方内容和组件依各自许可使用。漫画翻译示意图取自 David Revoy 的《Pepper&Carrot》第 1 话第 2 页。[MIT 许可](LICENSE) · [第三方许可](docs/vendor-licenses/README.md) · [漫画原作](https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Star History
+
+<a href="https://www.star-history.com/#roxycon-dev/Ciallo-Reader&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=roxycon-dev/Ciallo-Reader&amp;type=Date&amp;theme=dark">
+    <img src="https://api.star-history.com/svg?repos=roxycon-dev/Ciallo-Reader&amp;type=Date" alt="Ciallo-Reader 的 GitHub Star 数量变化" width="800">
+  </picture>
+</a>
