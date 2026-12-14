@@ -38,6 +38,14 @@ import java.io.File
 class ComicChapterNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
 
+    // Settings load on IO; Compose can become idle before the reader's first frame.
+    private fun awaitReaderReady() {
+        compose.waitUntil(12_000) {
+            compose.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+    }
+
     private fun pages(height: Int = 360, count: Int = 3) = (0 until count).map { index ->
         val file = File(compose.activity.cacheDir, "chapter-edge-$index.png")
         val bitmap = Bitmap.createBitmap(240, height, Bitmap.Config.ARGB_8888)
@@ -95,6 +103,7 @@ class ComicChapterNavigationTest {
         cases.forEachIndexed { index, case ->
             compose.runOnIdle { active = index }
             compose.waitForIdle()
+            awaitReaderReady()
             val beforePrevious = previous
             val beforeNext = next
             swipe(case.config.direction, case.next)
@@ -127,6 +136,7 @@ class ComicChapterNavigationTest {
         configs.forEachIndexed { index, (_, forward) ->
             compose.runOnIdle { active = index }
             compose.waitForIdle()
+            awaitReaderReady()
             // 最后一项可能高于视口；先完成列表自身滚动，下一次外翻才跨章。
             if (forward) repeat(4) { swipe(ComicDirection.TTB, true) }
             else swipe(ComicDirection.TTB, false)
@@ -180,6 +190,7 @@ class ComicChapterNavigationTest {
         }
         repeat(4) { chapter ->
             compose.waitForIdle()
+            awaitReaderReady()
             compose.runOnIdle { assertEquals("chapter $chapter starts on page 1", 0, reportedPage) }
             repeat(refs.lastIndex) { page ->
                 swipe(config.direction, true)
@@ -300,6 +311,7 @@ class ComicChapterNavigationTest {
                     initialPage = 1, onGodMoment = actual.onOpenCurrent, onExit = {}) }
             }
         }
+        awaitReaderReady()
         compose.onNodeWithContentDescription("标记神回").assertIsDisplayed()
         compose.onNodeWithContentDescription("下一页").assertIsDisplayed()
         compose.onRoot().captureRoboImage("reader_god_toolbar_320dp_font160.png")
@@ -310,7 +322,19 @@ class ComicChapterNavigationTest {
             binding!!.request = null
             currentPage = 2
         }
-        compose.onNodeWithContentDescription("标记神回").performClick()
+        // Opening a marker dismisses the reader chrome. Dismissing the sheet doesn't reopen it.
+        compose.waitForIdle()
+        val marker = compose.onNodeWithContentDescription("标记神回")
+        marker.assertDoesNotExist()
+        compose.onRoot().performTouchInput { click(center) }
+        // The default curl view defers single taps on the Android looper, not the Compose clock.
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        compose.waitUntil(5_000) {
+            main.idleFor(java.time.Duration.ofMillis(16))
+            compose.onAllNodesWithContentDescription("标记神回").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+        marker.assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(2, binding!!.request!!.initialPageIndex) }
     }
 
@@ -319,11 +343,18 @@ class ComicChapterNavigationTest {
             ComicReaderCore(pages(), "新世纪福音战士", "第 13 话", "god-toolbar-regular",
                 initialPage = 1, onGodMoment = {}, onExit = {})
         } }
-        compose.onNodeWithContentDescription("标记神回").assertIsDisplayed()
-        val god = compose.onNodeWithContentDescription("标记神回").fetchSemanticsNode().boundsInRoot
-        val toc = compose.onNodeWithContentDescription("目录").fetchSemanticsNode().boundsInRoot
-        assertEquals(toc.center.y, god.center.y, 0.5f)
-        assertTrue(god.center.x > toc.center.x)
+        awaitReaderReady()
+        fun centerOf(label: String) = compose.onNodeWithContentDescription(label)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center
+        val god = centerOf("标记神回")
+        val back = centerOf("返回")
+        val more = centerOf("更多")
+        val toc = centerOf("目录")
+        assertEquals(back.y, god.y, 0.5f)
+        assertEquals(more.y, god.y, 0.5f)
+        assertTrue(back.x < god.x && god.x < more.x)
+        val middleY = compose.onRoot().fetchSemanticsNode().boundsInRoot.center.y
+        assertTrue(god.x > toc.x && god.y < middleY && toc.y > middleY)
         compose.onRoot().captureRoboImage("reader_god_toolbar.png")
     }
 }

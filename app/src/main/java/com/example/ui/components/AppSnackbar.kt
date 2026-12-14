@@ -1,25 +1,8 @@
 package com.example.ui.components
 
-import com.example.i18n.tr
-
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -29,15 +12,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import me.trishiraj.shadowglow.consistentShadow
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
+import com.example.i18n.tr
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.WenkuGlassSurface
+import com.example.ui.wenku.WenkuIcon
+import com.example.ui.wenku.WenkuIconButton
+import com.example.ui.wenku.WenkuSymbol
+import com.example.ui.wenku.WenkuTextButton
 
 /**
  * Snackbar 的**语义分级**。
@@ -67,15 +54,26 @@ suspend fun SnackbarHostState.showAppSnackbar(
     kind: AppSnackKind = AppSnackKind.TOAST,
     actionLabel: String? = null,
     duration: SnackbarDuration = SnackbarDuration.Short,
-): SnackbarResult = showSnackbar(
-    AppSnackbarVisuals(
-        message = message,
-        actionLabel = actionLabel,
-        withDismissAction = false,
-        duration = duration,
-        kind = kind,
+): SnackbarResult {
+    // An undo window or an actionable failure must not wait behind routine feedback.
+    // Only a plain receipt may be displaced; never end an existing action or error.
+    if (kind == AppSnackKind.ERROR || actionLabel != null) {
+        val showing = currentSnackbarData
+        val previous = showing?.visuals as? AppSnackbarVisuals
+        if (previous?.kind == AppSnackKind.TOAST && previous.actionLabel == null) {
+            showing?.dismiss()
+        }
+    }
+    return showSnackbar(
+        AppSnackbarVisuals(
+            message = message,
+            actionLabel = actionLabel,
+            withDismissAction = true,
+            duration = duration,
+            kind = kind,
+        )
     )
-)
+}
 
 /**
  * 普通 / 成功的提示卡（取代原来"所有提示都套红色错误框"的做法）。
@@ -90,79 +88,102 @@ fun AppToastSnackbar(
     onActionClick: (() -> Unit)? = null,
     onDismissClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+) = AppBookmarkNotice(
+    message, AppSnackKind.TOAST, actionLabel, onActionClick, onDismissClick, modifier,
+)
+
+/** SnackbarHost supplies the live region, dismissal semantics and accessibility timeout. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AppBookmarkNotice(
+    message: String,
+    kind: AppSnackKind,
+    actionLabel: String?,
+    onActionClick: (() -> Unit)?,
+    onDismissClick: (() -> Unit)?,
+    modifier: Modifier,
+    copyLabel: String? = null,
+    onCopy: (() -> Unit)? = null,
 ) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
+    val error = kind == AppSnackKind.ERROR
+    val colors = MaterialTheme.colorScheme
+    val accent = if (error) colors.error else colors.primary
+    val hasAction = actionLabel != null && onActionClick != null
+    val hasCopy = copyLabel != null && onCopy != null
+    WenkuGlassSurface(
+        modifier = modifier.widthIn(max = 560.dp).fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .consistentShadow(elevation = 8.dp, shape = RoundedCornerShape(14.dp))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(14.dp),
-            )
-            .testTag("app_toast_snackbar"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        ),
+            .testTag(if (error) "app_error_snackbar" else "app_toast_snackbar"),
+        shape = PaperCrystal.Panel,
+        tint = colors.surface.copy(alpha = .94f),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier.fillMaxWidth().drawWithCache {
+                val x = 12.dp.toPx()
+                val w = 3.5.dp.toPx()
+                val h = size.height - 12.dp.toPx()
+                val ribbon = Path().apply {
+                    moveTo(x, 0f)
+                    lineTo(x + w, 0f)
+                    lineTo(x + w, h)
+                    lineTo(x + w / 2f, h - w)
+                    lineTo(x, h)
+                    close()
+                }
+                onDrawBehind { drawPath(ribbon, accent) }
+            }.padding(start = 24.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(MintPrimary.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    tint = MintPrimary,
-                    modifier = Modifier.size(20.dp),
+                WenkuIcon(
+                    if (error) WenkuSymbol.Warning else WenkuSymbol.CheckCircle,
+                    size = 22.dp, tint = accent, animated = false,
                 )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Text(
-                text = message,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-
-            if (actionLabel != null && onActionClick != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                PullOutTextButton(
-                    onClick = onActionClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                ) {
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                    if (error) {
+                        Text(
+                            tr("操作出错"), color = accent,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Text(
-                        text = actionLabel,
-                        fontSize = 12.sp,
-                        color = MintPrimary,
-                        fontWeight = FontWeight.Bold,
+                        message, style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface, fontWeight = FontWeight.Medium,
+                        maxLines = if (error) 5 else 3, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (onDismissClick != null) {
+                    WenkuIconButton(
+                        Icons.Filled.Close, tr("关闭"), onDismissClick,
+                        modifier = Modifier.size(48.dp), tint = colors.onSurfaceVariant,
+                        wenkuSymbol = WenkuSymbol.Close,
                     )
                 }
             }
-
-            if (onDismissClick != null) {
-                PullOutIconButton(
-                    icon = Icons.Filled.Close,
-                    contentDescription = tr("关闭"),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    glyphSize = 16.dp,
-                    onClick = onDismissClick, modifier = Modifier.size(28.dp)
-                )
+            // Keep the entire line available for the error body, even on a 320dp phone.
+            if (hasCopy || hasAction) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (copyLabel != null && onCopy != null) {
+                        WenkuTextButton(
+                            copyLabel, onCopy, compact = true, wenkuSymbol = WenkuSymbol.Copy,
+                            modifier = Modifier.testTag("app_notice_copy"),
+                        )
+                    }
+                    if (actionLabel != null && onActionClick != null) {
+                        WenkuTextButton(
+                            actionLabel, onActionClick, compact = true, selected = true,
+                            modifier = Modifier.testTag("app_notice_action"),
+                        )
+                    }
+                }
             }
         }
     }

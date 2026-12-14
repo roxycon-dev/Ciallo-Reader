@@ -1,14 +1,11 @@
 package com.example.ui.wenku
 
-import com.kashif_e.backdrop.effects.vibrancy
-import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.kashif_e.backdrop.Backdrop
 import com.example.i18n.tr
 
 import com.example.ui.components.RenderQuality
 import com.example.ui.components.LocalRenderQuality
-import com.kashif_e.backdrop.effects.lens
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -33,7 +30,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -58,10 +54,7 @@ import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -74,15 +67,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.LocalCardTweaks
 import com.example.ui.components.LocalGlassBackdrop
 import com.example.ui.components.pullOutClickable
 import com.example.ui.feedback.LocalHapticsEnabled
 import com.example.ui.theme.AppFonts
-import com.kashif_e.backdrop.drawBackdrop
-import me.trishiraj.shadowglow.consistentShadow
 
-// Stable no-op slots: passing fresh `{ null }` lambdas would make DrawBackdropElement unequal on
-// every recomposition and re-apply the effects for nothing.
 /** Only wallpaper cards sharing the same source and blur radius can reuse this layer. */
 internal data class WallpaperGlass(val source: Backdrop, val filtered: com.kashif_e.backdrop.backdrops.LayerBackdrop, val radiusPx: Float)
 internal val LocalWallpaperGlass = staticCompositionLocalOf<WallpaperGlass?> { null }
@@ -92,7 +82,7 @@ fun WenkuGlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = WenkuTokens.glassShape,
     tint: Color? = null,
-    blur: Dp = 16.dp,
+    blur: Dp = LocalCardTweaks.current.blurRadiusDp.dp,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     cardTweaks: com.example.ui.components.CardTweaks? = null,
@@ -105,7 +95,6 @@ fun WenkuGlassSurface(
         shape is CornerBasedShape && android.os.Build.VERSION.SDK_INT >= 33
     val a11y = rememberWenkuAccessibility()
     val source = LocalGlassBackdrop.current
-    val outlinePath = remember { Path() }
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val contact = animateFloatAsState(
@@ -151,76 +140,15 @@ fun WenkuGlassSurface(
             }
             drawContent()
         }
-    val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { blur.toPx() }
-    val wallpaper = LocalWallpaperGlass.current?.takeIf {
-        it.source === source && it.radiusPx == blurPx
-    }
-    val backdrop = wallpaper?.filtered ?: source
-    val realtime = backdrop != null && a11y.blurEnabled && !a11y.highContrast && blur > 0.dp
-    val solid = colors.panel
-    val surfaceTint = when {
-        a11y.highContrast -> solid
-        tint != null -> tint
-        a11y.blurEnabled -> colors.panel.copy(alpha = if (colors.isDark) 0.86f else 0.72f)
-        else -> colors.panel.copy(alpha = 0.95f)
-    }
-    // 6.3：整条玻璃 Modifier 提进 remember —— `drawBackdrop` 每次调用都会造一个新的
-    // ShapeProvider，元素 equals 永远不成立 ⇒ 每次重组都 invalidateDrawCache + apply(effects)。
-    // 提成常量后同一块的 modifiers 引用不变，重组不再触碰 RenderEffect；模糊本身则走
-    // `wenkuGlassBlur` 的缓存（effects 里再也不会 createBlurEffect）。
-    // 非实时分支要调 @Composable 的 consistentShadow，所以留在 remember 外面。
-    val glassModifier = if (realtime) {
-        remember(
-            backdrop, shape, surfaceTint, blurPx, colors.outline, colors.isDark, edgeRefraction, wallpaper
-        ) {
-            val layerBackdrop = backdrop ?: return@remember Modifier
-            val rim = Brush.linearGradient(listOf(
-                Color.White.copy(alpha = if (colors.isDark) .24f else .62f),
-                colors.outline.copy(alpha = .23f), Color.Black.copy(alpha = .11f)
-            ))
-            var outlineSize = androidx.compose.ui.geometry.Size.Unspecified
-            var outlineDirection: androidx.compose.ui.unit.LayoutDirection? = null
-            Modifier
-                .shadow(5.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .07f),
-                    spotColor = Color.Black.copy(alpha = .12f))
-                .drawBackdrop(
-                    backdrop = layerBackdrop,
-                    shape = { shape },
-                    effects = {
-                        if (wallpaper == null) wenkuGlassBlur(blurPx)
-                        vibrancy()
-                        if (edgeRefraction) lens(
-                            refractionHeight = 12.dp.toPx(),
-                            refractionAmount = 18.dp.toPx(),
-                            depthEffect = true,
-                        )
-                    },
-                    highlight = null,
-                    shadow = null,
-                    onDrawSurface = { drawRect(surfaceTint) },
-                    onDrawFront = {
-                        if (outlineSize != size || outlineDirection != layoutDirection) {
-                            outlineSize = size
-                            outlineDirection = layoutDirection
-                            outlinePath.rewind()
-                            outlinePath.addOutline(shape.createOutline(size, layoutDirection, this))
-                        }
-                        drawPath(outlinePath, rim, style = Stroke(0.8.dp.toPx()))
-                    }
-                )
-        }
-    } else {
-        Modifier
-            .consistentShadow(
-                elevation = if (a11y.highContrast) 0.dp else 4.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.05f),
-                spotColor = Color.Black.copy(alpha = 0.10f)
-            )
-            .clip(shape)
-            .background(surfaceTint)
-            .border(0.7.dp, colors.outline.copy(alpha = if (colors.isDark) 0.55f else 0.38f), shape)
-    }
+    val surfaceTint = tint ?: colors.panel.copy(alpha = if (colors.isDark) .86f else .72f)
+    val glassModifier = rememberCrystalSurface(
+        shape = shape,
+        source = source,
+        tint = surfaceTint,
+        fallback = tint ?: colors.panel,
+        blur = blur,
+        lensAmount = if (edgeRefraction) 18.dp else 0.dp
+    )
     val cardActivation = if (onClick != null && cardTweaks != null) remember { mutableIntStateOf(0) } else null
     val clickModifier = if (onClick != null) {
         Modifier.pullOutClickable(
@@ -364,7 +292,7 @@ fun WenkuTextButton(
             role = Role.Button
             disabled()
         },
-        shape = RoundedCornerShape(22.dp),
+        shape = PaperCrystal.Pill,
         tint = if (selected) androidx.compose.ui.graphics.lerp(
             colors.panel, androidx.compose.material3.MaterialTheme.colorScheme.primary, .17f
         ) else null,
@@ -500,7 +428,7 @@ fun BoxScope.WenkuExpandableSearch(
                 scaleX = 1f + .026f * wobble
                 scaleY = 1f - .042f * wobble
             }
-            .clip(RoundedCornerShape(24.dp))
+            .clip(PaperCrystal.Pill)
             .layout { measurable, constraints ->
                 val fullWidth = constraints.maxWidth
                 val minWidth = 46.dp.roundToPx().coerceAtMost(fullWidth)
@@ -527,7 +455,7 @@ fun WenkuSearchField(
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     WenkuGlassSurface(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        shape = PaperCrystal.Pill,
         contentPadding = PaddingValues(0.dp)
     ) {
         Row(
@@ -623,9 +551,8 @@ fun WenkuPillButton(
             .height(WenkuTokens.PillHeight)
             .widthIn(min = if (primary) 148.dp else 106.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(WenkuTokens.pillShape)
-            .background(base.copy(alpha = if (enabled) 1f else 0.42f))
-            .border(0.7.dp, colors.ink.copy(alpha = if (primary) 0.08f else 0.12f), WenkuTokens.pillShape)
+            // Hit test the whole 54dp button, not a renderer-dependent generic outline.
+            // The squircle still clips the surface and content, but never the touch target.
             .pullOutClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -639,6 +566,9 @@ fun WenkuPillButton(
                     }
                 }
             )
+            .clip(WenkuTokens.pillShape)
+            .background(base.copy(alpha = if (enabled) 1f else 0.42f))
+            .border(0.7.dp, colors.ink.copy(alpha = if (primary) 0.08f else 0.12f), WenkuTokens.pillShape)
             .padding(horizontal = 22.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -711,7 +641,7 @@ fun WenkuContentPanel(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(WenkuTokens.shapes.Panel)
-            .background(if (a11y.highContrast) colors.panel else colors.panel.copy(alpha = 0.82f))
+            .background(colors.panel)
             .border(0.7.dp, colors.outline.copy(alpha = 0.42f), WenkuTokens.shapes.Panel)
             .then(
                 if (onClick != null) Modifier.pullOutClickable(
@@ -738,7 +668,7 @@ fun WenkuMenu(
             .widthIn(min = WenkuTokens.MenuWidth, max = WenkuTokens.MenuMaxOverlayWidth)
             .clip(WenkuTokens.shapes.Menu)
             .background(colors.panel)
-            .border(0.7.dp, colors.outline.copy(alpha = 0.5f), WenkuTokens.shapes.Menu)
+            .crystalRim(WenkuTokens.shapes.Menu)
             .padding(vertical = 4.dp),
         content = content
     )

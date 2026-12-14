@@ -369,7 +369,7 @@ class LibraryViewModel private constructor(
             if (next == null) null else when (val text = source.getChapterText(next.id)) {
                 is SourceResult.Error -> throw text.exception
                 is SourceResult.Success -> com.example.data.ListeningChapter(previous.bookKey, next.id,
-                    previous.bookTitle, next.title, com.example.data.spokenParagraphs(text.data))
+                    previous.bookTitle, next.title, com.example.data.spokenParagraphs(text.data), previous.onlineBook)
             }
         }
     }

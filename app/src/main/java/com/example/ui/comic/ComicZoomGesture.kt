@@ -1,6 +1,13 @@
 package com.example.ui.comic
 
 import kotlinx.coroutines.coroutineScope
+import com.example.ui.feedback.GestureTravel
+import com.example.ui.feedback.HapticKind
+import com.example.ui.feedback.rememberAppHaptics
+import com.example.ui.feedback.rememberGestureTravel
+import com.example.ui.components.LocalRenderQuality
+import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.wenku.predictiveCard
 import androidx.compose.animation.core.animate
 import com.example.ui.reader.TouchZone
 import com.example.ui.reader.allowsNativeSwipe
@@ -68,7 +75,19 @@ class ComicZoomState(
     val minScale: Float = 1f,
     val maxScale: Float = 5f,
 ) {
-    var scale by mutableFloatStateOf(1f)
+    internal val panels = ComicPanelCruise()
+    // Native curl back dispatch must be armed in the same tick as the first zoomed frame.
+    internal var onMagnificationChanged: ((Boolean) -> Unit)? = null
+    private var scaleValue by mutableFloatStateOf(1f)
+    var scale: Float
+        get() = scaleValue
+        set(value) {
+            val listener = onMagnificationChanged
+            val magnified = value > 1f
+            val crossed = listener != null && magnified != (scaleValue > 1f)
+            scaleValue = value
+            if (crossed) listener?.invoke(magnified)
+        }
     var offsetX by mutableFloatStateOf(0f)
     var offsetY by mutableFloatStateOf(0f)
     var containerSize by mutableStateOf(Size.Zero)
@@ -215,6 +234,7 @@ class ComicZoomState(
     /* ── 变换 ── */
 
     fun updateTransform(zoom: Float, pan: Offset, focal: Offset) {
+        panels.current = -1
         // 手指直接接管：让尚未退场的动画（取消是异步的）在下一帧自停
         transformToken++
         val raw = if (scale <= 0f) zoom else scale * zoom
@@ -235,6 +255,7 @@ class ComicZoomState(
     }
 
     fun panBy(delta: Offset) {
+        panels.current = -1
         // 手指直接接管：让尚未退场的动画（取消是异步的）在下一帧自停
         transformToken++
         // 橡胶带平移（zoomimage dragRubberBand 思路）：界内全额跟手，
@@ -288,14 +309,44 @@ class ComicZoomState(
 
     /** 双击/长按放大到指定倍数，保持 focal 点位置不动 */
     suspend fun animateZoomTo(targetScale: Float, focal: Offset? = null) {
+        panels.current = -1
+        val tScale = targetScale.coerceIn(minScale, maxScale)
+        animateTransform(tScale, targetOffsets(tScale, focal), false)
+    }
+
+    internal suspend fun animatePanel(
+        tScale: Float, target: Offset, immediate: Boolean,
+        from: ComicPanelFocus?, to: ComicPanelFocus?,
+    ) {
+        val bounded = Offset(target.x.coerceIn(panRangeX(tScale)), target.y.coerceIn(panRangeY(tScale)))
+        val token = ++transformToken
+        val start = ComicPanelCamera(scale, Offset(offsetX, offsetY))
+        val end = ComicPanelCamera(tScale, bounded)
+        fun frame(t: Float) {
+            if (token != transformToken) return
+            val pose = comicPanelCameraAt(start, end, t, minScale, from != null && to != null)
+            scale = pose.scale
+            offsetX = pose.pan.x
+            offsetY = pose.pan.y
+            panels.focus = comicPanelFocusAt(from, to, t)
+        }
+        if (immediate) frame(1f)
+        else Animatable(0f).animateTo(1f, tween(280)) { frame(value) }
+    }
+
+    private suspend fun animateTransform(tScale: Float, target: Offset, immediate: Boolean) {
         val token = ++transformToken
         val startScale = scale
         val startOffX = offsetX
         val startOffY = offsetY
-        val tScale = targetScale.coerceIn(minScale, maxScale)
-        val target = targetOffsets(tScale, focal)
         val targetOffX = target.x
         val targetOffY = target.y
+        if (immediate) {
+            scale = tScale
+            offsetX = targetOffX
+            offsetY = targetOffY
+            return
+        }
         val anim = Animatable(0f)
         // 只约束最终位置，和缩放倍率共用一个进度：逐帧按当时的边界夹紧，
         // 会让非中心焦点漂移，并把回弹途中被双击打断的偏移瞬间拉回边界。
@@ -320,6 +371,7 @@ class ComicZoomState(
      * 只有跟手顶到边界时才会被裁掉超出的那部分（不累积、松手不跳变）。
      */
     suspend fun animateHoldZoomIn(targetScale: Float, focal: Offset? = null) {
+        panels.current = -1
         val token = ++transformToken
         val startScale = scale
         val startOffX = offsetX
@@ -369,6 +421,7 @@ class ComicZoomState(
 
     /** 平滑缩回原图 1x 并归零偏移（3D 卷页放大态边缘翻页交接用）；未被打断返回 true */
     suspend fun animateResetToOrigin(durationMs: Int = 120): Boolean {
+        panels.current = -1
         val token = ++transformToken
         val startScale = scale
         val startOffX = offsetX
@@ -396,6 +449,7 @@ class ComicZoomState(
 
     /** 瞬时缩放到目标（CURL 卷页模式与状态快照用；阅读器长按改走 [animateHoldZoomIn]） */
     fun snapZoomTo(targetScale: Float, focal: Offset? = null) {
+        panels.current = -1
         transformToken++
         val tScale = targetScale.coerceIn(minScale, maxScale)
         val target = targetOffsets(tScale, focal)
@@ -406,6 +460,7 @@ class ComicZoomState(
     }
 
     fun snapReset() {
+        panels.current = -1
         transformToken++
         scale = 1f
         offsetX = 0f
@@ -562,6 +617,7 @@ fun Modifier.comicZoomable(
     val resourcesDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val latestConfig by rememberUpdatedState(config)
     val latestCallbacks by rememberUpdatedState(callbacks)
+    val instantTour by rememberUpdatedState(LocalReduceMotion.current || LocalRenderQuality.current.minimal)
     DisposableEffect(state) {
         onDispose {
             state.pendingTapJob?.cancel()
@@ -583,6 +639,7 @@ fun Modifier.comicZoomable(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                 if (down.isConsumed) return@awaitEachGesture
+                val tapEpoch = state.panels.tapEpoch
                 state.pendingTapJob?.cancel()
                 // 新手势打断上一次松手动画（fling/回弹）
                 state.releaseJob?.cancel()
@@ -624,7 +681,7 @@ fun Modifier.comicZoomable(
                 // 长按计时（外部 scope，避免受限挂起限制）
                 var longPressJob: Job? = if (quickZoomCandidate) null else scope.launch {
                     delay(longPressTimeout)
-                    if (!moved && !transformMode && pointers == 1) {
+                    if (tapEpoch == state.panels.tapEpoch && !moved && !transformMode && pointers == 1) {
                         if (latestConfig.longPressZoom) {
                             holdZoomFired = true
                             holdZoomConsuming = true
@@ -643,9 +700,19 @@ fun Modifier.comicZoomable(
                 try {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
+                        if (tapEpoch != state.panels.tapEpoch) {
+                            moved = true
+                            quickZoomCandidate = false
+                            longPressJob?.cancel()
+                            break
+                        }
                         gestureEndTime = event.changes.firstOrNull()?.uptimeMillis ?: gestureEndTime
                         pointers = event.changes.count { it.pressed }
                         if (pointers == 0) {
+                            if (event.changes.any { it.isConsumed }) {
+                                moved = true
+                                state.lastTapTime = 0L
+                            }
                             event.changes.firstOrNull()?.let { lastPos = it.position }
                             break
                         }
@@ -869,7 +936,9 @@ fun Modifier.comicZoomable(
                         state.lastTapTime = 0L
                         state.lastTapPos = Offset.Zero
                         if (latestConfig.doubleTapZoom) {
-                            // 动态档位：1x → 填满 → 1:1 → …；已在高档则回 1x
+                            if (state.panelTap(scope, lastPos, Size(size.width.toFloat(), size.height.toFloat()),
+                                    latestConfig, double = true, immediate = instantTour)) return@awaitEachGesture
+                            // 未命中分格时保留动态档位：1x → 填满 → 1:1 → …
                             state.releaseJob?.cancel()
                             state.releaseAnimating = true
                             state.releaseJob = scope.launch {
@@ -887,11 +956,22 @@ fun Modifier.comicZoomable(
                         state.lastTapPos = lastPos
                         val tapPos = lastPos
                         val tapSize = Size(size.width.toFloat(), size.height.toFloat())
-                        if (latestConfig.doubleTapZoom) {
+                        if (latestConfig.doubleTapZoom && comicImmediateTurn(
+                                tapPos, tapSize, latestConfig, state.panels.frames.isNotEmpty())) {
+                            // Do not let two fast page turns turn into second-tap quick zoom.
+                            state.lastTapTime = 0L
+                            state.lastTapPos = Offset.Zero
+                            if (!state.panelTap(scope, tapPos, tapSize, latestConfig,
+                                    double = false, immediate = instantTour)) latestCallbacks.onTapZone(tapPos, tapSize)
+                        } else if (latestConfig.doubleTapZoom) {
                             state.pendingTapJob?.cancel()
                             state.pendingTapJob = scope.launch {
                                 delay(doubleTapWindow)
-                                latestCallbacks.onTapZone(tapPos, tapSize)
+                                if (tapEpoch != state.panels.tapEpoch) return@launch
+                                if (!state.panelTap(scope, tapPos, tapSize, latestConfig,
+                                        double = false, immediate = instantTour)) {
+                                    latestCallbacks.onTapZone(tapPos, tapSize)
+                                }
                             }
                         } else latestCallbacks.onTapZone(tapPos, tapSize)
                     }
@@ -900,50 +980,76 @@ fun Modifier.comicZoomable(
         }
 }
 
-/**
- * 侧边滑动快速关闭：从屏幕左/右边缘向内滑动。挂在阅读器根部（Initial pass 抢先消费）。
- * [zoomed]：放大状态信号——放大平移时从屏幕边缘起手不应退出阅读器（手势归属缩放）。
- */
-fun Modifier.comicEdgeSwipe(enabled: Boolean, zoomed: () -> Boolean = { false },
-                            zones: List<TouchZone>? = null, onTrigger: () -> Unit): Modifier =
-    if (!enabled) this else composed {
-        val latestZoomed by rememberUpdatedState(zoomed)
-        val latestTrigger by rememberUpdatedState(onTrigger)
-        val latestZones by rememberUpdatedState(zones)
-        pointerInput(Unit) {
-            val edge = 24.dp.toPx()
-            val slop = viewConfiguration.touchSlop
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (latestZoomed() || down.isConsumed) return@awaitEachGesture
-                if (!latestZones.zoneAt(down.position, size).allowsNativeSwipe()) return@awaitEachGesture
-                if (down.position.x > edge && down.position.x < size.width - edge) return@awaitEachGesture
-                val fromLeft = down.position.x <= edge
-                var dx = 0f
-                var dy = 0f
-                var active = false
+/** The static Compose page and native curl host share one progress/feedback contract. */
+internal class ComicEdgeFeedback(
+    private val travel: GestureTravel,
+    private val pulse: () -> Unit,
+) {
+    var direction by mutableFloatStateOf(1f)
+        private set
+    val progress: Float get() = travel.value.coerceIn(0f, 1f)
+
+    fun show(edge: ComicEdgePull, tick: Boolean) {
+        direction = edge.direction
+        travel.follow(edge.progress)
+        if (tick) pulse()
+    }
+
+    fun settle() = travel.settle()
+}
+
+@Composable
+internal fun rememberComicEdgeFeedback(): ComicEdgeFeedback {
+    val travel = rememberGestureTravel()
+    val haptics by rememberUpdatedState(rememberAppHaptics())
+    return remember(travel) { ComicEdgeFeedback(travel) { haptics.perform(HapticKind.LIGHT) } }
+}
+
+/** Initial pass owns a single inward edge drag. Never reserve Android's back gesture area. */
+fun Modifier.comicEdgeSwipe(
+    enabled: Boolean, zoomed: () -> Boolean = { false }, zones: List<TouchZone>? = null, onTrigger: () -> Unit,
+): Modifier = if (!enabled) this else composed {
+    val latestZoomed by rememberUpdatedState(zoomed)
+    val latestTrigger by rememberUpdatedState(onTrigger)
+    val latestZones by rememberUpdatedState(zones)
+    val feedback = rememberComicEdgeFeedback()
+    val card = if (LocalReduceMotion.current || LocalRenderQuality.current.minimal) Modifier
+        else Modifier.predictiveCard(progress = { feedback.progress }, direction = { feedback.direction })
+    // Read motion outside the transformed card so its scale cannot feed back into dx.
+    pointerInput(feedback) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (latestZoomed() || down.isConsumed) return@awaitEachGesture
+            val startSize = size
+            val zone = latestZones.zoneAt(down.position, size)
+            if (!zone.allowsNativeSwipe() || zone?.distanceDp != null) return@awaitEachGesture
+            val edge = ComicEdgePull.begin(down.position.x, size.width.toFloat(), density, viewConfiguration.touchSlop)
+                ?: return@awaitEachGesture
+            try {
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.changes.count { it.pressed } > 1 || latestZoomed()) return@awaitEachGesture
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                    // 放大态（双指/长按开始后）由缩放手势接管，边缘关闭让位
-                    if (active && latestZoomed()) {
-                        active = false
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+                        ?: return@awaitEachGesture
+                    if (change.id != down.id || change.isConsumed || size != startSize || latestZoomed()) {
                         return@awaitEachGesture
                     }
-                    dx += change.positionChange().x
-                    dy += change.positionChange().y
-                    val inward = if (fromLeft) dx > 0 else dx < 0
-                    if (!active && abs(dx) > slop && inward && abs(dx) > abs(dy) * 1.5f) {
-                        active = true
+                    if (!change.pressed && (!change.previousPressed || !edge.active)) return@awaitEachGesture
+                    val delta = change.position - down.position
+                    val tick = edge.update(delta.x, delta.y)
+                    if (edge.rejected) return@awaitEachGesture
+                    if (!edge.active) continue
+                    change.consume()
+                    feedback.show(edge, tick)
+                    if (!change.pressed) {
+                        if (edge.armed && latestZones.zoneAt(down.position, size) == zone) latestTrigger()
+                        break
                     }
-                    if (active) change.consume()
                 }
-                if (active && abs(dx) > 64.dp.toPx() && !latestZoomed()) latestTrigger()
+            } finally {
+                if (edge.active) feedback.settle()
             }
         }
-    }
+    }.then(card)
+}
 
 /** Observe before nested scroll arbitration; the existing library still owns pinch/pan/fling. */
 internal fun Modifier.comicVerticalGestures(
@@ -961,6 +1067,9 @@ internal fun Modifier.comicVerticalGestures(
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             latestTouchActive(true)
             val initialScale = state.scale
+            val immediate = !down.isConsumed && latestConfig.doubleTapZoom &&
+                comicImmediateTurn(down.position, Size(size.width.toFloat(), size.height.toFloat()),
+                    latestConfig, panels = false)
             var twoFinger = false
             var pinchRatio = 1f
             var moved = false
@@ -982,7 +1091,17 @@ internal fun Modifier.comicVerticalGestures(
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
+                    if (!change.pressed) {
+                        if (immediate && !change.isConsumed && change.previousPressed &&
+                            !held && !twoFinger && !moved &&
+                            change.uptimeMillis - down.uptimeMillis in 0L..300L &&
+                            (change.position - down.position).getDistance() <= viewConfiguration.touchSlop) {
+                            change.consume()
+                            latestCallbacks.onTapZone(down.position, Size(size.width.toFloat(), size.height.toFloat()))
+                        }
+                        break
+                    }
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
                     translation += change.positionChange()
                     if (translation.getDistance() > viewConfiguration.touchSlop) moved = true
                     if (event.changes.count { it.pressed } > 1) {

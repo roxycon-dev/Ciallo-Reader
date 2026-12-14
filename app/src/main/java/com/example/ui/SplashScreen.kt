@@ -7,20 +7,19 @@ import android.net.Uri
 import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -29,13 +28,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.PreferencesManager
+import com.example.ui.theme.AppFonts
 import com.example.ui.theme.clickableWithFeedback
+import com.example.ui.wenku.wenkuColors
 import com.example.ui.wenku.rememberWenkuAccessibility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -63,15 +63,12 @@ fun SplashScreen(
     val customPoster = prefs.customSplashPosterUri
     val isPureMode = prefs.splashPureMode
 
-    // 默认海报改为程序化绘制的三套主题（不依赖已损坏的 drawable 图片）
-    val defaultPosterStyle = remember { (0..2).random() }
-
     // 自定义海报：等解码真正完成后再判断成功/失败，避免“还没解码完就被当成失败”
     var customBitmap by remember(customPoster) { mutableStateOf<ImageBitmap?>(null) }
     var customDecodeFinished by remember(customPoster) { mutableStateOf(false) }
 
-    LaunchedEffect(customPoster) {
-        if (!customPoster.isNullOrEmpty()) {
+    LaunchedEffect(customPoster, isPureMode) {
+        if (!isPureMode && !customPoster.isNullOrEmpty()) {
             customBitmap = withContext(Dispatchers.IO) {
                 decodeSplashBitmap(context, customPoster)
             }
@@ -94,8 +91,8 @@ fun SplashScreen(
         }
     }
 
-    LaunchedEffect(reduceMotion) {
-        if (reduceMotion) {
+    LaunchedEffect(isPureMode, reduceMotion) {
+        if (isPureMode || reduceMotion) {
             scale.snapTo(1f)
             return@LaunchedEffect
         }
@@ -143,91 +140,137 @@ fun SplashScreen(
         safeOnSplashFinished()
     }
 
+    if (isPureMode) return
+    val colors = wenkuColors()
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F141C))
+        modifier = Modifier.fillMaxSize()
+            .background(colors.paper)
             .clickableWithFeedback { safeOnSplashFinished() },
-        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    this.alpha = alpha.value
-                }
-        ) {
-            if (customBitmap != null) {
+        Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }) {
+            val poster = customBitmap
+            if (poster != null) {
                 Image(
-                    bitmap = customBitmap!!,
-                    contentDescription = tr("开屏海报"),
+                    bitmap = poster, contentDescription = tr("开屏海报"),
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale.value
-                            scaleY = scale.value
-                        }
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale.value
+                        scaleY = scale.value
+                    },
                 )
-            } else if (customPoster.isNullOrEmpty() || customDecodeFinished) {
-                // 默认海报：程序化绘制的主题海报
-                ProceduralArtisticPoster(randomQuote = randomQuote, styleIndex = defaultPosterStyle)
-            } else {
-                // 自定义海报解码中：先保持纯色背景，避免闪一下默认图
-                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0F141C)))
-            }
-
-            if (!isPureMode) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.38f)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
-                            )
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            .56f to Color.Black.copy(alpha = .25f),
+                            1f to Color.Black.copy(alpha = .86f),
                         )
+                    )
                 )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 48.dp, start = 24.dp, end = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            }
+            Column(
+                Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                BoxWithConstraints(
+                    Modifier.weight(1f).widthIn(max = 424.dp).fillMaxWidth(),
+                    contentAlignment = if (poster != null) Alignment.BottomCenter else Alignment.Center,
                 ) {
-                    // 手绘风格 LOGO（任务三）：替换原"Ciallo Reader"文字标题；
-                    // 原图为透明底浅色手绘（均亮 ~225），在海报渐变压暗区上对比清晰
-                    Image(
-                        painter = painterResource(R.drawable.splash_ciallo_logo),
-                        contentDescription = "Ciallo Reader",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .width(168.dp)
-                            .graphicsLayer {
-                                scaleX = scale.value
-                                scaleY = scale.value
-                            }
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = randomQuote,
-                        fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.9f),
-                        textAlign = TextAlign.Center
-                    )
+                    val compact = maxHeight < 440.dp || LocalDensity.current.fontScale > 1.35f
+                    // Never flash the stock plate while opening a user's own poster.
+                    if (poster != null || customPoster.isNullOrEmpty() || customDecodeFinished) {
+                        ExLibrisPlate(randomQuote, poster != null, compact, scale)
+                    }
                 }
-
                 Text(
-                    text = tr("点击跳过"),
-                    fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp)
+                    tr("点击跳过"), style = MaterialTheme.typography.labelMedium,
+                    color = if (poster == null) colors.inkSecondary else Color.White,
+                    modifier = Modifier.padding(vertical = 14.dp),
                 )
             }
         }
     }
+}
+
+@Composable
+private fun ExLibrisPlate(
+    quote: String,
+    custom: Boolean,
+    compact: Boolean,
+    scale: Animatable<Float, *>,
+) {
+    val colors = wenkuColors()
+    val accent = MaterialTheme.colorScheme.tertiary
+    val ink = if (custom) Color.White else colors.ink
+    val body = remember(quote) { splitPlateQuote(quote.substringBeforeLast("——").trim()) }
+    val source = remember(quote) { quote.substringAfterLast("——", "").trim() }
+    val small = custom || compact
+    val frame = if (custom) Modifier else Modifier
+        .border(.7.dp, accent.copy(alpha = .55f))
+        .padding(5.dp)
+        .border(.5.dp, accent.copy(alpha = .25f))
+        .testTag("splash_ex_libris")
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .then(frame)
+            .padding(horizontal = if (compact) 12.dp else 22.dp, vertical = if (small) 12.dp else 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (!custom) {
+            Text(
+                "EX LIBRIS · CIALLO", color = accent,
+                style = MaterialTheme.typography.labelSmall, letterSpacing = 1.8.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(if (compact) 10.dp else 25.dp))
+        }
+        // The supplied artwork has a white wordmark over a cream sun. A warm ink
+        // ground keeps its original colors legible on light paper without a second logo.
+        Box(
+            Modifier.size(if (small) 80.dp else 122.dp)
+                .then(if (custom) Modifier else Modifier.background(Color(0xFF312A21), CircleShape)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.splash_ciallo_logo),
+                contentDescription = "Ciallo Reader",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(if (custom) 1f else .87f).graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
+            )
+        }
+        Spacer(Modifier.height(if (small) 10.dp else 28.dp))
+        Text(
+            body, fontFamily = AppFonts.Serif, color = ink,
+            fontSize = if (small) 15.sp else 19.sp,
+            lineHeight = if (small) 23.sp else 31.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("splash_quote"),
+        )
+        if (source.isNotBlank()) {
+            Spacer(Modifier.height(if (small) 8.dp else 20.dp))
+            if (!custom) {
+                Spacer(Modifier.size(28.dp, .75.dp).background(accent.copy(alpha = .62f)))
+                Spacer(Modifier.height(if (small) 6.dp else 14.dp))
+            }
+            Text(
+                source, fontFamily = AppFonts.Serif,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (custom) ink else colors.inkSecondary, textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Break at a natural pause near the middle. Leave short/single clauses to shaping. */
+internal fun splitPlateQuote(body: String): String {
+    if (body.length < 12 || '\n' in body) return body
+    val split = body.indices
+        .filter { it >= 4 && it < body.length - 4 && body[it] in "，。！？；、" }
+        .minByOrNull { kotlin.math.abs(it + 1 - body.length / 2) } ?: return body
+    return body.take(split + 1) + "\n" + body.drop(split + 1).trimStart()
 }
 
 private fun decodeSplashBitmap(context: android.content.Context, model: String): ImageBitmap? {
@@ -261,65 +304,5 @@ private fun decodeSplashBitmap(context: android.content.Context, model: String):
     } catch (e: Exception) {
         Log.e(TAG, "Failed to decode splash bitmap: $model", e)
         null
-    }
-}
-
-@Composable
-private fun ProceduralArtisticPoster(randomQuote: String, styleIndex: Int) {
-    val palette: List<Color> = when (styleIndex) {
-        1 -> listOf(Color(0xFF2A1E14), Color(0xFF4A2C1A), Color(0xFF14100C), Color(0x33FFB74D))
-        2 -> listOf(Color(0xFF101C2E), Color(0xFF1B2F52), Color(0xFF0A1020), Color(0x337FA8FF))
-        else -> listOf(Color(0xFF141923), Color(0xFF1E2838), Color(0xFF0D1118), Color(0x337FD8C8))
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        palette[0],
-                        palette[1],
-                        palette[2]
-                    )
-                )
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height * 0.4f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette[3],
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = size.width * 0.7f
-                ),
-                center = center,
-                radius = size.width * 0.7f
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color.White.copy(alpha = 0.08f),
-            modifier = Modifier
-                .padding(32.dp)
-                .wrapContentSize()
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // 手绘风格 LOGO（任务三）：替换原 AutoStories 图标 + "Ciallo Reader"文字
-                Image(
-                    painter = painterResource(R.drawable.splash_ciallo_logo),
-                    contentDescription = "Ciallo Reader",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.width(144.dp)
-                )
-            }
-        }
     }
 }

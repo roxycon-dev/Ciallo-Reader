@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_local">Device</string>
+    <string name="service_proxy">Proxy</string>
+    <string name="service_target">Target</string>
+    <string name="service_saved">Proxy saved</string>
+    <string name="service_vault_account">Account</string>
+    <string name="service_copy_error">Copy failed</string>
+    <string name="service_vault_edit">Edit account</string>
+</resources>

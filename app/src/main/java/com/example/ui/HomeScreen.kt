@@ -1,10 +1,19 @@
 package com.example.ui
 
+import com.example.ui.wenku.awaitPaneSelection
+import com.example.ui.components.paperOverscroll
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.rememberCoverArtwork
+import com.example.ui.wenku.coverWash
+import com.example.ui.wenku.Face
 import com.example.i18n.readerPluralResource
 import com.example.i18n.readerStringResource
 import com.example.ui.wenku.shelfFormat
 import com.example.ui.wenku.EditorialCover
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
 import com.example.ui.shelf.shelfActions
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.i18n.tr
@@ -109,11 +118,9 @@ import com.example.ui.components.scrollTiltSource
 import com.example.ui.components.StarryNightBackground
 import com.example.ui.components.GlassDialogWindowEffect
 import com.example.ui.components.filmGrain
-import com.example.ui.components.iridescentBorder
 import com.example.ui.components.liquidGlass
 import com.example.ui.components.radialGlassScrim
 import com.example.ui.components.rememberGlassPanelBackdrop
-import com.example.ui.components.rememberIridescentColors
 import com.example.ui.theme.MintGold
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.MintSecondary
@@ -134,13 +141,20 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.lifecycleScope
 import com.example.ui.theme.AppFonts
-import me.trishiraj.shadowglow.consistentShadow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppToast
 import com.example.ui.shelf.shelfCapture
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.feedback.AppMotion
 import com.example.ui.wenku.ArchiveShelf
+import com.example.ui.wenku.LocalShelfFold
+import com.example.ui.wenku.ShelfFoldOverlay
+import com.example.ui.wenku.ShelfFold
+import com.example.ui.wenku.WenkuFlightBridge
+import com.example.ui.wenku.WenkuCoverSnapshots
+import com.example.ui.wenku.foldDestination
+import com.example.ui.wenku.rememberShelfFold
+import com.example.ui.wenku.WenkuVolumeFlightBridge
 import com.example.ui.wenku.WenkuLoadedContentSequence
 import com.example.ui.shelf.ShelfSearchField
 import com.example.ui.shelf.ShelfSearchPlane
@@ -229,12 +243,8 @@ fun HomeScreen(
     search: ShelfSearchState = rememberShelfSearchState(),
 ) {
     val str = com.example.i18n.LocalStrings.current
-    // 卡片实际圆角：飞行层的起飞形状要和它完全一致，否则第一帧会"圆角变尖角"。
-    // 排列书架上的书本转角固定 14dp（与 1.5.x 的观感一致），不再跟随「自定义卡片参数」的圆角滑条：
-    // 那个滑条一调大，书架上的书就会变得过于圆润。飞行动画的起点/落点也用同一个值，
-    // 保证首帧与卡片严丝合缝。
-    val shelfCardRadius = 14.dp
-    val reduceMotion = LocalReduceMotion.current
+    val shelfCardRadius = 6.dp
+    val reduceMotion = com.example.ui.wenku.rememberWenkuAccessibility().reduceMotion
     val shelfMotion = com.example.ui.shelf.rememberShelfMotionState()
     val streakDays by streakDaysFlow.collectAsStateWithLifecycle()
 
@@ -261,7 +271,9 @@ fun HomeScreen(
     val selectedCategory = shelfCategory
     // 第七轮第 6.1 条：不再有聚合视图"全部"——所选分类必须是真实存在的分类行；
     // 分类列表异步到达/删除后失效时回退到"默认"
-    LaunchedEffect(categories) {
+    val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(categories, paneLifecycle) {
+        paneLifecycle.awaitPaneSelection()
         val names = categories.map { it.name }
         if (names.isNotEmpty() && selectedCategory !in names) {
             onShelfCategoryChange(
@@ -301,7 +313,8 @@ fun HomeScreen(
     val refreshScope = rememberCoroutineScope()
 
     // 进入书架页触发一次收藏更新检测（限流在仓库里）
-    LaunchedEffect(Unit) {
+    LaunchedEffect(paneLifecycle) {
+        paneLifecycle.awaitPaneSelection()
         favoriteRefreshing = true
         onCheckFavoriteUpdates()
         kotlinx.coroutines.delay(1500)
@@ -385,10 +398,60 @@ fun HomeScreen(
             )
         }.distinctBy { it.id }
     }
+    // 书架排序：0=默认导入顺序 1=按标题 A-Z 2=最近阅读优先
+    var sortBy by rememberSaveable { mutableIntStateOf(0) }
+    // library_reflow.dart: keep every card anchored to its previous rect for one 420ms pass.
+    // The clock is a plain float state so `begin()` can snapshot synchronously at 0 before the
+    // order changes; the animation writes it in a coroutine.
+    val shelfReflow = com.example.ui.wenku.rememberWenkuReflowState()
+    var shelfReflowClock by remember { mutableFloatStateOf(1f) }
+    val shelfReflowScope = rememberCoroutineScope()
+    var categoryToDelete by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
+    val sortedBooks = remember(filteredBooks, sortBy) {
+        when (sortBy) {
+            1 -> sortShelfBooksByTitle(filteredBooks)
+            2 -> filteredBooks.sortedByDescending { it.lastReadTime }
+            else -> filteredBooks
+        }
+    }
+
+    val homeGridState = rememberLazyGridState()
+    val bookFold = rememberShelfFold(
+        archive = use3dShelf && shelfSelection.scope != com.example.ui.shelf.ShelfSelectionScope.BOOK,
+        locked = selectedCategoryLocked, reduce = reduceMotion, state = homeGridState,
+        scope = "shelf:$selectedCategory", section = "bookshelf_3d", books = sortedBooks
+    )
     var chapterPickerKey by remember { mutableStateOf<DownloadedComicShelfKey?>(null) }
+    val latestInaccessible by androidx.compose.runtime.rememberUpdatedState(inaccessibleCategories)
+    val previousAccess = remember { arrayOf(inaccessibleCategories) }
+    val previousFavoritesLock = remember { booleanArrayOf(favoritesLocked) }
+    val host = com.example.ui.components.LocalCatalogFlights.current
+    SideEffect {
+        if ((inaccessibleCategories - previousAccess[0]).isNotEmpty() || (favoritesLocked && !previousFavoritesLock[0])) {
+            com.example.ui.components.clearCoverFlights(host)
+            shelfSelection.exitSelection()
+        }
+        previousAccess[0] = inaccessibleCategories
+        previousFavoritesLock[0] = favoritesLocked
+    }
+    fun launchFlatBook(book: Book, bounds: androidx.compose.ui.geometry.Rect?, image: androidx.compose.ui.graphics.ImageBitmap?) {
+        if (book.category in latestInaccessible || shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE) return
+        if (!reduceMotion && bounds != null) {
+            WenkuFlightBridge.begin(book.id.toString(), bounds, image, radius = shelfCardRadius)
+        }
+        onBookClick(book)
+    }
     fun openShelfCard(book: Book) {
+        if (book.category in latestInaccessible || shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE) return
         val key = downloadedComics[book.id]?.key
         if (key != null) chapterPickerKey = key else onBookClick(book)
+    }
+    fun openGridCard(book: Book) {
+        if (book.id in downloadedComics) return openShelfCard(book)
+        val key = book.id.toString()
+        val face = bookFold.origin(book.id)
+        launchFlatBook(book, face?.fullBounds() ?: shelfSelection.coverRect(key),
+            face?.image ?: WenkuCoverSnapshots.get(key))
     }
     val chapterEntry = chapterPickerKey?.let { key ->
         downloadedComics.values.firstOrNull { it.key == key && it.key.category !in inaccessibleCategories }
@@ -402,7 +465,13 @@ fun HomeScreen(
         }
         val chapters = remember(entry, byNumber) { entry.orderedChapters(byNumber) }
         var deleteChapterId by remember(entry.key) { mutableStateOf<Int?>(null) }
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { chapterPickerKey = null }) {
+        var readingChapter by remember(entry.key) { mutableStateOf(false) }
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = {
+            if (!readingChapter && !reduceMotion && entry.key.category !in latestInaccessible)
+                WenkuVolumeFlightBridge.reverse(entry.card.id.toString())
+            chapterPickerKey = null
+        }) {
+            val closePicker = com.example.ui.components.LocalOverlayClose.current
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().wenkuPagePart(0), verticalAlignment = Alignment.CenterVertically) {
                     Text(entry.card.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -420,7 +489,7 @@ fun HomeScreen(
                     }
                 }
                 LazyColumn(
-                    Modifier.fillMaxWidth().wenkuPagePart(1)
+                    Modifier.fillMaxWidth().wenkuPagePart(1).paperOverscroll(allowStart = false)
                         .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp),
                 ) {
                     items(chapters, key = { it.id }) { book ->
@@ -438,7 +507,22 @@ fun HomeScreen(
                                     wenkuSymbol = WenkuSymbol.Delete,
                                 )
                             },
-                            modifier = Modifier.clickableRowFeedback(onClick = paperDismiss { onBookClick(book) }),
+                            modifier = Modifier.clickableRowFeedback(onClick = {
+                                readingChapter = true
+                                closePicker {
+                                    if (book.category !in latestInaccessible) {
+                                        val card = entry.card.id.toString()
+                                        if (use3dShelf) {
+                                            WenkuVolumeFlightBridge.routeToChapter(card, book.id.toString())
+                                            onBookClick(book)
+                                        } else {
+                                            val face = bookFold.origin(entry.card.id)
+                                            launchFlatBook(book, face?.fullBounds() ?: shelfSelection.coverRect(card),
+                                                face?.image ?: WenkuCoverSnapshots.get(card))
+                                        }
+                                    }
+                                }
+                            }),
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
@@ -459,23 +543,6 @@ fun HomeScreen(
                     str.t("取消"), onClick = paperDismiss {}, modifier = Modifier.fillMaxWidth(),
                 )
             }
-        }
-    }
-
-    // 书架排序：0=默认导入顺序 1=按标题 A-Z 2=最近阅读优先
-    var sortBy by rememberSaveable { mutableIntStateOf(0) }
-    // library_reflow.dart: keep every card anchored to its previous rect for one 420ms pass.
-    // The clock is a plain float state so `begin()` can snapshot synchronously at 0 before the
-    // order changes; the animation writes it in a coroutine.
-    val shelfReflow = com.example.ui.wenku.rememberWenkuReflowState()
-    var shelfReflowClock by remember { mutableFloatStateOf(1f) }
-    val shelfReflowScope = rememberCoroutineScope()
-    var categoryToDelete by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
-    val sortedBooks = remember(filteredBooks, sortBy) {
-        when (sortBy) {
-            1 -> sortShelfBooksByTitle(filteredBooks)
-            2 -> filteredBooks.sortedByDescending { it.lastReadTime }
-            else -> filteredBooks
         }
     }
 
@@ -518,12 +585,16 @@ fun HomeScreen(
 
     // 「我喜欢的」复用同一台 3D 书架：收藏不是 Book，这里映射成书架条目
     // （id 用负的稳定 hash，避免和真实 book.id 撞；只用于绘制与点击回查）。
-    val favShelfBooks = remember(favSorted) {
-        favSorted.map { item ->
+    val favShelfBooks = remember(favSorted, favoritesLocked) {
+        val used = hashSetOf<Int>()
+        if (favoritesLocked) emptyList() else favSorted.map { item ->
+            // Distinct source keys can share a Java hash; never animate or open the wrong card.
+            var id = item.key.hashCode() or Int.MIN_VALUE
+            while (!used.add(id)) id = if (id == -1) Int.MIN_VALUE else id + 1
             val fav = item.favorite
             val cover = fav.localThumbPath ?: fav.coverUrl
             com.example.data.Book(
-                id = item.key.hashCode() or Int.MIN_VALUE,
+                id = id,
                 title = fav.title,
                 author = fav.author.ifBlank { str.t("未知作者") },
                 filePath = "",
@@ -535,7 +606,8 @@ fun HomeScreen(
             )
         }
     }
-    val favById = remember(favSorted) { favShelfBooks.zip(favSorted).associate { it.first.id to it.second } }
+    val favById = remember(favSorted, favShelfBooks) { favShelfBooks.zip(favSorted).associate { it.first.id to it.second } }
+    val favIdByKey = remember(favById) { favById.entries.associate { it.value.key to it.key } }
 
 
     categoryToDelete?.let { cat ->
@@ -721,8 +793,9 @@ fun HomeScreen(
      *
      * 只在分类列表已经加载出来之后才动手（否则一上来会把所有书都当孤儿）。
      */
-    LaunchedEffect(books, categories) {
+    LaunchedEffect(books, categories, paneLifecycle) {
         if (categories.isEmpty()) return@LaunchedEffect
+        paneLifecycle.awaitPaneSelection()
         val names = categories.map { it.name }.toHashSet()
         val orphans = books.filter { it.category !in names }
         if (orphans.isNotEmpty()) {
@@ -739,18 +812,37 @@ fun HomeScreen(
      * 把"现在真实存在的 key"交给宿主裁一遍。
      * 用 remember 包住，避免每次重组都新建一个 Set 把宿主的 LaunchedEffect 反复重启。
      */
-    val shelfAliveKeys = remember(sortedBooks, favSorted) {
-        val s = HashSet<String>()
-        sortedBooks.forEach { s.add(it.id.toString()) }
-        favSorted.forEach { s.add(com.example.ui.shelf.favShelfKey(it.key)) }
-        s
+    val favoriteFold = rememberShelfFold(
+        archive = use3dFavorites && shelfSelection.scope != com.example.ui.shelf.ShelfSelectionScope.FAV,
+        locked = favoritesLocked, reduce = reduceMotion, state = homeGridState,
+        scope = "favorites:$favoriteCategory", section = "favorites_3d", books = favShelfBooks
+    ) { com.example.ui.shelf.favShelfKey(favById.getValue(it.id).key) }
+    SideEffect {
+        val browsing = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE
+        bookFold.acceptsInput = browsing && !selectedCategoryLocked
+        favoriteFold.acceptsInput = browsing && !favoritesLocked
+    }
+    val favoritesAccessible by androidx.compose.runtime.rememberUpdatedState(!favoritesLocked)
+    fun openFavoriteCard(item: com.example.data.favorite.FavoriteItem, fromGrid: Boolean) {
+        if (!favoritesAccessible || shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE) return
+        if (fromGrid && !reduceMotion) {
+            val face = favIdByKey[item.key]?.let { favoriteFold.origin(it) }
+            host?.launch(item.favorite.sourceId, item.favorite.comicId, face?.fullBounds(), face?.image)
+        }
+        onOpenFavorite(item)
+    }
+    val shelfAliveKeys = remember(sortedBooks, favSorted, bookFold.archive, favoriteFold.archive, favoritesLocked) {
+        buildSet {
+            if (!bookFold.archive) sortedBooks.forEach { add(it.id.toString()) }
+            if (!favoriteFold.archive && !favoritesLocked)
+                favSorted.forEach { add(com.example.ui.shelf.favShelfKey(it.key)) }
+        }
     }
 
     /** 书架网格自身在窗口中的位置（命中兜底要用） */
     var booksGridRoot by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     // 主书架滚动 → 卡片惯性倾斜信号源（任务书「整卡倾斜」§2）；同时驱动头部折叠（原声明在内容分支内，头部够不到，上提）
-    val homeGridState = rememberLazyGridState()
     homeGridState.scrollTiltSource()
     val homeHeaderCollapsedSource = rememberHeaderCollapsedSource(homeGridState)
 
@@ -769,7 +861,7 @@ fun HomeScreen(
             if (root.x >= ox && root.x <= ox + info.size.width &&
                 root.y >= oy && root.y <= oy + info.size.height
             ) {
-                hit = info.key.toString()
+                hit = info.key.toString().takeIf { it in shelfAliveKeys }
                 break
             }
         }
@@ -782,8 +874,7 @@ fun HomeScreen(
             categories = categories.map { it.name },
             currentCategory = selectedCategory,
             showFavoriteTarget = true,
-            gesturesEnabled = !search.mounted && !(use3dShelf && use3dFavorites &&
-                shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE),
+            gesturesEnabled = !search.mounted && !(bookFold.archive && favoriteFold.archive),
             onDropToCategory = drop@{ keys, name ->
                 // ⚠️ 最后一道保险：落点矩形可能残留（分类被删了、改名了，矩形还在），
                 // 一旦把书写进一个**不存在的分类名**，它在任何分类下都不显示 ——
@@ -882,7 +973,7 @@ fun HomeScreen(
                     val fav = favSorted.find { com.example.ui.shelf.favShelfKey(it.key) == key }
                     when {
                         fav == null -> Unit
-                        shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE -> onOpenFavorite(fav)
+                        shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE -> openFavoriteCard(fav, true)
                         shelfSelection.isRecentAutoSelect() -> Unit
                         else -> shelfSelection.toggle(key)
                     }
@@ -891,21 +982,7 @@ fun HomeScreen(
                     when {
                         tapped == null -> Unit
                         shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE -> {
-                            // R14：封面飞行入口（仅小说；漫画走 comic_reader，没有落点）。
-                            // 几何直接读封面登记表，贴图读 WenkuCoverSnapshots 里已光栅化的那一张；
-                            // 覆盖层等到阅读器 arrive() 之后才真正开画。
-                            if (!tapped.isComic) {
-                                val cover = shelfSelection.coverRect(key)
-                                if (cover != null) {
-                                    com.example.ui.wenku.WenkuFlightBridge.begin(
-                                        bookKey = key,
-                                        bounds = cover,
-                                        image = com.example.ui.wenku.WenkuCoverSnapshots.get(key),
-                                        radius = shelfCardRadius
-                                    )
-                                }
-                            }
-                            openShelfCard(tapped)
+                            openGridCard(tapped)
                         }
                         // 长按刚自动选中这本，紧随其后的抬手不算一次点击（否则会立刻取消选中）
                         shelfSelection.isRecentAutoSelect() -> Unit
@@ -914,7 +991,11 @@ fun HomeScreen(
                 }
             },
             scrollBy = { homeGridState.scrollBy(it) },
-            coverOf = { key -> ShelfDragCover(books = shelfCards, key = key, favorites = favSorted) },
+            coverOf = { key ->
+                val protected = if (com.example.ui.shelf.isFavShelfKey(key)) favoritesLocked
+                    else shelfCards.none { it.id.toString() == key && it.category !in inaccessibleCategories }
+                if (!protected) ShelfDragCover(books = shelfCards, key = key, favorites = favSorted)
+            },
             modifier = Modifier.fillMaxSize(),
         ) { itemBounds ->
                     // 整页内容 + 多选浮层同处一个 Box：浮层用 align 叠上去，
@@ -985,7 +1066,7 @@ fun HomeScreen(
                             inaccessibleCategories = inaccessibleCategories,
                             favoritesLocked = favoritesLocked,
                             onBookClick = { book -> dismissSearchKeyboard(); openShelfCard(book) },
-                            onFavoriteClick = { item -> dismissSearchKeyboard(); onOpenFavorite(item) },
+                            onFavoriteClick = { item -> dismissSearchKeyboard(); openFavoriteCard(item, false) },
                             modifier = Modifier.weight(1f)
                         ) {
                         Box(Modifier.fillMaxSize()) {
@@ -1064,14 +1145,7 @@ fun HomeScreen(
 
                             // 第七轮第 6.3 条：Herostr.t("正在阅读")卡片同样是内容泄漏面——
                             // 其书籍所在分类处于锁定态时整卡隐藏（PIN 解锁后恢复）
-                            val heroCategoryLocked = remember(
-                                currentlyReading.category, privacyModeEnabled,
-                                protectedCategoryNames, unlockedCategoryIds, categories
-                            ) {
-                                if (!privacyModeEnabled) false
-                                else if (currentlyReading.category !in protectedCategoryNames) false
-                                else categories.find { it.name == currentlyReading.category }?.id !in unlockedCategoryIds
-                            }
+                            val heroCategoryLocked = currentlyReading.category in inaccessibleCategories
 
                             // 第九轮修复⑤续：曾在此处叠加"内容纱罩"全尺寸渐变矩形（浅色主题下
                             // 呈半透明白色大矩形盖住整个内容区，用户反馈遮挡/点击异常）——已从
@@ -1105,6 +1179,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(horizontal = shelfSidePadding)
+                                    .paperOverscroll(enabled = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE)
                                     .onGloballyPositioned { booksGridRoot = it.positionInRoot() },
                                 // 3D 书架自带标题条：不给底部留白的话，它会正好压在悬浮 Tab 栏下面。
                                 contentPadding = PaddingValues(bottom = LocalAppBottomInset.current + 8.dp),
@@ -1125,14 +1200,26 @@ fun HomeScreen(
                                             null
                                         }
                                     }
-                                    val heroHasValidCover = heroCoverData != null
 
                                     val context = androidx.compose.ui.platform.LocalContext.current
                                     val heroImageRequest = remember(heroCoverData, heroPixels, context) {
                                         heroCoverData?.let { heroPixels.request(context, it, crossfade = true) }
                                     }
 
+                                    val heroArt = rememberCoverArtwork(
+                                        "shelf:" + currentlyReading.id, heroImageRequest, currentlyReading.title
+                                    )
+                                    val heroFace = remember(currentlyReading.id, heroImageRequest) { ShelfFold.Face() }
+                                    val openHero: () -> Unit = {
+                                        launchFlatBook(currentlyReading, heroFace.fullBounds(), heroFace.image)
+                                    }
                                     Column {
+                                        Text(
+                                            "00 / NOW READING", fontFamily = AppFonts.Default,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "'tnum','lnum'"),
+                                            fontWeight = FontWeight.SemiBold, letterSpacing = 1.4.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                         Text(
                                             text = str.t("正在阅读"),
                                             fontSize = 20.sp,
@@ -1144,68 +1231,28 @@ fun HomeScreen(
 
                                         GlassCard(
                                             modifier = Modifier
-                                                .fillMaxWidth(),
+                                                .fillMaxWidth().testTag("shelf_hero_card")
+                                                .semantics {
+                                                    if (!selectionVisible) {
+                                                        role = Role.Button
+                                                        onClick(label = str.t("继续阅读"), action = null)
+                                                    }
+                                                },
                                             shape = RoundedCornerShape(20.dp),
-                                            contentPadding = PaddingValues(16.dp)
+                                            onClick = openHero.takeUnless { selectionVisible },
+                                            contentPadding = PaddingValues(0.dp)
                                         ) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier.fillMaxWidth().coverWash(heroArt.color).padding(16.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                // Large exquisite procedural book cover with light novel style
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(width = 110.dp, height = 155.dp)
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                colors = listOf(
-                                                                    MintSecondary,
-                                                                    Color(0xFF1B143F),
-                                                                    MintPrimary
-                                                                )
-                                                            ),
-                                                            RoundedCornerShape(12.dp)
-                                                        )
-                                                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                                        .consistentShadow(6.dp, RoundedCornerShape(12.dp))
-                                                        .clip(RoundedCornerShape(12.dp)),
-                                                    contentAlignment = Alignment.Center
+                                                BookCoverFrame(
+                                                    Modifier.size(width = 110.dp, height = 155.dp).testTag("shelf_hero_face")
+                                                        .onGloballyPositioned { heroFace.coordinates = it },
+                                                    reflected = heroArt.color, elevation = 6.dp
                                                 ) {
-                                                    if (heroHasValidCover && heroImageRequest != null) {
-                                                        AsyncImage(
-                                                            model = heroImageRequest,
-                                                            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                                                            contentDescription = currentlyReading.title,
-                                                            modifier = Modifier.fillMaxSize(),
-                                                            contentScale = ContentScale.Crop
-                                                        )
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxSize()
-                                                                .background(
-                                                                    Brush.horizontalGradient(
-                                                                        colors = listOf(
-                                                                            Color.Black.copy(alpha = 0.15f),
-                                                                            Color.Transparent,
-                                                                            Color.Black.copy(alpha = 0.05f)
-                                                                        ),
-                                                                        startX = 0f,
-                                                                        endX = 40f
-                                                                    )
-                                                                )
-                                                        )
-                                                    } else {
-                                                        EditorialCover(currentlyReading.title, currentlyReading.author, currentlyReading.shelfFormat())
-                                                    }
-
-                                                    // Decorative spine overlay on top of everything
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxHeight()
-                                                            .width(6.dp)
-                                                            .background(Color.Black.copy(alpha = 0.15f))
-                                                            .align(Alignment.CenterStart)
-                                                    )
+                                                    heroArt.Face(currentlyReading.title, currentlyReading.author, currentlyReading.shelfFormat(),
+                                                        onImage = { heroFace.image = it })
                                                 }
 
                                                 Spacer(modifier = Modifier.width(16.dp))
@@ -1264,7 +1311,8 @@ fun HomeScreen(
 
                                                     com.example.ui.wenku.WenkuPillButton(
                                                         text = str.t("继续阅读"),
-                                                        onClick = { onBookClick(currentlyReading) },
+                                                        onClick = openHero,
+                                                        enabled = !selectionVisible,
                                                         primary = true,
                                                         modifier = Modifier.align(Alignment.End)
                                                     )
@@ -1282,9 +1330,10 @@ fun HomeScreen(
                                             readerPluralResource(R.plurals.shelf_book_count, sortedBooks.size, sortedBooks.size),
                                         ) {
                                             ShelfViewControl(use3dShelf) {
-                                                use3dShelf = !use3dShelf
-                                                shelfPrefs.shelfUses3dView = use3dShelf
-                                                com.example.ui.wenku.WenkuVolumeFlightBridge.cancel()
+                                                if (WenkuVolumeFlightBridge.request == null && host?.request == null) {
+                                                    use3dShelf = !use3dShelf
+                                                    shelfPrefs.shelfUses3dView = use3dShelf
+                                                }
                                             }
                                         }
                                         FlowRow(
@@ -1385,6 +1434,7 @@ fun HomeScreen(
                                                     onLongClick = { categorySheetFor = cat },
                                                     modifier = if (isCurrentCategory) Modifier
                                                     else shelfSelection.dropTargetModifier(dropId),
+                                                    dropPulse = shelfSelection.pulseFor(dropId),
                                                     dropHighlight = !isCurrentCategory &&
                                                         shelfSelection.hoverTarget == dropId,
                                                 )
@@ -1393,18 +1443,19 @@ fun HomeScreen(
                                     }
                                 }
 
-                                if (sortedBooks.isNotEmpty() && !selectedCategoryLocked && use3dShelf &&
-                                    shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE) {
+                                if (sortedBooks.isNotEmpty() && !selectedCategoryLocked && bookFold.archive) {
                                     item(span = { GridItemSpan(maxLineSpan) }, key = "bookshelf_3d") {
-                                        ArchiveShelf(
-                                            books = sortedBooks,
-                                            onBookClick = ::openShelfCard,
-                                            modifier = Modifier.fillMaxWidth().wenkuReveal(0),
-                                            scopeKey = "shelf:$selectedCategory",
-                                            downloadedComicIds = downloadedComics.keys,
-                                            onManage = { shelfSelection.enterSelection(it.id.toString()) },
-                                            onShowAll = { use3dShelf = false; shelfPrefs.shelfUses3dView = false },
-                                        )
+                                        androidx.compose.runtime.CompositionLocalProvider(LocalShelfFold provides bookFold) {
+                                            ArchiveShelf(
+                                                books = sortedBooks,
+                                                onBookClick = ::openShelfCard,
+                                                modifier = Modifier.fillMaxWidth().wenkuReveal(0).foldDestination(bookFold),
+                                                scopeKey = "shelf:$selectedCategory",
+                                                downloadedComicIds = downloadedComics.keys,
+                                                onManage = { shelfSelection.enterSelection(it.id.toString()) },
+                                                onShowAll = { use3dShelf = false; shelfPrefs.shelfUses3dView = false },
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1483,7 +1534,7 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    if (!use3dShelf || shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE) {
+                                    if (!bookFold.archive) {
                                     itemsIndexed(
                                         items = sortedBooks,
                                         key = { _, book -> book.id },
@@ -1494,6 +1545,7 @@ fun HomeScreen(
                                             state = shelfReflow,
                                             order = index
                                         ) {
+                                        val face = bookFold.face(book.id)
                                         val coverData = remember(book.coverUri, book.isCoverValid) {
                                             if (book.coverUri.isNullOrEmpty()) null
                                             else if (book.coverUri!!.startsWith("content://")) {
@@ -1505,7 +1557,6 @@ fun HomeScreen(
                                                 null
                                             }
                                         }
-                                        val hasValidCover = coverData != null
 
                                         val context = androidx.compose.ui.platform.LocalContext.current
                                         val imageRequest = remember(coverData, cardPixels, context) {
@@ -1563,10 +1614,11 @@ fun HomeScreen(
                                         Box(modifier = Modifier.fillMaxWidth()
                                             .wenkuReveal(index)
                                             .animateItem(
-                                                fadeInSpec = if (reduceMotion || selectedCategoryLocked) null else tween(220, easing = AppMotion.easeOutCubic),
+                                                fadeInSpec = if (reduceMotion || selectedCategoryLocked || bookFold.active) null else tween(220, easing = AppMotion.easeOutCubic),
                                                 placementSpec = if (reduceMotion || shelfSelection.phase == com.example.ui.shelf.ShelfPhase.DRAGGING) null else AppMotion.reorder(),
-                                                fadeOutSpec = if (reduceMotion || selectedCategoryLocked) null else tween(150),
+                                                fadeOutSpec = if (reduceMotion || selectedCategoryLocked || use3dShelf) null else tween(150),
                                             )
+                                            .foldDestination(bookFold)
                                             .shelfCapture(shelfMotion, book.id.toString())) {
                                             Column(
                                                 modifier = Modifier
@@ -1577,13 +1629,13 @@ fun HomeScreen(
                                                         alpha = dimAlpha
                                                     }
                                                     .then(itemBounds(book.id.toString()))
-                                                    .shelfActions(shelfSelection, book.id.toString(), book.title) { openShelfCard(book) },
+                                                    .shelfActions(shelfSelection, book.id.toString(), book.title) { openGridCard(book) },
                                                 horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
                                             val isThemeDark = com.example.ui.theme.LocalAppDarkTheme.current
                                             // 设置 →「自定义卡片参数」实时生效：圆角/不透明度/主题色叠加/压力形变。
                                             val cardTweaks = com.example.ui.components.LocalCardTweaks.current
-                                            val cardShape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                                            val shelfArt = rememberCoverArtwork("shelf:" + book.id, imageRequest, book.title)
                                             val coverGradColors = if (isThemeDark) {
                                                 listOf(
                                                     com.example.ui.wenku.WenkuTokens.RaisedDark.copy(alpha = cardTweaks.cardAlpha),
@@ -1598,89 +1650,32 @@ fun HomeScreen(
                                                 )
                                             }
                                 
-                                            var boxModifier = Modifier
-                                                .aspectRatio(0.72f)
-                                                .fillMaxWidth()
-                                            // R14：这张封面的「起飞」不再交给 sharedElement —— Compose 的共享元素只能插值矩形，
-                                            // 做不出纸张网格的弯曲/抬升，而且会和覆盖层叠成两张封面。现在由 WenkuFlightBridge.begin
-                                            // + 根部的 WenkuFlightOverlay 整块接管；该 key 的 sharedElement 在两端都已移除。
-                                            boxModifier = boxModifier
-                                                // 第七轮第 5.4 条：封面卡片质感——更大圆角 + 更柔和的
-                                                // 双层阴影（环境 + 投射），"书架上的书"更立体安静
-                                                .consistentShadow(
-                                                    elevation = 8.dp,
-                                                    shape = cardShape,
-                                                    ambientColor = Color.Black.copy(alpha = 0.10f),
-                                                    spotColor = Color.Black.copy(alpha = 0.16f)
-                                                )
-                                                .clip(cardShape)
-                                                .background(androidx.compose.ui.graphics.Brush.verticalGradient(colors = coverGradColors))
-                                                .border(1.dp, Color.Black.copy(alpha = 0.07f), cardShape)
-                                                // 单独登记**封面**几何（不是整张卡）。
-                                                // 归位动画的落点必须是封面中心：整卡含书名那一行，
-                                                // 中心比封面低，用它当落点会让书飞到比原位低半张封面的地方，
-                                                // 动画一结束就"从下面瞬移到上面"。
-                                                .then(shelfSelection.coverBoundsModifier(book.id.toString()))
-
-                                            Box(
-                                                modifier = boxModifier,
-                                                contentAlignment = Alignment.Center
+                                            // Register only the cover face, never the title below it: the flight
+                                            // overlay and the multi-select drag use these exact landing bounds.
+                                            BookCoverFrame(
+                                                modifier = Modifier.aspectRatio(.72f).fillMaxWidth()
+                                                    .onGloballyPositioned { face.coordinates = it }
+                                                    .then(shelfSelection.coverBoundsModifier(book.id.toString())),
+                                                reflected = shelfArt.color,
+                                                elevation = 8.dp,
+                                                background = Brush.verticalGradient(coverGradColors)
                                             ) {
-                                                if (hasValidCover && imageRequest != null) {
-                                                    // cover_arrival.dart: one 420ms plane reveal for the decoded frame.
-                                                    // The wrapper now draws content untouched until `ready`, so a missing
-                                                    // state signal costs the animation, never the cover itself.
-                                                    val coverPainter = coil.compose.rememberAsyncImagePainter(
-                                                        model = imageRequest, contentScale = ContentScale.Crop,
-                                                        filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
-                                                    )
-                                                    // R14：把这张已解码的封面登记成飞行贴图（一次光栅化），
-                                                    // 点击时 WenkuFlightBridge.begin 直接取用，不在点击路径上解码。
+                                                val coverPainter = shelfArt.painter
+                                                if (coverPainter != null && coverPainter.state !is coil.compose.AsyncImagePainter.State.Error) {
                                                     com.example.ui.wenku.WenkuCoverSnapshot(
-                                                        key = book.id.toString(),
-                                                        painter = coverPainter
+                                                        key = book.id.toString(), painter = coverPainter
                                                     )
                                                     com.example.ui.wenku.WenkuCoverArrivalFrame(
                                                         frameKey = book.coverUri,
                                                         ready = coverPainter.state is coil.compose.AsyncImagePainter.State.Success,
                                                         modifier = Modifier.fillMaxSize()
                                                     ) {
-                                                        Image(
-                                                            painter = coverPainter,
-                                                            contentDescription = book.title,
-                                                            modifier = Modifier.fillMaxSize(),
-                                                            contentScale = ContentScale.Crop
-                                                        )
+                                                        shelfArt.Face(book.title, book.author, book.shelfFormat(),
+                                                            onImage = { face.image = it })
                                                     }
-                                                    // Subtle vertical shadow for paper depth
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxSize()
-                                                            .background(
-                                                                Brush.horizontalGradient(
-                                                                    colors = listOf(
-                                                                        Color.Black.copy(alpha = 0.15f),
-                                                                        Color.Transparent,
-                                                                        Color.Black.copy(alpha = 0.05f)
-                                                                    ),
-                                                                    startX = 0f,
-                                                                    endX = 40f
-                                                                )
-                                                            )
-                                                    )
                                                 } else {
-                                                    EditorialCover(book.title, book.author, book.shelfFormat())
+                                                    EditorialCover(book.title, book.author, book.shelfFormat()) { face.image = it }
                                                 }
-
-                                                // Cover Spine shadow overlay on top of everything
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxHeight()
-                                                        .width(4.dp)
-                                                        .background(Color.Black.copy(alpha = 0.2f))
-                                                        .align(Alignment.CenterStart)
-                                                )
-
                                                 // 已喜欢 → 右下角小心形（有来源的书才可能已喜欢）
                                                 val favKey = remember(book.sourceId, book.comicId) {
                                                     if (!book.sourceId.isNullOrBlank() && !book.comicId.isNullOrBlank()) {
@@ -1737,6 +1732,7 @@ fun HomeScreen(
                                 
                                             Text(
                                                 text = book.title,
+                                                fontFamily = AppFonts.Serif,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface,
@@ -1784,11 +1780,10 @@ fun HomeScreen(
                                                     trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
                                                 )
                                             }
-                                            val isDownloadedComic = book.id in downloadedComics
-                                            if (isDownloadedComic || (book.totalChapters > 0 && book.currentChapterIndex > 0 && !book.isFinished)) {
+                                            val chapterLabel = book.shelfGridChapterLabel(str, book.id in downloadedComics)
+                                            if (chapterLabel != null) {
                                                 Text(
-                                                    text = if (isDownloadedComic) readerPluralResource(R.plurals.shelf_chapter_count, book.totalChapters, book.totalChapters)
-                                                        else "${book.currentChapterIndex}/${book.totalChapters} 章",
+                                                    text = chapterLabel,
                                                     fontSize = 9.sp,
                                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                                     textAlign = TextAlign.Center,
@@ -1818,8 +1813,10 @@ fun HomeScreen(
                                     ) {
                                         if (!favoritesLocked && favoriteItems.isNotEmpty()) {
                                             ShelfViewControl(use3dFavorites) {
-                                                use3dFavorites = !use3dFavorites
-                                                shelfPrefs.favoritesUse3dView = use3dFavorites
+                                                if (WenkuVolumeFlightBridge.request == null && host?.request == null) {
+                                                    use3dFavorites = !use3dFavorites
+                                                    shelfPrefs.favoritesUse3dView = use3dFavorites
+                                                }
                                             }
                                         }
                                     }
@@ -1891,6 +1888,7 @@ fun HomeScreen(
                                                     onClick = { favoriteCategory = name },
                                                     onLongClick = { favCategorySheetFor = name },
                                                     modifier = shelfSelection.dropTargetModifier(favDropId),
+                                                    dropPulse = shelfSelection.pulseFor(favDropId),
                                                     dropHighlight = shelfSelection.hoverTarget == favDropId,
                                                 )
                                             }
@@ -1951,20 +1949,23 @@ fun HomeScreen(
                                         testTagPrefix = "favorites_empty_state",
                                     )
                                 }
-                            } else if (use3dFavorites && shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE && favShelfBooks.isNotEmpty()) {
+                            } else if (favoriteFold.archive && favShelfBooks.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "favorites_3d") {
-                                    ArchiveShelf(
-                                        books = favShelfBooks,
-                                        onBookClick = { picked -> favById[picked.id]?.let(onOpenFavorite) },
-                                        modifier = Modifier.fillMaxWidth().wenkuReveal(0),
-                                        scopeKey = "favorites",
-                                        onManage = { book ->
-                                            favById[book.id]?.let {
-                                                shelfSelection.enterSelection(com.example.ui.shelf.favShelfKey(it.key))
-                                            }
-                                        },
-                                        onShowAll = { use3dFavorites = false; shelfPrefs.favoritesUse3dView = false }
-                                    )
+                                    androidx.compose.runtime.CompositionLocalProvider(LocalShelfFold provides favoriteFold) {
+                                        ArchiveShelf(
+                                            books = favShelfBooks,
+                                            onBookClick = { picked -> favById[picked.id]?.let { openFavoriteCard(it, false) } },
+                                            catalogKey = { picked -> favById[picked.id]?.favorite?.let { it.sourceId to it.comicId } },
+                                            modifier = Modifier.fillMaxWidth().wenkuReveal(0).foldDestination(favoriteFold),
+                                            scopeKey = "favorites:$favoriteCategory",
+                                            onManage = { book ->
+                                                favById[book.id]?.let {
+                                                    shelfSelection.enterSelection(com.example.ui.shelf.favShelfKey(it.key))
+                                                }
+                                            },
+                                            onShowAll = { use3dFavorites = false; shelfPrefs.favoritesUse3dView = false }
+                                        )
+                                    }
                                 }
                             } else {
                                 items(items = favSorted, key = { com.example.ui.shelf.favShelfKey(it.key) }, contentType = { "favcard" }) { item ->
@@ -1972,19 +1973,23 @@ fun HomeScreen(
                                     // 「我喜欢的」长按完全没反应，就是差这一步。
                                     val favKey = com.example.ui.shelf.favShelfKey(item.key)
                                     val favSelected = favKey in shelfSelection.selected
+                                    val face = favoriteFold.face(favIdByKey.getValue(item.key))
                                     com.example.ui.favorite.FavoriteCard(
                                         item = item,
                                         source = favoriteShareSource(item.favorite.sourceId),
-                                        onClick = { onOpenFavorite(item) },
+                                        onClick = { openFavoriteCard(item, true) },
                                         modifier = Modifier
                                             .animateItem(
-                                                fadeInSpec = if (reduceMotion || favoritesLocked) null else tween(220, easing = AppMotion.easeOutCubic),
+                                                fadeInSpec = if (reduceMotion || favoritesLocked || favoriteFold.active) null else tween(220, easing = AppMotion.easeOutCubic),
                                                 placementSpec = if (reduceMotion || shelfSelection.phase == com.example.ui.shelf.ShelfPhase.DRAGGING) null else AppMotion.reorder(),
-                                                fadeOutSpec = if (reduceMotion || favoritesLocked) null else tween(150),
+                                                fadeOutSpec = if (reduceMotion || favoritesLocked || use3dFavorites) null else tween(150),
                                             )
+                                            .foldDestination(favoriteFold)
                                             .shelfCapture(shelfMotion, favKey).then(itemBounds(favKey))
-                                                    .shelfActions(shelfSelection, favKey, item.favorite.title) { onOpenFavorite(item) },
-                                        coverModifier = shelfSelection.coverBoundsModifier(favKey),
+                                            .shelfActions(shelfSelection, favKey, item.favorite.title) { openFavoriteCard(item, true) },
+                                        coverModifier = shelfSelection.coverBoundsModifier(favKey)
+                                            .onGloballyPositioned { face.coordinates = it },
+                                        onCoverImage = { face.image = it },
                                         selected = favSelected,
                                         // 勾选框按**板块**判定（与书架卡片同一套规则）：
                                         // 收藏板块多选时，未选中的条目也要有白圆圈；
@@ -2233,6 +2238,10 @@ fun HomeScreen(
         }
         }
 
+        if (!search.mounted && !selectedCategoryLocked)
+            ShelfFoldOverlay(bookFold, booksGridRoot) { homeGridState.layoutInfo.viewportSize }
+        if (!search.mounted && !favoritesLocked)
+            ShelfFoldOverlay(favoriteFold, booksGridRoot) { homeGridState.layoutInfo.viewportSize }
         com.example.ui.shelf.ShelfShatterOverlay(shelfMotion, Modifier.zIndex(5f))
 
         /* ── 分类操作面板（长按分类；第七轮第 6.3 条） ── */
@@ -2407,6 +2416,14 @@ private fun CategoryNameSheet(
         WenkuTextButton(str.t("取消"), paperDismiss {}, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Close)
     }
 }
+
+/** 与 3D 书架一致：当前位置从 1 开始；下载合集始终展示下载量，不是章节索引。 */
+internal fun Book.shelfGridChapterLabel(str: com.example.i18n.StringTable, downloaded: Boolean): String? =
+    when {
+        downloaded -> str.downloadedChapterCount(totalChapters)
+        isFinished || totalChapters <= 0 -> null
+        else -> str.chapters(currentChapterIndex.coerceIn(0, totalChapters - 1) + 1, totalChapters)
+    }
 
 /** 今日阅读秒数 → 显示分钟（四舍五入到最近分钟；纯函数可单测）。
  *  验收口径：精确阅读 5 分钟（≈300s±2s）→ 显示 5，误差远小于 ±10 秒容差。 */

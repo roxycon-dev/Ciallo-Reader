@@ -47,6 +47,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         godRepository.observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Survive an immediate Back. Both ranking surfaces read this same DataStore. */
+    fun setGodRankingStyle(style: com.example.god.GodRankingStyle) {
+        viewModelScope.launch {
+            try {
+                godSettings.setRankingStyle(style)
+            } catch (_: java.io.IOException) {
+                com.example.ui.components.AppToast.makeText(
+                    getApplication<Application>(), tr("设置保存失败"), android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
     /** 删除单个神回（含封面缓存文件清理） */
     fun deleteGodMoment(moment: com.example.god.GodMomentEntity) {
         viewModelScope.launch { godRepository.delete(moment.id) }
@@ -361,6 +374,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 本次进程内已通过 PIN 验证解锁的分类 id（重启 App 即失效，需重新验证） */
     private val _unlockedCategoryIds = MutableStateFlow<Set<Int>>(emptySet())
     val unlockedCategoryIds: StateFlow<Set<Int>> = _unlockedCategoryIds.asStateFlow()
+
+    // allBooks is a UI list: its cover scan can lag and pending deletes are missing.
+    // Only privacy-sensitive public surfaces subscribe to the unfiltered key projection.
+    internal val publicationIndex: StateFlow<PublicationIndex?> by lazy {
+        publicationIndexFlow(
+            viewModelScope, repository.allBooks, repository.allCategories, database.favoriteDao().favoriteKeys(),
+        )
+    }
 
     private fun allCategoriesProtected(): StateFlow<Set<String>> = repository.allCategories
         .map { cats -> cats.filter { it.isProtected }.map { it.name }.toSet() }

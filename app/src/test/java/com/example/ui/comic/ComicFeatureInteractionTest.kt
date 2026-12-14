@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.example.ui.reader.LocalSelectionLoupeFactory
+import com.example.ui.reader.SelectionLoupe
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -115,12 +118,26 @@ class ComicFeatureInteractionTest {
     fun cropFitsShortLandscapeAndDraggingThroughTheOppositeEdgeKeepsAValidSelection() {
         val loader = ComicPageLoader(compose.activity)
         var saved: List<Float>? = null
+        // Framework Magnifier uses a real popup Surface and PixelCopy. As in
+        // InlineSelectionTest record the crop handoff here; W5ComicDeviceTest
+        // also exercises the platform implementation on a hardware window.
+        val points = mutableListOf<Offset>()
+        var released = 0
+        val loupe = object : SelectionLoupe {
+            override fun show(point: Offset) { points.add(point) }
+            override fun dismiss() { released++ }
+        }
+        val page = refs().first()
         try {
-            compose.setContent { MaterialTheme {
-                ComicCropSheet(refs().first(), loader,
-                    ComicReaderConfig(manualCrop = listOf(.2f, .2f, .8f, .8f)), {},
-                    { left, top, right, bottom -> saved = listOf(left, top, right, bottom) })
-            } }
+            compose.setContent {
+                CompositionLocalProvider(LocalSelectionLoupeFactory provides { loupe }) {
+                    MaterialTheme {
+                        ComicCropSheet(page, loader,
+                            ComicReaderConfig(manualCrop = listOf(.2f, .2f, .8f, .8f)), {},
+                            { left, top, right, bottom -> saved = listOf(left, top, right, bottom) })
+                    }
+                }
+            }
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("裁剪选区").fetchSemanticsNodes().isNotEmpty()
             }
@@ -135,6 +152,10 @@ class ComicFeatureInteractionTest {
             compose.onNodeWithText("保存").performClick()
             compose.runOnIdle {
                 val crop = saved!!
+                assertTrue(points.isNotEmpty())
+                assertEquals(1, released)
+                assertEquals(bounds.left + bounds.width * crop[2], points.last().x, 2f)
+                assertEquals(bounds.top + bounds.height * crop[1], points.last().y, 2f)
                 assertEquals(.2f, crop[0], .001f)
                 assertTrue(crop[2] - crop[0] >= .04999f)
                 assertTrue(crop[3] - crop[1] >= .04999f)

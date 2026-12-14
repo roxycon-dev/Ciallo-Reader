@@ -49,7 +49,7 @@ internal object HomeRenderRecovery {
                     frame.className.startsWith("androidx.compose.ui.graphics.") ||
                     (frame.className.startsWith("androidx.compose.ui.node.") &&
                         listOf("measure", "layout", "draw", "place").any { frame.methodName.contains(it, ignoreCase = true) }) ||
-                    listOf("GlassCard", "LiquidSegmentView", "LiquidSliderView", "PullOutRender").any {
+                    listOf("GlassCard", "LiquidSegmentView", "PullOutRender").any {
                         frame.className.startsWith("com.example.ui.components.$it")
                     } ||
                     frame.className.startsWith("com.kashif_e.backdrop.") ||

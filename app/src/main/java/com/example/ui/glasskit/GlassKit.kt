@@ -1,5 +1,8 @@
 package com.example.ui.glasskit
 
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberCrystalSurface
+import androidx.compose.ui.draw.drawWithContent
 import com.example.ui.components.pullOutClickable
 import android.provider.Settings
 import androidx.compose.animation.core.animateFloatAsState
@@ -24,13 +27,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -38,8 +41,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -52,45 +53,23 @@ import com.example.ui.components.LocalCardTweaks
 import com.example.ui.components.LocalRenderQuality
 import com.example.ui.components.liquidGlass
 import com.example.ui.components.scaledCardCorners
-import com.example.ui.components.supportsRealtimeBlur
-import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.wenku.wenkuGlassBlur
 import com.kashif_e.backdrop.Backdrop
 import com.kashif_e.backdrop.backdrops.layerBackdrop
 import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
 import com.kashif_e.backdrop.drawBackdrop
 import com.kashif_e.backdrop.effects.blur
-import com.kashif_e.backdrop.effects.lens
-import com.kashif_e.backdrop.effects.vibrancy
-import com.kashif_e.backdrop.highlight.Highlight
-import com.kashif_e.backdrop.shadow.Shadow
 import kotlinx.coroutines.flow.collectLatest
-import me.trishiraj.shadowglow.consistentShadow
 
-/* ══════════════════════════════════════════════════════════════════════════
- * GlassKit —— 与项目既有 GlassCard / liquidGlass **完全并行** 的第二套玻璃
- *
- * 为什么另起一套而不是改原有的：
- *  · 原有那套（com.example.ui.components.GlassCard / liquidGlass）被全 App 几十处
- *    调用点依赖，改动即全局回归；本次只服务「书源管理页」与「搜索历史卡」两处，
- *    因此独立成包，原有实现一行不动。
- *  · 本套使用 backdrop 库（com.kashif_e.backdrop，已 vendored 在 :backdrop 模块）
- *    的**实时图层录制**（layerBackdrop + drawBackdrop）：玻璃采样的是它背后真实
- *    渲染的内容，而不是预先模糊好的位图；并在 GPU 上叠加 vibrancy / blur / lens 折射。
- *
- * 与既有那套的差别（可感知的）：
- *  1. 形状是**连续曲率圆角**（squircle），不是普通圆角矩形；
- *  2. 边缘有真正的**透镜折射**（lens，API 33+，低版本库自动跳过）+ 方向性高光；
- *  3. 着色由中性白 / 中性深底色与应用主题色混合；
- *  4. 轮廓只有库自带高光这一圈，不再叠第二圈描边。
- *
- * ══════════════════════════════════════════════════════════════════════════ */
+/** Page-level source for management/search; the material itself is shared with Dock and Wenku. */
 
 object GlassTokens {
     val ManagementTitleHeight = 152.dp
     /** 大卡圆角（连续曲率）。 */
-    val Radius = 24.dp
+    val Radius = 16.dp
     /** 头像 / 输入框等小元素。 */
-    val InnerRadius = 12.dp
+    val InnerRadius = 10.dp
     /** 快捷入口的淡染图标底。 */
     val IconRadius = 10.dp
     /** 玻璃模糊半径。 */
@@ -140,7 +119,7 @@ object GlassTokens {
     val CardGap = 12.dp
     val ChipHeight = 26.dp
     /** 导入行（虚线）圆角。 */
-    val PillRadius = 20.dp
+    val PillRadius = 28.dp
     /** 折叠顶栏高度（不含状态栏，状态栏由调用方补）。 */
     val TopBarHeight = 64.dp
     /** 折叠顶栏的玻璃模糊（比卡片弱，只是薄薄一层）。 */
@@ -158,53 +137,57 @@ object GlassTokens {
  * CornerBasedShape 取四角半径来算 SDF 的（见 `effects/Lens.kt`），
  * 传一个普通 Shape 会直接抛 `UnsupportedOperationException`。
  *
- * 轮廓本身改用三段贝塞尔拟合超椭圆：直线段更长、拐角处曲率连续，
- * 观感比 `RoundedCornerShape` 更接近 iOS。
+ * Physical corners are kept independently, including a sheet with square lower corners.
  */
-class SquircleShape(corner: CornerSize) : CornerBasedShape(corner, corner, corner, corner) {
+class SquircleShape private constructor(
+    topStart: CornerSize, topEnd: CornerSize, bottomEnd: CornerSize, bottomStart: CornerSize
+) : CornerBasedShape(topStart, topEnd, bottomEnd, bottomStart) {
+    constructor(corner: CornerSize) : this(corner, corner, corner, corner)
 
     override fun createOutline(
-        size: Size,
-        topStart: Float,
-        topEnd: Float,
-        bottomEnd: Float,
-        bottomStart: Float,
+        size: Size, topStart: Float, topEnd: Float, bottomEnd: Float, bottomStart: Float,
         layoutDirection: LayoutDirection
     ): Outline {
-        val max = minOf(size.width, size.height) / 2f
-        val r = minOf(topStart, topEnd, bottomEnd, bottomStart, max)
-        return Outline.Generic(squirclePath(size, r))
+        val path = Path()
+        if (layoutDirection == LayoutDirection.Ltr) {
+            path.setSquircle(size, topStart, topEnd, bottomEnd, bottomStart)
+        } else {
+            path.setSquircle(size, topEnd, topStart, bottomStart, bottomEnd)
+        }
+        return Outline.Generic(path)
     }
 
     override fun copy(
-        topStart: CornerSize,
-        topEnd: CornerSize,
-        bottomEnd: CornerSize,
-        bottomStart: CornerSize
-    ): CornerBasedShape = SquircleShape(topStart)
+        topStart: CornerSize, topEnd: CornerSize, bottomEnd: CornerSize, bottomStart: CornerSize
+    ): CornerBasedShape = SquircleShape(topStart, topEnd, bottomEnd, bottomStart)
 }
 
-/** 卡片统一形状：24dp 连续曲率。 */
-val GlassCardShape: CornerBasedShape get() = SquircleShape(CornerSize(GlassTokens.Radius))
+val GlassCardShape: CornerBasedShape = PaperCrystal.Panel
 
-private fun squirclePath(size: Size, r: Float): Path = Path().apply {
+/** Reuse the same path while a menu morphs. A .72 control distance is fuller than a quarter circle. */
+internal fun Path.setSquircle(
+    size: Size, topLeft: Float, topRight: Float = topLeft,
+    bottomRight: Float = topLeft, bottomLeft: Float = topLeft
+) {
+    rewind()
     val w = size.width
     val h = size.height
-    if (r <= 0f) {
-        addRect(Rect(0f, 0f, w, h))
-        return@apply
-    }
-    // 控制点比例：0.5522 = 正圆；取 0.72 让曲线更"饱满"，接近超椭圆的连续曲率
-    val k = r * 0.72f
-    moveTo(r, 0f)
-    lineTo(w - r, 0f)
-    cubicTo(w - r + k, 0f, w, r - k, w, r)
-    lineTo(w, h - r)
-    cubicTo(w, h - r + k, w - r + k, h, w - r, h)
-    lineTo(r, h)
-    cubicTo(r - k, h, 0f, h - r + k, 0f, h - r)
-    lineTo(0f, r)
-    cubicTo(0f, r - k, r - k, 0f, r, 0f)
+    if (w <= 0f || h <= 0f) return
+    val limit = size.minDimension / 2f
+    val tl = topLeft.coerceIn(0f, limit)
+    val tr = topRight.coerceIn(0f, limit)
+    val br = bottomRight.coerceIn(0f, limit)
+    val bl = bottomLeft.coerceIn(0f, limit)
+    val k = .28f
+    moveTo(tl, 0f)
+    lineTo(w - tr, 0f)
+    if (tr > 0f) cubicTo(w - k * tr, 0f, w, k * tr, w, tr)
+    lineTo(w, h - br)
+    if (br > 0f) cubicTo(w, h - k * br, w - k * br, h, w - br, h)
+    lineTo(bl, h)
+    if (bl > 0f) cubicTo(k * bl, h, 0f, h - k * bl, 0f, h - bl)
+    lineTo(0f, tl)
+    if (tl > 0f) cubicTo(0f, k * tl, k * tl, 0f, tl, 0f)
     close()
 }
 
@@ -231,8 +214,8 @@ fun GlassKitHost(
     content: @Composable () -> Unit
 ) {
     val global = LocalGlassBackdrop.current
-    val quality = LocalRenderQuality.current
-    val pageBackdrop = rememberLayerBackdrop()
+    val access = rememberWenkuAccessibility()
+    val pageBackdrop = if (access.blurEnabled && !access.highContrast) rememberLayerBackdrop() else null
     val cs = androidx.compose.material3.MaterialTheme.colorScheme
     val dark = cs.surface.luminance() < 0.5f
     val overlay = if (dark) {
@@ -241,7 +224,7 @@ fun GlassKitHost(
         Color.White.copy(alpha = GlassTokens.PageOverlayLight)
     }
     val bg = cs.background
-    val realtime = global != null && quality.realtimeGlass && supportsRealtimeBlur
+    val realtime = global != null && pageBackdrop != null
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -250,7 +233,7 @@ fun GlassKitHost(
                 // ⚠️ 顺序不能反：layerBackdrop 在外层，liquidGlass 在内层。
                 // LayerBackdropNode.draw() 会先 drawContent()（把内层 liquidGlass 画出来），
                 // 再 recordLayer { onDraw() } 把同样内容录进纹理 —— 内层才录得进去。
-                .layerBackdrop(pageBackdrop)
+                .then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                 .then(
                     if (realtime) remember(global, overlay) {
                         Modifier.liquidGlass(
@@ -258,7 +241,8 @@ fun GlassKitHost(
                             shape = RectangleShape,
                             surfaceColor = overlay,
                             blurRadius = GlassTokens.Blur,
-                            saturation = 1.15f
+                            saturation = 1.15f,
+                            highlightEnabled = false
                         )
                     } else {
                         Modifier.background(overlay)
@@ -308,13 +292,8 @@ fun rememberReduceTransparency(): Boolean {
 }
 
 /**
- * 玻璃卡：[shape] 默认 24dp 连续曲率，中心通透、边缘折射 + 左上方向性高光。
- *
- * 卡片内部一律**不再**有第二层玻璃、渐变或描边（玻璃套玻璃会让边缘出现两圈轮廓）。
- *
- * @param interactiveHighlight 可点击卡片可开启「高光跟随手指」。库的 [Highlight] 只支持
- *   固定方向，无法指定位置，所以这里用 `onDrawFront` 自己画一圈柔和径向光；
- *   列表大卡（分组卡 / 搜索历史卡）不要开 —— 会和滚动手势抢按压。
+ * GlassKit keeps its page-local source, pointer feedback and lightweight animation mode;
+ * the silhouette, rim and cached blur are the same as all other floating surfaces.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -344,10 +323,10 @@ fun GlassKitCard(
     val kitBackdrop = LocalGlassKitBackdrop.current
     val fallbackBackdrop = LocalGlassBackdrop.current
     val backdrop = kitBackdrop ?: fallbackBackdrop
-    val quality = LocalRenderQuality.current
+    val access = rememberWenkuAccessibility()
     val reduce = rememberReduceTransparency()
     val dark = cs.surface.luminance() < 0.5f
-    val reduceMotion = LocalReduceMotion.current
+    val reduceMotion = access.reduceMotion
 
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -368,80 +347,44 @@ fun GlassKitCard(
         }
     }
 
-    val baseTint = if (reduce) {
-        if (dark) cs.surface.copy(alpha = GlassTokens.TintReduce)
-        else Color.White.copy(alpha = GlassTokens.TintReduce)
-    } else if (dark) {
-        cs.surface.copy(alpha = GlassTokens.TintDark)
-    } else {
-        Color.White.copy(alpha = GlassTokens.TintLight)
-    }
-    // API 31 以下不支持模糊：回退为近乎不透明的纯色底（文档 §9）
-    val solidBase = if (dark) cs.surface.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.78f)
+    val baseTint = cs.surface.copy(alpha = when {
+        reduce -> GlassTokens.TintReduce
+        dark -> GlassTokens.TintDark
+        else -> GlassTokens.TintLight
+    })
     val tint = lerp(baseTint, cs.primary, tweaks.tintMix).let { it.copy(alpha = it.alpha * tweaks.cardAlpha) }
-    val solidTint = lerp(solidBase, cs.primary, tweaks.tintMix).let { it.copy(alpha = it.alpha * tweaks.cardAlpha) }
-
+    val fallback = lerp(cs.surface, cs.primary, tweaks.tintMix).copy(alpha = tweaks.cardAlpha)
     val overlay = com.example.ui.components.LocalPaperOwner.current != null
-    val realtime = backdrop != null && quality.realtimeGlass && supportsRealtimeBlur
-    val glassModifier = if (realtime) {
-        Modifier.drawBackdrop(
-            backdrop = backdrop!!,
-            shape = { effectiveShape },
-            effects = {
-                if (lightweight) {
-                    // 动画中的帧：一个 shader 就够（lens 与 vibrancy 静止后再回来）
-                    blur((tweaks.blurRadiusDp.dp * 0.5f).toPx())
-                } else {
-                    vibrancy()
-                    blur(tweaks.blurRadiusDp.dp.toPx())
-                    if (!reduce) {
-                        lens(
-                            refractionHeight = GlassTokens.LensHeight.toPx(),
-                            refractionAmount = GlassTokens.LensAmount.toPx(),
-                            depthEffect = true
-                        )
-                    }
-                }
-            },
-            highlight = if (overlay) null else ({ Highlight.Default }),
-            shadow = { Shadow.Default },
-            layerBlock = { scaleX = press; scaleY = press },
-            onDrawSurface = { drawRect(tint) },
-            onDrawFront = if (interactiveHighlight && !overlay) {
-                {
-                    val p = pressPoint
-                    if (p != Offset.Unspecified) {
-                        val outline = effectiveShape.createOutline(size, layoutDirection, this)
-                        val path = Path().apply { addOutline(outline) }
-                        val radius = size.minDimension * 0.5f * tweaks.pressRadius
-                        clipPath(path) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(Color.White.copy(alpha = 0.16f * tweaks.pressStrength), Color.Transparent),
-                                    center = p,
-                                    radius = radius
-                                ),
-                                radius = radius,
-                                center = p,
-                                blendMode = BlendMode.Screen
-                            )
-                        }
-                    }
-                }
-            } else null
-        )
-    } else {
-        Modifier
-            .consistentShadow(
-                elevation = 2.dp,
-                shape = effectiveShape,
-                ambientColor = Color.Black.copy(alpha = 0.06f),
-                spotColor = Color.Black.copy(alpha = 0.12f)
-            )
-            .clip(effectiveShape)
-            .background(solidTint)
-            .graphicsLayer { scaleX = press; scaleY = press }
-    }
+    val material = rememberCrystalSurface(
+        shape = effectiveShape,
+        source = backdrop,
+        tint = tint,
+        fallback = fallback,
+        blur = tweaks.blurRadiusDp.dp * (if (lightweight) .5f else 1f),
+        lightweight = lightweight,
+        lensHeight = GlassTokens.LensHeight,
+        lensAmount = if (reduce) 0.dp else GlassTokens.LensAmount,
+        rimEnabled = !overlay
+    )
+    val touchLight = if (!interactiveHighlight || overlay || reduceMotion || access.highContrast) Modifier
+        else Modifier.drawWithContent {
+            drawContent()
+            val p = pressPoint
+            val radius = size.minDimension * .5f * tweaks.pressRadius
+            if (p != Offset.Unspecified && radius > 0f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(PaperCrystal.WarmWhite.copy(alpha = (.16f * tweaks.pressStrength).coerceIn(0f, 1f)), Color.Transparent),
+                        center = p, radius = radius
+                    ),
+                    radius = radius,
+                    center = p,
+                    blendMode = BlendMode.Screen
+                )
+            }
+        }
+    val glassModifier = Modifier.graphicsLayer { scaleX = press; scaleY = press }
+        .then(material).then(touchLight)
 
     Column(
         modifier = modifier
@@ -481,39 +424,40 @@ fun GlassTopBarStrip(
     val kitBackdrop = LocalGlassKitBackdrop.current
     val fallbackBackdrop = LocalGlassBackdrop.current
     val backdrop = kitBackdrop ?: fallbackBackdrop
-    val quality = LocalRenderQuality.current
+    val access = rememberWenkuAccessibility()
     val reduce = rememberReduceTransparency()
     val cs = androidx.compose.material3.MaterialTheme.colorScheme
-    val dark = cs.surface.luminance() < 0.5f
-    val tint = if (reduce) {
-        cs.background.copy(alpha = 0.92f)
-    } else {
-        cs.background.copy(alpha = 0.60f)
+    val tint = when {
+        access.highContrast -> cs.background
+        reduce -> cs.background.copy(alpha = 0.92f)
+        else -> cs.background.copy(alpha = 0.60f)
     }
-    val realtime = backdrop != null && quality.realtimeGlass && supportsRealtimeBlur
-
-    Box(
-        modifier = modifier.then(
-            if (realtime) {
-                Modifier.drawBackdrop(
-                    backdrop = backdrop!!,
+    val fraction = collapsedFraction.coerceIn(0f, 1f)
+    val strip = if (backdrop != null && access.blurEnabled && !access.highContrast) {
+        val currentTint = rememberUpdatedState(tint)
+        val opacity = rememberUpdatedState(fraction)
+        remember(backdrop) {
+            // Fade the composed layer; alpha never needs an inverse sampling transform.
+            Modifier.graphicsLayer { alpha = opacity.value }
+                .drawBackdrop(
+                    backdrop = backdrop,
                     shape = { RectangleShape },
-                    effects = { blur(GlassTokens.TopBarBlur.toPx()) },
-                    layerBlock = { alpha = collapsedFraction },
-                    onDrawSurface = { drawRect(tint) }
+                    effects = { wenkuGlassBlur(GlassTokens.TopBarBlur.toPx()) },
+                    onDrawSurface = { drawRect(currentTint.value) }
                 )
-            } else {
-                Modifier.background(tint.copy(alpha = tint.alpha * collapsedFraction))
-            }
-        )
-    ) {
+        }
+    } else {
+        Modifier.background(tint.copy(alpha = tint.alpha * fraction))
+    }
+
+    Box(modifier = modifier.then(strip)) {
         // 底部分割线：随折叠进度淡入，避免展开时顶栏出现一条硬边
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .height(GlassTokens.Hairline)
-                .background(cs.onSurface.copy(alpha = 0.10f * collapsedFraction))
+                .background(cs.onSurface.copy(alpha = 0.10f * fraction))
         )
     }
 }

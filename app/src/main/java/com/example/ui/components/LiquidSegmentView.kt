@@ -55,10 +55,13 @@ internal class LiquidSegmentView(context: Context) : View(context) {
     }
 
     fun configure(items: List<LiquidSegmentOption>, selected: Int, base: Int, accent: Int, ink: Int,
-                  secondary: Int, isDark: Boolean, textSp: Float, reduced: Boolean, enabled: Boolean, opticalEffects: Boolean) {
+                  secondary: Int, isDark: Boolean, textSp: Float, reduced: Boolean, enabled: Boolean, opticalEffects: Boolean,
+                  labelFace: Typeface = Typeface.DEFAULT_BOLD) {
         val density = resources.displayMetrics.density
         val fs = resources.configuration.fontScale
-        val textureChanged = options != items || baseColor != base || dark != isDark || fontSp != textSp || scale != density || fontScale != fs || useOptics != opticalEffects
+        val fontChanged = glyphPaint.typeface != labelFace
+        if (fontChanged) glyphPaint.typeface = labelFace
+        val textureChanged = fontChanged || options != items || baseColor != base || dark != isDark || fontSp != textSp || scale != density || fontScale != fs || useOptics != opticalEffects
         val colorChanged = accentColor != accent || inkColor != ink || secondaryColor != secondary
         val countChanged = options.size != items.size
         options = items; baseColor = base; accentColor = accent; inkColor = ink; secondaryColor = secondary
@@ -132,7 +135,6 @@ internal class LiquidSegmentView(context: Context) : View(context) {
         c.restore(); paint.style = Paint.Style.FILL; paint.shader = null
         val gc = Canvas(glyphs)
         glyphPaint.color = Color.WHITE
-        glyphPaint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
         options.forEachIndexed { i, option ->
             glyphPaint.textSize = fontSp * fontScale * scale
             // Leave a little breathing room even with long labels or a large system font.

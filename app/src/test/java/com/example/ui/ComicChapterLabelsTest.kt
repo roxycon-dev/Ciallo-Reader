@@ -178,7 +178,10 @@ class ComicChapterLabelsTest {
             }
         }
         compose.onNodeWithText("在线目录的简介").assertIsDisplayed()
-        compose.onNodeWithText("书签").performClick()
+        // The compact catalog intentionally keeps its search and filter controls behind this toggle.
+        compose.onNodeWithText("书签").assertDoesNotExist()
+        compose.onNodeWithText("目录工具").assertIsDisplayed().performClick()
+        compose.onNodeWithText("书签").assertIsDisplayed().performClick()
         compose.onNodeWithText("曙光").assertDoesNotExist()
         compose.onNodeWithText("归途").assertIsDisplayed()
         compose.onNodeWithText("全部").performClick()
@@ -203,7 +206,9 @@ class ComicChapterLabelsTest {
                 )
             }
         }
-        compose.onNodeWithText("未下载").performClick()
+        compose.onNodeWithText("未下载").assertDoesNotExist()
+        compose.onNodeWithText("目录工具").assertIsDisplayed().performClick()
+        compose.onNodeWithText("未下载").assertIsDisplayed().performClick()
         compose.onNodeWithText("午后").assertDoesNotExist()
         compose.onAllNodesWithContentDescription("下载")[0].performClick()
         compose.runOnIdle { assertEquals(listOf(listOf("a")), requested) }

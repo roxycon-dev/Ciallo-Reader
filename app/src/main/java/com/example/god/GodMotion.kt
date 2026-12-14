@@ -1,7 +1,7 @@
 package com.example.god
 
 import androidx.compose.material3.MaterialTheme
-import com.example.ui.theme.luminance
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring

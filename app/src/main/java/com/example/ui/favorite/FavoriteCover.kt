@@ -1,5 +1,8 @@
 package com.example.ui.favorite
 
+import com.example.ui.wenku.EditorialCover
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.Box
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,13 +52,15 @@ internal suspend fun favoriteCoverRequest(context: Context, data: String, source
 @Composable
 internal fun FavoriteCover(
     local: String?, remote: String?, sourceId: String, source: BookSource?,
-    title: String, modifier: Modifier,
+    title: String, modifier: Modifier, author: String = "",
+    onImage: ((androidx.compose.ui.graphics.ImageBitmap?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var skipLocal by remember(local, remote) { mutableStateOf(false) }
     var attempt by remember(local, remote, source) { mutableStateOf(0) }
     var failed by remember(local, remote, source) { mutableStateOf(false) }
     var request by remember(local, remote, source) { mutableStateOf<ImageRequest?>(null) }
+    var missing by remember(local, remote, source) { mutableStateOf(false) }
 
     LaunchedEffect(local, remote, source, skipLocal, attempt) {
         val data = withContext(Dispatchers.IO) { favoriteCoverData(local, remote, skipLocal) }
@@ -69,6 +74,7 @@ internal fun FavoriteCover(
                 ImageRequest.Builder(context).data(it).setParameter("favoriteCoverAttempt", attempt).build()
             }
         }
+        missing = request == null
     }
     LaunchedEffect(failed) {
         if (!failed) return@LaunchedEffect
@@ -78,9 +84,16 @@ internal fun FavoriteCover(
         } else if (attempt < 2) {
             delay(500L * (attempt + 1))
             attempt++
-        }
+        } else {
+             missing = true
+         }
         failed = false
     }
+    if (missing) {
+        Box(modifier) { EditorialCover(title, author, "BOOK", onImage) }
+        return
+    }
+    if (request == null) androidx.compose.runtime.SideEffect { onImage?.invoke(null) }
     request?.let {
         AsyncImage(
             model = it,
@@ -88,7 +101,11 @@ internal fun FavoriteCover(
             contentDescription = title,
             contentScale = ContentScale.Crop,
             modifier = modifier,
-            onError = { failed = true },
+            onSuccess = { result ->
+                onImage?.invoke((result.result.drawable as? android.graphics.drawable.BitmapDrawable)
+                    ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap())
+            },
+            onError = { onImage?.invoke(null); failed = true },
         )
     }
 }

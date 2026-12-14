@@ -24,6 +24,8 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+// Use Android path hit-testing: Robolectric LEGACY misses taps inside a generic squircle clip.
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class PrivacyPinOverlayTest {
 
     @get:Rule

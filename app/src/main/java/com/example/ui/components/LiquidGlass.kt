@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import com.example.ui.wenku.crystalRim
+import androidx.compose.foundation.shape.CornerBasedShape
+import com.example.ui.wenku.wenkuGlassBlur
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.background
@@ -9,8 +12,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -20,12 +21,8 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kashif_e.backdrop.Backdrop
@@ -34,14 +31,9 @@ import com.kashif_e.backdrop.backdrops.CanvasBackdrop
 import com.kashif_e.backdrop.backdrops.PreBlurredBackdrop
 import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
 import com.kashif_e.backdrop.drawBackdrop
-import com.kashif_e.backdrop.effects.blur
 import com.kashif_e.backdrop.effects.colorControls
 import com.kashif_e.backdrop.effects.lens
 import com.kashif_e.backdrop.effects.vibrancy
-import com.kashif_e.backdrop.highlight.Highlight
-import com.kashif_e.backdrop.highlight.HighlightStyle
-import com.kashif_e.backdrop.shadow.InnerShadow
-import com.kashif_e.backdrop.shadow.Shadow
 
 /**
  * 当前窗口的玻璃采样源：由 MainActivity 在背景图/底色层上挂 layerBackdrop 后提供。
@@ -163,7 +155,7 @@ fun rememberGlassPanelBackdrop(): Backdrop {
 
 /**
  * KMPLiquidGlass 官方 `Modifier.drawBackdrop` 的封装：
- * 液态玻璃表面 = backdrop（真实内容或主题渐变）+ blur + colorControls + lens + 高光 + 内外阴影。
+ * 液态玻璃表面 = backdrop（真实内容或主题渐变）+ blur + colorControls + lens + 单向暖白细边。
  */
 fun Modifier.liquidGlass(
     backdrop: Backdrop,
@@ -182,7 +174,9 @@ fun Modifier.liquidGlass(
     // 基底 + 柔和透光渐变 + 噪点」，观感接近磨砂而不是消失。
     if (!supportsRealtimeBlur) {
         frostedGlassFallback(shape = shape, surfaceColor = surfaceColor)
-    } else drawBackdrop(
+    } else then(
+        if (highlightEnabled && shape != RectangleShape) Modifier.crystalRim(shape) else Modifier
+    ).drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
@@ -192,8 +186,8 @@ fun Modifier.liquidGlass(
             saturation = saturation
         )
         vibrancy()
-        blur(radius = blurRadius.toPx())
-        if (refraction) {
+        wenkuGlassBlur(blurRadius.toPx())
+        if (refraction && shape is CornerBasedShape && Build.VERSION.SDK_INT >= 33) {
             lens(
                 refractionHeight = refractionHeight.toPx(),
                 refractionAmount = refractionAmount.toPx(),
@@ -202,16 +196,8 @@ fun Modifier.liquidGlass(
             )
         }
     },
-    highlight = {
-        if (!highlightEnabled) null else Highlight(
-            width = 1.2.dp,
-            blurRadius = 1.dp,
-            alpha = 0.8f,
-            style = HighlightStyle.Default
-        )
-    },
-    shadow = { Shadow(radius = 24.dp, color = Color.Black.copy(alpha = 0.16f)) },
-    innerShadow = { InnerShadow(radius = 5.dp, color = Color.Black.copy(alpha = 0.10f)) },
+    highlight = null,
+    shadow = null,
     onDrawSurface = { drawRect(surfaceColor) }
 )
 
@@ -242,7 +228,7 @@ fun rememberGlassFxChain(blurRadiusPx: Float): BackdropEffectScope.() -> Unit =
                 saturation = 1.30f
             )
             vibrancy()
-            blur(radius = blurRadiusPx)
+            wenkuGlassBlur(blurRadiusPx)
         }
     }
 
@@ -260,7 +246,7 @@ fun Modifier.liquidGlassStatic(
     // ── 跨机型降级（API < 31 无 RenderEffect）：同 [liquidGlass] ──
     if (!supportsRealtimeBlur) {
         frostedGlassFallback(shape = shape, surfaceColor = surfaceColor)
-    } else drawBackdrop(
+    } else crystalRim(shape).drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
@@ -270,16 +256,8 @@ fun Modifier.liquidGlassStatic(
             padding = blurRadiusPx
         }
     },
-    highlight = {
-        Highlight(
-            width = 1.2.dp,
-            blurRadius = 1.dp,
-            alpha = 0.8f,
-            style = HighlightStyle.Default
-        )
-    },
-    shadow = { Shadow(radius = 24.dp, color = Color.Black.copy(alpha = 0.16f)) },
-    innerShadow = { InnerShadow(radius = 5.dp, color = Color.Black.copy(alpha = 0.10f)) },
+    highlight = null,
+    shadow = null,
     onDrawSurface = { drawRect(surfaceColor) }
 )
 
@@ -315,71 +293,6 @@ fun Modifier.filmGrain(alpha: Float = 0.04f): Modifier = this.drawWithCache {
     }
 }
 
-/** 沿边缘一圈的低饱和虹彩渐变描边（sweep 渐变，亚克力立牌折光）。 */
-fun Modifier.iridescentBorder(
-    shape: Shape,
-    colors: List<Color>,
-    width: Dp = 2.dp,
-    alpha: Float = 0.22f
-): Modifier = this.drawWithCache {
-    val brush = Brush.sweepGradient(
-        colors = colors.map { it.copy(alpha = alpha) },
-        center = Offset(size.width / 2f, size.height / 2f)
-    )
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val stroke = Stroke(width.toPx())
-    onDrawBehind {
-        when (outline) {
-            is Outline.Rounded -> drawRoundRect(
-                brush = brush,
-                cornerRadius = outline.roundRect.topLeftCornerRadius,
-                style = stroke
-            )
-            is Outline.Rectangle -> drawRect(
-                brush = brush,
-                style = stroke
-            )
-            else -> Unit
-        }
-    }
-}
-
-/**
- * 物理厚度倒角高光（Inner Bevel Lighting）：
- * 左上受光面珍珠白柔光，右下背光面暗调接触线，赋予玻璃卡片真实的毫米级切角晶体厚度感。
- */
-fun Modifier.crystalInnerBevel(
-    shape: Shape,
-    width: Dp = 1.dp
-): Modifier = this.drawWithCache {
-    val outline = shape.createOutline(size, layoutDirection, this)
-    val lightBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.35f),
-            Color.White.copy(alpha = 0.12f),
-            Color.Transparent,
-            Color.Black.copy(alpha = 0.08f)
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(size.width, size.height)
-    )
-    val stroke = Stroke(width.toPx())
-    onDrawBehind {
-        when (outline) {
-            is Outline.Rounded -> drawRoundRect(
-                brush = lightBrush,
-                cornerRadius = outline.roundRect.topLeftCornerRadius,
-                style = stroke
-            )
-            is Outline.Rectangle -> drawRect(
-                brush = lightBrush,
-                style = stroke
-            )
-            else -> Unit
-        }
-    }
-}
-
 /** 径向渐变背景遮罩：中心（弹窗位置）亮、四周暗，模拟聚光灯打在立牌上。 */
 fun Modifier.radialGlassScrim(): Modifier = this.drawWithCache {
     val brush = Brush.radialGradient(
@@ -392,38 +305,3 @@ fun Modifier.radialGlassScrim(): Modifier = this.drawWithCache {
         )
     onDrawBehind { drawRect(brush) }
 }
-
-/** 从主题强调色推导虹彩边缘三色（同色系邻近色，不引入无关色相）。 */
-@Composable
-fun rememberIridescentColors(): List<Color> {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    return remember(primary, secondary) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(primary.toArgb(), hsv)
-        val hue = hsv[0]
-        val warm = Color.hsv((hue + 28f) % 360f, 0.45f, 1f)
-        val cool = Color.hsv((hue - 28f + 360f) % 360f, 0.42f, 1f)
-        listOf(primary, warm, secondary, cool, primary)
-    }
-}
-
-/**
- * 顶级水晶棱镜多段色散（模拟施华洛世奇光学晶体 / VisionOS 玻璃边缘的分光色散）。
- * 色散序列：主色 -> 晨曦金 -> 珍珠白高光 -> 翡翠水绿 -> 薰衣草紫 -> 主色
- */
-@Composable
-fun rememberCrystalPrismColors(): List<Color> {
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-    return remember(primary, secondary) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(primary.toArgb(), hsv)
-        val hue = hsv[0]
-        val warmGold = Color.hsv((hue + 32f) % 360f, 0.40f, 1f)
-        val pearlSheen = Color(0xFFEAF5F8)
-        val coolViolet = Color.hsv((hue - 32f + 360f) % 360f, 0.38f, 1f)
-        listOf(primary, warmGold, pearlSheen, secondary, coolViolet, primary)
-    }
-}
-

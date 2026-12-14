@@ -1,5 +1,13 @@
 package com.example.ui.pageturn
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.example.ui.feedback.LocalReduceMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.ui.feedback.rememberAppHaptics
 import com.example.ui.feedback.HapticKind
 import com.example.i18n.tr
@@ -20,7 +28,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -50,9 +57,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -70,10 +76,20 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
+import com.example.ui.components.LocalRenderQuality
+import com.example.i18n.AppLocale
+import com.example.i18n.AppLanguage
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.MintGold
+import com.example.ui.theme.ChampagneGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -87,7 +103,7 @@ import kotlin.math.sin
  * 真实翻纸声播放器：res/raw/page_flip.ogg 经 SoundPool 低延迟播放，
  * 支持快速掠页时的高频重叠触发。
  */
-private class PaperFlipPlayer(context: Context) {
+private class PaperFlipPlayer(context: Context, onReady: (PaperFlipPlayer) -> Unit) {
     private val soundPool = SoundPool.Builder()
         .setMaxStreams(2)
         .setAudioAttributes(
@@ -98,20 +114,31 @@ private class PaperFlipPlayer(context: Context) {
         )
         .build()
 
-    private val soundId: Int = soundPool.load(context, R.raw.page_flip, 1)
-    private var loaded = false
+    private val soundId: Int
+    @Volatile private var loaded = false
+    @Volatile private var released = false
 
     init {
-        soundPool.setOnLoadCompleteListener { _, _, status -> loaded = status == 0 }
-    }
-
-    fun play() {
-        if (loaded) {
-            soundPool.play(soundId, 0.8f, 0.8f, 1, 0, 1f)
+        soundPool.setOnLoadCompleteListener { _, _, status ->
+            loaded = status == 0 && !released
+            if (loaded) onReady(this)
+        }
+        soundId = try {
+            soundPool.load(context, R.raw.page_flip, 1)
+        } catch (failure: RuntimeException) {
+            soundPool.release()
+            throw failure
         }
     }
 
+    fun play(rate: Float = 1f) {
+        if (loaded && !released) soundPool.play(soundId, .8f, .8f, 1, 0, rate.coerceIn(.92f, 1.25f))
+    }
+
     fun release() {
+        released = true
+        loaded = false
+        soundPool.setOnLoadCompleteListener(null)
         soundPool.release()
     }
 }
@@ -149,9 +176,12 @@ fun PageScrubberOverlay(
     pageContent: @Composable (Int) -> Unit,
     onDismiss: () -> Unit,
     onPageSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    soundEnabled: Boolean = true,
+    sourceBounds: IntRect? = null,
 ) {
     if (pageCount < 1) return
+    val simple = LocalReduceMotion.current || !LocalRenderQuality.current.enhancedMotion
     val latestCount by androidx.compose.runtime.rememberUpdatedState(pageCount)
     val latestDismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     val latestSelection by androidx.compose.runtime.rememberUpdatedState(onPageSelected)
@@ -159,12 +189,22 @@ fun PageScrubberOverlay(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val tactile = rememberAppHaptics()
-    val context = LocalContext.current
-    val paperFlipPlayer = remember { PaperFlipPlayer(context) }
-    DisposableEffect(Unit) {
-        onDispose { paperFlipPlayer.release() }
-    }
     var committed by remember { mutableStateOf<Int?>(null) }
+    val introDeadline = remember { android.os.SystemClock.uptimeMillis() + 180L }
+    val context = LocalContext.current.applicationContext
+    val allowed by produceState(false, context, soundEnabled) {
+        value = soundEnabled && withContext(Dispatchers.IO) { scrubberSoundAllowed(context) }
+    }
+    val player = remember(context, allowed, soundEnabled) {
+        if (allowed && soundEnabled) runCatching {
+            PaperFlipPlayer(context) { ready ->
+                // Never play a stale entrance sound after cancellation or a slow decode.
+                if (committed == null && android.os.SystemClock.uptimeMillis() < introDeadline) ready.play()
+            }
+        }.getOrNull() else null
+    }
+    val paperFlipPlayer by rememberUpdatedState(player)
+    DisposableEffect(player) { onDispose { player?.release() } }
     var edgePulsed by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -173,9 +213,17 @@ fun PageScrubberOverlay(
         val screenH = constraints.maxHeight.toFloat()
         // 页面缩放：必须与内容纵横比一致（内容按满屏排版，均匀缩放进页卡）。
         // 0.60 → 页宽略小于弦距，两侧各露出约一页的斜面，恰好看清环中三页
+        // The vignette belongs to the whole viewport. Only the cards use the measured
+        // body, so the opening frame exactly overlays the source, even with a header,
+        // asymmetric cutout, a capped tablet column or a horizontal hinge.
+        val source = sourceBounds?.takeIf { it.width > 0 && it.height > 0 } ?:
+            IntRect(0, 0, constraints.maxWidth, constraints.maxHeight)
+        if (screenW < 1f || screenH < 1f) return@BoxWithConstraints
         val pageScale = 0.60f
-        val pageW = screenW * pageScale
-        val pageH = screenH * pageScale
+        val pageW = source.width * pageScale
+        val pageH = source.height * pageScale
+        val sourceDx = source.left + source.width * .5f - screenW * .5f
+        val sourceDy = source.top + source.height * .5f - screenH * .5f
         val pageWDp = with(density) { pageW.toDp() }
         val pageHDp = with(density) { pageH.toDp() }
         val topY = (screenH - pageH) / 2f
@@ -188,11 +236,9 @@ fun PageScrubberOverlay(
         //   侧页变窄完全是旋转的透视收窄（foreshortening），不做任何 scale 模拟远近
         // - 内壁朝向：rotationY 取负 → 页面法线指向圆心，侧页外缘朝观察者前倾
         val slotAngle = 30f                    // 相邻页圆心角（度）
-        val kR = screenW * 1.24f               // 环半径：侧页内缘与中心页留 ~65px 间隙、可见约 150px
+        val kR = maxOf(source.width * 1.24f, screenW * .88f)
         // 弧长步进：中心页屏幕位移 ≈ offset 位移（拖动跟手 1:1）
         val stride = kR * Math.toRadians(slotAngle.toDouble()).toFloat()
-        // Compose cameraDistance 单位为 dp，环半径换算成 dp 数值
-        val camR = with(density) { kR.toDp().value }
 
         fun offsetFor(i: Int): Float = -i * stride
 
@@ -207,7 +253,13 @@ fun PageScrubberOverlay(
             val min = offsetFor(pageCount - 1)
             if (offset.value < min) offset.snapTo(min)
         }
-        val enter = remember { Animatable(0f) }
+        val enter = remember { Animatable(if (simple) 1f else 0f) }
+        val pageShape = remember { RoundedCornerShape(12.dp) }
+        val frameAlpha = animateFloatAsState(
+            targetValue = if (committed == null) 1f else 0f,
+            animationSpec = if (simple) snap() else tween(115),
+            label = "booklet rim",
+        )
 
         val centerIdx by remember(offset, stride) {
             derivedStateOf {
@@ -220,7 +272,8 @@ fun PageScrubberOverlay(
         fun cancelScrubInternal() {
             if (committed != null) return
             committed = initial
-            paperFlipPlayer.play()
+            if (simple) { latestDismiss(); return }
+            paperFlipPlayer?.play()
             scope.launch {
                 // 环转回原页 与 收拢放大回满屏 重叠进行，收束更顺滑
                 launch {
@@ -236,7 +289,12 @@ fun PageScrubberOverlay(
             if (committed != null) return
             committed = target.coerceIn(0, latestCount - 1)
             tactile.perform(HapticKind.SUCCESS)
-            paperFlipPlayer.play()
+            if (simple) {
+                latestSelection(target.coerceIn(0, latestCount - 1))
+                latestDismiss()
+                return
+            }
+            paperFlipPlayer?.play()
             scope.launch {
                 // 环转正目标页；120ms 后其余页快速退场、目标页放大冲向满屏
                 launch {
@@ -255,26 +313,25 @@ fun PageScrubberOverlay(
         BackHandler { cancelScrubInternal() }
 
         // 进场：翻纸声 + 振动；弹簧轻微过冲 = 环"扇形弹开"的手感
-        LaunchedEffect(Unit) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            paperFlipPlayer.play()
-            enter.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 380f))
+        LaunchedEffect(simple) {
+            if (committed != null) return@LaunchedEffect
+            if (simple) enter.snapTo(1f) else {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                enter.animateTo(1f, spring(dampingRatio = .84f, stiffness = 380f))
+            }
         }
 
         // 每掠过一页：振动 + 翻纸声（串珠手感）
         LaunchedEffect(offset, stride) {
             var last = centerIdx
-            var lastPulse = 0L
+            val cues = ScrubberCues(last, android.os.SystemClock.uptimeMillis())
             snapshotFlow { centerIdx }.collect { c ->
-                if (c != last) {
-                    val now = android.os.SystemClock.uptimeMillis()
-                    if (committed == null && now - lastPulse >= 45L) {
-                        tactile.perform(if (kotlin.math.abs(c - last) > 1) HapticKind.LIGHT else HapticKind.SELECTION)
-                        lastPulse = now
-                        paperFlipPlayer.play()
-                    }
-                    last = c
+                val rate = cues.cross(c, android.os.SystemClock.uptimeMillis(), committed == null)
+                if (rate != null) {
+                    tactile.perform(if (abs(c - last) > 1) HapticKind.LIGHT else HapticKind.SELECTION)
+                    paperFlipPlayer?.play(rate)
                 }
+                last = c
             }
         }
 
@@ -286,6 +343,7 @@ fun PageScrubberOverlay(
         // （~2500px/s）→ 2~3 页；用力甩（~6000px/s）→ 6 页；极速封顶 12 页
         suspend fun settle(velocity: Float) {
             val current = centerIdx
+            if (simple) { offset.snapTo(offsetFor(current)); return }
             val dist = velocity * 0.7f
             val pages = (abs(dist) / stride).roundToInt().coerceAtMost(12)
             val target = if (pages == 0) {
@@ -309,24 +367,23 @@ fun PageScrubberOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 // 近乎不透明的深底 + 环心金色柔光 + 四周渐晕：强化"看进圈内"的隧道纵深
-                .drawBehind {
-                    val e = enter.value.coerceIn(0f, 1f)
-                    drawRect(Color(0xF70F1115), alpha = e)
+                .drawWithCache {
                     val glow = Brush.radialGradient(
-                        colors = listOf(MintGold.copy(alpha = 0.08f * e), Color.Transparent),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = size.width * 0.75f
+                        colors = listOf(ChampagneGold.copy(alpha = .08f), Color.Transparent),
+                        center = Offset(size.width * .5f, size.height * .5f),
+                        radius = (size.width * .75f).coerceAtLeast(1f)
                     )
-                    drawRect(glow)
                     val vignette = Brush.radialGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.55f)
-                        ),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = size.maxDimension
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = .55f)),
+                        center = Offset(size.width * .5f, size.height * .5f),
+                        radius = size.maxDimension.coerceAtLeast(1f)
                     )
-                    drawRect(vignette, alpha = e)
+                    onDrawBehind {
+                        val e = enter.value.coerceIn(0f, 1f)
+                        drawRect(Color(0xFF0F1115), alpha = e)
+                        drawRect(glow, alpha = e)
+                        drawRect(vignette, alpha = e)
+                    }
                 }
                 .pointerInput(offset, stride, initial) {
                     // 点击空白处 = 取消（落在页卡上的点按由页卡自己消费）
@@ -383,7 +440,7 @@ fun PageScrubberOverlay(
                     .height(1.dp)
             ) {
                 drawLine(
-                    color = MintGold.copy(alpha = 0.26f * enter.value.coerceIn(0f, 1f)),
+                    color = ChampagneGold.copy(alpha = 0.26f * enter.value.coerceIn(0f, 1f)),
                     start = Offset(0f, size.height / 2f),
                     end = Offset(size.width, size.height / 2f),
                     strokeWidth = size.height.coerceAtLeast(1f)
@@ -400,7 +457,6 @@ fun PageScrubberOverlay(
                 key(i) {
                     val inWindow = abs(i - centerIdx) <= 3
                     val isSpecial = i == specialPage
-                    val isCentered = i == centerIdx && committed == null
                     // ===== 整页刚体：每页完整不可切割，仅一次 rotateY + 平移 =====
                     // 每页只做一次绕 Y 轴的旋转 + 沿弧投影位置的平移：
                     //   rotationY = -φ         （内壁朝向：页面法线恒指向圆心，侧页外缘朝观察者前倾）
@@ -414,9 +470,10 @@ fun PageScrubberOverlay(
                             .offset { IntOffset(baseX.roundToInt(), topY.roundToInt()) }
                             .size(pageWDp, pageHDp)
                             .graphicsLayer {
-                                val e = enter.value
+                                val e = enter.value.coerceIn(0f, 1f)
                                 val d = i + offset.value / stride
-                                val phi = d * slotAngle * e
+                                val radius = if (simple) 1f else cylinderRadiusScale(e)
+                                val phi = d * slotAngle * e / radius
                                 val rad = Math.toRadians(phi.toDouble())
                                 // 进场/退场：目标页在"满屏 ↔ 环上一页"之间收缩/放大
                                 val flying = committed != null || e < 0.999f
@@ -424,26 +481,45 @@ fun PageScrubberOverlay(
                                     1f + (1f - e) * (1f / pageScale - 1f)
                                 } else 1f
                                 // 中心页贴近时轻微 pop（手感强调，非远近模拟）
-                                val pop = 1f + 0.035f *
+                                val pop = if (simple) 1f else 1f + 0.035f *
                                     (1f - abs(d).coerceAtMost(1f)) *
                                     e.coerceIn(0f, 1f)
                                 val k = s * pop
-                                rotationY = -phi
-                                translationX = k * kR * sin(rad).toFloat()
+                                // At d=0 the old -phi was always zero. The page first peels
+                                // along Y, then lands front-on as the cylinder radius settles.
+                                rotationY = if (simple) 0f else -phi + if (isSpecial) cylinderFoldAngle(e) else 0f
+                                val travel = if (simple) d * stride else kR * radius * sin(rad).toFloat()
+                                translationX = travel + if (isSpecial) sourceDx * (1f - e) else 0f
+                                translationY = if (isSpecial) sourceDy * (1f - e) else 0f
                                 scaleX = k
                                 scaleY = k
-                                cameraDistance = camR
+                                cameraDistance = (kR * radius).coerceAtLeast(1f)
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                shape = pageShape
+                                shadowElevation = 14.dp.toPx() * scrubberGoldStrength(d) *
+                                    frameAlpha.value * e.coerceIn(0f, 1f)
                             }
                             // 金边/阴影直接画在刚体页卡上，随同一 3D 变换透视变形，
                             // 始终精确贴合页面，无需外接盒追踪
-                            .then(
-                                if (isCentered) Modifier
-                                    .shadow(14.dp, RoundedCornerShape(12.dp), clip = false)
-                                    .border(2.dp, MintGold, RoundedCornerShape(12.dp))
-                                else Modifier
-                            )
-                            .clip(RoundedCornerShape(12.dp))
+                            .drawWithCache {
+                                val inset = 1.dp.toPx()
+                                val start = Offset(inset, inset)
+                                val bounds = Size(
+                                    (size.width - inset * 2).coerceAtLeast(0f),
+                                    (size.height - inset * 2).coerceAtLeast(0f)
+                                )
+                                val radius = CornerRadius(11.dp.toPx())
+                                val stroke = Stroke(inset * 2)
+                                onDrawWithContent {
+                                    drawContent()
+                                    val strength = scrubberGoldStrength(i + offset.value / stride) *
+                                        frameAlpha.value * enter.value.coerceIn(0f, 1f)
+                                    if (strength > .001f) {
+                                        drawRoundRect(ChampagneGold, start, bounds, radius, alpha = strength, style = stroke)
+                                    }
+                                }
+                            }
+                            .clip(pageShape)
                             // 圆柱内壁光照：离中心视线越远蒙上越深暗纱；进场/退场时
                             // 暗纱加重，在深底上等效整页淡入淡出（不用 graphicsLayer
                             // alpha，避免离屏合成裁掉越界的侧页投影）
@@ -462,11 +538,20 @@ fun PageScrubberOverlay(
                             }
                             // 点击热区跟随 3D 变换（translation/rotation 参与命中测试），
                             // 点击可见的侧页即进入该页
-                            .pointerInput(i, offset, stride, initial) {
+                            .clearAndSetSemantics {
+                                if (inWindow && abs(i - centerIdx) <= 1) {
+                                    role = Role.Button
+                                    contentDescription = cylinderPageLabel(i + 1, pageCount)
+                                    onClick { if (committed == null) { commit(i); true } else false }
+                                }
+                            }
+                            // The far half-turn projects back into the viewport. Its empty
+                            // shadow slots are not pages and must never intercept a gap tap.
+                            .then(if (!inWindow) Modifier else Modifier.pointerInput(i, offset, stride, initial) {
                                 detectTapGestures {
                                     if (committed == null) commit(i)
                                 }
-                            }
+                            })
                     ) {
                         if (inWindow) {
                             Box(
@@ -474,18 +559,18 @@ fun PageScrubberOverlay(
                                     .layout { measurable, _ ->
                                         // 满屏约束排版（分页与阅读器完全一致）
                                         val p = measurable.measure(
-                                            Constraints.fixed(screenW.toInt(), screenH.toInt())
+                                            Constraints.fixed(source.width, source.height)
                                         )
                                         // 上报尺寸 = 页卡尺寸：子项与父容器一致，
                                         // TopStart 落在 (0,0)，杜绝居中偏移
                                         layout(pageW.roundToInt(), pageH.roundToInt()) {
-                                            p.placeRelative(0, 0)
+                                            p.place(0, 0)
                                         }
                                     }
                                     .graphicsLayer {
                                         // 以左上角为锚点缩至页卡，视觉上正好铺满页卡
-                                        scaleX = pageW / screenW
-                                        scaleY = pageH / screenH
+                                        scaleX = pageW / source.width
+                                        scaleY = pageH / source.height
                                         transformOrigin = TransformOrigin(0f, 0f)
                                     }
                             ) {
@@ -502,7 +587,7 @@ fun PageScrubberOverlay(
                 color = Color(0xEE1C1F26),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
+                    .safeDrawingPadding().padding(top = 10.dp)
                     .graphicsLayer { alpha = enter.value.coerceIn(0f, 1f) }
             ) {
                 Column(
@@ -513,13 +598,15 @@ fun PageScrubberOverlay(
                         targetState = centerIdx,
                         transitionSpec = {
                             val dir = if (targetState > initialState) 1 else -1
-                            (slideInHorizontally { dir * it / 2 } + fadeIn(tween(130))) togetherWith
+                            if (simple) androidx.compose.animation.EnterTransition.None togetherWith
+                                androidx.compose.animation.ExitTransition.None
+                            else (slideInHorizontally { dir * it / 2 } + fadeIn(tween(130))) togetherWith
                                 (slideOutHorizontally { -dir * it / 2 } + fadeOut(tween(130)))
                         },
                         label = "pageNum"
                     ) { idx ->
                         Text(
-                            text = "第 ${idx + 1} / $pageCount 页",
+                            text = cylinderPageLabel(idx + 1, pageCount),
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
@@ -543,7 +630,7 @@ fun PageScrubberOverlay(
                             cornerRadius = CornerRadius(size.height / 2f)
                         )
                         drawRoundRect(
-                            color = MintGold,
+                            color = ChampagneGold,
                             size = Size(w, size.height),
                             cornerRadius = CornerRadius(size.height / 2f)
                         )
@@ -560,7 +647,7 @@ fun PageScrubberOverlay(
                 border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
+                    .safeDrawingPadding().padding(bottom = 18.dp)
                     .graphicsLayer { alpha = enter.value.coerceIn(0f, 1f) }
             ) {
                 Text(
@@ -582,4 +669,19 @@ internal fun scrubberWindow(center: Int, committed: Int?, pageCount: Int): List<
     val visible = (first..last).sortedByDescending { abs(it - index) }
     return if (committed != null && committed in first..last) visible.filterNot { it == committed } + committed
         else visible
+}
+
+internal fun cylinderPageLabel(page: Int, count: Int): String =
+    if (AppLocale.language == AppLanguage.EN) "Page $page / $count" else "第 $page / $count 页"
+
+internal fun cylinderRadiusScale(progress: Float): Float {
+    val rest = 1f - progress.coerceIn(0f, 1f)
+    return 1f + .72f * rest * rest
+}
+
+internal fun cylinderFoldAngle(progress: Float): Float {
+    val t = progress.coerceIn(0f, 1f)
+    // Zero position and velocity at both planar endpoints.
+    val bend = 4f * t * (1f - t)
+    return -11f * bend * bend
 }

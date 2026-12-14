@@ -12,63 +12,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.reader.PaperTextures
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.isActive
-import kotlin.math.abs
 
 /**
  * 阅读背景系统：纯色 / 纸张纹理（程序化生成）/ 沉浸式动态（当前页主色调平滑过渡）。
  */
 object ComicReaderBackgrounds {
 
-    /** 生成可平铺纸张纹理（缓存按强度 + 尺寸） */
-    private var cachedTexture: Pair<Int, ImageBitmap>? = null
+    fun paperTexture(intensity: Int): ImageBitmap = PaperTextures.comic(intensity)
 
-    fun paperTexture(intensity: Int): ImageBitmap {
-        val key = intensity.coerceIn(0, 100) / 5 // 5% 一档缓存
-        cachedTexture?.let { (k, bmp) -> if (k == key) return bmp }
-        val image = generatePaper(key)
-        cachedTexture = key to image
-        return image
-    }
-
-    /**
-     * 原始纹理位图（第六轮第 2 条）：Compose 背景层与 CURL 引擎的 GL 背景
-     * mesh 共用同一份纹理生成（单一数据源）——两种引擎下纸张背景逐像素一致。
-     * 返回的 Bitmap 由缓存持有，调用方不得 recycle。
-     */
-    fun paperTextureRaw(intensity: Int): Bitmap {
-        val key = intensity.coerceIn(0, 100) / 5
-        cachedTexture?.let { (k, bmp) -> if (k == key) return bmp.asAndroidBitmap() }
-        val image = generatePaper(key)
-        cachedTexture = key to image
-        return image.asAndroidBitmap()
-    }
-
-    private fun generatePaper(key: Int): ImageBitmap {
-        val size = 256
-        val base = intArrayOf(0xFFF3ECDF.toInt(), 0xFFF1E9DB.toInt())
-        val amp = if (key == 0) 0 else 2 + key * 9 / 20
-        val pixels = IntArray(size * size)
-        val rnd = java.util.Random(20260828L)
-        var noise = 0
-        for (i in pixels.indices) {
-            noise = (noise * 3 + rnd.nextInt()) shr 2
-            val n = (noise and 0xFF) - 128
-            // 横向纤维：x 相关微扰
-            val fiber = ((i % size) % 37 - 18) / 6
-            val c = base[if (key == 0) 0 else abs(i / size) % 2]
-            val r = (((c shr 16) and 0xFF) + n * amp / 128 + fiber * amp / 24).coerceIn(0, 255)
-            val g = (((c shr 8) and 0xFF) + n * amp / 128 + fiber * amp / 26).coerceIn(0, 255)
-            val b = ((c and 0xFF) + n * amp / 132 + fiber * amp / 28).coerceIn(0, 255)
-            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        bmp.setPixels(pixels, 0, size, 0, 0, size, size)
-        return bmp.asImageBitmap()
-    }
+    /** Shared by Compose and the GL page mesh. The caller must never recycle this bitmap. */
+    fun paperTextureRaw(intensity: Int): Bitmap = paperTexture(intensity).asAndroidBitmap()
 }
 
 /** 背景渲染：type = BLACK/WHITE/GRAY/PAPER/DYNAMIC(color) */

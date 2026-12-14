@@ -1,5 +1,10 @@
 package com.example.ui.favorite
 
+import androidx.compose.ui.layout.onGloballyPositioned
+
+import com.example.ui.components.paperOverscroll
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.theme.AppFonts
 import com.example.i18n.tr
 
 import androidx.compose.animation.AnimatedVisibility
@@ -223,7 +228,7 @@ fun FavoritesPanel(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().paperOverscroll(),
                 contentPadding = PaddingValues(
                     start = horizontalPadding,
                     end = horizontalPadding,
@@ -289,8 +294,13 @@ fun FavoriteCard(
     /** 封面几何登记：归位动画的落点依据（与书架书卡同一套机制） */
     coverModifier: Modifier = Modifier,
     source: com.example.source.BookSource? = null,
+    onCoverImage: ((androidx.compose.ui.graphics.ImageBitmap?) -> Unit)? = null,
 ) {
     val fav = item.favorite
+    val flights = com.example.ui.components.LocalCatalogFlights.current
+    val anchor = remember(fav.sourceId, fav.comicId, fav.localThumbPath, fav.coverUrl) {
+        com.example.ui.components.CatalogAnchor()
+    }
     val cardAlpha by animateFloatAsState(
         targetValue = if (hidden) 0f else if (dimmed) 0.85f else 1f,
         animationSpec = com.example.ui.feedback.AppMotion.springDefault,
@@ -326,32 +336,24 @@ fun FavoriteCard(
                 scaleX = pressAnim
                 scaleY = pressAnim
             }
-            .clip(RoundedCornerShape(14.dp))
             // 按下轻微下沉（0.97），松手弹回：卡片像"实体"而不是一张图。
             // 宿主接管手势时不挂，避免抢走 down 事件。
             .then(
                 if (hostOwnsGesture) Modifier
-                else Modifier.pressScale(scale = 0.97f, onTap = onClick)
+                else Modifier.pressScale(scale = 0.97f) {
+                    if (!multiSelecting) flights?.launch(fav.sourceId, fav.comicId, anchor)
+                    onClick()
+                }
             ),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.72f)
-                .then(coverModifier)
-                .clip(RoundedCornerShape(14.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        )
-                    )
-                ),
+        BookCoverFrame(
+            Modifier.fillMaxWidth().aspectRatio(.72f).then(coverModifier)
+                .onGloballyPositioned { anchor.coordinates = it },
         ) {
             FavoriteCover(
                 local = fav.localThumbPath, remote = fav.coverUrl,
-                sourceId = fav.sourceId, source = source, title = fav.title,
+                sourceId = fav.sourceId, source = source, title = fav.title, author = fav.author,
+                onImage = { anchor.image = it; onCoverImage?.invoke(it) },
                 modifier = Modifier.fillMaxSize(),
             )
             // 更新角标
@@ -434,6 +436,7 @@ fun FavoriteCard(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = fav.title,
+            fontFamily = AppFonts.Serif,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,

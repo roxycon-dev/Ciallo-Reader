@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.crystalRim
+import androidx.compose.ui.graphics.drawscope.translate
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
@@ -65,12 +68,11 @@ class GlassDecorationCacheTest {
         var height by mutableStateOf(120.dp)
         var ink by mutableStateOf(Color(0xff456789))
         compose.setContent { MaterialTheme {
-            val shape = RoundedCornerShape(22.dp)
-            val colors = listOf(ink, Color.White, ink, Color.Cyan, ink)
-            val decorations = if (cached) Modifier.radialGlassScrim()
-                .iridescentBorder(shape, colors).crystalInnerBevel(shape)
-            else Modifier.legacyScrim().legacyBorder(shape, colors).legacyBevel(shape)
-            Box(Modifier.size(width, height).testTag("surface").background(Color(0xffc6baac)).then(decorations))
+            val shape: Shape = if (height == 90.dp) PaperCrystal.Pill else PaperCrystal.Floating
+            val strength = if (ink == Color(0xff456789)) 1f else .65f
+            val decorations = if (cached) Modifier.radialGlassScrim().crystalRim(shape, strength = strength)
+                else Modifier.legacyScrim().referenceRim(shape, strength)
+            Box(Modifier.size(width, height).testTag("surface").background(ink).then(decorations))
         } }
         // Reuse the same node across resize and theme changes to exercise invalidation.
         repeat(8) { frame ->
@@ -112,23 +114,21 @@ private fun Modifier.legacyScrim() = drawBehind {
         center = Offset(size.width * .5f, size.height * .78f), radius = size.maxDimension * .95f))
 }
 
-private fun Modifier.legacyBorder(shape: Shape, colors: List<Color>) = drawBehind {
-    val brush = Brush.sweepGradient(colors.map { it.copy(alpha = .22f) }, center = Offset(size.width / 2f, size.height / 2f))
-    when (val outline = shape.createOutline(size, layoutDirection, this)) {
-        is Outline.Rounded -> drawRoundRect(brush, cornerRadius = outline.roundRect.topLeftCornerRadius, style = Stroke(2.dp.toPx()))
-        is Outline.Rectangle -> drawRect(brush, style = Stroke(2.dp.toPx()))
-        else -> Unit
-    }
-}
-
-private fun Modifier.legacyBevel(shape: Shape) = drawBehind {
-    val brush = Brush.linearGradient(listOf(Color.White.copy(alpha = .35f), Color.White.copy(alpha = .12f),
-        Color.Transparent, Color.Black.copy(alpha = .08f)), start = Offset.Zero, end = Offset(size.width, size.height))
-    when (val outline = shape.createOutline(size, layoutDirection, this)) {
-        is Outline.Rounded -> drawRoundRect(brush, cornerRadius = outline.roundRect.topLeftCornerRadius, style = Stroke(1.dp.toPx()))
-        is Outline.Rectangle -> drawRect(brush, style = Stroke(1.dp.toPx()))
-        else -> Unit
-    }
+// Independent, uncached rendering of the new lamp and inset contour.
+private fun Modifier.referenceRim(shape: Shape, strength: Float) = drawWithContent {
+    drawContent()
+    val inset = .8.dp.toPx()
+    val extent = (.22f * size.width + .78f * size.height) / (2f * (.22f * .22f + .78f * .78f))
+    val offset = Offset(.22f * extent, .78f * extent)
+    val brush = Brush.linearGradient(
+        0f to Color(0xfffffaef).copy(alpha = .72f * strength),
+        .48f to Color(0xfffffaef).copy(alpha = .18f * strength),
+        1f to Color(0xff2a2418).copy(alpha = .17f * strength),
+        start = center - offset,
+        end = center + offset
+    )
+    val outline = shape.createOutline(Size(size.width - inset, size.height - inset), layoutDirection, this)
+    translate(inset / 2f, inset / 2f) { drawOutline(outline, brush, style = Stroke(inset)) }
 }
 
 private fun Modifier.legacyFrosted(shape: Shape, surface: Color) = background(surface.copy(alpha = (surface.alpha + .20f).coerceAtMost(1f)), shape)

@@ -85,9 +85,7 @@ internal class LiquidSegmentPhysics {
             val dt = min(remaining, 1f / 120f)
             remaining -= dt
             if (!dragging) {
-                val movingRight = right.target > right.x || left.target > left.x
-                integrate(if (movingRight) right else left, 520f, 30f, dt)
-                integrate(if (movingRight) left else right, 230f, 21f, dt)
+                stepLiquidEdges(left, right, dt)
             } else {
                 // A stationary finger must not keep injecting artificial velocity indefinitely.
                 left.v *= exp(-12f * dt); right.v = left.v
@@ -121,8 +119,16 @@ internal class LiquidSegmentPhysics {
         return !calm
     }
 
-    private fun integrate(s: Spring, stiffness: Float, damping: Float, dt: Float) {
-        s.v += (-stiffness * (s.x - s.target) - damping * s.v) * dt
-        s.x += s.v * dt
-    }
+}
+
+private fun integrate(s: LiquidSegmentPhysics.Spring, stiffness: Float, damping: Float, dt: Float) {
+    s.v += (-stiffness * (s.x - s.target) - damping * s.v) * dt
+    s.x += s.v * dt
+}
+
+/** Both selectors share one semi-implicit integrator, in either dp or logical slots. */
+internal fun stepLiquidEdges(left: LiquidSegmentPhysics.Spring, right: LiquidSegmentPhysics.Spring, dt: Float) {
+    val movingRight = right.target > right.x || left.target > left.x
+    integrate(if (movingRight) right else left, 520f, 30f, dt)
+    integrate(if (movingRight) left else right, 230f, 21f, dt)
 }

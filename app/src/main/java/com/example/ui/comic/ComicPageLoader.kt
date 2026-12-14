@@ -690,10 +690,14 @@ class ComicPageLoader(
         }
     }
 
+    /** Cache-only lookups for the film strip. Never schedule an adjacent remote request. */
+    internal fun peekThumb(ref: ComicPageRef, edge: Int = 220): Bitmap? =
+        thumbCache.get("thumb|${ref.id}|$edge")?.takeUnless { it.isRecycled }
+
     /** 进度缩略图 */
     suspend fun loadThumb(ref: ComicPageRef, edge: Int = 220): Bitmap? = withContext(Dispatchers.IO) {
         val key = "thumb|${ref.id}|$edge"
-        thumbCache.get(key)?.let { return@withContext it }
+        peekThumb(ref, edge)?.let { return@withContext it }
         val bmp = decodeRaw(ref, maxEdge = edge) ?: return@withContext null
         thumbCache.put(key, bmp)
         bmp

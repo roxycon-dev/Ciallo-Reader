@@ -45,6 +45,8 @@ fun ComicReaderScreen(
      * bookId = "local_<bookId>"，chapterId = 书籍主键。
      */
     godContext: com.example.god.GodMomentContext? = null,
+    /** 仅由当前路由为同系列、同分类且授权的相邻话提供名称，独立漫画不泄露书名。 */
+    chapterLabel: (Book) -> String? = { null },
     /** 神回保存成功回调（弹出 Toast / Snackbar） */
     onGodMomentSaved: ((com.example.god.GodMomentEntity) -> Unit)? = null,
 ) {
@@ -123,6 +125,9 @@ fun ComicReaderScreen(
             onPrevChapter = prevBook?.let { pb -> { onOpenBook?.invoke(pb) } },
             onNextChapter = nextBook?.let { nb -> { onOpenBook?.invoke(nb) } },
             chapterNavLabel = if (series) "话" else "本",
+            previousChapterTitle = prevBook?.let(chapterLabel),
+            nextChapterTitle = nextBook?.let(chapterLabel),
+            synchronousChapterSelection = true,
             onPageChanged = { raw, isFinished ->
                 currentPageIndex = raw
                 onUpdateProgress(book.id, raw, 0, isFinished)

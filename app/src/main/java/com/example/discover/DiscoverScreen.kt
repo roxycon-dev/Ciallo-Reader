@@ -1,5 +1,10 @@
 package com.example.discover
 
+import com.example.ui.wenku.awaitPaneSelection
+import com.example.ui.components.CatalogAnchor
+import com.example.ui.components.LocalCatalogFlights
+
+import com.example.ui.components.paperOverscroll
 import com.example.i18n.tr
 
 import androidx.compose.ui.semantics.selected
@@ -16,7 +21,6 @@ import com.example.ui.components.pullOutSelectable
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -38,15 +42,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.*
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.rememberTextMeasurer
+import com.example.ui.theme.AppFonts
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Popup
@@ -65,11 +71,14 @@ import com.example.data.favorite.*
 import com.example.source.*
 import com.example.ui.components.*
 import com.example.ui.mascot.MascotSpriteSheet
-import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.feedback.LocalHapticsEnabled
 import com.example.ui.theme.LocalAppBottomInset
 import com.example.ui.theme.glassTitleColor
 import com.example.ui.wenku.WenkuLoadedContentSequence
+import com.example.ui.wenku.WenkuPlaneDrag
+import com.example.ui.wenku.rememberWenkuPlaneDrag
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.wenku.wenkuPlaneSwipe
 import com.example.ui.wenku.wenkuReveal
 import com.example.ui.wenku.wenkuTabTitle
 import kotlinx.coroutines.delay
@@ -83,14 +92,18 @@ fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favori
     onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String> = emptySet(), refreshRequest: Int = 0, downloadEntry: @Composable () -> Unit = {}) {
     var partition by rememberSaveable { mutableStateOf(DiscoverPartition.COMIC) }
     val holder = rememberSaveableStateHolder()
+    val partitionDrag = rememberWenkuPlaneDrag(DiscoverPartition.entries)
+    val partitionPhase = rememberDiscoverRailPhase(partitionDrag, partition.ordinal, ownsRelease = false)
     com.example.ui.wenku.WenkuPlaneTabSwitcher(
         targetState = partition,
+        drag = partitionDrag,
         modifier = Modifier.fillMaxSize(),
         direction = { from, to -> to.ordinal - from.ordinal }
     ) { displayed ->
         holder.SaveableStateProvider(displayed.name) {
             DiscoverPartitionContent(manager, favorites, favoriteKeys, onFollow, onOpen, onLatest,
-                onSourceManagement, readingTitles, refreshRequest, displayed, { partition = it }, downloadEntry)
+                onSourceManagement, readingTitles, refreshRequest, displayed, { partition = it }, downloadEntry,
+                partition, partitionDrag, partitionPhase)
         }
     }
 }
@@ -100,7 +113,8 @@ fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favori
 private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<FavoriteItem>, favoriteKeys: Set<String>,
     onFollow: (SearchBook, Boolean) -> Unit, onOpen: (SearchBook) -> Unit,
     onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String>, refreshRequest: Int,
-    partition: DiscoverPartition, onPartition: (DiscoverPartition) -> Unit, downloadEntry: @Composable () -> Unit) {
+    partition: DiscoverPartition, onPartition: (DiscoverPartition) -> Unit, downloadEntry: @Composable () -> Unit,
+    selectedPartition: DiscoverPartition, partitionDrag: WenkuPlaneDrag<DiscoverPartition>, partitionPhase: State<Float>) {
     val (store, revision) = rememberDiscoverStore(partition)
     val model: DiscoverViewModel = viewModel(key = "discover_${partition.name}", factory = remember(manager, store) {
         object : ViewModelProvider.Factory {
@@ -109,6 +123,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     })
     var coverResumeCount by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val paneState by lifecycle.currentStateFlow.collectAsState()
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) coverResumeCount++
@@ -135,18 +150,48 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var nativeFeed by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("feed_$sourceId", "native").ifBlank { null }) }
     var nativeCategory by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("category_$sourceId", "").ifBlank { null }) }
     var noticesExpanded by remember { mutableStateOf(false) }
+    val flights = LocalCatalogFlights.current
+    var choiceAnchor by remember { mutableStateOf<CatalogAnchor?>(null) }
     var choice by remember { mutableStateOf<DiscoverWork?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showSources by remember { mutableStateOf(false) }
-    var menuWork by remember { mutableStateOf<DiscoverWork?>(null) }
+    val windowWidth = LocalConfiguration.current.screenWidthDp
+    val windowHeight = LocalConfiguration.current.screenHeightDp
+    var menuWork by remember(sourceId, dimension, range, selected, statusFilter, nativeCategory, nativeFeed,
+        layout, windowWidth, windowHeight) { mutableStateOf<DiscoverWork?>(null) }
     var menuBounds by remember { mutableStateOf(Rect.Zero) }
     var screenOffset by remember { mutableStateOf(Offset.Zero) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val grid = rememberLazyGridState()
+    val viewportKey = "$sourceId:${dimension.name}:$range:$nativeFeed:$nativeCategory:${selected.sorted()}:$statusFilter"
+    // A podium compresses 3 works into 1 grid entry. Never let LazyGrid reconcile the
+    // outgoing first-visible key against a differently shaped incoming dimension.
+    val grid = key(viewportKey) {
+        val saved = model.viewport(viewportKey)
+        rememberLazyGridState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    var pendingPosition by remember(grid) { mutableStateOf(model.viewport(viewportKey)) }
+    DisposableEffect(grid, viewportKey) {
+        onDispose {
+            if (pendingPosition == null && grid.layoutInfo.totalItemsCount != 0) {
+                model.saveViewport(viewportKey, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+    LaunchedEffect(grid, state.loading) {
+        val saved = pendingPosition ?: return@LaunchedEffect
+        if (state.loading) return@LaunchedEffect
+        // An empty loading grid can clamp the initial index. Let the selected
+        // session and its measured headers replace the outgoing rows first.
+        withFrameNanos { }
+        if (state.loading || model.state.value.loading) return@LaunchedEffect
+        grid.scrollToItem(saved.first.coerceAtMost((grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)), saved.second)
+        pendingPosition = null
+    }
+    if (paneState.isAtLeast(Lifecycle.State.STARTED) && discoverEffectsEnabled()) grid.scrollTiltSource()
     // library_reflow.dart: content re-ordering keeps each card position-anchored (420ms).
     val discoverReflow = com.example.ui.wenku.rememberWenkuReflowState()
-    val reduce = LocalReduceMotion.current
+    val reduce = rememberWenkuAccessibility().reduceMotion
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = LocalHapticsEnabled.current
     fun light() { if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
@@ -163,10 +208,14 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     (if (w.variants.any { it.book.title in readingTitles }) 1 else 0)
             } else merged
     }
+    // A cold Dock/partition preview may be composed while still CREATED. Do not send
+    // source requests, save preferences or consume a refresh until it is committed.
     LaunchedEffect(refreshRequest) {
+        lifecycle.awaitPaneSelection()
         if (model.consumeRefreshRequest(refreshRequest)) { grid.scrollToItem(0); model.refresh() }
     }
     LaunchedEffect(sources, enabled, sourceId, dimension, range, nativeFeed, nativeCategory, selected, effectiveStatus) {
+        lifecycle.awaitPaneSelection()
         if (sourceId != "aggregate" && sources.none { it.id == sourceId }) { sourceId = "aggregate"; return@LaunchedEffect }
         model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected)
         store.put("last_source", sourceId); store.put("last_dimension", dimension.name)
@@ -174,36 +223,33 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         store.put("feed_$sourceId", nativeFeed.orEmpty()); store.put("category_$sourceId", nativeCategory.orEmpty())
         if (nativeFeed != null) store.put("native_feed_$sourceId", nativeFeed!!)
     }
-    val nearEnd by remember { derivedStateOf { grid.firstVisibleItemIndex > 0 && (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 4 } }
-    LaunchedEffect(nearEnd, state.loading, state.more) { if (nearEnd && !state.loading && state.more.isNotEmpty()) model.more() }
-    val viewportKey = "$sourceId:${dimension.name}:$range:$nativeFeed:$nativeCategory:${selected.sorted()}:$statusFilter"
+    val nearEnd by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex > 0 && (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 4 } }
+    LaunchedEffect(nearEnd, state.loading, state.more) {
+        if (nearEnd && !state.loading && state.more.isNotEmpty()) { lifecycle.awaitPaneSelection(); model.more() }
+    }
     var filterScanCount by remember(viewportKey, statusFilter) { mutableIntStateOf(0) }
     LaunchedEffect(rows.size, state.loading, state.more, viewportKey, statusFilter) {
         if (!state.loading && rows.size < 4 && state.more.isNotEmpty() && filterScanCount < 3 &&
             (selected.isNotEmpty() || effectiveStatus != SerialStatus.ALL || (nativeFeed == null && dimension == DiscoverDimension.UPDATES && range != "最新"))) {
+            lifecycle.awaitPaneSelection()
             filterScanCount++; model.more()
         }
     }
-    var lastViewportKey by rememberSaveable { mutableStateOf(viewportKey) }
-    var restoreViewport by remember { mutableStateOf(false) }
-    LaunchedEffect(viewportKey, state.loading) {
-        if (lastViewportKey != viewportKey) {
-            model.saveViewport(lastViewportKey, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
-            lastViewportKey = viewportKey; restoreViewport = true; grid.scrollToItem(0)
+    fun open(work: DiscoverWork, anchor: CatalogAnchor) {
+        if (work.variants.size > 1) {
+            choiceAnchor = anchor
+            choice = work
+        } else {
+            flights?.launch(work.book.sourceId, work.book.id, anchor)
+            onOpen(work.book)
         }
-        if (restoreViewport && !state.loading) {
-            model.viewport(viewportKey)?.let { (index, offset) -> grid.scrollToItem(index.coerceAtMost((grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)), offset) }
-            restoreViewport = false
-        }
-    }
-    fun open(work: DiscoverWork) {
-        if (work.variants.size > 1) { choice = work }
-        else onOpen(work.book)
     }
     fun switch(next: DiscoverDimension) { light(); nativeFeed = null; nativeCategory = null
         dimension = next; statusFilter = SerialStatus.ALL; range = store.string("range_${next.name}", next.ranges.first()).takeIf { it in next.ranges } ?: next.ranges.first() }
+    val favoriteHaptics = com.example.ui.feedback.rememberAppHaptics()
     fun follow(work: DiscoverWork, next: Boolean) {
-        light()
+        // A direct tap and the menu share a single confirmation, not a tick plus a second pulse.
+        favoriteHaptics.perform(com.example.ui.feedback.HapticKind.SUCCESS)
         val followed = work.variants.filter { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys }
         if (next && followed.isEmpty()) onFollow(work.book, true)
         else if (!next) followed.forEach { onFollow(it.book, false) }
@@ -212,7 +258,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     fun share(work: DiscoverWork) { scope.launch {
         com.example.library.FavoriteShareHelper.shareFavorites(context,
             listOf(FavoriteEntity(work.book.sourceId, work.book.id, work.book.title, work.book.author, work.book.cover)), manager::getSource)
-            ?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+            ?.let { com.example.ui.components.AppToast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
     } }
 
     val activeSources = sources.filter { enabled[it.id] != false && (sourceId == "aggregate" || it.id == sourceId) }
@@ -224,12 +270,22 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             if (availableRanges.isNotEmpty()) range = availableRanges.first() else nativeFeed = "native"
         }
     }
-    val windowWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val gridLayout = layout == DiscoverLayout.GRID &&
-        (dimension != DiscoverDimension.RANKING || nativeFeed != null || nativeCategory != null || selected.isNotEmpty())
+    val native = nativeFeed != null || nativeCategory != null
+    val ranking = dimension == DiscoverDimension.RANKING && !native
+    val podiumCount = discoverPodiumCount(dimension, native, rows.size)
+    val gridLayout = layout == DiscoverLayout.GRID && !ranking
+    val currentDimension = if (native) 0 else (availableDimensions.indexOf(dimension) + 1).coerceAtLeast(0)
+    val dimensionDrag = rememberWenkuPlaneDrag((0..availableDimensions.size).toList())
+    val dimensionPhase = rememberDiscoverRailPhase(dimensionDrag, currentDimension, ownsRelease = true)
+    fun selectDimension(index: Int) {
+        if (index == 0) {
+            light()
+            nativeFeed = store.string("native_feed_$sourceId", "native")
+            nativeCategory = null
+        } else availableDimensions.getOrNull(index - 1)?.let { switch(it) }
+    }
     val browseControls: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val native = nativeFeed != null || nativeCategory != null
                         val feeds = if (nativeFeed != null && sourceId != "aggregate") currentCatalogs.flatMap { it.feeds }.distinctBy { it.id } else emptyList()
                         val ranges = if (!native && availableRanges.size > 1) availableRanges else emptyList()
                         val statusKnown = currentCatalogs.any { c -> c.statuses.isNotEmpty() || c.categories.any { serialStatus(it.label).isActiveOrComplete } } ||
@@ -238,7 +294,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         Box(Modifier.wenkuTabTitle(2, strength = .55f)) {
                         DiscoverFilters(
                             tabs = listOf(com.example.i18n.AppLocale.t("推荐") to native) + availableDimensions.map { com.example.i18n.tr(it.label) to (!native && dimension == it) },
-                            onTab = { index -> if (index == 0) { light(); nativeFeed = store.string("native_feed_$sourceId", "native"); nativeCategory = null } else switch(availableDimensions[index - 1]) },
+                            onTab = ::selectDimension, dimensionPhase = dimensionPhase,
                             source = if (sourceId == "aggregate") com.example.i18n.AppLocale.t("聚合书源") else sources.firstOrNull { it.id == sourceId }?.name ?: com.example.i18n.AppLocale.t("选择书源"),
                             onSource = { showSources = true }, selected = selected, onCategory = { expanded = true },
                             onRemove = { store.put("categories", selected - it) }, onClear = { store.put("categories", emptySet()) },
@@ -258,35 +314,38 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     }
     val filtersScroll = rememberScrollState()
     val headerDistance = with(LocalDensity.current) { 150.dp.toPx() }
-    val headerFraction = remember(grid, headerDistance) { { if (grid.firstVisibleItemIndex > 0) 1f else (grid.firstVisibleItemScrollOffset / headerDistance).coerceIn(0f, 1f) } }
-    Box(Modifier.fillMaxSize().testTag("discover_screen").onGloballyPositioned { screenOffset = it.positionInRoot() }) {
+    // Partition, downloads and settings are primary actions. Stop at the compact
+    // boundary before CollapsingTabScreenHeader begins fading or clipping them.
+    val compactLimit = .4f
+    val headerFraction = remember(grid, headerDistance) {
+        {
+            if (grid.firstVisibleItemIndex > 0) compactLimit
+            else (grid.firstVisibleItemScrollOffset / headerDistance).coerceIn(0f, compactLimit)
+        }
+    }
+    Box(Modifier.fillMaxSize().testTag("discover_screen")
+        .onGloballyPositioned { screenOffset = it.positionInWindow() }
+        .discoverSpotlight(menuWork != null, menuBounds, screenOffset)) {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = if (windowWidth >= 840) 1360.dp else 1040.dp).fillMaxSize()) {
             CollapsingTabScreenHeader(fractionSource = headerFraction, modifier = Modifier.statusBarsPadding(), title = com.example.i18n.AppLocale.t("发现"), subtitle = "DISCOVER",
                 onTitleClick = { scope.launch { if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0) } },
                 titleColor = glassTitleColor(), trailing = {
-                    Row {
-                        // Keep the partition switch reachable after the filter rows scroll away.
-                    Row(Modifier.testTag("discover_partition").widthIn(max = 144.dp)
-                        .horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                        DiscoverPartition.entries.forEach { option ->
-                            val active = option == partition
-                            Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
-                                .discoverPressSelect(active) { onPartition(option) },
-                                contentAlignment = Alignment.Center) {
-                                Text(option.label, Modifier.clip(CircleShape)
-                                    .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else glassTitleColor(),
-                                    style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                            }
+                    DiscoverHeaderActions {
+                        DiscoverMotionRail(
+                            DiscoverRail.Partition, DiscoverPartition.entries.map { it.label },
+                            selectedPartition.ordinal,
+                            Modifier.testTag("discover_partition").widthIn(max = 144.dp)
+                                .wenkuPlaneSwipe(partitionDrag, selectedPartition, onCommit = onPartition),
+                            partitionPhase,
+                        ) { onPartition(DiscoverPartition.entries[it]) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            downloadEntry()
+                            PullOutIconButton(
+                                icon = Icons.Outlined.Tune,
+                                contentDescription = com.example.i18n.AppLocale.t("发现设置"),
+                                onClick = { showSettings = true }
+                            )
                         }
-                    }
-                    downloadEntry()
-                        PullOutIconButton(
-                            icon = Icons.Outlined.Tune,
-                            contentDescription = com.example.i18n.AppLocale.t("发现设置"),
-                            onClick = { showSettings = true }
-                        )
                     }
                 })
             com.example.ui.adaptive.AdaptiveWorkspace(
@@ -298,7 +357,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 modifier = Modifier.fillMaxSize(),
                 controls = { split ->
                     if (split) Column(
-                        Modifier.fillMaxWidth().verticalScroll(filtersScroll)
+                        Modifier.fillMaxWidth().paperOverscroll().verticalScroll(filtersScroll)
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -323,7 +382,12 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 ) {
                 com.example.ui.wenku.WenkuReflowScope(state = discoverReflow, trigger = dimension to (selected.toList() to nativeFeed), modifier = Modifier.fillMaxSize()) {
                 LazyVerticalGrid(columns = cells, state = grid,
-                    modifier = Modifier.fillMaxSize().testTag("discover_content"), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalAppBottomInset.current + 16.dp),
+                    // The top edge belongs to PullToRefreshBox.
+                    modifier = Modifier.fillMaxSize().testTag("discover_content")
+                        .wenkuPlaneSwipe(dimensionDrag, currentDimension, enabled = menuWork == null,
+                            onCommit = ::selectDimension)
+                        .paperOverscroll(allowStart = false),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalAppBottomInset.current + 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (!split) item(key = "partition", span = { GridItemSpan(maxLineSpan) }) {
                         browseControls()
@@ -371,24 +435,33 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     else { nativeFeed = "native"; nativeCategory = null } })
                         }
                     }
-                    itemsIndexed(rows, key = { _, w -> w.key }) { index, work ->
-                        com.example.ui.wenku.WenkuReflowItem(key = work.key, state = discoverReflow, order = index) {
-                        DiscoverCard(work, dimension, if (dimension == DiscoverDimension.RANKING && nativeFeed == null && nativeCategory == null && selected.isEmpty()) DiscoverLayout.LIST else layout,
-                            rank = if (dimension == DiscoverDimension.RANKING && nativeFeed == null && nativeCategory == null && selected.isEmpty()) { if (sourceId == "aggregate") index + 1 else work.variants.first().rank ?: index + 1 } else null,
-                            followed = work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys },
-                            unread = false,
-                            reverseColors = store.flag("green_rise", false), onClick = { open(work) },
-                            onFollow = { follow(work, it) }, onBlock = { block(work) },
-                            onMenu = { menuWork = work; menuBounds = it }, menuActive = menuWork?.key == work.key,
-                            sourceLabel = { id -> sources.firstOrNull { it.id == id }?.name ?: id }, entryIndex = index,
-                            coverSource = manager.getSource(work.book.sourceId),
-                            coverRequests = model.coverRequests,
-                            coverResumeCount = coverResumeCount,
-                        )
+                    if (podiumCount > 0) item(key = "discover_podium", span = { GridItemSpan(maxLineSpan) }) {
+                        DiscoverRankingPodium(rows, favoriteKeys, menuWork?.key, { manager.getSource(it) },
+                            model.coverRequests, coverResumeCount, ::open, ::follow,
+                            onMenu = { work, bounds -> menuWork = work; menuBounds = bounds })
                     }
+                    items(count = rows.size - podiumCount, key = { rows[it + podiumCount].key }) { localIndex ->
+                        val index = localIndex + podiumCount
+                        val work = rows[index]
+                        com.example.ui.wenku.WenkuReflowItem(key = work.key, state = discoverReflow, order = index) {
+                            val face = remember(work.book.sourceId, work.book.id, work.book.cover) { CatalogAnchor() }
+                            DiscoverCard(work, dimension, if (ranking) DiscoverLayout.LIST else layout,
+                                rank = if (ranking) index + 1 else null,
+                                grid = grid,
+                                followed = work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys },
+                                unread = false,
+                                reverseColors = store.flag("green_rise", false), onClick = { open(work, face) }, coverAnchor = face,
+                                onFollow = { follow(work, it) }, onBlock = { block(work) },
+                                onMenu = { menuWork = work; menuBounds = it }, menuActive = menuWork?.key == work.key,
+                                sourceLabel = { id -> sources.firstOrNull { it.id == id }?.name ?: id }, entryIndex = index,
+                                coverSource = manager.getSource(work.book.sourceId),
+                                coverRequests = model.coverRequests,
+                                coverResumeCount = coverResumeCount,
+                            )
+                        }
                     }
                     if (state.loading) items(if (rows.isEmpty()) 6 else 2) {
-                        DiscoverSkeleton(if (dimension == DiscoverDimension.RANKING) DiscoverLayout.LIST else layout)
+                        DiscoverSkeleton(if (ranking) DiscoverLayout.LIST else layout)
                     }
                     if (!state.loading && state.more.isEmpty() && rows.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(tr("已看完当前书源的可用内容 · 换个维度继续发现"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(16.dp))
@@ -400,13 +473,25 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             }
         }
         choice?.let { work ->
-            PullOutBottomSheet(onDismissRequest = { choice = null }) {
+            val origin = choiceAnchor
+            val generation = flights?.generation
+            PullOutBottomSheet(onDismissRequest = { choice = null; choiceAnchor = null }) {
                 val close = LocalOverlayClose.current
                 Column(Modifier.padding(16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(work.book.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(work.book.title, fontFamily = com.example.ui.theme.AppFonts.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text("${work.variants.size} 个源可读 · 选择阅读书源", fontSize = 13.sp)
                     work.variants.forEach { entry ->
-                        DiscoverGlass(Modifier.fillMaxWidth().pullOutClickable { close { onOpen(entry.book) } }) {
+                        DiscoverGlass(Modifier.fillMaxWidth().pullOutClickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = tr("查看详情")
+                        ) {
+                            close {
+                                if (origin != null && flights != null && generation == flights.generation) {
+                                    flights.launch(entry.book.sourceId, entry.book.id, origin)
+                                }
+                                onOpen(entry.book)
+                            }
+                        }) {
                             Text(sources.firstOrNull { it.id == entry.book.sourceId }?.name ?: entry.book.sourceId, fontWeight = FontWeight.SemiBold)
                             Text(metric(DiscoverWork(work.key, listOf(entry), 0.0), dimension), fontSize = 12.sp)
                             entry.book.discoverStatus?.let { Text(serialLabel(it), fontSize = 11.sp) }
@@ -415,11 +500,21 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 }
             }
         }
-        menuWork?.let { work ->
+        menuWork?.let { anchor ->
+            // Metadata refreshes can replace a work underneath a stationary long press.
+            val work = rows.firstOrNull { it.key == anchor.key }
+            if (work == null) {
+                SideEffect { menuWork = null }
+                return@let
+            }
             com.example.ui.components.PullOutDropdownMenu(
                 expanded = true,
                 onDismissRequest = { menuWork = null },
-                anchorInWindow = menuBounds.takeUnless { it == Rect.Zero }
+                // This wrapper hosts WenkuMenuHost. A small corner anchor leaves the focused art visible.
+                anchorInWindow = menuBounds.takeUnless { it == Rect.Zero }?.let {
+                    discoverMenuCorner(it, with(LocalDensity.current) { 28.dp.toPx() },
+                        LocalLayoutDirection.current == LayoutDirection.Rtl)
+                }
             ) {
                 val followed = work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys }
                 val actions = listOf(Triple(Icons.Outlined.FavoriteBorder, if (followed) com.example.i18n.AppLocale.t("取消喜欢") else com.example.i18n.AppLocale.t("加入我喜欢的"), { follow(work, !followed) }),
@@ -440,7 +535,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             sourceId = id; nativeFeed = store.string("feed_$id", "native").ifBlank { null }
             nativeCategory = store.string("category_$id", "").ifBlank { null }; showSources = false
         }, { showSources = false }, { showSources = false; onSourceManagement() })
-        if (expanded) DiscoverCategorySheet(state.entries.filter { e -> activeSources.any { it.id == e.book.sourceId } }, selected,
+        if (expanded && paneState.isAtLeast(Lifecycle.State.STARTED)) DiscoverCategorySheet(state.entries.filter { e -> activeSources.any { it.id == e.book.sourceId } }, selected,
             activeSources.mapNotNull { s -> state.catalogs[s.id]?.let { s to it } },
             { store.put("categories", it); expanded = false }, { id, category ->
                 sourceId = id; nativeFeed = null; nativeCategory = category; store.put("categories", emptySet()); expanded = false
@@ -470,3 +565,28 @@ internal fun DiscoverChip(label: String, selected: Boolean, onClick: () -> Unit,
 
 internal fun dateLabel(time: Long?): String = time?.let {
     java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(it)) } ?: com.example.i18n.AppLocale.t("未提供")
+
+/** The production header includes both download and settings. Keep both 48dp targets;
+ * wrap the controls, not the title, if the partition rail no longer fits beside them. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiscoverHeaderActions(content: @Composable () -> Unit) {
+    val measure = rememberTextMeasurer()
+    val style = LocalTextStyle.current
+    val title = com.example.i18n.AppLocale.t("发现")
+    val titleWidth = maxOf(
+        measure.measure(title, style.copy(fontFamily = AppFonts.Serif,
+            fontWeight = FontWeight.Bold, fontSize = 24.sp), maxLines = 1).size.width,
+        measure.measure("DISCOVER", style.copy(fontSize = 12.sp, letterSpacing = 1.5.sp,
+            fontWeight = FontWeight.Medium), maxLines = 1).size.width,
+    )
+    FlowRow(
+        modifier = Modifier.layout { measurable, constraints ->
+            val slot = (constraints.maxWidth - titleWidth - 6.dp.roundToPx())
+                .coerceAtLeast(96.dp.roundToPx()).coerceAtMost(constraints.maxWidth)
+            val actions = measurable.measure(constraints.copy(maxWidth = slot))
+            layout(actions.width, actions.height) { actions.placeRelative(0, 0) }
+        },
+        horizontalArrangement = Arrangement.End,
+    ) { content() }
+}

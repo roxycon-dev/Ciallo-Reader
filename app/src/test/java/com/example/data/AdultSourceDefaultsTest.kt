@@ -94,9 +94,9 @@ class AdultSourceDefaultsTest {
         compose.onNodeWithContentDescription("主色调 · 蓝").assertIsSelected()
         compose.onNodeWithContentDescription("强调色 · 粉").assertIsSelected()
         compose.onNodeWithTag("theme_palette_preview_0")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "#2563EB"))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "#1D4DB9"))
         compose.onNodeWithTag("theme_palette_preview_1")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "#EC4899"))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "#AC316B"))
         compose.onNodeWithContentDescription("返回").performClick()
         assertThrows(AssertionError::class.java) {
             compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("带你登大郎~~~"))

@@ -28,7 +28,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.example.ui.components.LiquidSlider
+import com.example.ui.components.CialloCrystalSlider
+import com.example.ui.components.CrystalSliderVariant
 import com.example.ui.components.dockSlotVelocity
 import com.example.ui.theme.*
 import com.example.ui.wenku.WenkuSymbol
@@ -93,7 +94,7 @@ class ArchivePolishTest {
     @Test fun compactSliderHasAccessibleHeightAndRangeAction() {
         var output = 0f
         compose.setContent {
-            MyApplicationTheme { LiquidSlider(0f, { output = it }, Modifier.testTag("range"), compact = true) }
+            MyApplicationTheme { CialloCrystalSlider(0f, { output = it }, Modifier.testTag("range"), variant = CrystalSliderVariant.Compact) }
         }
         compose.onNodeWithTag("range").assertHeightIsEqualTo(48.dp)
         compose.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(0f, 0f..1f, 0)))

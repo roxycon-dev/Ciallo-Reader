@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.example.ui.components.CialloCrystalSlider
+import com.example.ui.components.CrystalSliderVariant
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.focusProperties
 import androidx.lifecycle.Lifecycle
@@ -66,11 +65,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -204,6 +199,7 @@ fun <T : Any> WenkuPlaneTabSwitcher(
     targetState: T,
     modifier: Modifier = Modifier,
     direction: (from: T, to: T) -> Int,
+    drag: WenkuPlaneDrag<T>? = null,
     content: @Composable (T) -> Unit
 ) {
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
@@ -211,14 +207,44 @@ fun <T : Any> WenkuPlaneTabSwitcher(
     var transition by remember { mutableStateOf<WenkuTabTransition<T>?>(null) }
     var visited by remember { mutableStateOf(setOf(targetState)) }
 
-    LaunchedEffect(targetState, reduceMotion) {
+    val tracking = drag?.track
+    val live = tracking.takeUnless { reduceMotion }
+    // No per-pixel composition: the keyed pair changes only at a detent.
+    val pair by remember(drag, live) {
+        derivedStateOf {
+            if (drag == null || live == null) null
+            // At a detent there is no second sliver to expose. Do not even
+            // cold-mount a zero-area neighbour (especially on a direct jump).
+            else live.slot.toInt()..kotlin.math.ceil(live.slot).toInt()
+        }
+    }
+    val lower = pair?.let { drag?.items?.get(it.first) }
+    val upper = pair?.takeIf { it.first != it.last }?.let { drag?.items?.get(it.last) }
+    val panes = when {
+        lower != null && upper != null -> visited + lower + upper + targetState
+        lower != null -> visited + lower + targetState
+        reduceMotion -> visited + targetState
+        else -> visited
+    }
+    if (panes != visited) SideEffect { visited = panes }
+
+    LaunchedEffect(targetState, reduceMotion, drag, tracking) {
         if (reduceMotion) {
+            drag?.clear()
             visited = visited + targetState
             settled = targetState
             transition = null
             return@LaunchedEffect
         }
 
+        if (tracking != null && drag != null) {
+            // Do not replay a 420ms cut when a drag commits. The release starts exactly
+            // at the last finger slot and carries the velocity in logical slots/second.
+            settled = targetState
+            transition = null
+            drag.settle(tracking, targetState)
+            return@LaunchedEffect
+        }
         val running = transition
         if (running != null && targetState != running.from && targetState != running.to) {
             // A third tab starts from a complete pane; keep both current planes until then.
@@ -249,20 +275,26 @@ fun <T : Any> WenkuPlaneTabSwitcher(
     Box(modifier.clipToBounds()) {
         // Like RetainedPane in ui_notifiers.dart: keep the same keyed subtree for
         // each visited tab and give layout/paint to the two transition planes only.
-        val current = transition
+        val current = transition.takeIf { live == null && !reduceMotion }
         val focused = when {
+            live != null || reduceMotion -> targetState
             current == null -> settled
             targetState == current.from -> current.from
             else -> current.to
         }
-        for (tab in visited) key(tab) {
+        for (tab in panes) key(tab) {
             val active = tab == focused
-            val leaving = current != null && tab == current.from
-            val entering = current != null && tab == current.to
-            val visible = active || leaving || entering
+            val leaving = tab == lower || tab == current?.from
+            val entering = tab == upper || tab == current?.to
+            val visible = (active && live == null) || leaving || entering
             val phase = rememberUpdatedState(if (entering) current?.progress else null)
             val sequence = remember { derivedStateOf { phase.value?.value ?: 1f } }
+            val base = pair?.first ?: 0
             val plane = when {
+                live != null && (leaving || entering) -> Modifier.wenkuPlaneLayer(
+                    { live.slot - base }, incoming = entering, dir = live.direction,
+                    occludeOutgoing = true, direct = true,
+                )
                 current == null -> Modifier
                 leaving -> Modifier.wenkuPlaneLayer(
                     { current.progress.value }, incoming = false, dir = current.direction, occludeOutgoing = true
@@ -278,7 +310,7 @@ fun <T : Any> WenkuPlaneTabSwitcher(
                         .wenkuRetainedLayout(visible)
                         .fillMaxSize()
                         .zIndex(if (entering) 1f else 0f)
-                        .then(if (active) Modifier else Modifier
+                        .then(if (active && visible) Modifier else Modifier
                             .clearAndSetSemantics { }
                             .focusProperties { canFocus = false }
                             .wenkuBlockPointer())
@@ -349,7 +381,8 @@ fun Modifier.wenkuPlaneLayer(
     progress: () -> Float,
     incoming: Boolean,
     dir: Int = 1,
-    occludeOutgoing: Boolean = false
+    occludeOutgoing: Boolean = false,
+    direct: Boolean = false,
 ): Modifier = this
     .drawWithCache {
         val path = Path()
@@ -358,7 +391,8 @@ fun Modifier.wenkuPlaneLayer(
                 drawContent()
                 return@onDrawWithContent
             }
-            val p = WenkuMotion.plane.transform(progress().coerceIn(0f, 1f))
+            val raw = progress().coerceIn(0f, 1f)
+            val p = if (direct) raw else WenkuMotion.plane.transform(raw)
             if (p >= 1f) {
                 if (incoming) drawContent()
                 return@onDrawWithContent
@@ -369,8 +403,11 @@ fun Modifier.wenkuPlaneLayer(
             }
             val width = size.width
             val height = size.height
-            val slant = min(180.dp.toPx(), width * 0.46f)
-            val edge = (width + slant) * p
+            // A held cut tracks the centre line exactly. Taper only at the outer
+            // borders so the revealed area is precisely p even on narrow windows.
+            val slant = if (direct) wenkuDirectSlant(width, 180.dp.toPx(), p)
+                else min(180.dp.toPx(), width * .46f)
+            val edge = if (direct) width * p + slant * .5f else (width + slant) * p
             path.rewind()
             if (dir >= 0) {
                 path.moveTo(0f, 0f)
@@ -390,6 +427,13 @@ fun Modifier.wenkuPlaneLayer(
         }
     }
     .graphicsLayer {
+        // Direct manipulation is a cut, not an entrance flourish. Keep both page
+        // backgrounds stationary so no transparent strip opens at either edge.
+        if (direct) {
+            translationX = 0f
+            translationY = 0f
+            return@graphicsLayer
+        }
         val p = WenkuMotion.plane.transform(progress().coerceIn(0f, 1f))
         if (incoming) {
             translationX = -24f * dir * (1f - p) * density
@@ -399,6 +443,9 @@ fun Modifier.wenkuPlaneLayer(
             translationY = -4f * p * density
         }
     }
+
+internal fun wenkuDirectSlant(width: Float, maxSlant: Float, fraction: Float): Float =
+    min(maxSlant, width * (2f * min(fraction, 1f - fraction))).coerceAtLeast(0f)
 
 fun Modifier.wenkuBlockPointer(): Modifier = composed {
     pointerInput(Unit) {
@@ -504,26 +551,18 @@ internal fun WenkuReaderProgressSlider(
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     enabled: Boolean = true,
-    reverse: Boolean = false
+    reverse: Boolean = false,
+    steps: Int = 0,
+    onCancel: (() -> Unit)? = null,
+    showThumbCallout: Boolean = true,
 ) {
-    CompositionLocalProvider(LocalLayoutDirection provides if (reverse) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-        Slider(
-            value = value.coerceIn(valueRange),
-            onValueChange = onValueChange,
-            onValueChangeFinished = onCommit,
-            enabled = enabled,
-            valueRange = valueRange,
-            modifier = modifier.semantics {
-                contentDescription = label
-                stateDescription = format(value)
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = tint,
-                activeTrackColor = tint,
-                inactiveTrackColor = tint.copy(alpha = .20f)
-            )
-        )
-    }
+    CialloCrystalSlider(
+        showThumbCallout = showThumbCallout,
+        value = value.coerceIn(valueRange), onValueChange = onValueChange, modifier = modifier,
+        valueRange = valueRange, steps = steps, enabled = enabled, reverse = reverse,
+        variant = CrystalSliderVariant.Scrubber, contentDescription = label, tint = tint,
+        onValueChangeFinished = onCommit, onValueChangeCancelled = onCancel, formatLabel = format,
+    )
 }
 
 /** 详见 docs/wenku8-ui-port-plan.md。 */

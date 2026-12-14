@@ -1,27 +1,14 @@
 package com.example.discover
 
-import com.example.ui.components.PullOutButton
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.Alignment
-import androidx.compose.material3.*
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import com.example.ui.LocalBackgroundTone
 import com.example.ui.components.*
 
 val DiscoverRise = Color(0xFFE5484D)
@@ -59,11 +46,9 @@ fun DiscoverGlass(modifier: Modifier = Modifier, shape: Shape? = null,
 
 @Composable
 fun DiscoverEmptyState(mascotResId: Int, title: String, description: String, actionLabel: String, onActionClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Image(painterResource(mascotResId), null, Modifier.size(120.dp))
-        Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = discoverInk(), textAlign = TextAlign.Center)
-        Text(description, fontSize = 13.sp, color = discoverInk().copy(alpha = .64f), textAlign = TextAlign.Center)
-        PullOutButton(onActionClick, Modifier.heightIn(min = 48.dp), shape = androidx.compose.foundation.shape.CircleShape,
-            colors = ButtonDefaults.buttonColors(contentColor = contrastInk(MaterialTheme.colorScheme.primary))) { Text(actionLabel) }
-    }
+    MascotEmptyState(
+        mascotResId, title, description,
+        actionLabel = actionLabel, onActionClick = onActionClick,
+        testTagPrefix = "discover_empty_state",
+    )
 }

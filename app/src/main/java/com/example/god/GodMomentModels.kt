@@ -301,15 +301,6 @@ fun godPageHeaders(headers: Map<String, String>, referer: String?): Map<String, 
         headers + ("Referer" to referer)
     }
 
-/**
- * 排行榜 → 设置页「神回设置」分区的跳转信标（进程内一次性）。
- * 陈列方式按钮点击时置位；设置页进入后读取并动画滚动到神回分区，读完即清空。
- */
-object GodStyleSettingsJump {
-    @Volatile
-    var pending: Boolean = false
-}
-
 /** 排序比较器：评分高→低，同分按添加时间倒序。 */
 fun List<GodMomentEntity>.sortedForRanking(sort: GodSort): List<GodMomentEntity> =
     when (sort) {

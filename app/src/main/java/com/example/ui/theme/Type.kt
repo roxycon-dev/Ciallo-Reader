@@ -10,6 +10,9 @@ import androidx.compose.ui.unit.sp
 // Use the measured ideograph box rather than Android's optional top/bottom padding.
 private val paperType = TextStyle(
     fontFamily = AppFonts.Default,
+    // Shared by captions, numeric scales, controls and navigation. Literary
+    // roles override only the family; body reading preferences stay independent.
+    fontFeatureSettings = "'tnum', 'lnum'",
     platformStyle = PlatformTextStyle(includeFontPadding = false),
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
 )
@@ -17,18 +20,21 @@ private val paperType = TextStyle(
 val Typography = Typography(
     // ── 大标题（iOS Large Title）──
     displayLarge = paperType.copy(
+        fontFamily = AppFonts.Serif,
         fontWeight = FontWeight.Bold,
         fontSize = 34.sp,
         lineHeight = 41.sp,
         letterSpacing = (-0.15).sp
     ),
     displayMedium = paperType.copy(
+        fontFamily = AppFonts.Serif,
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 34.sp,
         letterSpacing = (-0.15).sp
     ),
     displaySmall = paperType.copy(
+        fontFamily = AppFonts.Serif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 24.sp,
         lineHeight = 30.sp,
@@ -98,21 +104,18 @@ val Typography = Typography(
 
     // ── 按钮 / 副标题 / 脚注 ──
     labelLarge = paperType.copy(
-        fontFeatureSettings = "'tnum', 'lnum'",
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.1).sp
     ),
     labelMedium = paperType.copy(
-        fontFeatureSettings = "'tnum', 'lnum'",
         fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         letterSpacing = 0.sp
     ),
     labelSmall = paperType.copy(
-        fontFeatureSettings = "'tnum', 'lnum'",
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 16.sp,

@@ -48,7 +48,10 @@ internal data class ShelfVolumePose(
     /** 封面工艺（覆膜/布纹/装订槽/倒角/编号）强度；收到 0 就只剩原始贴图。 */
     val detail: Float,
     val alpha: Float,
-    val scale: Float
+    val scale: Float,
+    val scaleY: Float = scale,
+    /** Device-pixel radius after scaling; zero is the original uncut volume. */
+    val radius: Float = 0f,
 )
 
 /** 书架静止姿态：斜放、满厚度、满工艺。时间轴 `p = 0` 必须与它逐参数一致。 */
@@ -83,7 +86,12 @@ internal class ShelfVolumeArt(
     val truncated: Boolean,
     val palette: ShelfPalette,
     val unit: Float
-)
+) {
+    fun withCover(bitmap: ImageBitmap) = ShelfVolumeArt(
+        id, coverWidth, body, thickness, topInset, tint, material, bitmap, number, fileCode,
+        runs, truncated, palette, unit
+    )
+}
 
 /** 书脊竖排的一段文字（拉丁连排、CJK 单字）。 */
 internal class SpineRun(val text: String, val latin: Boolean)
@@ -201,7 +209,6 @@ internal class ShelfVolumeArtist {
     private val codePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mono: Typeface = Typeface.create("monospace", Typeface.NORMAL)
-    private val serif: Typeface = Typeface.create("serif", Typeface.BOLD)
 
     private val clothPaint: Paint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -221,7 +228,8 @@ internal class ShelfVolumeArtist {
         val pivotY = restPivotY(art, pose)
         val save = canvas.save()
         canvas.translate(pivotX, pivotY)
-        if (abs(pose.scale - 1f) > 1e-4f) canvas.scale(pose.scale, pose.scale)
+        if (abs(pose.scale - 1f) > 1e-4f || abs(pose.scaleY - 1f) > 1e-4f)
+            canvas.scale(pose.scale, pose.scaleY)
         canvas.translate(-pivotX, -pivotY)
         drawVolume(canvas, art, pose)
         canvas.restoreToCount(save)
@@ -242,7 +250,10 @@ internal class ShelfVolumeArtist {
     }
 
     private fun paintFor(art: ShelfVolumeArt): ShelfVolumePaint {
-        paints[art.id]?.let { if (it.tint == art.tint) return it }
+        paints[art.id]?.let {
+            if (it.tint == art.tint && it.height == art.body && it.thickness == art.thickness &&
+                it.topInset == art.topInset && it.material == art.material) return it
+        }
         val palette = art.palette
         val thickness = art.thickness
         val spineBase = when (art.material) {
@@ -322,7 +333,7 @@ internal class ShelfVolumeArtist {
         val unit = art.unit
         val cover = art.coverWidth
         val body = paint.height
-        val t = (paint.thickness * pose.thicknessScale).coerceAtLeast(2f)
+        val t = (paint.thickness * pose.thicknessScale).coerceAtLeast(0f)
         if (cover < 4f || body < 4f) return
         val ink = pose.alpha.coerceIn(0f, 1f)
         val detail = pose.detail.coerceIn(0f, 1f)
@@ -334,89 +345,92 @@ internal class ShelfVolumeArtist {
         val outer = canvas.save()
         canvas.translate(pose.ox, top)
 
-        // ---- 1) 顶部切面：纸页块 + 封面"包边" ----
-        val inset = min(t * .30f, palette.pageInset)
-        val fore = 1f - (palette.overhang / cover).coerceIn(0f, .12f)
-        val pageTop = inset * skew
-        topPath.rewind()
-        topPath.moveTo(0f, 0f)
-        topPath.lineTo(t, t * skew)
-        topPath.lineTo(t + dx, t * skew + dy)
-        topPath.lineTo(dx, dy)
-        topPath.close()
-        paint.boardTop.alpha = alpha
-        canvas.drawPath(topPath, paint.boardTop)
+        // A zero-thickness volume is the grid face itself, not a 2px spine shifted to its right.
+        if (t > .01f) {
+            // ---- 1) 顶部切面：纸页块 + 封面"包边" ----
+            val inset = min(t * .30f, palette.pageInset)
+            val fore = 1f - (palette.overhang / cover).coerceIn(0f, .12f)
+            val pageTop = inset * skew
+            topPath.rewind()
+            topPath.moveTo(0f, 0f)
+            topPath.lineTo(t, t * skew)
+            topPath.lineTo(t + dx, t * skew + dy)
+            topPath.lineTo(dx, dy)
+            topPath.close()
+            paint.boardTop.alpha = alpha
+            canvas.drawPath(topPath, paint.boardTop)
 
-        pagePath.rewind()
-        pagePath.moveTo(inset, pageTop)
-        pagePath.lineTo(t - inset, (t - inset) * skew)
-        pagePath.lineTo(t - inset + dx * fore, (t - inset) * skew + dy * fore)
-        pagePath.lineTo(inset + dx * fore, pageTop + dy * fore)
-        pagePath.close()
-        paint.paperFill.alpha = alpha
-        canvas.drawPath(pagePath, paint.paperFill)
+            pagePath.rewind()
+            pagePath.moveTo(inset, pageTop)
+            pagePath.lineTo(t - inset, (t - inset) * skew)
+            pagePath.lineTo(t - inset + dx * fore, (t - inset) * skew + dy * fore)
+            pagePath.lineTo(inset + dx * fore, pageTop + dy * fore)
+            pagePath.close()
+            paint.paperFill.alpha = alpha
+            canvas.drawPath(pagePath, paint.paperFill)
 
-        if (t - inset * 2f > unit * 2.4f) {
-            // 纸页层：沿深度方向排的细线，像一叠纸的切口
-            val lines = 6
-            val x0 = inset + t * .06f
-            val x1 = t - inset - t * .05f
-            paint.pageLine.alpha = (86f * ink).roundToInt().coerceIn(0, 255)
-            for (i in 1 until lines) {
-                val p = i / lines.toFloat()
-                val bx = x0 + (x1 - x0) * p
-                val by = bx * skew
-                canvas.drawLine(bx, by, bx + dx * fore, by + dy * fore, paint.pageLine)
+            if (t - inset * 2f > unit * 2.4f) {
+                // 纸页层：沿深度方向排的细线，像一叠纸的切口
+                val lines = 6
+                val x0 = inset + t * .06f
+                val x1 = t - inset - t * .05f
+                paint.pageLine.alpha = (86f * ink).roundToInt().coerceIn(0, 255)
+                for (i in 1 until lines) {
+                    val p = i / lines.toFloat()
+                    val bx = x0 + (x1 - x0) * p
+                    val by = bx * skew
+                    canvas.drawLine(bx, by, bx + dx * fore, by + dy * fore, paint.pageLine)
+                }
             }
-        }
 
-        // 纸页靠书脊一侧的压影：纸是有厚度的，不是一块平色
-        val shadeSave = canvas.save()
-        canvas.clipPath(pagePath)
-        fill.tone(palette.paperDeep, .45f, ink)
-        canvas.drawRect(inset, pageTop - unit, inset + dx * .20f, (t - inset) * skew + abs(dy) + unit, fill)
-        fill.tone(palette.highlight, .18f, ink)
-        canvas.drawRect(inset + dx * fore * .82f, pageTop - unit, inset + dx * fore, (t - inset) * skew + abs(dy) + unit, fill)
-        canvas.restoreToCount(shadeSave)
-        // 前口（靠近读者那一侧）板边高光
-        hairline.strokeWidth = max(.6f * unit, t * .04f)
-        hairline.tone(palette.highlight, .60f, ink)
-        canvas.drawLine(t, t * skew, t + dx, t * skew + dy, hairline)
+            // 纸页靠书脊一侧的压影：纸是有厚度的，不是一块平色
+            val shadeSave = canvas.save()
+            canvas.clipPath(pagePath)
+            fill.tone(palette.paperDeep, .45f, ink)
+            canvas.drawRect(inset, pageTop - unit, inset + dx * .20f, (t - inset) * skew + abs(dy) + unit, fill)
+            fill.tone(palette.highlight, .18f, ink)
+            canvas.drawRect(inset + dx * fore * .82f, pageTop - unit, inset + dx * fore, (t - inset) * skew + abs(dy) + unit, fill)
+            canvas.restoreToCount(shadeSave)
+            // 前口（靠近读者那一侧）板边高光
+            hairline.strokeWidth = max(.6f * unit, t * .04f)
+            hairline.tone(palette.highlight, .60f, ink)
+            canvas.drawLine(t, t * skew, t + dx, t * skew + dy, hairline)
 
-        // ---- 2) 书脊：圆脊 + 封面图连续包裹 + 装订槽 ----
-        values[0] = 1f; values[1] = 0f; values[2] = 0f
-        values[3] = skew; values[4] = 1f; values[5] = 0f
-        values[6] = 0f; values[7] = 0f; values[8] = 1f
-        matrix.setValues(values)
-        val spineSave = canvas.save()
-        canvas.concat(matrix)
-        spinePath.rewind()
-        val radius = min(t * .46f, palette.spineRadius)
-        spinePath.addRoundRect(0f, 0f, t, body, radius, radius, Path.Direction.CW)
-        val spineClip = canvas.save()
-        canvas.clipPath(spinePath)
-        paint.spineFill.alpha = alpha
-        canvas.drawRect(0f, 0f, t, body, paint.spineFill)
-        // 封面图沿书脊连续包裹：取封面最左一条竖带压到书脊上，再由柱面明暗统一收光。
-        art.cover?.let { bitmap ->
-            if (bitmap.width > 8 && bitmap.height > 8) {
-                // 从 6% 处取样，避开封面最左边那道压暗/边框，书脊才不会被染黑。
-                val wrapStart = (bitmap.width * .06f).toInt()
-                source.set(wrapStart, 0, (bitmap.width * .22f).toInt().coerceAtLeast(2), bitmap.height)
-                destination.set(0, 0, t.roundToInt().coerceAtLeast(1), body.roundToInt())
-                bitmapPaint.alpha = alpha
-                canvas.drawBitmap(bitmap.asAndroidBitmap(), source, destination, bitmapPaint)
+            // ---- 2) 书脊：圆脊 + 封面图连续包裹 + 装订槽 ----
+            values[0] = 1f; values[1] = 0f; values[2] = 0f
+            values[3] = skew; values[4] = 1f; values[5] = 0f
+            values[6] = 0f; values[7] = 0f; values[8] = 1f
+            matrix.setValues(values)
+            val spineSave = canvas.save()
+            canvas.concat(matrix)
+            spinePath.rewind()
+            val radius = min(t * .46f, palette.spineRadius)
+            spinePath.addRoundRect(0f, 0f, t, body, radius, radius, Path.Direction.CW)
+            val spineClip = canvas.save()
+            canvas.clipPath(spinePath)
+            paint.spineFill.alpha = alpha
+            canvas.drawRect(0f, 0f, t, body, paint.spineFill)
+            // 封面图沿书脊连续包裹：取封面最左一条竖带压到书脊上，再由柱面明暗统一收光。
+            art.cover?.let { bitmap ->
+                if (bitmap.width > 8 && bitmap.height > 8) {
+                    // 从 6% 处取样，避开封面最左边那道压暗/边框，书脊才不会被染黑。
+                    val wrapStart = (bitmap.width * .06f).toInt()
+                    source.set(wrapStart, 0, (bitmap.width * .22f).toInt().coerceAtLeast(2), bitmap.height)
+                    destination.set(0, 0, t.roundToInt().coerceAtLeast(1), body.roundToInt())
+                    bitmapPaint.alpha = alpha
+                    canvas.drawBitmap(bitmap.asAndroidBitmap(), source, destination, bitmapPaint)
+                }
             }
+            paint.spineShade.alpha = (235f * ink).roundToInt().coerceIn(0, 255)
+            canvas.drawRect(0f, 0f, t, body, paint.spineShade)
+            drawSpineDetails(canvas, art, t, body, paint, ink, alpha)
+            canvas.restoreToCount(spineClip)
+            // 装订槽：书脊与封面之间一条压暗的缝
+            hairline.strokeWidth = max(.8f * unit, 1f)
+            hairline.tone(0x000000, .55f, ink)
+            canvas.drawLine(t - .55f * unit, 0f, t - .55f * unit, body, hairline)
+            canvas.restoreToCount(spineSave)
         }
-        paint.spineShade.alpha = (235f * ink).roundToInt().coerceIn(0, 255)
-        canvas.drawRect(0f, 0f, t, body, paint.spineShade)
-        drawSpineDetails(canvas, art, t, body, paint, ink, alpha)
-        canvas.restoreToCount(spineClip)
-        // 装订槽：书脊与封面之间一条压暗的缝
-        hairline.strokeWidth = max(.8f * unit, 1f)
-        hairline.tone(0x000000, .55f, ink)
-        canvas.drawLine(t - .55f * unit, 0f, t - .55f * unit, body, hairline)
-        canvas.restoreToCount(spineSave)
 
         // ---- 3) 封面：满版印刷 + 材质 + 装订槽 + 倒角 ----
         values[0] = pose.depthX; values[1] = 0f; values[2] = t
@@ -425,6 +439,11 @@ internal class ShelfVolumeArtist {
         matrix.setValues(values)
         val coverSave = canvas.save()
         canvas.concat(matrix)
+        if (pose.radius > .01f) {
+            pagePath.rewind()
+            pagePath.addRoundRect(0f, 0f, cover, body, pose.radius / pose.scale, pose.radius / pose.scaleY, Path.Direction.CW)
+            canvas.clipPath(pagePath)
+        }
         // 没有贴图时封面面填**纸色**而不是书脊色：纸色永远不会像"黑封面"，
         // 而且贴图下一轮就补上了（见 ArchiveShelf.shelfWarmWindow）。
         fill.tone(if (art.cover == null) palette.paper else paint.boardTop.color, 1f, ink)

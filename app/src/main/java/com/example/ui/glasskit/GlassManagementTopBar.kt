@@ -1,5 +1,6 @@
 package com.example.ui.glasskit
 
+import androidx.compose.ui.text.font.FontFamily
 import com.example.i18n.tr
 
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.font.FontFamily
+import com.example.ui.theme.AppFonts
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,17 +32,21 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.components.AppIconButton
 import com.example.ui.wenku.wenkuTabTitle
 
+private val ManagementBarHeight = 48.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GlassManagementPage(
     title: String,
     code: String,
     onBack: () -> Unit,
+    titleFontFamily: FontFamily? = null,
+    actions: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
-    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 48.dp
-    val headerTravel = with(LocalDensity.current) { 48.dp.toPx() }
+    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ManagementBarHeight
+    val headerTravel = with(LocalDensity.current) { ManagementBarHeight.toPx() }
     GlassKitHost(topGradientHeight = headerHeight + 24.dp) {
         Scaffold(
             modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -52,7 +57,10 @@ internal fun GlassManagementPage(
                         (-scroll.state.contentOffset / headerTravel).coerceIn(0f, 1f),
                         Modifier.fillMaxWidth().height(headerHeight)
                     )
-                    GlassManagementTopBar(title, code, scroll, onBack)
+                    GlassManagementTopBar(
+                        title, code, scroll, onBack,
+                        titleFontFamily = titleFontFamily, actions = actions
+                    )
                 }
             },
             content = content,
@@ -69,19 +77,28 @@ internal fun GlassManagementTopBar(
     scrollBehavior: TopAppBarScrollBehavior,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    titleFontFamily: FontFamily? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
+    val titleLine = 18.sp
+    val codeLine = 12.sp
+    val lineGap = 3.dp
+    // Leave 2dp per edge for glyph metrics. Use scaled line heights rather than a
+    // fontScale threshold so Android's non-linear text scaling is respected.
+    val showCode = with(LocalDensity.current) {
+        titleLine.toDp() + codeLine.toDp() + lineGap <= ManagementBarHeight - 4.dp
+    }
     CenterAlignedTopAppBar(
         title = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(lineGap)
             ) {
-                Text(title, Modifier.wenkuTabTitle(0), fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 14.sp, lineHeight = 18.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(code, Modifier.wenkuTabTitle(1).clearAndSetSemantics { }, color = colors.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace, fontSize = 9.sp, lineHeight = 12.sp, letterSpacing = .7.sp,
+                Text(title, Modifier.wenkuTabTitle(0), fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 14.sp, lineHeight = titleLine,
+                    fontFamily = titleFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showCode) Text(code, Modifier.wenkuTabTitle(1).clearAndSetSemantics { }, color = colors.onSurfaceVariant,
+                    fontFamily = AppFonts.Default, fontSize = 9.sp, lineHeight = codeLine, letterSpacing = .7.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
@@ -94,7 +111,7 @@ internal fun GlassManagementTopBar(
             Row(Modifier.wenkuTabTitle(0, strength = .55f), verticalAlignment = Alignment.CenterVertically, content = actions)
         },
         scrollBehavior = scrollBehavior,
-        expandedHeight = 48.dp,
+        expandedHeight = ManagementBarHeight,
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
         modifier = modifier
     )

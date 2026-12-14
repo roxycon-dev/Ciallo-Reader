@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberCrystalSurface
 import com.example.ui.theme.onColor
 import com.example.i18n.tr
 
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,11 +38,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -53,7 +49,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.trishiraj.shadowglow.consistentShadow
-import me.trishiraj.shadowglow.shadowGlow
 import com.example.ui.wenku.LocalWenkuIconContact
 import com.example.ui.wenku.WenkuButtonGlyph
 import com.example.ui.wenku.WenkuIconContact
@@ -63,7 +58,7 @@ import com.example.ui.wenku.rememberWenkuAccessibility
  * 全局统一按钮模块（真液态玻璃版）。
  *
  * 四个变体用“结构”区分层级，而不是同一色调的不同透明度：
- * - Primary：实心渐变 + 液态玻璃高光 + gel-press，唯一主操作。
+ * - Primary：主题实色 + 单向水晶细边 + gel-press，唯一主操作。
  * - Secondary：accent 固定 14% 色调填充 + 25% 描边，常规操作。
  * - Tertiary：纯描边幽灵按钮，低频/外部跳转。
  * - Destructive：独立语义色，危险操作。
@@ -134,7 +129,8 @@ fun AppActionButton(
     val paperAction = paperClick(onClick, paperSource)
     val actionable = enabled && !loading
     val busyLabel = tr("处理中…")
-    val reduceMotion = rememberWenkuAccessibility().reduceMotion
+    val access = rememberWenkuAccessibility()
+    val reduceMotion = access.reduceMotion
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     var activation by remember { mutableIntStateOf(0) }
@@ -163,7 +159,7 @@ fun AppActionButton(
             AppButtonVariant.Tertiary -> cs.primary
         }
         Row(target.pullOutAnchor(paperSource).then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
-            .heightIn(min = maxOf(buttonSize.height, 48.dp)).clip(RoundedCornerShape(12.dp))
+            .heightIn(min = maxOf(buttonSize.height, 48.dp)).clip(PaperCrystal.Pill)
             .background(bg).clickable(
                 interactionSource = interactionSource, indication = androidx.compose.foundation.LocalIndication.current,
                 enabled = actionable, role = Role.Button, onClick = activate,
@@ -181,17 +177,7 @@ fun AppActionButton(
         return
     }
     val colors = rememberAppButtonColors()
-    val glass = if (variant == AppButtonVariant.Primary && LocalRenderQuality.current.realtimeGlass) {
-        LocalGlassBackdrop.current ?: rememberThemedGlassBackdrop()
-    } else null
-    val primaryRimColors = remember(colors) {
-        listOf(
-            colors.primary,
-            colors.accent,
-            lerp(colors.primary, colors.accent, 0.5f),
-            colors.primary
-        )
-    }
+    val shape = PaperCrystal.Pill
     val scale = animateFloatAsState(
         targetValue = if (pressed && actionable && !reduceMotion) 0.96f else 1f,
         animationSpec = spring(
@@ -202,11 +188,10 @@ fun AppActionButton(
     )
     // Only Primary draws this shadow. Other variants previously ran an unread spring.
     val shadowElevation = if (variant == AppButtonVariant.Primary) animateDpAsState(
-        targetValue = if (pressed && actionable && !reduceMotion) 2.dp else 16.dp,
+        targetValue = if (pressed && actionable && !reduceMotion) 2.dp else 6.dp,
         label = "appButtonShadow"
     ) else remember { mutableStateOf(0.dp) }
 
-    val shape = remember { RoundedCornerShape(percent = 50) }
     val disabledAlpha = 0.4f
 
     val pressModifier = target.pullOutAnchor(paperSource)
@@ -224,140 +209,31 @@ fun AppActionButton(
                 .consistentShadow(
                     elevation = { shadowElevation.value },
                     shape = shape,
-                    ambientColor = colors.primary.copy(alpha = 0.35f),
-                    spotColor = colors.primary.copy(alpha = 0.35f)
-                )
-                // D1 极致档：ShadowGlow 辉光（呼吸+光尾），其余档位零开销
-                .then(
-                    if (LocalRenderQuality.current == RenderQuality.MAX && !com.example.ui.feedback.LocalReduceMotion.current) {
-                        Modifier.shadowGlow(
-                            color = colors.primary.copy(alpha = 0.34f),
-                            borderRadius = 50.dp,
-                            blurRadius = 22.dp,
-                            offsetY = 8.dp,
-                            spread = 5.dp,
-                            enableBreathingEffect = true,
-                            breathingEffectIntensity = 5.dp,
-                            breathingDurationMillis = 1200,
-                            enableGlowTrail = true,
-                            glowTrailWidth = 14.dp,
-                            glowTrailBlurRadius = 28.dp,
-                            glowTrailLengthDegrees = 90f,
-                            glowTrailAlpha = 0.55f
-                        )
-                    } else {
-                        Modifier
-                    }
+                    ambientColor = PaperCrystal.WarmShadow.copy(alpha = .10f),
+                    spotColor = PaperCrystal.WarmShadow.copy(alpha = .16f)
                 )
                 .then(
-                    if (glass != null) {
-                        remember(glass, shape, colors) {
-                            Modifier.liquidGlass(
-                                backdrop = glass, shape = shape, blurRadius = 20.dp,
-                                surfaceColor = colors.primary.copy(alpha = .30f),
-                                refraction = true, refractionHeight = 14.dp,
-                                refractionAmount = 22.dp, saturation = 1.5f
-                            )
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
-                .background(
-                    // 纵向渐变：上浅下深，模拟顶光打在胶囊上的体积感
-                    Brush.verticalGradient(
-                        listOf(
-                            colors.primary.copy(alpha = 0.94f),
-                            colors.primary.copy(alpha = 0.92f)
-                        )
-                    ),
-                    shape
-                )
-                .clip(shape)
-                .drawWithCache {
-                    val glowCenter = Offset(size.width * 0.24f, size.height * 0.12f)
-                    val glowRadius = size.width * 0.55f
-                    val glow = Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = if (pressed && !reduceMotion) 0.06f else 0.035f), Color.Transparent),
-                        center = glowCenter,
-                        radius = glowRadius.coerceAtLeast(Float.MIN_VALUE)
+                    if (access.highContrast) Modifier.clip(shape).background(colors.primary)
+                    else rememberCrystalSurface(
+                        shape = shape, source = LocalGlassBackdrop.current,
+                        tint = colors.primary.copy(alpha = .95f), fallback = colors.primary,
+                        blur = 20.dp, elevation = 0.dp, lensHeight = 14.dp, lensAmount = 22.dp
                     )
-                    onDrawWithContent {
-                        drawContent()
-                        // 顶部内高光细线：胶囊受光的"锋利感"来源
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.45f),
-                            start = Offset(size.width * 0.16f, 0.65.dp.toPx()),
-                            end = Offset(size.width * 0.84f, 0.65.dp.toPx()),
-                            strokeWidth = 0.65.dp.toPx()
-                        )
-                        // 底部内暗线：接地面的厚度
-                        drawLine(
-                            color = Color.Black.copy(alpha = 0.18f),
-                            start = Offset(size.width * 0.20f, size.height - 0.55.dp.toPx()),
-                            end = Offset(size.width * 0.80f, size.height - 0.55.dp.toPx()),
-                            strokeWidth = 0.55.dp.toPx()
-                        )
-                        // 左上镜面光晕
-                        drawCircle(
-                            brush = glow,
-                            radius = glowRadius,
-                            center = glowCenter
-                        )
-                    }
-                }
-                .iridescentBorder(
-                    shape = shape,
-                    colors = primaryRimColors,
-                    width = 1.5.dp,
-                    alpha = 0.35f
                 )
 
             AppButtonVariant.Secondary -> pressModifier
-                .background(
-                    // 纵向渐变：与 Primary 同语言但更含蓄
-                    Brush.verticalGradient(listOf(
-                        colors.accent.copy(alpha = 0.18f),
-                        colors.accent.copy(alpha = 0.10f)
-                    )),
-                    shape
-                )
                 .clip(shape)
-                .drawWithContent {
-                    drawContent()
-                    // 顶部内高光细线（比 Primary 更淡）
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.28f),
-                        start = Offset(size.width * 0.18f, 0.55.dp.toPx()),
-                        end = Offset(size.width * 0.82f, 0.55.dp.toPx()),
-                        strokeWidth = 0.55.dp.toPx()
-                    )
-                }
-                .border(1.dp, colors.accent.copy(alpha = 0.30f), shape)
+                .background(colors.accent.copy(alpha = .14f))
+                .border(1.dp, colors.accent.copy(alpha = .30f), shape)
 
             AppButtonVariant.Tertiary -> pressModifier
-                .background(Color.Transparent, shape)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), shape)
+                .clip(shape)
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .12f), shape)
 
             AppButtonVariant.Destructive -> pressModifier
-                .background(
-                    Brush.verticalGradient(listOf(
-                        colors.destructive.copy(alpha = 0.16f),
-                        colors.destructive.copy(alpha = 0.08f)
-                    )),
-                    shape
-                )
                 .clip(shape)
-                .drawWithContent {
-                    drawContent()
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.20f),
-                        start = Offset(size.width * 0.18f, 0.55.dp.toPx()),
-                        end = Offset(size.width * 0.82f, 0.55.dp.toPx()),
-                        strokeWidth = 0.55.dp.toPx()
-                    )
-                }
-                .border(1.dp, colors.destructive.copy(alpha = 0.35f), shape)
+                .background(colors.destructive.copy(alpha = .12f))
+                .border(1.dp, colors.destructive.copy(alpha = .35f), shape)
         }
             .clickable(
                 interactionSource = interactionSource,

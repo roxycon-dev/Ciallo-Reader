@@ -3,7 +3,9 @@ package com.kashif_e.backdrop.backdrops
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -44,7 +46,19 @@ actual class LayerBackdrop internal constructor(
      * 捕获层通过 topLeft 保持与全量捕获相同的坐标系，消费方（drawBackdrop）数学不变；
      * 适用于只采样底部区域的消费者（如底部 Tab 栏），可将每帧全屏重录/重栅格化降为条带大小。
      */
-    var captureStripHeightPx: Int = 0
+    // Insets may change without resizing the source; invalidate its draw pass, not composition.
+    var captureStripHeightPx: Int by mutableIntStateOf(0)
+
+    /** A top toolbar needs only the upper strip, not the whole scrolling list. */
+    var captureFromTop: Boolean by mutableStateOf(false)
+
+    internal var captureRequest by mutableStateOf(Unit, neverEqualPolicy())
+        private set
+
+    /** Re-record a retained static source once when a consumer resumes sampling it. */
+    fun refreshCapture() {
+        captureRequest = Unit
+    }
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
 

@@ -39,7 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Same test APK drives both frozen and optimized target APKs; no production benchmark UI. */
+/** Build the instrumentation APK against the matching target; the Crystal engine replaces the old View. */
 @RunWith(AndroidJUnit4::class)
 class FoldMotionDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
@@ -88,7 +88,7 @@ class FoldMotionDeviceTest {
                             Spacer(Modifier.height(8.dp))
                         }
                         var value by remember { mutableStateOf(.25f) }
-                        LiquidSlider(value, { value = it }, modifier = Modifier.testTag("slider"))
+                        CialloCrystalSlider(value, { value = it }, modifier = Modifier.testTag("slider"))
                     }
                 }
             }

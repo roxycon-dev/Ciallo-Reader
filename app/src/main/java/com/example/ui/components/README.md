@@ -25,7 +25,9 @@
 
 ## 1.4.11 公共交互
 
-所有滑动条使用 `LiquidSlider.kt`；弹层通过 `PullOutMotion.kt`、`PullOutHosts.kt` 和 `PullOutButtons.kt` 自动捕获触发来源并共享网格动效。参数集中于 `PullOutConfig` / `LiquidSliderConfig`，业务界面不单独定义动效或滑条样式。
+所有滑动条使用纯 Compose 的 `CialloCrystalSlider`。标准设置、紧凑面板、阅读进度与范围选择分别使用 `Standard`、`Compact`、`Scrubber` 和 `Range`。离散点数量由 `steps` 控制，不要为了隐藏密集刻度而截断取值范围。
+
+弹层通过 `PullOutMotion.kt`、`PullOutHosts.kt` 和 `PullOutButtons.kt` 自动捕获触发来源并共享网格动效。参数集中于 `PullOutConfig` 与滑条组件内部，业务界面不单独定义动效或滑条样式。
 
 ## 1.4.12 纸面性能与时序
 

@@ -102,7 +102,7 @@ object ReadingPalette {
     val Favorite = Color(0xFFFFD27D)
     val ScrimStrong = Color(0x99000000)
     val CropGuide = Color(0x66FFFFFF)
-    val ChromeSurface = Color(0xD9101012)
+    val ChromeSurface = Color(0xD4141312)
     val NovelDarkSurface = Color(0xFF18191C)
     val NovelPaperSurface = Color(0xFFFBF0D9)
     val NovelPaperInk = Color(0xFF5F4B32)

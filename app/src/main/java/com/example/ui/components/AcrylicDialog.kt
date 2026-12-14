@@ -1,12 +1,13 @@
 package com.example.ui.components
 
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberCrystalSurface
 import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -15,10 +16,6 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
@@ -30,7 +27,6 @@ import com.example.ui.adaptive.adaptiveDialogWidth
 import com.example.ui.adaptive.adaptiveSheetWidth
 import com.example.ui.wenku.wenkuTabTitle
 import com.example.ui.wenku.wenkuPagePart
-import me.trishiraj.shadowglow.consistentShadow
 
 /** Allows an action button to finish the same exit as back/outside dismissal. */
 val LocalOverlayClose = compositionLocalOf<((() -> Unit) -> Unit)> { { action -> action() } }
@@ -40,38 +36,19 @@ private fun overlayDismiss(visibility: MutableTransitionState<Boolean>, onDismis
     return rememberPaperClose(visibility, onDismiss)
 }
 
-/** 亚克力面板：主题 tint、颗粒底纹、克制描边与阴影；无左上角镜面光束或聚光。 */
+/** 亚克力面板：主题 tint、单向暖白边与暖炭阴影；无左上角镜面光束或聚光。 */
 @Composable
 fun Modifier.acrylicPanel(
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = PaperCrystal.Floating,
     surfaceAlpha: Float = 0.50f
 ): Modifier {
-    if (LocalRenderQuality.current.minimal) return clip(shape).background(MaterialTheme.colorScheme.surface)
-    val primary = MaterialTheme.colorScheme.primary
-    val prismColors = rememberCrystalPrismColors()
+    // A Dialog owns a different window. The window supplies the blur; do not re-sample the
+    // underlying Compose scene (it may contain the reader's GLSurfaceView).
     val surface = MaterialTheme.colorScheme.surface.copy(alpha = surfaceAlpha.coerceIn(.92f, 1f))
-    return this
-        .consistentShadow(
-            elevation = 32.dp,
-            shape = shape,
-            ambientColor = primary.copy(alpha = 0.14f),
-            spotColor = primary.copy(alpha = 0.18f)
-        )
-        .consistentShadow(
-            elevation = 8.dp,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.18f),
-            spotColor = Color.Black.copy(alpha = 0.22f)
-        )
-        .clip(shape)
-        .background(surface)
-        .filmGrain(alpha = 0.035f)
-        .iridescentBorder(
-            shape = shape,
-            colors = prismColors,
-            width = 0.8.dp,
-            alpha = 0.30f
-        )
+    return then(rememberCrystalSurface(
+        shape = shape, source = null, tint = surface, fallback = surface,
+        blur = 0.dp, elevation = 10.dp
+    ))
 }
 
 /** 统一亚克力弹窗：径向遮罩 + 玻璃面板 + 主题一致的按钮区。 */
@@ -79,7 +56,7 @@ fun Modifier.acrylicPanel(
 fun AcrylicDialog(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = PaperCrystal.Floating,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     confirmButton: (@Composable () -> Unit)? = null,
@@ -148,7 +125,7 @@ fun AcrylicDialog(
 @Composable
 fun AcrylicBottomOverlay(
     onDismissRequest: () -> Unit,
-    shape: Shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    shape: Shape = PaperCrystal.Sheet,
     dismissOnBackgroundClick: Boolean = true,
     fitAvailableHeight: Boolean = false,
     decoratePanel: Boolean = true,

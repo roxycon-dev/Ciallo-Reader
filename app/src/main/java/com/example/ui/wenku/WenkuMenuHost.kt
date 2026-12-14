@@ -1,5 +1,12 @@
 package com.example.ui.wenku
 
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.ui.glasskit.setSquircle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -47,10 +54,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -153,6 +158,12 @@ private val WenkuMenuBarrier: Color = Color.Transparent
 
 /** sheet barrier：`Colors.black.withValues(alpha: .16)`（app_ui.dart:2385-2388）。 */
 private val WenkuSheetBarrier: Color = WenkuTokens.Scrim
+
+// A viewport can contain an editor, a nested scroll container and blank space.
+// Measure the actual panel and install the gesture *only on its header*. Attaching
+// pointer input to the whole viewport would steal scrim taps and crop handles.
+internal val LocalViewportSheetSurface = androidx.compose.runtime.compositionLocalOf<Modifier> { Modifier }
+internal val LocalViewportSheetHandle = androidx.compose.runtime.compositionLocalOf<Modifier> { Modifier }
 
 /** 静态相位（reduceMotion / 装饰动效关闭时直接显示，motion_ui.dart:1158）。 */
 private val WenkuStaticPhase: () -> Float = { 1f }
@@ -401,6 +412,9 @@ fun WenkuSheetHost(
     additionalBottomInsetPx: Int = 0,
     alignCenter: Boolean = false,
     wideMaxWidth: Dp = 560.dp,
+    scrimAlpha: Float = WenkuSheetBarrier.alpha,
+    viewportPageKey: Any? = null,
+    onDismissStarted: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val a11y = rememberWenkuAccessibility()
@@ -408,20 +422,25 @@ fun WenkuSheetHost(
     val animated = !a11y.reduceMotion && decorative
 
     val clock = remember { Animatable(0f) }
-    val drag = remember { SheetDragState() }
+    // The child may pop to another still-visible page. Do not leave the new
+    // page in the old page's 'dismissing' state, or let its old drag reset it.
+    val drag = remember(viewportPageKey) { SheetDragState() }
+    var viewportHeight by remember { mutableFloatStateOf(0f) }
     var mounted by remember { mutableStateOf(visible) }
     // 拖拽过阈值 = Navigator.pop：宿主自己播完反向转场再移除（不依赖调用方回写 visible）。
-    var dismissing by remember { mutableStateOf(false) }
-    var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var dismissing by remember(viewportPageKey) { mutableStateOf(false) }
+    var afterClose by remember(viewportPageKey) { mutableStateOf<(() -> Unit)?>(null) }
     val open = visible && !dismissing && !dismissRequested
     var panelHeight by remember { mutableFloatStateOf(0f) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentPanelHeight by rememberUpdatedState(panelHeight)
 
+    val dismissStart by rememberUpdatedState(onDismissStarted)
     val close: (() -> Unit) -> Unit = { action ->
         if (visible && !dismissing && !dismissRequested) {
             afterClose = action
             dismissing = true
+            dismissStart()
         }
     }
     val currentClose by rememberUpdatedState(close)
@@ -437,7 +456,11 @@ fun WenkuSheetHost(
         if (!visible && !mounted) dismissing = false
     }
     val density = LocalDensity.current
-    val insets = WindowInsets.safeDrawing.union(WindowInsets(bottom = additionalBottomInsetPx)).asPaddingValues()
+    val imeMotion = LocalSheetIme.current
+    // safeDrawing contains the live IME. With an owned callback it would measure + translate twice.
+    val protected = if (imeMotion == null) WindowInsets.safeDrawing
+        else WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val insets = protected.union(WindowInsets(bottom = additionalBottomInsetPx)).asPaddingValues()
     // motion_ui.dart:1182：bottomClearance = MediaQuery.viewPadding.bottom + 24。
     val bottomClearancePx = with(density) { (insets.calculateBottomPadding() + 24.dp).toPx() }
 
@@ -453,14 +476,18 @@ fun WenkuSheetHost(
         } else if (mounted) {
             if (animated) {
                 val speed = drag.dismissVelocity
-                if (speed != null && anchorBounds == null && !viewportContent) {
+                if (speed != null && (anchorBounds == null || viewportContent)) {
                     // Hold the entrance plane still; the released sheet continues straight down.
                     val start = drag.distance
-                    val end = maxOf(start + 1f, currentPanelHeight + bottomClearancePx)
+                    val startDeparture = drag.departure
+                    val exit = if (viewportContent) viewportHeight else
+                        currentPanelHeight + bottomClearancePx + (imeMotion?.offsetPx ?: 0f)
+                    val end = maxOf(start + 1f, exit)
                     animate(start, end, initialVelocity = speed.coerceIn(0f, (end - start) * 12f),
                         animationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f)) { value, _ ->
                         drag.distance = value
-                        drag.departure = ((value - start) / (end - start)).coerceIn(0f, 1f)
+                        val t = ((value - start) / (end - start)).coerceIn(0f, 1f)
+                        drag.departure = startDeparture + (1f - startDeparture) * t
                     }
                     clock.snapTo(0f)
                 } else {
@@ -483,7 +510,14 @@ fun WenkuSheetHost(
     }
     if (!mounted && !open) return
 
-    BackHandler(enabled = present) { if (gesturesAllowed) close {} }
+    SheetSystemBack(
+        present = present,
+        allowDismiss = open && dismissGesturesEnabled,
+        animated = animated,
+        state = drag,
+        panelHeight = { currentPanelHeight },
+        onClose = { currentClose {} }
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -491,23 +525,43 @@ fun WenkuSheetHost(
                 .fillMaxSize()
                 .drawWithContent {
                     val progress = WenkuPlaneCurve.transform(clock.value.coerceIn(0f, 1f))
-                    drawRect(WenkuSheetBarrier.copy(alpha = WenkuSheetBarrier.alpha * progress * (1f - drag.departure)))
+                    val pull = if (viewportContent && currentPanelHeight > 0f)
+                        (drag.distance / currentPanelHeight).coerceIn(0f, 1f) else 0f
+                    val alpha = scrimAlpha.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: WenkuSheetBarrier.alpha
+                    drawRect(WenkuSheetBarrier.copy(alpha = alpha * progress * (1f - maxOf(drag.departure, pull))))
                 }
                 .pointerInput(Unit) { detectTapGestures { if (gesturesAllowed && allowScrimTap) currentClose {} } }
         )
         if (viewportContent) {
-            // The comic reader owns its panel dimensions and places a side rail on wide screens.
+            val surface = remember(drag) { Modifier.onSizeChanged { panelHeight = it.height.toFloat() } }
+            val handle = remember(drag, dismissGesturesEnabled, density.density, animated) {
+                if (!dismissGesturesEnabled) Modifier else sheetDragModifier(
+                    drag = drag,
+                    onDismiss = { currentClose {} },
+                    animateReturn = animated,
+                    velocityThresholdPx = WenkuTokens.SheetDismissVelocity * density.density,
+                    panelHeight = { currentPanelHeight.takeIf { it > 0f } ?: viewportHeight },
+                )
+            }
+            val railSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
             Box(
                 Modifier.fillMaxSize()
+                    .onSizeChanged { viewportHeight = it.height.toFloat() }
                     .graphicsLayer {
-                        val remaining = if (animated) 1f - WenkuPlaneCurve.transform(clock.value) else 0f
+                        val remaining = if (animated)
+                            1f - WenkuPlaneCurve.transform(clock.value.coerceIn(0f, 1f)) else 0f
                         val sideRail = size.width >= 600.dp.toPx() || size.width > size.height
-                        translationX = if (sideRail) size.width * remaining else 0f
-                        translationY = if (sideRail) 0f else size.height * remaining
+                        translationX = if (sideRail) railSign * size.width * remaining else 0f
+                        // The handle always pulls vertically, including on an end rail.
+                        val d = drag.distance
+                        val stretch = if (d < 0f) d / (1f - d / WenkuTokens.SheetUpwardStretch.toPx()) else d
+                        translationY = stretch + if (sideRail) 0f else size.height * remaining
                     }
                     .then(if (open) Modifier else Modifier.clearAndSetSemantics { }.wenkuBlockPointer())
             ) {
                 CompositionLocalProvider(
+                    LocalViewportSheetSurface provides surface,
+                    LocalViewportSheetHandle provides handle,
                     com.example.ui.components.LocalOverlayClose provides close,
                     com.example.ui.components.LocalPaperHandoff provides close
                 ) { if (animated) WenkuContentClock(clock.asState(), content) else content() }
@@ -534,7 +588,9 @@ fun WenkuSheetHost(
                             val stretch = if (distance < 0f) {
                                 distance / (1f - distance / WenkuTokens.SheetUpwardStretch.toPx())
                             } else distance
-                            translationY = stretch + planeOffset
+                            val lift = (imeMotion?.offsetPx ?: 0f) *
+                                (if (alignCenter && anchorBounds == null) .5f else 1f)
+                            translationY = stretch + planeOffset - lift
                         }
                         // motion_ui.dart:1171-1176：SizeTransition(sizeFactor = ease, axisAlignment = 1)。
                         .drawWithContent {
@@ -581,7 +637,7 @@ fun WenkuSheetHost(
             }
             val widthPx = min(cap.toPx(), max(0f, safe.width - 24.dp.toPx()))
             val bottomEdge = if (anchorBounds != null) min(anchorBounds.bottom, safe.bottom) else safe.bottom - 8.dp.toPx()
-            val maxHeightPx = max(0f, bottomEdge - safe.top - 22.dp.toPx())
+            val maxHeightPx = max(0f, bottomEdge - safe.top - 22.dp.toPx() - (imeMotion?.targetPx ?: 0))
             val placeable = measurables.first().measure(
                 Constraints(
                     minWidth = widthPx.roundToInt(),
@@ -706,7 +762,8 @@ private fun WenkuMenuStretchCore(
     val colors = wenkuColors()
     val density = LocalDensity.current
     val finalRadiusPx = with(density) { WenkuTokens.GlassRadius.toPx() }
-    val hairlinePx = with(density) { 0.7.dp.toPx() }
+    val hairline = remember(density) { Stroke(with(density) { .8.dp.toPx() }) }
+    val outline = remember { Path() }
 
     // reduceMotion / 装饰动效关闭：直接以最终形态显示（motion_ui.dart:1158）。
     val phase: () -> Float = if (animated) progress else WenkuStaticPhase
@@ -724,50 +781,40 @@ private fun WenkuMenuStretchCore(
                 translationX = current.left - goal.left
                 translationY = current.top - goal.top
             }
-            .drawWithContent {
-                val goal = target()
-                if (goal.width <= 0f || goal.height <= 0f) return@drawWithContent
-                val current = wenkuMenuCurrentRect(phase(), resolvedAnchor(), goal)
-                val viewportWidth = current.width
-                val viewportHeight = current.height
-                if (viewportWidth <= 0f || viewportHeight <= 0f) return@drawWithContent
-                val radius = wenkuMenuViewportRadius(
-                    phase = phase(),
-                    viewportWidth = viewportWidth,
-                    viewportHeight = viewportHeight,
-                    sourceRadiusPx = sourceRadiusPx,
-                    finalRadiusPx = finalRadiusPx
-                )
-                val path = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            0f,
-                            0f,
-                            viewportWidth,
-                            viewportHeight,
-                            CornerRadius(radius, radius)
-                        )
+            .drawWithCache {
+                val rim = PaperCrystal.rim(size)
+                onDrawWithContent {
+                    val goal = target()
+                    if (goal.width <= 0f || goal.height <= 0f) return@onDrawWithContent
+                    val current = wenkuMenuCurrentRect(phase(), resolvedAnchor(), goal)
+                    val viewportWidth = current.width
+                    val viewportHeight = current.height
+                    if (viewportWidth <= 0f || viewportHeight <= 0f) return@onDrawWithContent
+                    val radius = wenkuMenuViewportRadius(
+                        phase = phase(),
+                        viewportWidth = viewportWidth,
+                        viewportHeight = viewportHeight,
+                        sourceRadiusPx = sourceRadiusPx,
+                        finalRadiusPx = finalRadiusPx
                     )
-                }
-                // _unscale = diag(size.width / viewport.width, size.height / viewport.height)
-                // （motion_ui.dart:952-956）；translate 在 scale 之后调用 = 子空间位移，
-                // 与 Matrix4(_unscale)..translate(offset) 的乘法顺序一致（:958-959）。
-                withTransform({
-                    scale(size.width / viewportWidth, size.height / viewportHeight, pivot = Offset.Zero)
-                    translate(0f, (viewportHeight - size.height) / 2f)
-                }) {
-                    clipPath(path) {
-                        drawRect(borderlessSurface ?: colors.panel, topLeft = Offset.Zero, size = Size(viewportWidth, viewportHeight))
-                        // 嵌套在 DrawScope(lambda) 里必须显式取回 ContentDrawScope 接收者。
-                        this@drawWithContent.drawContent()
-                    }
-                    // 材质描边（LiquidGlass hairline；不使用 blur/backdrop）。
-                    if (borderlessSurface == null) {
-                        drawPath(
-                            path,
-                            colors.outline.copy(alpha = if (colors.isDark) 0.55f else 0.42f),
-                            style = Stroke(hairlinePx)
-                        )
+                    outline.setSquircle(Size(viewportWidth, viewportHeight), radius)
+                    // _unscale = diag(size.width / viewport.width, size.height / viewport.height)
+                    // （motion_ui.dart:952-956）；translate 在 scale 之后调用 = 子空间位移，
+                    // 与 Matrix4(_unscale)..translate(offset) 的乘法顺序一致（:958-959）。
+                    withTransform({
+                        scale(size.width / viewportWidth, size.height / viewportHeight, pivot = Offset.Zero)
+                        translate(0f, (viewportHeight - size.height) / 2f)
+                    }) {
+                        clipPath(outline) {
+                            drawRect(borderlessSurface ?: colors.panel, topLeft = Offset.Zero, size = Size(viewportWidth, viewportHeight))
+                            // 嵌套在 DrawScope(lambda) 里必须显式取回 ContentDrawScope 接收者。
+                            this@onDrawWithContent.drawContent()
+                        }
+                        // 材质描边（LiquidGlass hairline；不使用 blur/backdrop）。
+                        if (borderlessSurface == null) {
+                            if (a11y.highContrast) drawPath(outline, colors.ink, style = hairline)
+                            else drawPath(outline, rim, style = hairline)
+                        }
                     }
                 }
             }
@@ -934,8 +981,13 @@ private class SheetDragState {
     var departure by mutableFloatStateOf(0f)
     var dismissVelocity: Float? = null
     var rebound: Job? = null
-
+    var pointerDragging = false
+    var predicting = false
+    var generation = 0
     fun reset() {
+        generation++
+        predicting = false
+        pointerDragging = false
         rebound?.cancel()
         rebound = null
         dismissVelocity = null
@@ -944,24 +996,115 @@ private class SheetDragState {
     }
 }
 
+/** System edge back and vertical drag share one position and never drive it simultaneously. */
+@Composable
+private fun SheetSystemBack(
+    present: Boolean,
+    allowDismiss: Boolean,
+    animated: Boolean,
+    state: SheetDragState,
+    panelHeight: () -> Float,
+    onClose: () -> Unit
+) {
+    val allowed by rememberUpdatedState(allowDismiss)
+    val motion by rememberUpdatedState(animated)
+    val close by rememberUpdatedState(onClose)
+    val height by rememberUpdatedState(panelHeight)
+    val ime = WindowInsets.ime
+    val bars = WindowInsets.navigationBars
+    val density = LocalDensity.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val managedIme = LocalSheetIme.current
+    fun imeUp() = (managedIme?.offsetPx ?: imeLift(ime.getBottom(density), bars.getBottom(density)).toFloat()) > 0f
+
+    if (android.os.Build.VERSION.SDK_INT < 34) {
+        BackHandler(enabled = present) {
+            if (imeUp()) keyboard?.hide() else if (allowed && !state.pointerDragging) close()
+        }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    PredictiveBackHandler(enabled = present) { events ->
+        // Keep the callback installed for a busy or departing sheet, but never dismiss its parent.
+        val keyboardFirst = imeUp()
+        val owns = !keyboardFirst && allowed && !state.pointerDragging
+        val owner = if (owns) ++state.generation else -1
+        val origin = state.distance.coerceAtLeast(0f)
+        if (owns) {
+            state.rebound?.cancel()
+            state.predicting = true
+        }
+        fun release() {
+            if (owner != state.generation) return
+            state.predicting = false
+            val distance = state.distance
+            val dim = state.departure
+            if (!motion || (distance == 0f && dim == 0f)) {
+                state.reset()
+            } else {
+                // Cancellation stops the back collection; use a separate composition-bound scope.
+                state.rebound = scope.launch {
+                    animate(1f, 0f, animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = 1f, stiffness = 480f
+                    )) { t, _ ->
+                        if (state.generation == owner) {
+                            state.distance = distance * t
+                            state.departure = dim * t
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            events.collect { event ->
+                if (owner == state.generation && allowed && motion) {
+                    val p = backFraction(event.progress)
+                    state.distance = origin + height() * .42f * p
+                    state.departure = .42f * p
+                }
+            }
+            when {
+                keyboardFirst || imeUp() -> {
+                    release()
+                    keyboard?.hide()
+                }
+                owner == state.generation && allowed -> {
+                    state.predicting = false
+                    if (state.distance > 0f) state.dismissVelocity = 0f
+                    close()
+                }
+                else -> release()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            release()
+            throw cancelled
+        }
+    }
+}
 private fun sheetDragModifier(
     drag: SheetDragState,
     onDismiss: () -> Unit,
     animateReturn: Boolean,
     velocityThresholdPx: Float,
     panelHeight: () -> Float
-): Modifier = Modifier.pointerInput(velocityThresholdPx, animateReturn) {
+): Modifier = Modifier.pointerInput(drag, velocityThresholdPx, animateReturn) {
     coroutineScope {
         val tracker = VelocityTracker()
         try {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                if (drag.predicting || drag.dismissVelocity != null) return@awaitEachGesture
                 var distance = 0f
                 val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
                     // 算上触摸阈值内的位移，让折返时仍以按下的位置为起点。
+                    if (drag.predicting) return@awaitVerticalTouchSlopOrCancellation
                     distance = overSlop + viewConfiguration.touchSlop.withSign(change.positionChange().y)
                     change.consume()
                 } ?: return@awaitEachGesture
+                if (drag.predicting) return@awaitEachGesture
+                drag.pointerDragging = true
+                drag.generation++
+                drag.departure = 0f
                 drag.rebound?.cancel()
                 val initialDrag = drag.distance
                 drag.distance = initialDrag + distance
@@ -985,6 +1128,7 @@ private fun sheetDragModifier(
                     change.consume()
                 }
 
+                drag.pointerDragging = false
                 val speed = if (released) tracker.calculateVelocity().y else 0f
                 val dragged = drag.distance
                 val dismiss = released && dragged > 0f && (
@@ -1022,29 +1166,14 @@ private fun WenkuSheetSurface(
     content: @Composable () -> Unit
 ) {
     val colors = wenkuColors()
-    val density = LocalDensity.current
-    val radiusPx = with(density) { WenkuTokens.SheetRadius.toPx() }
-    val hairlinePx = with(density) { 0.7.dp.toPx() }
+    val material = rememberCrystalSurface(
+        shape = PaperCrystal.Floating,
+        source = null, // hosted in a window too; never capture the reader surface
+        tint = colors.panel, fallback = colors.panel,
+        blur = 0.dp, elevation = 0.dp
+    )
     Column(
-        modifier = modifier
-            .drawWithCache {
-                val path = Path().apply {
-                    addRoundRect(
-                        RoundRect(0f, 0f, size.width, size.height, CornerRadius(radiusPx, radiusPx))
-                    )
-                }
-                onDrawWithContent {
-                    clipPath(path) {
-                        drawRect(colors.panel, topLeft = Offset.Zero, size = size)
-                        this@onDrawWithContent.drawContent()
-                    }
-                    drawPath(
-                        path,
-                        colors.outline.copy(alpha = if (colors.isDark) 0.55f else 0.42f),
-                        style = Stroke(hairlinePx)
-                    )
-                }
-            },
+        modifier = modifier.then(material),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (grabber) {
@@ -1078,13 +1207,29 @@ fun WenkuSheetDialog(
     alignCenter: Boolean = false,
     requestDismiss: Boolean = false,
     wideMaxWidth: Dp = 560.dp,
+    dismissOnScrimTap: Boolean = true,
+    onDismissStarted: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     // Dialogs supply their own platform feedback. Keep the application's feedback setting.
     val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
     var dismissRequested by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    val latestStart by rememberUpdatedState(onDismissStarted)
+    fun beginDismiss() {
+        if (!started) {
+            started = true
+            latestStart()
+        }
+    }
+    LaunchedEffect(requestDismiss) { if (requestDismiss) beginDismiss() }
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = { if (dismissGesturesEnabled) dismissRequested = true },
+        onDismissRequest = {
+            if (dismissGesturesEnabled) {
+                beginDismiss()
+                dismissRequested = true
+            }
+        },
         properties = androidx.compose.ui.window.DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -1095,12 +1240,15 @@ fun WenkuSheetDialog(
             as? androidx.compose.ui.window.DialogWindowProvider)?.window
         // 遮罩由宿主的 WenkuSheetBarrier 负责，窗口自己不要再压一层灰。
         var bottomInset by remember { mutableIntStateOf(0) }
+        val imeMotion = remember(window, fitKeyboard) {
+            if (window != null && fitKeyboard && android.os.Build.VERSION.SDK_INT >= 30) SheetImeMotion() else null
+        }
         LaunchedEffect(window) { window?.setDimAmount(0f) }
         DisposableEffect(window, fitKeyboard) {
             val decor = window?.decorView
             if (window != null && decor != null) {
                 val types = androidx.core.view.WindowInsetsCompat.Type.navigationBars() or
-                    (if (fitKeyboard) androidx.core.view.WindowInsetsCompat.Type.ime() else 0)
+                    (if (fitKeyboard && imeMotion == null) androidx.core.view.WindowInsetsCompat.Type.ime() else 0)
                 window.setLayout(android.view.WindowManager.LayoutParams.MATCH_PARENT, android.view.WindowManager.LayoutParams.MATCH_PARENT)
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     window.attributes = window.attributes.apply { fitInsetsTypes = 0 }
@@ -1108,27 +1256,43 @@ fun WenkuSheetDialog(
                 } else if (fitKeyboard) {
                     window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 }
+                if (imeMotion != null) androidx.core.view.ViewCompat.setWindowInsetsAnimationCallback(decor, imeMotion)
                 androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(decor) { view, insets ->
+                    imeMotion?.apply(insets)
                     bottomInset = insets.getInsets(types).bottom
                     androidx.core.view.ViewCompat.onApplyWindowInsets(view, insets)
                 }
                 androidx.core.view.ViewCompat.requestApplyInsets(decor)
             }
-            onDispose { decor?.let { androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(it, null) } }
+            onDispose {
+                if (decor != null) {
+                    if (imeMotion != null) androidx.core.view.ViewCompat.setWindowInsetsAnimationCallback(decor, null)
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(decor, null)
+                }
+            }
         }
-        WenkuSheetHost(
-            visible = true,
-            anchorBounds = null,
-            onDismiss = onDismissRequest,
-            grabber = grabber,
-            dismissRequested = dismissRequested || requestDismiss,
-            dismissGesturesEnabled = dismissGesturesEnabled,
-            additionalBottomInsetPx = bottomInset,
-            alignCenter = alignCenter,
-            wideMaxWidth = wideMaxWidth,
-            modifier = Modifier.fillMaxSize()
+        val coverOverlay = com.example.ui.components.LocalCatalogDialogOverlay.current
+        CompositionLocalProvider(
+            LocalSheetIme provides imeMotion,
+            com.example.ui.components.LocalCatalogDialogOverlay provides null
         ) {
-            CompositionLocalProvider(androidx.compose.ui.platform.LocalHapticFeedback provides hapticFeedback, content = content)
+            WenkuSheetHost(
+                visible = true,
+                anchorBounds = null,
+                onDismiss = onDismissRequest,
+                grabber = grabber,
+                dismissRequested = dismissRequested || requestDismiss,
+                dismissOnScrimTap = dismissOnScrimTap,
+                onDismissStarted = ::beginDismiss,
+                dismissGesturesEnabled = dismissGesturesEnabled,
+                additionalBottomInsetPx = bottomInset,
+                alignCenter = alignCenter,
+                wideMaxWidth = wideMaxWidth,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalHapticFeedback provides hapticFeedback, content = content)
+            }
+            coverOverlay?.invoke()
         }
     }
 }

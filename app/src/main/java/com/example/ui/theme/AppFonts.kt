@@ -1,6 +1,10 @@
 package com.example.ui.theme
 
+import android.graphics.Typeface
 import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.Font
@@ -18,13 +22,16 @@ object AppFonts {
     // 〇、打包字体装配（内部，必须最先声明：下面的公开字族都引用它们）
     // ------------------------------------------------------------------
 
-    // O+ resolves four distinct outlines from the same OFL subset. On older Android
+    // O+ resolves seven distinct outlines from the same OFL subset. On older Android
     // expose Regular only so Compose can synthesize bold instead of matching a fake 700.
     @OptIn(ExperimentalTextApi::class)
     private fun bundled(regular: Int, variable: Int, fallback: FontFamily): FontFamily = runCatching {
         require(regular != 0 && variable != 0)
         if (Build.VERSION.SDK_INT < 26) FontFamily(Font(regular)) else FontFamily(
-            listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
+            listOf(
+                FontWeight.Light, FontWeight(365), FontWeight.Normal, FontWeight.Medium,
+                FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold
+            ).map {
                 Font(
                     resId = variable,
                     weight = it,
@@ -52,6 +59,21 @@ object AppFonts {
     // ------------------------------------------------------------------
     // 二、阅读正文字族：与界面同源的 Noto CJK 子集
     // ------------------------------------------------------------------
+
+    /** Resolve once in composition; native drawing and worker rasterization use the same face. */
+    @Composable
+    internal fun canvasTypeface(family: FontFamily, weight: FontWeight): Typeface {
+        val resolver = LocalFontFamilyResolver.current
+        val result = remember(resolver, family, weight) {
+            runCatching { resolver.resolve(family, weight) }.getOrNull()
+        }
+        return result?.value as? Typeface ?: remember(family, weight) {
+            Typeface.create(
+                if (family == Serif) Typeface.SERIF else Typeface.SANS_SERIF,
+                if (weight >= FontWeight.SemiBold) Typeface.BOLD else Typeface.NORMAL
+            )
+        }
+    }
 
     /** 阅读用衬线体：`res/font/noto_serif_sc_regular.otf`。加载失败退回系统衬线族。 */
     val ReadingSerif: FontFamily = uiSerif

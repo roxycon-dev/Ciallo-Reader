@@ -1,5 +1,13 @@
 package com.example.ui
 
+import com.example.ui.theme.AppFonts
+import com.kashif_e.backdrop.backdrops.layerBackdrop
+import com.example.ui.wenku.CoverArtwork
+import com.example.ui.wenku.rememberCoverArtwork
+import com.example.ui.wenku.ListeningCoverLink
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.CatalogAtmosphere
+import com.example.ui.wenku.Face
 import androidx.compose.foundation.horizontalScroll
 import com.example.i18n.tr
 
@@ -30,7 +38,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -44,6 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.components.CatalogAnchor
+import com.example.ui.components.LocalCatalogFlights
 import com.example.ui.components.catalogCoverMotion
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
@@ -55,7 +65,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.Animatable
+import com.example.ui.feedback.ThresholdLatch
+import com.example.ui.feedback.HapticKind
+import com.example.ui.feedback.rememberAppHaptics
+import com.example.ui.feedback.rememberGestureTravel
+import com.example.ui.components.paperOverscroll
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -94,7 +108,6 @@ import com.example.ui.favorite.FavoriteHeartIcon
 import com.example.ui.favorite.SourceUnavailableBanner
 import com.example.ui.favorite.toVisual
 import com.example.ui.theme.MintPrimary
-import me.trishiraj.shadowglow.consistentShadow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import com.example.ui.components.AppToast
@@ -236,6 +249,16 @@ fun ComicChaptersScreen(
     val heroPassed by remember(listState, split) {
         derivedStateOf { !split && listState.firstVisibleItemIndex > 0 }
     }
+    // Keep the same initial content origin while letting the real list move behind
+    // the toolbar. Side panes and an error banner still reserve their own inset.
+    val underlap = !split && (error == null || chapters.isEmpty())
+    val scrolled by remember(listState, split, summaryScroll) {
+        derivedStateOf {
+            if (split) summaryScroll.value > 0
+            else listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val strip = rememberCatalogStrip(underlap && scrolled)
     var highlightId by remember { mutableStateOf<String?>(null) }
     var selectionMode by rememberSaveable(workKey) { mutableStateOf(false) }
     var selectedChapterIds by rememberSaveable(workKey) { mutableStateOf(ArrayList<String>()) }
@@ -346,8 +369,21 @@ fun ComicChaptersScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    val artworkKey = "online:" + book?.sourceId + ":" + book?.id
+    val art = rememberCoverArtwork(artworkKey, book?.cover?.takeIf { it.isNotBlank() }, book?.title.orEmpty())
+    LaunchedEffect(artworkKey, art.bitmap) {
+        if (book != null) ListeningCoverLink.publish(artworkKey, art.bitmap)
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (book != null) CatalogAtmosphere(art, reduceMotion) {
+            when {
+                split -> summaryScroll.value
+                listState.firstVisibleItemIndex == 0 -> listState.firstVisibleItemScrollOffset
+                else -> Int.MAX_VALUE
+            }
+        }
+        Scaffold(
+            containerColor = Color.Transparent,
         topBar = {
             AnimatedContent(
                 targetState = selectionMode,
@@ -357,45 +393,53 @@ fun ComicChaptersScreen(
                 },
                 label = "chapterSelectionHeader",
             ) { selecting ->
-                CenterAlignedTopAppBar(
-                    expandedHeight = 48.dp,
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    navigationIcon = {
-                        if (selecting) AppIconButton(Icons.Filled.Close, tr("退出多选"), onClick = ::exitSelection)
-                        else AppIconButton(Icons.AutoMirrored.Filled.ArrowBack, tr("返回"), onClick = onBack)
-                    },
-                    title = {
-                        Column(Modifier.wenkuPagePart(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (selecting) {
-                                Text("已选 ${effectiveSelection.size} $unit", style = MaterialTheme.typography.titleSmall)
-                            } else {
-                                val title = if (heroPassed && !book?.title.isNullOrBlank()) book!!.title
-                                    else if (textMode) tr("小说详情") else tr("漫画详情")
-                                androidx.compose.animation.Crossfade(
-                                    targetState = title, label = "catalogTitle",
-                                    animationSpec = androidx.compose.animation.core.tween(if (reduceMotion) 0 else 180)
-                                ) {
-                                    Text(it, style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis)
+                Box {
+                    if (!selecting) Box(Modifier.matchParentSize().catalogTopGlass(scrolled, strip))
+                    CenterAlignedTopAppBar(
+                        // An uncovered gap in the title must not activate a hidden chapter below it.
+                        modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false) } },
+                        expandedHeight = 48.dp,
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (selecting) MaterialTheme.colorScheme.surface else Color.Transparent
+                        ),
+                        navigationIcon = {
+                            if (selecting) AppIconButton(Icons.Filled.Close, tr("退出多选"), onClick = ::exitSelection)
+                            else AppIconButton(Icons.AutoMirrored.Filled.ArrowBack, tr("返回"), onClick = onBack)
+                        },
+                        title = {
+                            Column(Modifier.wenkuPagePart(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (selecting) {
+                                    Text("已选 ${effectiveSelection.size} $unit", style = MaterialTheme.typography.titleSmall)
+                                } else {
+                                    val title = if (heroPassed && !book?.title.isNullOrBlank()) book!!.title
+                                        else if (textMode) tr("小说详情") else tr("漫画详情")
+                                    androidx.compose.animation.Crossfade(
+                                        targetState = title, label = "catalogTitle",
+                                        animationSpec = androidx.compose.animation.core.tween(if (reduceMotion) 0 else 180)
+                                    ) {
+                                        Text(it, style = MaterialTheme.typography.titleSmall, fontFamily = AppFonts.Serif, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text("ARCHIVE / CONTENTS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "'tnum','lnum'"),
+                                        fontFamily = AppFonts.Default,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text("ARCHIVE / CONTENTS", style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        }
-                    },
-                    actions = {
-                        if (!selecting) WenkuTextButton(tr("换源"), onChangeSource, compact = true, wenkuSymbol = WenkuSymbol.Branch)
-                        if (selecting) {
-                            WenkuTextButton(
-                                if (allSelected) tr("取消全选") else tr("全选"),
-                                onClick = { replaceSelection(if (allSelected) effectiveSelection - visibleIds else effectiveSelection.toSet() + visibleIds) },
-                                compact = true, selected = allSelected, enabled = visibleIds.isNotEmpty(),
-                                wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.Circle,
-                            )
-                        }
-                    },
-                )
+                        },
+                        actions = {
+                            if (!selecting) WenkuTextButton(tr("换源"), onChangeSource, compact = true, wenkuSymbol = WenkuSymbol.Branch)
+                            if (selecting) {
+                                WenkuTextButton(
+                                    if (allSelected) tr("取消全选") else tr("全选"),
+                                    onClick = { replaceSelection(if (allSelected) effectiveSelection - visibleIds else effectiveSelection.toSet() + visibleIds) },
+                                    compact = true, selected = allSelected, enabled = visibleIds.isNotEmpty(),
+                                    wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.Circle,
+                                )
+                            }
+                        },
+                    )
+                }
             }
         },
         bottomBar = {
@@ -476,7 +520,13 @@ fun ComicChaptersScreen(
             }
         },
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        val listTop = if (underlap) padding.calculateTopPadding() else 0.dp
+        val contentInsets = PaddingValues(
+            start = padding.calculateStartPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+            end = padding.calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current),
+            top = padding.calculateTopPadding() - listTop, bottom = padding.calculateBottomPadding(),
+        )
+        Box(modifier = Modifier.fillMaxSize().padding(contentInsets)) {
             val loadingDirectory = loading && chapters.isEmpty()
             val initialDirectoryLoading = remember(workKey) { loadingDirectory }
             Row(
@@ -485,7 +535,7 @@ fun ComicChaptersScreen(
             ) {
                 if (split) {
                     Column(Modifier.width(344.dp).fillMaxHeight().verticalScroll(summaryScroll).padding(16.dp)) {
-                        ComicHeroHeader(book, textMode, onSearchText, onOpenCover, sidePane = true)
+                        ComicHeroHeader(book, textMode, onSearchText, onOpenCover, art, sidePane = true)
                     }
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -497,9 +547,11 @@ fun ComicChaptersScreen(
                     )
                 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize()
+                        .then(if (strip == null) Modifier else Modifier.layerBackdrop(strip))
+                        .paperOverscroll(),
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = listTop + 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!split) item(key = "hero") {
@@ -507,7 +559,7 @@ fun ComicChaptersScreen(
                             book = book,
                             textMode = textMode,
                             onTextClick = onSearchText,
-                            onOpenCover = onOpenCover,
+                            onOpenCover = onOpenCover, art = art,
                         )
                     }
                     if (loadingDirectory || error != null && chapters.isEmpty()) {
@@ -764,6 +816,7 @@ fun ComicChaptersScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -834,18 +887,18 @@ private fun ChapterCardSpec(
     )
 
     // 滑动书签：跟手平移 + 丝带预览（与 ChapterStatusRow 同一套判定）
-    val dragAnim = remember { Animatable(0f) }
-    val dragScope = rememberCoroutineScope()
+    val drag = rememberGestureTravel()
+    val haptics by rememberUpdatedState(rememberAppHaptics())
     val currentToggle by rememberUpdatedState(onToggleBookmark)
     var dragActive by remember { mutableStateOf(false) }
-    var dragPreviewBookmark by remember { mutableStateOf(false) }
+    var dragArmed by remember { mutableStateOf(false) }
     val view = LocalView.current
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .zIndex(if (dragActive) 1f else 0f)
-            .graphicsLayer { translationX = dragAnim.value }
+            .graphicsLayer { translationX = drag.value }
             .clip(shape)
             .background(cardBg)
             .then(
@@ -904,47 +957,46 @@ private fun ChapterCardSpec(
             .then(
                 if (bookmarkEnabled && !selecting) {
                     Modifier.pointerInput(bookmarked) {
-                        // 与 ChapterStatusRow 同款方向仲裁：横向明显占主导才接管
+                        val threshold = 40.dp.toPx()
+                        val travel = 140.dp.toPx()
+                        val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            val latch = ThresholdLatch(threshold)
                             var totalX = 0f
                             var totalY = 0f
-                            var dragX = 0f
-                            var isDrag = false
-                            var justActivated = false
-                            val slop = viewConfiguration.touchSlop
+                            var direction = 0f
                             try {
                                 while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val change = ev.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                                    if (ev.changes.size != 1 || change.isConsumed) return@awaitEachGesture
-                                    if (!change.pressed) break
+                                    val change = awaitPointerEvent().changes.singleOrNull()
+                                        ?: return@awaitEachGesture
+                                    if (change.id != down.id || change.isConsumed) return@awaitEachGesture
                                     val delta = change.positionChange()
                                     totalX += delta.x
                                     totalY += delta.y
-                                    if (!isDrag && abs(totalX) > slop && abs(totalX) >= abs(totalY)) {
-                                        isDrag = true
+                                    if (direction == 0f) {
+                                        if (!change.pressed) return@awaitEachGesture
+                                        if (abs(totalY) > slop && abs(totalY) > abs(totalX)) return@awaitEachGesture
+                                        if (abs(totalX) <= slop) continue
+                                        // Once acquired, a swipe cannot re-arm from the opposite direction.
+                                        direction = if (totalX > 0f) 1f else -1f
                                         dragActive = true
-                                        dragPreviewBookmark = !bookmarked
-                                        dragX = totalX.coerceIn(-140f, 140f)
-                                        justActivated = true
                                     }
-                                    if (isDrag) {
-                                        change.consume()
-                                        if (justActivated) justActivated = false
-                                        else dragX = (dragX + delta.x).coerceIn(-140f, 140f)
-                                        val targetX = dragX
-                                        dragScope.launch { dragAnim.snapTo(targetX) }
+                                    change.consume()
+                                    val distance = (totalX * direction).coerceIn(0f, travel)
+                                    drag.follow(distance * direction, change.uptimeMillis)
+                                    if (latch.update(distance)) haptics.perform(HapticKind.SELECTION)
+                                    dragArmed = latch.armed
+                                    if (!change.pressed) {
+                                        if (change.previousPressed && latch.armed) currentToggle.invoke()
+                                        break
                                     }
                                 }
-                                if (isDrag && abs(dragX) > 40f) currentToggle.invoke()
                             } finally {
-                                if (isDrag) {
+                                if (direction != 0f) {
                                     dragActive = false
-                                    dragPreviewBookmark = false
-                                    dragScope.launch {
-                                        dragAnim.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                    }
+                                    dragArmed = false
+                                    drag.settle()
                                 }
                             }
                         }
@@ -1051,7 +1103,7 @@ private fun ChapterCardSpec(
         }
 
         // 用户添加的书签及滑动预览，挂在卡片上边缘。
-        val showUserRibbon = bookmarked || dragPreviewBookmark
+        val showUserRibbon = if (dragArmed) !bookmarked else bookmarked
         val markProgress by animateFloatAsState(
             targetValue = if (showUserRibbon) 1f else 0f,
             animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -1287,6 +1339,7 @@ private fun ComicHeroHeader(
     textMode: Boolean,
     onTextClick: (String) -> Unit,
     onOpenCover: ((SearchBook) -> Unit)?,
+    art: CoverArtwork,
     sidePane: Boolean = false,
 ) {
     if (book == null) return
@@ -1298,59 +1351,39 @@ private fun ComicHeroHeader(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                .background(colors.panel)
-        ) {
-            if (!book.cover.isNullOrBlank()) {
-                AsyncImage(
-                    model = book.cover,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().blur(24.dp),
-                )
-                Box(
-                    Modifier.matchParentSize().background(
-                        Brush.verticalGradient(listOf(colors.panel.copy(alpha = .44f), colors.panel.copy(alpha = .96f)))
-                    )
-                )
-            }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 650.dp
             val stacked = sidePane || fontScale >= 1.45f && !wide
             val coverWidth = if (wide || sidePane) 150.dp else 118.dp
             val cover: @Composable () -> Unit = {
-                val shape = RoundedCornerShape(10.dp)
+                val flights = LocalCatalogFlights.current
+                val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
+                androidx.compose.runtime.SideEffect {
+                    anchor.image = art.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+                }
                 val coverAction = if (onOpenCover != null && !book.cover.isNullOrBlank()) {
                     Modifier.semantics { contentDescription = tr("查看封面") }
-                        .pullOutClickable(role = Role.Button, onClick = { onOpenCover(book) })
+                        .pullOutClickable(role = Role.Button, onClick = {
+                            book.cover?.let { flights?.startGallery(it, book.sourceId, book.id, anchor) }
+                            onOpenCover(book)
+                        })
                 } else {
                     Modifier
                 }
-                Box(
-                    modifier = Modifier.size(coverWidth, coverWidth * 1.4f)
-                        .consistentShadow(8.dp, shape)
-                        .clip(shape)
-                        .background(colors.raised)
-                        .then(coverAction),
-                    contentAlignment = Alignment.Center,
+                BookCoverFrame(
+                    modifier = Modifier.size(coverWidth, coverWidth * 1.4f).then(coverAction)
+                        .catalogCoverMotion(book.sourceId, book.id, anchor),
+                    elevation = 8.dp, reflected = art.color,
                 ) {
-                    if (!book.cover.isNullOrBlank()) {
-                        AsyncImage(
-                            model = book.cover,
-                            contentDescription = if (onOpenCover == null) book.title else null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().catalogCoverMotion(book.sourceId, book.id),
-                        )
-                    } else {
-                        WenkuIcon(WenkuSymbol.Book, size = 36.dp, tint = colors.inkSecondary)
-                    }
+                    art.Face(book.title, book.author, if (textMode) "BOOK" else "COMIC",
+                        description = if (onOpenCover == null) book.title else null)
                 }
             }
             val metadata: @Composable (Modifier) -> Unit = { modifier ->
                 SelectionContainer(modifier) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = book.title,
+                            text = book.title, fontFamily = AppFonts.Serif,
                             modifier = Modifier.wenkuReveal(0, axis = WenkuRevealAxis.Horizontal)
                                 .comicSearchActions(if (textMode) tr("书名") else tr("漫画名"), book.title, onTextClick),
                             style = MaterialTheme.typography.headlineSmall,

@@ -29,9 +29,8 @@ class ReaderTypography125Test {
         compose.onRoot().captureRoboImage("${name}_before.png")
         compose.onRoot().performTouchInput { click() }
         compose.waitForIdle()
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("更多").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("排版设置").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("排版设置").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("排版设置").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("阅读排版").assertExists()
         compose.onNode(isDialog()).captureRoboImage("${name}.png")

@@ -297,14 +297,14 @@ class TouchZoneInteractionDeviceTest {
         compose.setContent { MyApplicationTheme {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(18.dp)) {
                 Text("下载章节 $low – $high")
-                LiquidSlider(low, {}, rangeEnd = high, minGap = 1f, valueRange = 1f..100f,
+                CialloCrystalSlider(low, {}, variant = CrystalSliderVariant.Range, rangeEnd = high, minGap = 1f, valueRange = 1f..100f,
                     onRangeChange = { a, b -> low = a; high = b }, modifier = Modifier.testTag("range"), formatLabel = { "第 ${it.toInt()} 章" })
                 Text("字号档位 $size")
-                LiquidSlider(size, { size = it }, valueRange = 0f..4f, steps = 3, modifier = Modifier.testTag("steps"), formatLabel = { listOf("小", "标准", "中", "大", "特大")[it.toInt().coerceIn(0, 4)] })
+                CialloCrystalSlider(size, { size = it }, valueRange = 0f..4f, steps = 3, modifier = Modifier.testTag("steps"), formatLabel = { listOf("小", "标准", "中", "大", "特大")[it.toInt().coerceIn(0, 4)] })
             }
         } }
         compose.onNodeWithTag("range").performTouchInput { swipe(Offset(width * .2f, height * .62f), Offset(width * .95f, height * .62f), 600) }
-        compose.waitForIdle(); assertTrue(high - low >= .999f)
+        compose.waitForIdle(); assertTrue(low > 18f); assertTrue(high - low >= .999f)
         compose.onNodeWithTag("steps").performTouchInput { click(Offset(width * .75f, height * .62f)) }
         compose.waitForIdle(); assertEquals(3f, size, 0f)
         shot("sliders-range-and-steps")

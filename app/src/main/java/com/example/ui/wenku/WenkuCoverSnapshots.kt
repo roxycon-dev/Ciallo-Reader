@@ -22,6 +22,8 @@ import coil.compose.AsyncImagePainter
 object WenkuCoverSnapshots {
 
     private const val MAX_ENTRIES = 32
+    @Volatile internal var generation = 0L
+        private set
 
     private val entries = LinkedHashMap<String, ImageBitmap>(16, .75f, true)
 
@@ -44,7 +46,16 @@ object WenkuCoverSnapshots {
     fun get(key: String): ImageBitmap? = entries[key]
 
     @Synchronized
-    fun clear() = entries.clear()
+    fun clear() {
+        generation++
+        entries.clear()
+    }
+
+    /** A lock, resize or stop can occur between a Coil result and its delayed opaque pass. */
+    @Synchronized
+    internal fun putIfCurrent(epoch: Long, key: String, image: ImageBitmap?) {
+        if (generation == epoch) put(key, image)
+    }
 }
 
 /**
@@ -64,6 +75,9 @@ object WenkuFlightSources {
 
     @Synchronized
     fun get(key: String): androidx.compose.ui.geometry.Rect? = bounds[key]
+
+    @Synchronized
+    fun clear() = bounds.clear()
 
     @Synchronized
     fun remove(key: String) {
@@ -88,14 +102,16 @@ fun WenkuCoverSnapshot(
         if (key == null || result == null) return@LaunchedEffect
         val drawable = result.drawable ?: return@LaunchedEffect
         val id = key.toString()
+        val epoch = WenkuCoverSnapshots.generation
         val first = runCatching { rasterizeWenkuCover(drawable, maxEdgePx) }.getOrNull()
-        WenkuCoverSnapshots.put(id, first)
+        WenkuCoverSnapshots.putIfCurrent(epoch, id, first)
         // Coil 的 `.crossfade(true)` 会把 drawable 包进 CrossfadeDrawable：Success 那一刻
         // 还停在淡入起点，整张接近全透明（R14 实测：纸飞起来是半透明、能透出下面的目录）。
         // 等淡入跑完再光栅化一次，用这一张覆盖掉；失败就保留第一次的结果。
         kotlinx.coroutines.delay(420)
+        if (epoch != WenkuCoverSnapshots.generation) return@LaunchedEffect
         runCatching { rasterizeWenkuCover(drawable, maxEdgePx) }.getOrNull()?.let { opaque ->
-            WenkuCoverSnapshots.put(id, opaque)
+            WenkuCoverSnapshots.putIfCurrent(epoch, id, opaque)
         }
     }
 }

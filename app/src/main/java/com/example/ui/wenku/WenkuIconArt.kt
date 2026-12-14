@@ -15,7 +15,7 @@ import kotlin.math.tan
 /**
  * Paper & Archive：24 单位光学网格上的手绘纸张图标符号表。
  *
- * 1:1 移植自 Wenku8 Flutter 参考实现的 `ArchiveSymbol`（89 项，保留原中英文标签与分组）。
+ * 基础符号表沿用 Wenku8 的 `ArchiveSymbol`，另含触控与 Ciallo 自绘的八枚编辑符号。
  * 几何部分对应 `archive_icon_art.dart`（`_Art` 变换栈 / `_Trace` 路径 DSL）、
  * `archive_icon_fold_art.dart`（逐符号手势几何）、`archive_icon_motion.dart`（三时钟采样）。
  */
@@ -109,7 +109,15 @@ enum class WenkuSymbol(val label: String, val group: String) {
     Tools("故障排查", "系统"),
     Shield("安全", "系统"),
     Help("帮助", "系统"),
-    Touch("触摸", "阅读");
+    Touch("触摸", "阅读"),
+    GodStar("神回", "阅读"),
+    Calendar("阅读日历", "统计"),
+    ChartBar("阅读统计", "统计"),
+    ChartTrend("阅读趋势", "统计"),
+    Crop("裁剪", "操作"),
+    DirectionSwap("切换方向", "阅读"),
+    Storage("存储", "文件"),
+    Album("相册", "文件");
 }
 
 /**
@@ -197,7 +205,7 @@ object WenkuIconMotion {
 
 /**
  * 状态归一化表：pause→play、back→forward、arrowLeft→arrowRight 等 13 个变体在这里
- * 折叠成族符号 + 变体角，绘制层因此只需处理 76 个可绘制族符号。对应 `_IconPose.of/lerp`。
+ * 折叠成族符号 + 变体角，绘制层因此只需处理 85 个可绘制族符号。对应 `_IconPose.of/lerp`。
  */
 object WenkuIconPoses {
     fun of(symbol: WenkuSymbol, active: Boolean): WenkuIconPose {
@@ -508,7 +516,7 @@ private fun xy(vararg values: Float): FloatArray = values
 
 // ---------------------------------------------------------------------------
 // 逐符号手势几何：`archive_icon_fold_art.dart` 的 `switch (pose.symbol)`。
-// 76 个族符号在这里出图；13 个变体符号必须先经 `WenkuIconPoses.of` 归一化。
+// 85 个族符号在这里出图；13 个变体符号必须先经 `WenkuIconPoses.of` 归一化。
 // ---------------------------------------------------------------------------
 
 private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<WenkuIconStroke> {
@@ -1442,6 +1450,15 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
             a.poly(xy(8f, 11.7f + q, 10.8f, 14.4f + 0.5f * q, 16f, 9.2f - p))
         }
 
+        WenkuSymbol.GodStar -> a.godStar(p, q, r, active)
+        WenkuSymbol.Calendar -> a.calendar(p, q, r, active)
+        WenkuSymbol.ChartBar -> a.chartBar(p, q, r, active)
+        WenkuSymbol.ChartTrend -> a.chartTrend(p, q, r, active)
+        WenkuSymbol.Crop -> a.crop(p, q, r, active)
+        WenkuSymbol.DirectionSwap -> a.directionSwap(p, q, r, active)
+        WenkuSymbol.Storage -> a.storage(p, q, r, active)
+        WenkuSymbol.Album -> a.album(p, q, r, active)
+
         // 变体符号必须先经 WenkuIconPoses.of 归一化，绘制层不直接处理它们。
         WenkuSymbol.Back,
         WenkuSymbol.Up,
@@ -1457,7 +1474,109 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
         WenkuSymbol.Selected,
         WenkuSymbol.EyeOff -> error("Normalize variants before drawing")
 
-        // 以上 76 个族符号 + 13 个变体符号 = 89，编译器在此校验穷尽性。
+        // 以上 85 个族符号 + 13 个变体符号 = 98，编译器在此校验穷尽性。
     }
     return a.strokes
+}
+
+// Ciallo additions. Each shape stays on the 24-unit grid, with separate leading,
+// following and trailing paper pieces rather than rotating a stock glyph.
+private fun WenkuArtBuilder.godStar(p: Float, q: Float, r: Float, active: Float) {
+    transform(angle = -.115f * p, scale = .985f + .02f * q) {
+        val star = xy(
+            12f, 2.75f, 14.85f, 8.33f, 21.25f, 9.35f, 16.68f, 13.9f,
+            17.78f, 20.38f, 12f, 17.38f, 6.22f, 20.38f, 7.32f, 13.9f,
+            2.75f, 9.35f, 9.15f, 8.33f
+        )
+        poly(star, close = true, fill = true, opacity = .08f + .48f * active)
+        poly(star, close = true)
+        val crease = 12f + .65f * r
+        poly(xy(12f, 2.75f, crease, 12.45f, 14.85f, 8.33f), close = true, fill = true, opacity = .43f)
+        poly(xy(2.75f, 9.35f, crease, 12.45f, 6.22f, 20.38f), opacity = .66f)
+        poly(xy(crease, 12.45f, 21.25f, 9.35f, 16.68f, 13.9f), close = true, fill = true, opacity = .3f)
+    }
+}
+
+private fun WenkuArtBuilder.calendar(p: Float, q: Float, r: Float, active: Float) {
+    card(3.35f, 5.1f, 17.3f, 15.85f, fold = 2.55f, shade = .06f + .1f * active)
+    line(3.55f, 9.45f, 20.45f, 9.45f)
+    line(7.4f, 2.9f - .6f * p, 7.4f, 6.95f - .6f * p)
+    line(15.55f, 2.9f - .6f * q, 15.55f, 6.95f - .6f * q)
+    repeat(3) { mark(6.1f + it * 4.85f, 12.1f, 2f) }
+    mark(6.1f, 16.25f, 2f)
+    mark(10.95f, 16.25f, 2f)
+    mark(15.35f, 15.83f - .72f * r, 2.78f, .785f + r * .42f)
+}
+
+private fun WenkuArtBuilder.chartBar(p: Float, q: Float, r: Float, active: Float) {
+    line(2.7f, 20.9f, 21.3f, 20.9f)
+    fun column(x: Float, y: Float, motion: Float, shade: Float) {
+        val top = y - motion * 1.55f
+        card(x, top, 4.1f, 18.55f - top, fold = 1.5f, shade = shade + active * .22f)
+    }
+    column(3.36f, 12.4f, p, .15f)
+    column(9.95f, 5.15f, q, .34f)
+    column(16.54f, 8.8f, r, .22f)
+}
+
+private fun WenkuArtBuilder.chartTrend(p: Float, q: Float, r: Float, active: Float) {
+    poly(xy(3.25f, 4.65f, 3.25f, 20.15f, 20.9f, 20.15f), opacity = .78f)
+    val crest = 9.85f - .95f * p
+    val valley = 13.1f - .84f * q
+    val tip = 5.45f - 1.56f * r
+    poly(xy(5.6f, 14.25f, 9.55f, crest, 13.6f, valley, 20.55f, tip))
+    poly(xy(15.75f, tip + .25f, 20.55f, tip, 20.55f, tip + 4.7f))
+    poly(xy(5.6f, 14.25f, 9.55f, crest, 13.6f, valley, 20.55f, tip,
+        20.55f, 17.5f, 5.6f, 17.5f), close = true, fill = true, opacity = .13f + active * .16f)
+    mark(8.6f, crest - .95f, 1.9f, .785f)
+}
+
+private fun WenkuArtBuilder.crop(p: Float, q: Float, r: Float, active: Float) {
+    val left = 6.5f + .85f * p
+    val right = 17.5f - .85f * q
+    poly(xy(left, 2.75f, left, 17.5f, 21.25f, 17.5f))
+    poly(xy(2.75f, 6.5f, right, 6.5f, right, 21.25f))
+    val fold = 3.25f + r * 1.2f
+    poly(xy(left, 17.5f - fold, left, 17.5f, left + fold, 17.5f),
+        close = true, fill = true, opacity = .32f + .24f * active)
+    line(left + 2.4f, 15.1f, right - 2.4f, 8.9f, opacity = .51f)
+    mark(right - 1.45f, 5.05f, 2.9f)
+}
+
+private fun WenkuArtBuilder.directionSwap(p: Float, q: Float, r: Float, active: Float) {
+    fun arrow(y: Float, delta: Float, fold: Float) {
+        move(delta * 1.28f, 0f) {
+            val tip = 20.05f
+            line(4.15f, y, tip - .35f, y)
+            poly(xy(15.1f, y - 3.74f, tip, y, 15.1f, y + 3.74f))
+            poly(xy(15.1f, y - 3.74f, tip, y, 13.8f + .9f * fold, y),
+                close = true, fill = true, opacity = .33f + .2f * active)
+        }
+    }
+    arrow(7.4f, p, r)
+    rotate(PI.toFloat()) { arrow(7.4f, q, r) }
+}
+
+private fun WenkuArtBuilder.storage(p: Float, q: Float, r: Float, active: Float) {
+    fun drawer(y: Float, phase: Float) {
+        move(-.78f * phase, 0f) {
+            card(3.85f, y, 16.55f, 7.1f, fold = 1.8f, shade = .09f + active * .11f)
+            line(7f, y + 3.65f, 11.2f, y + 3.65f)
+            mark(15.55f, y + 2.74f, 1.75f, angle = .785f * r)
+        }
+    }
+    drawer(3.45f, p)
+    drawer(13.3f, q)
+}
+
+private fun WenkuArtBuilder.album(p: Float, q: Float, r: Float, active: Float) {
+    move(.45f * p, -.7f * p) {
+        poly(xy(6.25f, 5.6f, 6.25f, 3.5f, 20.7f, 3.5f, 20.7f, 17.1f, 18.1f, 17.1f))
+    }
+    transform(angle = -.065f * q, pivotX = 10.6f, pivotY = 13.55f) {
+        card(3.3f, 6.5f, 14.3f, 14.15f, fold = 2.5f, shade = .08f + active * .12f)
+        dot(7.35f, 10.75f - .7f * r, 1.3f)
+        poly(xy(4.95f, 16.8f, 8.5f, 13.5f, 10.5f, 15.5f, 13.2f, 12.3f, 16.0f, 16.8f))
+        line(5.15f, 17.55f, 15.85f, 17.55f, opacity = .58f)
+    }
 }

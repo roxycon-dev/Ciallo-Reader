@@ -2,12 +2,24 @@ package com.example.data
 
 data class SpokenParagraph(val text: String, val start: Int, val end: Int)
 
+/** Minimal, in-memory identity for an online session. Source and work IDs can
+ * themselves contain colons, so never try to split a composed bookKey. */
+data class ListeningOnlineBook(
+    val sourceId: String,
+    val id: String,
+    val author: String,
+    val cover: String?,
+) {
+    val key: String get() = "online:$sourceId:$id"
+}
+
 data class ListeningChapter(
     val bookKey: String,
     val chapterKey: String,
     val bookTitle: String,
     val title: String,
-    val paragraphs: List<SpokenParagraph>
+    val paragraphs: List<SpokenParagraph>,
+    val onlineBook: ListeningOnlineBook? = null,
 )
 
 data class ListeningState(

@@ -16,10 +16,17 @@ import com.example.ui.components.pullOutCombinedClickable
 import com.example.ui.wenku.WenkuReaderChromeLayer
 import com.example.ui.wenku.WenkuReaderChromePart
 import com.example.ui.wenku.WenkuReaderProgressSlider
-import com.example.ui.wenku.wenkuReaderCapsule
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.wenku.WenkuIcon
 import androidx.compose.runtime.State
 import com.example.ui.wenku.rememberWenkuReaderChrome
 import com.example.ui.wenku.WenkuSheetHost
+import com.example.ui.wenku.LocalViewportSheetSurface
+import com.example.ui.wenku.LocalViewportSheetHandle
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.components.paperSurface
 import com.example.ui.components.pullOutClickable
@@ -28,7 +35,6 @@ import com.example.ui.design.ReadingPalette
 
 import com.example.ui.components.overlayTouchShield
 
-import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInHorizontally
@@ -39,7 +45,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.Role
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,7 +69,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -85,7 +89,6 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -94,7 +97,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -103,21 +105,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
@@ -139,12 +138,9 @@ import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuIconContact
 import com.example.ui.wenku.WenkuSymbol
 
-// 第 11 条：半透明面板底。第七轮第 3 条：毛玻璃路径的暗纱从 0xD9（85%）
-// 收敛到 0xCC（80%）+ 模糊加深——玻璃质感更通透、不再"接近纯黑的沉闷"；
-// backdrop 为 null（CURL 的 GL 层采不到）时仍回退 0xD9 纯半透明
-// （GL SurfaceView 叠层下避免更低透明度——透底鬼影会被损伤混叠放大）
-internal val PanelBg = Color(0xD91A1A1E)
-internal val PanelBgGlass = Color(0xCC1A1A1E)
+// One warm charcoal for panel and controls. A GL surface still gets the opaque fallback.
+internal val PanelBg = ReadingPalette.ChromeSurface
+internal val PanelBgGlass = PanelBg.copy(alpha = .80f)
 internal val PanelChipBg = Color(0x16FFFFFF)
 internal val PanelChipActiveBg = Color(0x30FFFFFF)
 internal val StrokeColor = ReadingPalette.GlassStroke
@@ -152,12 +148,7 @@ internal val TextPrimary = Color(0xFFF2F2F4)
 // 0xB3 alpha ≈ 70% 白，对 PanelBg 对比度 ≈ 5.9:1（旧 0x99 仅 ~4:1，12sp 标签低于 WCAG AA）
 internal val TextSecondary = Color(0xB3FFFFFF)
 
-/**
- * 第 11 条终审版 + 第七轮第 3 条质感升级：面板真毛玻璃背景——采样模式渲染层
- * 做高斯模糊（26dp）+ 轻提饱和（玻璃通透感），再叠 0xCC 暗纱（比旧 0xD9 通透一档，
- * 摆脱"纯黑沉闷"；白纸页最坏情况下文字对比度仍 ≥ AA）。backdrop 为 null
- * （CURL 的 GL 层采不到）时回退纯半透明 PanelBg。
- */
+/** Only sample the panel backdrop when the renderer can actually supply one. */
 internal fun Modifier.comicPanelGlass(backdrop: Backdrop?, shape: Shape): Modifier =
     // SurfaceView cannot provide a blurred capture; retain a quiet, legible surface.
     if (backdrop == null) background(PanelBg.copy(alpha = 0.96f))
@@ -225,20 +216,63 @@ fun ComicReaderChrome(
     onTranslationRefresh: (Boolean) -> Unit = {},
     onBottomBarHeightChanged: (Int) -> Unit = {},
     onEditTouchZones: () -> Unit = {},
+    previewLayout: ComicLayout? = null,
+    previewConfig: ComicReaderConfig = config,
+    previewBookKey: String? = null,
+    onPairEarlier: (() -> Unit)? = null,
+    onPairLater: (() -> Unit)? = null,
 ) {
     val reduceMotion = LocalReduceMotion.current
     val hudVisible = visible && panel == ComicPanel.NONE
     val chrome = rememberWenkuReaderChrome(hudVisible)
-    val onDismissPanel = { onPanelChange(ComicPanel.NONE) }
+    val settingsState = rememberSaveableStateHolder()
+    var parentPanel by remember { mutableStateOf(ComicPanel.NONE) }
+    val changePanel by rememberUpdatedState(onPanelChange)
+    // Keep a stable callback: paperDismiss and the host can both see it at the
+    // end of the animation, but a single close must pop exactly one level.
+    val onDismissPanel = remember {
+        {
+            val destination = parentPanel
+            parentPanel = ComicPanel.NONE
+            changePanel(destination)
+        }
+    }
+    fun openSettingsChild(child: ComicPanel) {
+        parentPanel = ComicPanel.SETTINGS
+        onPanelChange(child)
+    }
+    androidx.compose.runtime.LaunchedEffect(panel == ComicPanel.NONE) {
+        if (panel == ComicPanel.NONE) {
+            parentPanel = ComicPanel.NONE
+            settingsState.removeState("settings")
+        }
+    }
     val currentRaw = (currentPage - 1).coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-    // 进度条拖动中的缩略图预览目标页（-1 = 关闭）
-    var thumbPreviewRaw by remember { mutableStateOf(-1) }
-    var thumbPreviewFraction by remember { mutableFloatStateOf(-1f) }
+    fun spreadAt(index: Int): ComicSpread? {
+        if (index !in 0 until spreadCount) return null
+        if (previewLayout != null) return previewLayout.spreads.getOrNull(index)
+        val raw = spreadFirstRaw(index)
+        return pages.getOrNull(raw)?.let { ComicSpread(index, listOf(ComicSlot(it, raw))) }
+    }
+    val rim = rememberCinemaRim(
+        visible = hudVisible, loader = loader, slot = spreadAt(currentSpread)?.slots?.firstOrNull(),
+        config = previewConfig, state = bookState, book = previewBookKey ?: title,
+        chapter = chapterTitle.orEmpty(), chapterIndex = currentChapterIndex,
+    )
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var previewSpread by remember(loader, currentChapterIndex, chapterTitle, hudVisible, config.showThumbPreview) {
+        mutableIntStateOf(-1)
+    }
+    val previewFraction = remember { mutableFloatStateOf(0f) }
+    val filmTravel = remember(loader, currentChapterIndex, chapterTitle, hudVisible, config.showThumbPreview, spreadCount > 1) {
+        if (hudVisible && config.showThumbPreview && spreadCount > 1) ComicFilmTravel() else null
+    }
+    var filmActive by remember(filmTravel) { mutableStateOf(false) }
 
     // 顶部控制栏
     WenkuReaderChromeLayer(chrome, hudVisible) {
         ComicTopBar(
-            title = title, chapterTitle = chapterTitle,
+            title = title, chapterTitle = chapterTitle, rim = rim,
             config = config,
             onExit = onExit,
             onGodMoment = onGodMoment,
@@ -251,46 +285,53 @@ fun ComicReaderChrome(
         )
     }
 
-    // 底部控制栏 + 悬浮缩略图气泡（气泡由 Chrome 层渲染，不占底栏布局）
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        Box(Modifier.onSizeChanged { onBottomBarHeightChanged(it.height) }) {
-            ComicBottomBar(
-                chrome = chrome, visible = hudVisible,
-                store = store, onConfigChange = onConfigChange, onOpenPanel = onPanelChange,
-                currentPage = currentPage, currentSlice = currentSlice, totalPages = totalPages,
-                spreadCount = spreadCount, currentSpread = currentSpread,
-                config = config,
-                onThumbPreview = { raw, fraction ->
-                    thumbPreviewRaw = raw
-                    thumbPreviewFraction = fraction
-                },
-                autoRead = autoRead, onAutoReadToggle = onAutoReadToggle,
-                onJumpToSpread = onJumpToSpread,
-                spreadFirstRaw = spreadFirstRaw,
-                onGoPrev = onGoPrev, onGoNext = onGoNext,
-                onPrevChapter = onPrevChapter, onNextChapter = onNextChapter,
-                chapterNavLabel = chapterNavLabel,
-                continuousFraction = continuousFraction,
-                continuousFractionSource = continuousFractionSource,
-                onJumpToScrollFraction = onJumpToScrollFraction,
-                spreadAtScrollFraction = spreadAtScrollFraction,
-            )
+    // Keep the moving preview out of the measurement and hit testing of the controls.
+    Box(Modifier.fillMaxSize().onGloballyPositioned {
+        if (filmTravel != null) {
+            val origin = it.positionInRoot()
+            filmTravel.rootCenter = origin.x + it.size.width / 2f
+            filmTravel.rootBottom = origin.y + it.size.height
         }
-        if (visible && panel == ComicPanel.NONE && config.showThumbPreview &&
-            thumbPreviewRaw in pages.indices && spreadCount > 1
-        ) {
-            // 气泡水平位置跟随进度滑块拇指（±130dp 内偏移，避免贴边裁切）
-            val fraction = if (thumbPreviewFraction in 0f..1f) thumbPreviewFraction
-                else (thumbPreviewRaw.toFloat() / (pages.size - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
-            val visualFraction = if (config.direction == ComicDirection.RTL &&
-                config.mode != ComicMode.WEBTOON && config.mode != ComicMode.CONTINUOUS) 1f - fraction else fraction
-            ComicThumbPreview(
-                page = pages[thumbPreviewRaw],
-                rawShown = thumbPreviewRaw,
-                loader = loader,
-                modifier = Modifier
-                    .padding(bottom = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190).coerceIn(0, 316).dp)
-                    .offset(x = ((visualFraction - 0.5f) * 260f).dp),
+    }, contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.onSizeChanged {
+            bottomBarHeightPx = it.height
+            onBottomBarHeightChanged(it.height)
+        }) {
+            CompositionLocalProvider(LocalContentColor provides TextPrimary) {
+                ComicBottomBar(
+                    chrome = chrome, visible = hudVisible, rim = rim,
+                    onPairEarlier = onPairEarlier, onPairLater = onPairLater,
+                    store = store, onConfigChange = onConfigChange, onOpenPanel = onPanelChange,
+                    currentPage = currentPage, currentSlice = currentSlice, totalPages = totalPages,
+                    spreadCount = spreadCount, currentSpread = currentSpread,
+                    config = config,
+                    filmTravel = filmTravel,
+                    onThumbPreview = { index, fraction ->
+                        filmActive = index >= 0 && filmTravel != null
+                        if (filmActive) {
+                            previewSpread = index
+                            previewFraction.floatValue = fraction
+                        }
+                    },
+                    autoRead = autoRead, onAutoReadToggle = onAutoReadToggle,
+                    onJumpToSpread = onJumpToSpread,
+                    spreadAt = ::spreadAt, spreadFirstRaw = spreadFirstRaw,
+                    onGoPrev = onGoPrev, onGoNext = onGoNext,
+                    onPrevChapter = onPrevChapter, onNextChapter = onNextChapter,
+                    chapterNavLabel = chapterNavLabel,
+                    continuousFraction = continuousFraction,
+                    continuousFractionSource = continuousFractionSource,
+                    onJumpToScrollFraction = onJumpToScrollFraction,
+                    spreadAtScrollFraction = spreadAtScrollFraction,
+                )
+            }
+        }
+        if (hudVisible && config.showThumbPreview && previewSpread in 0 until spreadCount && spreadCount > 1) {
+            val reverse = config.reversesScrubber()
+            val film = comicFilmWindow(previewSpread, spreadCount, reverse, ::spreadAt)
+            if (film != null) ComicFilmStrip(
+                film, loader, previewConfig, bookState, rim, bottomBarHeightPx, reverse,
+                fraction = { previewFraction.floatValue }, travel = filmTravel, active = filmActive,
             )
         }
     }
@@ -302,6 +343,8 @@ fun ComicReaderChrome(
         anchorBounds = null,
         onDismiss = onDismissPanel,
         viewportContent = true,
+        viewportPageKey = displayedPanel,
+        scrimAlpha = if (displayedPanel == ComicPanel.CROP) 0f else com.example.ui.wenku.WenkuTokens.Scrim.alpha,
         // Tapping the exposed page is a preview, not a request to discard this panel.
         dismissOnScrimTap = displayedPanel != ComicPanel.SETTINGS
     ) {
@@ -312,6 +355,9 @@ fun ComicReaderChrome(
                 transitionSpec = {
                     if (reduceMotion) {
                         androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                    } else if (targetState == ComicPanel.CROP || initialState == ComicPanel.CROP) {
+                        // Keep the crop overlay in exact registration with the live canvas.
+                        androidx.compose.animation.fadeIn(tween(125)) togetherWith androidx.compose.animation.fadeOut(tween(105))
                     } else {
                         val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
                         slideInHorizontally(tween(280, easing = WenkuMotion.plane)) { it * direction } togetherWith
@@ -320,28 +366,40 @@ fun ComicReaderChrome(
                 }, modifier = Modifier.fillMaxSize(), label = "comicPanelContent",
             ) { activePanel ->
                 when (activePanel) {
-                    ComicPanel.SETTINGS -> ComicSettingsSheet(
-                        config = config, store = store, perBookConfig = perBookConfig,
-                        onPerBookConfigChange = onPerBookConfigChange,
-                        onConfigChange = onConfigChange,
-                        onOpenPreset = { onPanelChange(ComicPanel.PRESET) },
-                        onOpenCrop = { onPanelChange(ComicPanel.CROP) },
-                        pages = pages, loader = loader,
-                        currentRawPage = currentRaw,
-                        bookState = bookState, onBookStateChange = onBookStateChange,
-                        onDismiss = onDismissPanel,
-                        glassBackdrop = panelGlassBackdrop,
-                        onDownloadTranslationModels = onDownloadTranslationModels,
-                        onTranslationRefresh = onTranslationRefresh,
-                        initialTab = settingsInitialTab,
-                        onEditTouchZones = onEditTouchZones,
-                    )
+                    ComicPanel.SETTINGS -> settingsState.SaveableStateProvider("settings") {
+                        ComicSettingsSheet(
+                            config = config, store = store, perBookConfig = perBookConfig,
+                            onPerBookConfigChange = onPerBookConfigChange,
+                            onConfigChange = onConfigChange,
+                            onOpenPreset = { openSettingsChild(ComicPanel.PRESET) },
+                            onOpenCrop = { openSettingsChild(ComicPanel.CROP) },
+                            pages = pages, loader = loader,
+                            currentRawPage = currentRaw,
+                            bookState = bookState, onBookStateChange = onBookStateChange,
+                            onDismiss = onDismissPanel,
+                            glassBackdrop = panelGlassBackdrop,
+                            onDownloadTranslationModels = onDownloadTranslationModels,
+                            onTranslationRefresh = onTranslationRefresh,
+                            initialTab = settingsInitialTab,
+                            onEditTouchZones = onEditTouchZones,
+                        )
+                    }
                     ComicPanel.TOC -> ComicTocSheet(
                         toc = toc, currentChapterIndex = currentChapterIndex,
-                        onJumpToChapter = onJumpToChapter,
+                        onJumpToChapter = onJumpToChapter?.let { jump ->
+                            { index ->
+                                onPanelChange(ComicPanel.NONE)
+                                if (visible) onToggleControls()
+                                jump(index)
+                            }
+                        },
                         pages = pages, loader = loader,
                         currentPage = currentPage,
-                        onJumpToRawPage = onJumpToRawPage,
+                        onJumpToRawPage = { index ->
+                            onPanelChange(ComicPanel.NONE)
+                            if (visible) onToggleControls()
+                            onJumpToRawPage(index)
+                        },
                         onDismiss = onDismissPanel,
                         glassBackdrop = panelGlassBackdrop,
                     )
@@ -356,6 +414,8 @@ fun ComicReaderChrome(
                         ComicCropSheet(
                             page = pages.getOrNull(currentRaw),
                             loader = loader, config = config,
+                            bookState = bookState, displayed = previewConfig,
+                            activeSlot = spreadAt(currentSpread)?.slots?.firstOrNull(),
                             onDismiss = onDismissPanel,
                             onApply = { l, t, r, b ->
                                 close { onConfigChange(config.copy(manualCrop = listOf(l, t, r, b))) }
@@ -376,6 +436,7 @@ private fun ComicTopBar(
     title: String,
     chapterTitle: String?,
     config: ComicReaderConfig,
+    rim: Color,
     onExit: () -> Unit,
     onOpenPanel: (ComicPanel) -> Unit,
     canToggleMerge: Boolean,
@@ -391,7 +452,7 @@ private fun ComicTopBar(
             .fillMaxWidth()
             .clip(RoundedCornerShape(bottomStart = DesignTokens.SpaceXl, bottomEnd = DesignTokens.SpaceXl))
             .background(ReadingPalette.ChromeSurface)
-            .border(0.5.dp, StrokeColor, RoundedCornerShape(bottomStart = DesignTokens.SpaceXl, bottomEnd = DesignTokens.SpaceXl))
+            .border(.7.dp, rim, RoundedCornerShape(bottomStart = DesignTokens.SpaceXl, bottomEnd = DesignTokens.SpaceXl))
             .statusBarsPadding()
             .padding(horizontal = DesignTokens.SpaceCompact, vertical = DesignTokens.SpaceSm)
     ) {
@@ -429,18 +490,18 @@ private fun ComicTopBar(
                 ) {
                     PullOutDropdownMenuItem(
                         text = { Text(tr("临时合页 / 取消"), color = TextPrimary) },
-                        leadingIcon = { Icon(Icons.Filled.AutoStories, null, tint = TextSecondary) },
+                        leadingIcon = { WenkuIcon(WenkuSymbol.Book, size = 24.dp, tint = TextSecondary, entrance = false) },
                         enabled = canToggleMerge,
                         onClick = com.example.ui.components.paperDismiss(onToggleMerge)
                     )
                     PullOutDropdownMenuItem(
                         text = { Text(tr("手动裁边"), color = TextPrimary) },
-                        leadingIcon = { Icon(Icons.Filled.Settings, null, tint = TextSecondary) },
+                        leadingIcon = { WenkuIcon(WenkuSymbol.Crop, size = 24.dp, tint = TextSecondary, entrance = false) },
                         onClick = com.example.ui.components.paperOpen { menuOpen = false; onOpenPanel(ComicPanel.CROP) },
                     )
                     PullOutDropdownMenuItem(
                         text = { Text(tr("阅读预设"), color = TextPrimary) },
-                        leadingIcon = { Icon(Icons.Filled.ChevronLeft, null, tint = TextSecondary) },
+                        leadingIcon = { WenkuIcon(WenkuSymbol.Sliders, size = 24.dp, tint = TextSecondary, entrance = false) },
                         onClick = com.example.ui.components.paperOpen { menuOpen = false; onOpenPanel(ComicPanel.PRESET) },
                     )
                 }
@@ -455,6 +516,7 @@ private fun ComicTopBar(
 private fun ComicBottomBar(
     chrome: State<Float>,
     visible: Boolean,
+    rim: Color,
     currentPage: Int,
     currentSlice: ComicPageSlice?,
     totalPages: Int,
@@ -465,6 +527,10 @@ private fun ComicBottomBar(
     onConfigChange: (ComicReaderConfig) -> Unit,
     onOpenPanel: (ComicPanel) -> Unit,
     onThumbPreview: (Int, Float) -> Unit,
+    filmTravel: ComicFilmTravel?,
+    onPairEarlier: (() -> Unit)?,
+    onPairLater: (() -> Unit)?,
+    spreadAt: (Int) -> ComicSpread?,
     spreadFirstRaw: (Int) -> Int,
     autoRead: Boolean,
     onAutoReadToggle: () -> Unit,
@@ -479,8 +545,7 @@ private fun ComicBottomBar(
     onJumpToScrollFraction: ((Float) -> Unit)? = null,
     spreadAtScrollFraction: (Float) -> Int = { 0 },
 ) {
-    val reverse = config.direction == ComicDirection.RTL &&
-        config.mode !in setOf(ComicMode.WEBTOON, ComicMode.CONTINUOUS)
+    val reverse = config.reversesScrubber()
     Column(
         Modifier.widthIn(max = 480.dp).fillMaxWidth()
             .navigationBarsPadding()
@@ -495,18 +560,52 @@ private fun ComicBottomBar(
             val scrolling = fraction in 0f..1f && onJumpToScrollFraction != null
             val sliderRange = 0f..if (scrolling) 1f else (spreadCount - 1).coerceAtLeast(1).toFloat()
             val sliderValue = if (scrolling) fraction else currentSpread.toFloat()
-            var dragging by remember { mutableStateOf(false) }
+            var dragging by remember(scrolling, visible) { mutableStateOf(false) }
             var dragTarget by remember(scrolling) { mutableFloatStateOf(sliderValue) }
+            fun targetSpread(value: Float) =
+                (if (scrolling) spreadAtScrollFraction(value) else value.roundToInt())
+                    .coerceIn(0, (spreadCount - 1).coerceAtLeast(0))
+            fun clearPreview() {
+                dragging = false
+                onThumbPreview(-1, -1f)
+            }
+            val selected = if (dragging) targetSpread(dragTarget) else currentSpread
+            val spread = spreadAt(selected)
+            val page = if (!dragging || spreadCount <= 0) currentPage
+                else (spread?.slots?.firstOrNull()?.rawIndex ?: spreadFirstRaw(selected)) + 1
+            val slice = if (dragging) spread?.slots?.singleOrNull()?.slice else currentSlice
+            val bookMode = config.mode == ComicMode.DOUBLE && !scrolling
+            val trailing = if (bookMode) spread?.slots?.lastOrNull() else null
+            val endPage = trailing?.let { it.rawIndex + 1 } ?: page
+            val leaves = if (endPage > page) "$page–$endPage" else page.toString()
+            val halfPending = trailing != null && trailing.half != ComicSplitHalf.FULL &&
+                spreadAt(selected + 1)?.slots?.firstOrNull()?.rawIndex == trailing.rawIndex
+            val percent = when {
+                scrolling && dragging -> (dragTarget * 100).roundToInt()
+                fraction in 0f..1f && !dragging -> (fraction * 100).roundToInt()
+                slice != null -> ((page - 1 + (slice.index + 1f) / slice.count) * 100 / totalPages.coerceAtLeast(1)).toInt()
+                bookMode -> ((endPage.toLong() * 100 - (if (halfPending) 50 else 0)) / totalPages.coerceAtLeast(1)).toInt()
+                else -> (page.toLong() * 100 / totalPages.coerceAtLeast(1)).toInt()
+            }.coerceIn(0, 100)
+            val spoken = spread?.filmLabel() ?: "第 $page 页"
+            // Reserve stable columns: 9 → 10, 99 → 100% and long-image slices must not resize
+            // the in-flight pointer target. A slice uses the second line of the 48 dp rail.
+            val digits = totalPages.toString().length
+            val pageWeight = if (bookMode) (.17f + .055f * digits).coerceAtMost(.43f)
+                else (.11f + .05f * digits).coerceAtMost(.34f)
+            val percentWeight = .18f
 
             Row(
-                Modifier.fillMaxWidth().wenkuReaderCapsule(ReadingPalette.ChromeSurface, StrokeColor)
+                Modifier.fillMaxWidth().cinemaCapsule(rim)
                     .padding(horizontal = DesignTokens.SpaceComfortable),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val pageText = if (currentSlice == null) "$currentPage / $totalPages"
-                    else "$currentPage / $totalPages · ${currentSlice.index + 1}/${currentSlice.count}"
-                Text(pageText, color = TextPrimary, fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Bold)
+                val pageText = if (slice == null) "$leaves / $totalPages"
+                    else "$page / $totalPages\n${slice.index + 1}/${slice.count}"
+                Text(pageText, Modifier.weight(pageWeight), color = TextPrimary,
+                    fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Bold,
+                    lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 WenkuReaderProgressSlider(
                     value = if (dragging) dragTarget else sliderValue,
                     label = com.example.i18n.AppLocale.t("阅读进度"),
@@ -514,36 +613,36 @@ private fun ComicBottomBar(
                     onValueChange = {
                         dragging = true
                         dragTarget = it
-                        val spread = (if (scrolling) spreadAtScrollFraction(it) else it.toInt())
-                            .coerceIn(0, (spreadCount - 1).coerceAtLeast(0))
-                        onThumbPreview(spreadFirstRaw(spread), it / sliderRange.endInclusive)
+                        onThumbPreview(targetSpread(it), it / sliderRange.endInclusive)
                     },
                     onCommit = {
                         if (scrolling) onJumpToScrollFraction?.invoke(dragTarget)
-                        else onJumpToSpread(dragTarget.toInt())
-                        dragging = false
-                        onThumbPreview(-1, -1f)
+                        else onJumpToSpread(targetSpread(dragTarget))
+                        clearPreview()
                     },
+                    onCancel = ::clearPreview,
                     format = {
-                        if (scrolling) "${(it * 100).toInt()}%"
-                        else "第 ${spreadFirstRaw(it.toInt().coerceIn(0, (spreadCount - 1).coerceAtLeast(0))) + 1} 页"
+                        if (scrolling) "${(it * 100).roundToInt()}%"
+                        else if (spreadCount <= 0) "0 / 0"
+                        else spreadAt(targetSpread(it))?.filmLabel() ?: "第 ${spreadFirstRaw(targetSpread(it)) + 1} 页"
                     },
-                    enabled = spreadCount > 1 || scrolling,
+                    enabled = visible && (spreadCount > 1 || scrolling),
                     reverse = reverse,
+                    showThumbCallout = filmTravel == null,
                     valueRange = sliderRange,
-                    modifier = Modifier.weight(1f)
+                    steps = if (scrolling) 0 else (spreadCount - 2).coerceAtLeast(0),
+                    modifier = Modifier.weight(1f - pageWeight - percentWeight)
+                        .filmTrack(filmTravel, sliderValue / sliderRange.endInclusive, reverse).semantics {
+                        stateDescription = if (totalPages > 0) "$spoken，共 $totalPages 页，$percent%" else "0 / 0"
+                    }
                 )
-                val percent = when {
-                    fraction in 0f..1f -> fraction
-                    currentSlice != null -> (currentPage - 1 + (currentSlice.index + 1f) / currentSlice.count) / totalPages.coerceAtLeast(1)
-                    else -> currentPage.toFloat() / totalPages.coerceAtLeast(1)
-                }
-                Text("· ${(percent * 100).toInt()}%", color = TextSecondary, fontSize = DesignTokens.TypeCaption)
+                Text("· $percent%", Modifier.weight(percentWeight), color = TextSecondary,
+                    fontSize = DesignTokens.TypeCaption, textAlign = TextAlign.End, maxLines = 1)
             }
         }
         WenkuReaderChromeLayer(chrome, visible, part = WenkuReaderChromePart.Dock) {
             Column(
-                Modifier.fillMaxWidth().wenkuReaderCapsule(ReadingPalette.ChromeSurface, StrokeColor)
+                Modifier.fillMaxWidth().cinemaCapsule(rim)
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceXs)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -552,6 +651,8 @@ private fun ComicBottomBar(
                     if (onPrevChapter != null || onNextChapter != null) {
                         ChapterNavButton("上一$chapterNavLabel", onPrevChapter != null, Modifier.weight(1f)) { onPrevChapter?.invoke() }
                         ChapterNavButton("下一$chapterNavLabel", onNextChapter != null, Modifier.weight(1f)) { onNextChapter?.invoke() }
+                    } else if (config.mode == ComicMode.DOUBLE && !autoRead) {
+                        PairControls(onPairEarlier, onPairLater, Modifier.weight(1f))
                     } else {
                         Text(if (autoRead) tr("自动阅读中") else "${config.mode.label} · ${config.direction.label}",
                             color = if (autoRead) MintPrimary else TextSecondary,
@@ -559,6 +660,9 @@ private fun ComicBottomBar(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
                     }
                     ChromeIconButton(if (reverse) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, readerStringResource(R.string.reader_next), onClick = onGoNext)
+                }
+                if (config.mode == ComicMode.DOUBLE && (autoRead || onPrevChapter != null || onNextChapter != null)) {
+                    PairControls(onPairEarlier, onPairLater, Modifier.fillMaxWidth())
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -573,6 +677,27 @@ private fun ComicBottomBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PairControls(earlier: (() -> Unit)?, later: (() -> Unit)?, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        PairButton("−1", earlier)
+        Text(tr("错页微调"), color = TextSecondary, fontSize = DesignTokens.TypeCaption,
+            modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        PairButton("+1", later)
+    }
+}
+
+@Composable
+private fun PairButton(delta: String, action: (() -> Unit)?) {
+    val hint = tr("错页微调") + " " + delta
+    PullOutTextButton(
+        enabled = action != null, onClick = { action?.invoke() },
+        modifier = Modifier.semantics { contentDescription = hint },
+    ) {
+        Text(delta, color = if (action != null) TextPrimary else TextSecondary.copy(alpha = .4f))
     }
 }
 
@@ -685,44 +810,6 @@ private fun ChapterNavButton(text: String, enabled: Boolean, modifier: Modifier 
     }
 }
 
-/** 滑条拖动时的页面缩略图气泡（悬浮，不占布局） */
-@Composable
-internal fun ComicThumbPreview(
-    page: ComicPageRef?,
-    rawShown: Int,
-    loader: ComicPageLoader,
-    modifier: Modifier = Modifier,
-) {
-    val bitmap by com.example.ui.components.rememberAsyncState<Bitmap?>(null, page?.id) {
-        page?.let { value = runCatching { loader.loadThumb(it) }.getOrNull() }
-    }
-    Column(
-        modifier
-            .clip(RoundedCornerShape(DesignTokens.RadiusSm))
-            .background(PanelBg)
-            .border(0.5.dp, StrokeColor, RoundedCornerShape(DesignTokens.RadiusSm))
-            .padding(DesignTokens.SpaceCompact),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            Modifier
-                .size(width = 96.dp, height = 128.dp)
-                .clip(RoundedCornerShape(DesignTokens.RadiusXs))
-                .background(ReadingPalette.InputStroke),
-            contentAlignment = Alignment.Center
-        ) {
-            bitmap?.let {
-                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } ?: com.example.ui.components.ChasingDots(
-                size = DesignTokens.SpaceXl,
-                color = MintPrimary,
-            )
-        }
-        Spacer(Modifier.height(DesignTokens.SpaceXs))
-        Text("第 ${rawShown + 1} 页", color = TextPrimary, fontSize = DesignTokens.TypeCaptionSmall)
-    }
-}
-
 /* ══════════════ 通用控件 ══════════════ */
 
 @Composable
@@ -798,9 +885,7 @@ internal fun SegmentRow(
     }
 }
 
-/** 滑条设置行（trailing lambda = onChange，实时预览；持久化由上层防抖）。
- *  第七轮第 3 条：M3 Slider → 面板统一自绘滑条（细玻璃轨道 + 薄荷填充 +
- *  白色圆钮），全面板唯一滑条样式。 */
+/** Readouts, accessibility and the drag callout all use the caller's formatter. */
 @Composable
 internal fun SliderRow(
     title: String,
@@ -809,6 +894,7 @@ internal fun SliderRow(
     steps: Int = 0,
     format: (Float) -> String,
     onFinished: () -> Unit = {},
+    anchorValue: Float? = if (range.start < 0f && range.endInclusive > 0f) 0f else null,
     onChange: (Float) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
@@ -824,7 +910,7 @@ internal fun SliderRow(
             valueRange = range,
             formatLabel = format,
             steps = steps,
-            modifier = Modifier.semantics { contentDescription = title; stateDescription = format(value) },
+            contentDescription = title, anchorValue = anchorValue,
         )
     }
 }
@@ -842,6 +928,20 @@ internal fun SwitchRow(title: String, subtitle: String? = null, checked: Boolean
             subtitle?.let { Text(it, color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall) }
         }
         PanelSwitch(checked = checked, onChange = onChange, modifier = Modifier.clearAndSetSemantics { })
+    }
+}
+
+/** The entire header is draggable; controls consume taps, lists own their scroll. */
+@Composable
+internal fun ComicDragHeader(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().then(LocalViewportSheetHandle.current),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.padding(top = DesignTokens.SpaceTight)
+            .size(width = 40.dp, height = DesignTokens.SpaceXs)
+            .clip(CircleShape).background(ReadingPalette.ControlTrack))
+        content()
     }
 }
 
@@ -867,29 +967,23 @@ internal fun ComicSheetContainer(
             .padding(horizontal = if (wide) DesignTokens.SpaceLg else DesignTokens.SpaceSm, vertical = DesignTokens.SpaceSm)
             .widthIn(max = 620.dp).fillMaxWidth()
             .fillMaxHeight(if (wide) 0.94f else heightFraction)
+            .then(LocalViewportSheetSurface.current)
             .paperSurface()
             .clip(sheetShape)
             .comicPanelGlass(glassBackdrop, sheetShape)
             .border(0.5.dp, StrokeColor, sheetShape)
             .overlayTouchShield()
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Box(
-                Modifier
-                    .padding(top = DesignTokens.SpaceTight)
-                    .size(width = 40.dp, height = DesignTokens.SpaceXs)
-                    .clip(CircleShape)
-                    .background(ReadingPalette.ControlTrack)
-            )
-        }
-        Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = TextPrimary, fontSize = DesignTokens.TypeSectionLineHeight, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            PullOutIconButton(
-                icon = androidx.compose.material.icons.Icons.Filled.Close,
-                contentDescription = com.example.i18n.closeNamed(title),
-                tint = TextSecondary,
-                onClick = com.example.ui.components.paperDismiss(onDismiss)
-            )
+        ComicDragHeader {
+            Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = TextPrimary, fontSize = DesignTokens.TypeSectionLineHeight, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                PullOutIconButton(
+                    icon = androidx.compose.material.icons.Icons.Filled.Close,
+                    contentDescription = com.example.i18n.closeNamed(title),
+                    tint = TextSecondary,
+                    onClick = com.example.ui.components.paperDismiss(onDismiss)
+                )
+            }
         }
         Box(
             Modifier

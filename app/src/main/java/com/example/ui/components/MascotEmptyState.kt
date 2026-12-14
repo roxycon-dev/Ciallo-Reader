@@ -2,29 +2,103 @@ package com.example.ui.components
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
-import com.example.ui.wenku.LocalWenkuPaneVisible
-import com.example.ui.wenku.wenkuTabTitle
 import com.example.ui.mascot.MascotMood
 import com.example.ui.mascot.mascotMoodOf
-import me.trishiraj.shadowglow.consistentShadow
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.LocalWenkuPaneVisible
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.wenku.wenkuColors
+import com.example.ui.wenku.wenkuTabTitle
+
+/** One paper stage for onboarding and empty shelves. The drawing stays cached;
+ * only the sprite layer reads a clock, and only for a visible, motion-enabled pane. */
+@Composable
+internal fun RoxyPaperStage(
+    mascotResId: Int,
+    imageSize: Dp,
+    modifier: Modifier = Modifier,
+    imageModifier: Modifier = Modifier,
+) {
+    val colors = wenkuColors()
+    val mood = mascotMoodOf(mascotResId)
+    val moving = LocalWenkuPaneVisible.current &&
+        LocalRenderQuality.current > RenderQuality.LOW &&
+        rememberWenkuAccessibility().decorativeMotion
+    val phase = if (moving) {
+        val period = when (mood) {
+            MascotMood.HAPPY -> 860
+            MascotMood.RUN -> 480
+            MascotMood.SAD -> 3200
+            else -> 2300
+        }
+        rememberInfiniteTransition(label = "roxy").animateFloat(
+            0f, 1f,
+            infiniteRepeatable(tween(period, easing = EaseInOutSine), RepeatMode.Reverse),
+            label = "roxyBreath",
+        )
+    } else null
+    Box(
+        modifier = modifier.height(imageSize + 26.dp).drawWithCache {
+            val y = size.height - 14.dp.toPx()
+            val x = size.width / 2f
+            val r = minOf(size.height * .44f, size.width * .44f).coerceAtLeast(1f)
+            val warm = Color(0xFFE0B16B).copy(alpha = if (colors.isDark) .17f else .26f)
+            val glow = Brush.radialGradient(
+                listOf(warm, warm.copy(alpha = 0f)),
+                center = Offset(x - r * .09f, y - r * .92f), radius = r,
+            )
+            val ink = colors.ink.copy(alpha = .35f)
+            val rule = Brush.horizontalGradient(
+                listOf(ink.copy(alpha = 0f), ink, ink.copy(alpha = 0f)),
+                x - r * 1.32f, x + r * 1.32f,
+            )
+            onDrawBehind {
+                drawRect(glow)
+                drawOval(
+                    color = Color(0xFF2A2418).copy(alpha = if (colors.isDark) .48f else .09f),
+                    topLeft = Offset(x - r * .48f, y - 2.dp.toPx()),
+                    size = Size(r * .96f, 4.dp.toPx()),
+                )
+                drawLine(rule, Offset(0f, y), Offset(size.width, y), .75.dp.toPx())
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painterResource(mascotResId), contentDescription = null,
+            modifier = imageModifier.size(imageSize).graphicsLayer {
+                val t = phase?.value ?: 0f
+                transformOrigin = TransformOrigin(.5f, 1f)
+                scaleY = 1f + (if (mood == MascotMood.HAPPY) .044f else .018f) * t
+                scaleX = 1f + .008f * t
+                translationY = if (mood == MascotMood.HAPPY) -3.dp.toPx() * t else 0f
+                translationX = if (mood == MascotMood.RUN) 2.dp.toPx() * t else 0f
+                alpha = if (mood == MascotMood.SAD) 1f - .06f * t else 1f
+            },
+        )
+    }
+}
 
 @Composable
 fun MascotEmptyState(
@@ -36,174 +110,49 @@ fun MascotEmptyState(
     onActionClick: (() -> Unit)? = null,
     testTagPrefix: String = "mascot_empty_state"
 ) {
-    // 根据素材情绪选择动效：呼吸/漂浮/弹跳/奔跑抖动/低落摇摆，让静态图“活”起来
-    // 流畅档（渲染画质=低）：跳过全部装饰性循环动画，静态展示以省电省性能
-    val mood = mascotMoodOf(mascotResId)
-    val mascotAnimOn = LocalWenkuPaneVisible.current && LocalRenderQuality.current > RenderQuality.LOW
-
-    val floatOffset: Float
-    val breath: Float
-    val happyBounce: Float
-    val runJitter: Float
-    val sadAlpha: Float
-    if (mascotAnimOn) {
-        val infiniteTransition = rememberInfiniteTransition(label = "mascot_float")
-        floatOffset = infiniteTransition.animateFloat(
-            initialValue = -6f,
-            targetValue = 6f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (mood == MascotMood.SAD) 3200 else 2200,
-                    easing = EaseInOutSine
-                ),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mascot_float_anim"
-        ).value
-        breath = infiniteTransition.animateFloat(
-            initialValue = 0.97f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (mood == MascotMood.SAD) 3600 else 2400,
-                    easing = EaseInOutSine
-                ),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mascot_breath_anim"
-        ).value
-        happyBounce = infiniteTransition.animateFloat(
-            initialValue = 1f,
-            targetValue = 1.08f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(500, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mascot_bounce_anim"
-        ).value
-        runJitter = infiniteTransition.animateFloat(
-            initialValue = -4f,
-            targetValue = 4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(260, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mascot_run_anim"
-        ).value
-        sadAlpha = infiniteTransition.animateFloat(
-            initialValue = 0.9f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mascot_sad_alpha"
-        ).value
-    } else {
-        floatOffset = 0f
-        breath = 1f
-        happyBounce = 1f
-        runJitter = 0f
-        sadAlpha = 1f
-    }
-
-    val scale = when (mood) {
-        MascotMood.HAPPY -> happyBounce
-        else -> breath
-    }
-    val shiftX = if (mood == MascotMood.RUN) runJitter else 0f
-    val alpha = if (mood == MascotMood.SAD) sadAlpha else 1f
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(16.dp)
-            .testTag(testTagPrefix)
-            .consistentShadow(2.dp, RoundedCornerShape(24.dp)),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    // A favorite sheet can have a fixed, very short viewport. Lazy grid cells
+    // already have an unbounded scrolling parent and must not nest another one.
+    BoxWithConstraints(
+        modifier.fillMaxWidth().testTag(testTagPrefix),
+        contentAlignment = Alignment.Center,
     ) {
+        val constrained = constraints.hasBoundedHeight
+        val scroll = if (constrained) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        val small = constrained && maxHeight < 340.dp
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
+                .then(scroll).padding(horizontal = 22.dp, vertical = if (small) 10.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
         ) {
-            // Mascot Container with subtle background glow
-            Box(
-                modifier = Modifier
-                    .size(160.dp)
-                    .wenkuTabTitle(0, strength = .55f)
-                    .clip(RoundedCornerShape(80.dp))
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                MintPrimary.copy(alpha = 0.12f),
-                                Color.Transparent
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = mascotResId),
-                    contentDescription = "Mascot Roxy Empty State Illustration",
-                    modifier = Modifier
-                        .size(110.dp)
-                        .graphicsLayer {
-                            translationY = floatOffset.dp.toPx()
-                            translationX = shiftX.dp.toPx()
-                            scaleX = scale
-                            scaleY = scale
-                            this.alpha = alpha
-                        }
-                        .testTag("${testTagPrefix}_mascot_image")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Title
-            Text(
-                text = title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wenkuTabTitle(1)
-                    .testTag("${testTagPrefix}_title")
+            RoxyPaperStage(
+                mascotResId, if (small) 88.dp else 128.dp,
+                Modifier.fillMaxWidth().wenkuTabTitle(0, strength = .55f),
+                Modifier.testTag("${testTagPrefix}_mascot_image"),
             )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Description
+            Spacer(Modifier.height(10.dp))
             Text(
-                text = description,
-                fontSize = 12.sp,
+                // Keep localization lookups intact; trim only legacy presentation marks.
+                title.removeSurrounding("「", "」").removeSurrounding("\""),
+                style = MaterialTheme.typography.titleLarge, fontFamily = AppFonts.Serif,
+                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().wenkuTabTitle(1).testTag("${testTagPrefix}_title"),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                description, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                lineHeight = 18.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .wenkuTabTitle(2, strength = .7f)
-                    .testTag("${testTagPrefix}_description")
+                modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .7f)
+                    .testTag("${testTagPrefix}_description"),
             )
-
             if (actionLabel != null && onActionClick != null) {
-                Spacer(modifier = Modifier.height(24.dp))
-                AppActionButton(
-                    text = actionLabel,
-                    onClick = onActionClick,
-                    variant = AppButtonVariant.Primary,
-                    buttonSize = AppButtonSize.Medium,
-                    modifier = Modifier.wenkuTabTitle(2, strength = .7f).testTag("${testTagPrefix}_action_button")
+                Spacer(Modifier.height(20.dp))
+                com.example.ui.wenku.WenkuPillButton(
+                    text = actionLabel, onClick = onActionClick, primary = true,
+                    modifier = Modifier.wenkuTabTitle(2, strength = .7f)
+                        .testTag("${testTagPrefix}_action_button"),
                 )
             }
         }

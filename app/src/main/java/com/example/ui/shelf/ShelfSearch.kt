@@ -1,5 +1,9 @@
 package com.example.ui.shelf
 
+import com.example.ui.components.paperOverscroll
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.EditorialCover
+import com.example.ui.theme.AppFonts
 import com.example.i18n.tr
 
 import androidx.activity.compose.BackHandler
@@ -255,7 +259,7 @@ private fun ShelfSearchResults(
         )
         WenkuLoadedContentSequence(contentKey = field to searchTerm) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().testTag("shelf_search_results"),
+                modifier = Modifier.fillMaxSize().testTag("shelf_search_results").paperOverscroll(),
                 state = list,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -274,7 +278,7 @@ private fun ShelfSearchResults(
                     itemsIndexed(localResults, key = { _, book -> "book-${book.id}" }) { index, book ->
                         SearchBookRow(
                             book.title, book.author, book.coverUri, index,
-                            flightKey = book.id.toString().takeUnless { book.isComic }
+                            flightKey = book.id.toString().takeUnless { book.id in downloadedComics }
                         ) { onBookClick(book) }
                     }
                 }
@@ -284,7 +288,7 @@ private fun ShelfSearchResults(
                         val favorite = item.favorite
                         SearchBookRow(
                             favorite.title, favorite.author, favorite.localThumbPath ?: favorite.coverUrl,
-                            index + localResults.size
+                            index + localResults.size, catalog = favorite.sourceId to favorite.comicId
                         ) { onFavoriteClick(item) }
                     }
                 }
@@ -308,6 +312,7 @@ private fun SearchBookRow(
     cover: String?,
     order: Int,
     flightKey: String? = null,
+    catalog: Pair<String, String>? = null,
     onClick: () -> Unit
 ) {
     val coverModel = remember(cover) {
@@ -317,10 +322,13 @@ private fun SearchBookRow(
             else -> cover
         }
     }
-    val fly = flightKey != null && !LocalReduceMotion.current
-    val source = remember(flightKey, coverModel) { SearchCoverSource() }
+    val flights = com.example.ui.components.LocalCatalogFlights.current
+    val fly = (flightKey != null || catalog != null) && !LocalReduceMotion.current
+    val source = remember(flightKey, catalog, coverModel) { SearchCoverSource() }
     GlassCard(Modifier.fillMaxWidth().wenkuReveal(order + 1), onClick = {
-        if (flightKey != null && fly) {
+        if (catalog != null && fly) {
+            flights?.launch(catalog.first, catalog.second, source.bounds, source.image)
+        } else if (flightKey != null && fly) {
             source.bounds?.let { bounds ->
                 WenkuFlightBridge.begin(flightKey, bounds, source.image, radius = 6.dp)
             }
@@ -332,20 +340,22 @@ private fun SearchBookRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                Modifier.size(width = 42.dp, height = 56.dp)
-                    .then(if (fly) Modifier.onGloballyPositioned {
-                        source.bounds = it.boundsInRoot()
-                    } else Modifier)
-                    .clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
+            BookCoverFrame(
+                Modifier.size(width = 42.dp, height = 56.dp).then(if (fly) Modifier.onGloballyPositioned {
+                    source.bounds = it.boundsInRoot()
+                } else Modifier)
             ) {
-                WenkuIcon(WenkuSymbol.Book, animated = false, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                var failed by remember(coverModel) { mutableStateOf(false) }
+                if (coverModel == null || failed) EditorialCover(title, author, "BOOK") {
+                    if (fly) source.image = it
+                }
                 if (coverModel != null) {
                     AsyncImage(
                         coverModel, null, Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
+                        onError = { failed = true; source.image = null },
                         onSuccess = { state ->
+                            failed = false
                             if (fly) {
                                 source.image = runCatching { rasterizeWenkuCover(state.result.drawable, 224) }.getOrNull()
                             }
@@ -354,7 +364,7 @@ private fun SearchBookRow(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(title, fontFamily = AppFonts.Serif, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (author.isNotBlank()) {
                     Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

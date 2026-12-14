@@ -59,6 +59,13 @@ fun wenkuSymbolForIconName(name: String): WenkuSymbol? {
         "TextFields", "TextFormat", "FontDownload" -> WenkuSymbol.Typography
         "Tune", "Sliders" -> WenkuSymbol.Sliders
         "Image", "Photo", "InsertPhoto" -> WenkuSymbol.Image
+        "Star", "StarOutline", "StarBorder", "Stars", "Grade", "GodStar" -> WenkuSymbol.GodStar
+        "Calendar", "CalendarMonth", "CalendarToday", "DateRange", "Event" -> WenkuSymbol.Calendar
+        "BarChart", "ChartBar", "InsertChart", "InsertChartOutlined", "Analytics" -> WenkuSymbol.ChartBar
+        "ShowChart", "ChartTrend", "TrendingUp", "Timeline", "QueryStats" -> WenkuSymbol.ChartTrend
+        "Crop", "CropFree", "CropOriginal" -> WenkuSymbol.Crop
+        "SwapHoriz", "SwapHorizontalCircle", "CompareArrows", "DirectionSwap" -> WenkuSymbol.DirectionSwap
+        "Album", "PhotoAlbum", "PhotoLibrary", "Collections" -> WenkuSymbol.Album
         "Brightness", "BrightnessHigh", "LightMode", "WbSunny" -> WenkuSymbol.Brightness
         "DarkMode", "Nightlight", "Bedtime" -> WenkuSymbol.Moon
         "Layers" -> WenkuSymbol.Layers
@@ -87,7 +94,8 @@ fun wenkuSymbolForIconName(name: String): WenkuSymbol? {
         // 文件
         "Download", "FileDownload", "CloudDownload" -> WenkuSymbol.Download
         "Upload", "FileUpload", "CloudUpload" -> WenkuSymbol.Upload
-        "Folder", "FolderOutlined", "Storage" -> WenkuSymbol.Folder
+        "Storage", "SdStorage", "SdCard" -> WenkuSymbol.Storage
+        "Folder", "FolderOutlined" -> WenkuSymbol.Folder
         "FolderOpen" -> WenkuSymbol.FolderOpen
         "CreateNewFolder", "FolderAdd" -> WenkuSymbol.FolderAdd
         "Description", "Article", "InsertDriveFile", "Document" -> WenkuSymbol.Document

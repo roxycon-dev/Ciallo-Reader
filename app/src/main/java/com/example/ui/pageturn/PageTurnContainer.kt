@@ -1,6 +1,9 @@
 package com.example.ui.pageturn
 
 import com.example.i18n.tr
+import com.example.ui.reader.ReaderBookmarkRibbon
+import com.example.ui.reader.readerRibbonInput
+import com.example.ui.reader.rememberReaderRibbon
 
 import com.example.ui.reader.TouchAction
 import com.example.ui.reader.ReaderTouchBinding
@@ -11,47 +14,26 @@ import com.example.ui.reader.fastPageCommit
 import com.example.ui.reader.novelPageTap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkAdded
-import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintGold
-import com.example.ui.theme.MintPrimary
-import com.example.ui.theme.MintSecondary
-import me.trishiraj.shadowglow.consistentShadow
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,7 +90,8 @@ fun PageTurnContainer(
      * 推导出整套纸面 / 厚度高光 / 描边色。
      */
     paperColor: Color = Color(0xFFF5F0E6),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bookmarkGutter: Int = 16,
 ) {
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val minimalMode = com.example.ui.components.LocalRenderQuality.current.minimal
@@ -121,6 +104,11 @@ fun PageTurnContainer(
         PageTurnType.SCROLL -> 0
     }
     var touchOrigin by remember { mutableStateOf(Offset.Zero) }
+    val ribbon = rememberReaderRibbon()
+    val surface = modifier.fillMaxSize().readerRibbonInput(
+        ribbon, pageKey, touchBinding.zones, !menuVisible, isBookmarked,
+        pageTurnMode == PageTurnType.SCROLL.id, onToggleBookmark,
+    )
     if (minimalMode) {
         val next by rememberUpdatedState(onNextPage)
         val previous by rememberUpdatedState(onPrevPage)
@@ -128,7 +116,7 @@ fun PageTurnContainer(
         // Minimal rendering still uses the same long-press owner as the animated modes.
         // Keep its original 48 dp drag threshold and left / centre / right tap callbacks.
         val defaultZones = touchBinding.zones == null
-        Box(modifier.fillMaxSize()
+        Box(surface
             .onGloballyPositioned {
                 touchOrigin = it.positionInWindow()
                 touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, Size(it.size.width.toFloat(), it.size.height.toFloat())))
@@ -156,7 +144,10 @@ fun PageTurnContainer(
                     onDragStart = { distance = 0f }, onDragCancel = { distance = 0f },
                     onDragEnd = { if (!menu && kotlin.math.abs(distance) > 48.dp.toPx()) { if (distance < 0) next() else previous() } },
                 ) { change, amount -> change.consume(); distance += amount }
-            }) { currentContent() }
+            }) {
+            currentContent()
+            ReaderBookmarkRibbon(ribbon, isBookmarked, menuVisible, paperColor, bookmarkGutter)
+        }
         return
     }
     val paper = rememberPaperPalette(paperColor)
@@ -167,7 +158,6 @@ fun PageTurnContainer(
     // Stable animatables across page turns - never recreate/destroy on pageKey change
     val dragOffset = remember { Animatable(0f) }
     val dragOffsetY = remember { Animatable(0f) }
-    val pullDownOffset = remember { Animatable(0f) }
     var touchDownY by remember { mutableFloatStateOf(0f) }
 
     // Always keep latest references to callbacks for pointerInput gesture loop
@@ -176,7 +166,6 @@ fun PageTurnContainer(
     val latestOnClickCenter by rememberUpdatedState(onClickCenter)
     val latestOnClickLeft by rememberUpdatedState(onClickLeft)
     val latestOnClickRight by rememberUpdatedState(onClickRight)
-    val latestOnToggleBookmark by rememberUpdatedState(onToggleBookmark)
     val latestOnLongPressCenter by rememberUpdatedState(onLongPressCenter)
     val latestMenuVisible by rememberUpdatedState(menuVisible)
     // 插图命中（按屏幕位置）：返回 true 表示已打开全屏，宿主跳过翻页分派
@@ -203,18 +192,17 @@ fun PageTurnContainer(
     LaunchedEffect(pageKey) {
         dragOffset.snapTo(0f)
         dragOffsetY.snapTo(0f)
-        pullDownOffset.snapTo(0f)
     }
 
     val mode = PageTurnType.entries.firstOrNull { it.id == pageTurnMode } ?: PageTurnType.SIMULATE
 
     BoxWithConstraints(
-        modifier = modifier
+        modifier = surface
             .then(animatedZoneModifier)
             .fillMaxSize()
             .clipToBounds()
             .onGloballyPositioned { containerOffsetInWindow = it.positionInWindow() }
-            .pointerInput(hold, pageTurnMode, touchBinding.zones) {
+            .pointerInput(hold, pageTurnMode, touchBinding.zones, pageKey) {
                 // 滚动阅读模式：手势完全交给阅读器自身的滚动容器处理，
                 // 这里不再拦截点击/拖拽，避免“下滑误触菜单/误切章节”。
                 if (mode == PageTurnType.SCROLL) {
@@ -237,8 +225,7 @@ fun PageTurnContainer(
                     var totalX = 0f
                     var totalY = 0f
                     var isDrag = false
-                    var chargedDuringDrag = false
-                    var activeMode = 0 // 0: uncommitted, 1: horizontal page turn, 2: pull-down bookmark
+                    var horizontal = false
                     var longPressFired = false
                     var tapConsumedByChild = false
 
@@ -278,17 +265,16 @@ fun PageTurnContainer(
                         }
 
                         lastUptime = maxOf(lastUptime, event.changes.maxOf { it.uptimeMillis })
-                        val currentChange = event.changes.firstOrNull { it.id == down.id } ?: break
+                        val currentChange = event.changes.singleOrNull()
+                        if (currentChange == null || currentChange.id != down.id) { cancelled = true; break }
                         releasePosition = currentChange.position
                         velocity.addPosition(currentChange.uptimeMillis, currentChange.position)
-                        if (event.changes.count { it.pressed } > 1 || currentChange.isConsumed || hold?.claimed(down) == true) { cancelled = true; break }
+                        if (currentChange.isConsumed || hold?.claimed(down) == true) { cancelled = true; break }
                         if (!currentChange.pressed) {
                             if (!isDrag && hold?.ignorePendingRelease(down, currentChange.uptimeMillis, viewConfiguration.longPressTimeoutMillis) == true) {
                                 cancelled = true
                                 break
                             }
-                            // up 已被子层（正文内嵌图片的 clickable 等）消费：
-                            // 该次触摸属于内容交互（如打开图片全屏），不再分派翻页/菜单
                             tapConsumedByChild = currentChange.isConsumed
                             break
                         }
@@ -300,49 +286,23 @@ fun PageTurnContainer(
                         if (!isDrag) {
                             if (abs(totalX) > touchSlop || abs(totalY) > touchSlop) {
                                 isDrag = true
-                                if (totalY > touchSlop && totalY > abs(totalX) * 1.1f) {
-                                    activeMode = 2 // Pull-Down Bookmark
-                                } else if (abs(totalX) > touchSlop) {
-                                    if (mode != PageTurnType.SCROLL) {
-                                        activeMode = 1 // Horizontal Page Turn
-                                    }
-                                }
+                                horizontal = abs(totalX) > touchSlop && abs(totalX) > abs(totalY)
                             }
                         }
 
                         if (isDrag) {
                             currentChange.consume()
-                            if (activeMode == 1) {
+                            if (horizontal) {
                                 coroutineScope.launch {
                                     dragOffset.snapTo(dragOffset.value + dragAmount.x)
                                     dragOffsetY.snapTo(dragOffsetY.value + dragAmount.y)
-                                }
-                            } else if (activeMode == 2) {
-                                val rawY = totalY.coerceAtLeast(0f)
-                                val dampedPx = (rawY * 0.5f).coerceIn(0f, 160f)
-                                if (dampedPx >= 80f && !chargedDuringDrag)
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                chargedDuringDrag = dampedPx >= 80f
-                                coroutineScope.launch {
-                                    pullDownOffset.snapTo(dampedPx)
                                 }
                             }
                         }
                     }
 
                     if (isDrag) {
-                        if (activeMode == 2) {
-                            val currentPull = pullDownOffset.value
-                            if (!cancelled && (currentPull >= 80f || totalY >= 160f)) {
-                                latestOnToggleBookmark?.invoke()
-                            }
-                            coroutineScope.launch {
-                                pullDownOffset.animateTo(
-                                    0f,
-                                    com.example.ui.wenku.WenkuMotion.spring()
-                                )
-                            }
-                        } else if (activeMode == 1 && mode != PageTurnType.SCROLL) {
+                        if (horizontal && mode != PageTurnType.SCROLL) {
                             coroutineScope.launch {
                                 dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                             }
@@ -451,93 +411,9 @@ fun PageTurnContainer(
             }
     ) {
         val widthPx = constraints.maxWidth.toFloat()
-        val heightPx = constraints.maxHeight.toFloat()
-        val pullVisible by remember { derivedStateOf { pullDownOffset.value > 3f } }
-        val charged by remember { derivedStateOf { pullDownOffset.value >= 80f } }
         val direction by remember { derivedStateOf { dragOffset.value.compareTo(0f) } }
 
-        // Pull-down Indicator Charge Bar Header Overlay
-        if (pullVisible) {
-            val isCharged = charged
-            val iconScale by animateFloatAsState(
-                targetValue = if (isCharged) 1.25f else 1.0f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioHighBouncy),
-                label = "iconScale"
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .graphicsLayer { translationY = (pullDownOffset.value * .9f - size.height) / 2f }
-                    .align(Alignment.TopCenter),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 0.dp,
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = if (isCharged) 2.dp else 1.dp,
-                        color = if (isCharged) MintGold else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    ),
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .consistentShadow(6.dp, RoundedCornerShape(24.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            com.example.ui.components.AppProgressIndicator(
-                                progress = { (pullDownOffset.value / 80f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxSize(),
-                                color = if (isCharged) MintGold else MintPrimary,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                strokeWidth = 3.dp
-                            )
-                            com.example.ui.components.AnimatedStateIcon(
-                                imageVector = if (isBookmarked) Icons.Filled.BookmarkRemove else Icons.Filled.BookmarkAdded,
-                                contentDescription = null,
-                                tint = if (isCharged) MintGold else MintPrimary,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .scale(iconScale)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Text(
-                            text = when {
-                                isCharged && isBookmarked -> tr("松开即可取消书签")
-                                isCharged && !isBookmarked -> tr("松开即可保存书签")
-                                isBookmarked -> tr("下拉取消书签")
-                                else -> tr("下拉添加书签")
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = if (isCharged) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isCharged) MintGold else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
-
-        // Reader Content with Downward Damping Translation
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = pullDownOffset.value
-                }
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
                 if (mode == PageTurnType.SIMULATE && direction != 0) {
                     CurlPageLayers(direction < 0, { dragOffset.value }, { dragOffsetY.value },
                         touchDownY, paper, currentContent, nextContent, prevContent)
@@ -564,6 +440,7 @@ fun PageTurnContainer(
                     }) { prevContent() }
                 }
         }
+        ReaderBookmarkRibbon(ribbon, isBookmarked, menuVisible, paperColor, bookmarkGutter)
     }
 }
 

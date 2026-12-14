@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 289
-    versionName = "1.7.2.1"
+    versionCode = 290
+    versionName = "1.7.3"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -252,6 +252,7 @@ dependencies {
   // SharedPreferences 体系并存，互不干扰。
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.core.ktx)
+  implementation("androidx.window:window:1.3.0")
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.work.runtime.ktx)

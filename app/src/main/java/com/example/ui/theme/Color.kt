@@ -3,9 +3,9 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.MaterialTheme
-import kotlin.math.pow
+import androidx.compose.ui.graphics.luminance
 
-// Bilibili Style Theme Palette (Dynamic via MaterialTheme)
+// Semantic accents follow the active paper theme.
 val MintPrimary: Color
     @Composable
     get() = MaterialTheme.colorScheme.primary
@@ -14,7 +14,23 @@ val MintSecondary: Color
     @Composable
     get() = MaterialTheme.colorScheme.secondary
 
-val MintGold = Color(0xFFE8C97A)
+internal val BronzeGold = Color(0xFF885811)
+internal val ChampagneGold = Color(0xFFE0C07A)
+
+val MintGold: Color
+    @Composable
+    get() = MaterialTheme.colorScheme.tertiary
+
+/** Reader paper can be light, dark or custom independently of the app theme. */
+internal fun goldOnPaper(paper: Color): Color {
+    val bronze = themeTextContrast(BronzeGold, paper)
+    val champagne = themeTextContrast(ChampagneGold, paper)
+    return when {
+        champagne > bronze && champagne >= 3f -> ChampagneGold
+        bronze >= 3f -> BronzeGold
+        else -> paper.onColor()
+    }
+}
 
 val DarkCharcoal = Color(0xFF18191C)
 val MediumGray = Color(0xFF61666D)
@@ -34,12 +50,6 @@ val NightText = Color(0xFFD4D4D4)
 
 val OledBg = Color(0xFF000000)
 val OledText = Color(0xFFE0E0E0)
-
-/** WCAG 相对亮度（0~1），底部 Tab 栏同款算法。 */
-fun Color.luminance(): Float {
-    fun linear(c: Float): Float = if (c <= 0.03928f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
-    return 0.2126f * linear(red) + 0.7152f * linear(green) + 0.0722f * linear(blue)
-}
 
 /**
  * 实时取“与背景对比的文字/图标色”（WCAG 相对亮度法，底部 Tab 栏同款算法）。

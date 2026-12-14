@@ -3,7 +3,7 @@ package com.example.ui.pageturn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import com.example.ui.theme.luminance
+import androidx.compose.ui.graphics.luminance
 
 /**
  * 「纸张」配色：由阅读主题的背景色推导，而不是写死米黄。

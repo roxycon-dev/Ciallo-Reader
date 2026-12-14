@@ -59,8 +59,8 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
     val colors = MaterialTheme.colorScheme
     var close by remember { mutableStateOf(false) }
     var pane by remember { mutableStateOf(DictionaryPane.Lookup) }
-    var query by remember(initialQuery) { mutableStateOf(initialQuery.trim().take(120)) }
-    var selectedText by remember(passage) { mutableStateOf(TextFieldValue(passage.take(1200))) }
+    var query by remember(initialQuery) { mutableStateOf(initialQuery.trim().readerTextWindow(120)) }
+    var selectedText by remember(passage) { mutableStateOf(TextFieldValue(passage.readerTextWindow(1200))) }
     var dictionaries by remember { mutableStateOf<List<OfflineDictionary>>(emptyList()) }
     var results by remember { mutableStateOf<List<DictionaryResult>?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -140,7 +140,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
             ) { current ->
                 when (current) {
                     DictionaryPane.Lookup -> Column(Modifier.fillMaxWidth()) {
-                        OutlinedTextField(query, { query = it.take(120); error = null }, Modifier.fillMaxWidth(),
+                        OutlinedTextField(query, { query = it.readerTextWindow(120); error = null }, Modifier.fillMaxWidth(),
                             singleLine = true, label = { Text(tr("输入单词或短语")) },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }))
@@ -189,9 +189,10 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                         OutlinedTextField(selectedText, { selectedText = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             readOnly = true, maxLines = 10)
                         WenkuPillButton(tr("查询选中文字"), {
-                            val start = selectedText.selection.min
-                            val end = selectedText.selection.max
-                            query = selectedText.text.substring(start, end).trim().take(120)
+                            val stops = SelectionStops(selectedText.text)
+                            val start = stops.floor(selectedText.selection.min)
+                            val end = stops.ceil(selectedText.selection.max)
+                            query = selectedText.text.substring(start, end).trim().readerTextWindow(120)
                             error = null
                             pane = DictionaryPane.Lookup
                         }, enabled = !selectedText.selection.collapsed, icon = Icons.Filled.Search)

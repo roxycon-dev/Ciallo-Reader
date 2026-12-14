@@ -113,13 +113,12 @@ fun GodRankingBody(
     compact: Boolean = false,
     gyroEnabled: Boolean = true,
     reduceMotion: Boolean = false,
+    tilt: GodTilt = rememberGodTilt(enabled = gyroEnabled && !reduceMotion),
     interactions: GodRankingInteractions = remember { GodRankingInteractions() },
     onItemClick: (GodMomentEntity) -> Unit,
     onEdit: (GodMomentEntity) -> Unit,
     onDelete: (GodMomentEntity) -> Unit,
 ) {
-    val tilt = rememberGodTilt(enabled = gyroEnabled && !reduceMotion)
-
     Box(modifier = modifier) {
         when (style) {
             GodRankingStyle.PODIUM -> GodPodiumStyle(
@@ -222,6 +221,7 @@ fun GodItemCard(
     modifier: Modifier = Modifier,
     /** 点击行为的覆盖（唱片架：点旁边的 = 滚到该项，而非跳转） */
     onTap: (() -> Unit)? = null,
+    allowDragTilt: Boolean = true,
     content: @Composable (Modifier) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -231,7 +231,7 @@ fun GodItemCard(
     val rotY = remember { Animatable(0f) }
     val press = remember { Animatable(1f) }
 
-    val gesture = if (reduceMotion) Modifier else Modifier.pointerInput(moment.id) {
+    val gesture = if (reduceMotion || !allowDragTilt) Modifier else Modifier.pointerInput(moment.id) {
         detectDragGestures(
             onDragStart = { scope.launch { press.animateTo(0.97f, GodMotion.springLight<Float>()) } },
             onDragEnd = {

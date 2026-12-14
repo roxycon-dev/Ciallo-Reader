@@ -33,7 +33,7 @@ class CardTweakLayoutDeviceTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {
                     Surface(color = MaterialTheme.colorScheme.surface) { Column(Modifier.width(300.dp).padding(12.dp)) {
                         var current by remember { mutableFloatStateOf(.5f) }
-                        CardTweakSlider("卡片折射与边缘高光强度", "50%", current, "小", "大", { current = it; value = it })
+                        CardTweakSlider("卡片折射与边缘高光强度", { "${(it * 100).toInt()}%" }, current, "小", "大", { current = it; value = it })
                     } }
                 }
             } }

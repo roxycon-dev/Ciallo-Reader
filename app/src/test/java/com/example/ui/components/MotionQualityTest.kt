@@ -28,7 +28,7 @@ import org.robolectric.annotation.GraphicsMode
 class MotionQualityTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private fun nativeControls(view: View): Int =
-        (if (view is LiquidSliderView || view is LiquidSegmentView) 1 else 0) +
+        (if (view is LiquidSegmentView) 1 else 0) +
             (if (view is ViewGroup) (0 until view.childCount).sumOf { nativeControls(view.getChildAt(it)) } else 0)
 
     @Test fun ordinaryTiersKeepControlActionsWithoutNativeLiquidViews() {
@@ -40,7 +40,7 @@ class MotionQualityTest {
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalRenderQuality provides quality) {
                 Column {
-                    LiquidSlider(value, { value = it }, formatLabel = { "value:$it" })
+                    CialloCrystalSlider(value, { value = it }, formatLabel = { "value:$it" })
                     SegmentedPillSelector(listOf(0 to "First", 1 to "Second"), selected, { selected = it })
                     AppSwitch(checked, { checked = it }, Modifier.testTag("switch"))
                     AppActionButton("Action", { clicks++ })
@@ -70,7 +70,7 @@ class MotionQualityTest {
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalRenderQuality provides quality) {
                 Column {
-                    LiquidSlider(value, { value = it; callbacks++ })
+                    CialloCrystalSlider(value, { value = it; callbacks++ })
                     SegmentedPillSelector(listOf(0 to "First", 1 to "Second"), selected, { selected = it; callbacks++ })
                 }
             }
@@ -79,7 +79,7 @@ class MotionQualityTest {
             compose.runOnIdle { quality = tier }
             compose.waitForIdle()
             compose.runOnIdle {
-                assertEquals(if (tier.enhancedMotion) 2 else 0, nativeControls(compose.activity.window.decorView))
+                assertEquals(if (tier.enhancedMotion) 1 else 0, nativeControls(compose.activity.window.decorView))
                 assertEquals(.4f, value, 0f)
                 assertEquals(1, selected)
                 assertEquals(0, callbacks)
@@ -87,12 +87,12 @@ class MotionQualityTest {
         }
     }
 
-    @Test fun ordinaryRangeStillEnforcesItsMinimumGap() {
+    @Test fun crystalRangeStillEnforcesItsMinimumGapOnMidTier() {
         var start by mutableFloatStateOf(.2f)
         var end by mutableFloatStateOf(.8f)
         compose.setContent { MaterialTheme {
             CompositionLocalProvider(LocalRenderQuality provides RenderQuality.MID) {
-                LiquidSlider(start, {}, rangeEnd = end, minGap = .2f, onRangeChange = { a, b -> start = a; end = b })
+                CialloCrystalSlider(start, {}, variant = CrystalSliderVariant.Range, rangeEnd = end, minGap = .2f, onRangeChange = { a, b -> start = a; end = b })
             }
         } }
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))[0]

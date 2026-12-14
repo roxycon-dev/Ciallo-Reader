@@ -23,6 +23,30 @@ class SettingsBottomSpacingTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
+    @Config(qualifiers = "zh-rCN-w840dp-h960dp-320dpi")
+    fun tabletReadingCardsFillTheirRowsWithoutChangingGridKeys() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PreferencesManager(context)
+        compose.setContent {
+            MaterialTheme {
+                SettingsTabScreen(prefs, emptyList(), extraBottomPadding = 112.dp)
+            }
+        }
+        val grid = compose.onNodeWithTag("settings_content")
+        listOf(
+            "settings-屏幕方向" to "settings_rotation_card",
+            "settings-翻页效果" to "settings_page_turn_card"
+        ).forEach { (key, tag) ->
+            grid.performScrollToKey(key)
+            compose.waitForIdle()
+            val bounds = grid.getUnclippedBoundsInRoot()
+            val width = bounds.right - bounds.left
+            val card = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertEquals(key, width.value - 32f, (card.right - card.left).value, 2f)
+        }
+    }
+
+    @Test
     fun lastCardLeavesOnlyDockClearanceAndOneContentGap() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = PreferencesManager(context)

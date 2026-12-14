@@ -116,17 +116,24 @@ fun WenkuCountUp(
     format: (Float) -> String = { it.toInt().toString() },
     style: TextStyle = LocalTextStyle.current,
     color: Color = Color.Unspecified,
+    // Charts retarget a running counter; the shelf keeps its original 0→value reveal.
+    continueFromCurrent: Boolean = false,
 ): String {
     val a11y = rememberWenkuAccessibility()
     val animated = !a11y.reduceMotion && LocalWenkuDecorativeMotion.current
-    val progress = remember { Animatable(if (animated) 0f else 1f) }
-    LaunchedEffect(value, animated) {
+    val target = if (continueFromCurrent) value else 1f
+    val progress = remember(continueFromCurrent) { Animatable(if (animated) 0f else target) }
+    LaunchedEffect(value, animated, continueFromCurrent) {
         if (!animated) {
-            progress.snapTo(1f)
+            progress.snapTo(target)
             return@LaunchedEffect
         }
-        progress.snapTo(0f)
-        progress.animateTo(1f, tween(durationMillis = durationMillis, easing = WenkuMotion.settle))
+        if (!continueFromCurrent) progress.snapTo(0f)
+        progress.animateTo(target, tween(durationMillis = durationMillis, easing = WenkuMotion.settle))
     }
-    return format(value * progress.value.coerceIn(0f, 1f))
+    return format(when {
+        !animated -> value
+        continueFromCurrent -> progress.value
+        else -> value * progress.value.coerceIn(0f, 1f)
+    })
 }

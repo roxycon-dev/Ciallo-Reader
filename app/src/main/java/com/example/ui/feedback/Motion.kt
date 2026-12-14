@@ -1,6 +1,8 @@
 package com.example.ui.feedback
 
+import android.database.ContentObserver
 import android.os.Build
+import android.provider.Settings
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.annotation.RequiresApi
@@ -16,6 +18,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.*
 import android.annotation.SuppressLint
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
 
 /**
  * 全 App 动效与触觉的统一令牌（设计稿 §4）：
@@ -159,10 +167,44 @@ enum class HapticKind { SELECTION, LIGHT, MEDIUM, HEAVY, SUCCESS }
  * 且各版本可用常量不一致，做不出 light/medium/heavy 的分级）。
  * 统一受 [LocalHapticsEnabled] 开关控制；无马达/无权限时静默降级。
  */
-class AppHaptics(
-    private val context: android.content.Context,
-    private val enabled: () -> Boolean,
-) {
+class AppHaptics internal constructor(private val context: android.content.Context?) {
+    // Fail closed until the initial read completes. Reading this flag never hits the
+    // settings provider, even when scrubbing through dozens of ticks per second.
+    @Volatile
+    internal var systemEnabled: Boolean = false
+        private set
+
+    internal suspend fun observeSystemSetting() {
+        val resolver = context?.contentResolver ?: return
+        val key = Settings.System.HAPTIC_FEEDBACK_ENABLED
+        try {
+            withContext(Dispatchers.IO) {
+                callbackFlow<Unit> {
+                    val observer = object : ContentObserver(null) {
+                        override fun onChange(selfChange: Boolean) {
+                            trySend(Unit)
+                        }
+                    }
+                    val registered = runCatching {
+                        resolver.registerContentObserver(Settings.System.getUriFor(key), false, observer)
+                    }.isSuccess
+                    // Without a live observer an initially enabled setting could go stale.
+                    if (!registered) {
+                        close()
+                        return@callbackFlow
+                    }
+                    trySend(Unit)
+                    awaitClose { runCatching { resolver.unregisterContentObserver(observer) } }
+                }.conflate().collect {
+                    systemEnabled = runCatching { Settings.System.getInt(resolver, key, 1) != 0 }
+                        .getOrDefault(false)
+                }
+            }
+        } finally {
+            systemEnabled = false
+        }
+    }
+
     private val motor: Vibrator? by lazy { vibrator()?.takeIf { it.hasVibrator() } }
     private val patterns by lazy {
         if (Build.VERSION.SDK_INT >= 30) motor?.let(::primitivePatterns) else null
@@ -192,12 +234,9 @@ class AppHaptics(
     }
 
     fun perform(kind: HapticKind) {
-        if (!HapticsGate.enabled) return
-        if (!enabled()) return
+        if (!HapticsGate.enabled || !systemEnabled) return
         runCatching {
             val vibrator = motor ?: return
-            if (android.provider.Settings.System.getInt(context.contentResolver,
-                    android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
             if (Build.VERSION.SDK_INT >= 30) {
                 val effect = runCatching { patterns?.get(kind) }.getOrNull()
                 if (effect != null && runCatching { vibrator.vibrate(effect) }.isSuccess) return
@@ -225,7 +264,7 @@ class AppHaptics(
 
     @SuppressLint("NewApi")
     private fun vibrator(): android.os.Vibrator? {
-        val app = context.applicationContext
+        val app = context ?: return null
         return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             val manager = app.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE)
                 as? android.os.VibratorManager
@@ -237,13 +276,22 @@ class AppHaptics(
     }
 }
 
+internal val LocalAppHaptics = staticCompositionLocalOf<AppHaptics?> { null }
+private val SilentAppHaptics = AppHaptics(null)
+
+/** One observer and one motor/effect cache per app host, including every lazy-list card. */
 @Composable
-fun rememberAppHaptics(): AppHaptics {
-    val context = LocalContext.current
-    val enabled = LocalHapticsEnabled.current
-    // 开关可能被设置页实时改写：用 remember(key) 重建，避免闭包固化旧值
-    return remember(context, enabled) { AppHaptics(context) { enabled } }
+internal fun rememberSystemHaptics(): AppHaptics {
+    LocalAppHaptics.current?.let { return it }
+    val app = LocalContext.current.applicationContext
+    val haptics = remember(app) { AppHaptics(app) }
+    LaunchedEffect(haptics) { haptics.observeSystemSetting() }
+    return haptics
 }
+
+@Composable
+fun rememberAppHaptics(): AppHaptics =
+    if (LocalHapticsEnabled.current) rememberSystemHaptics() else SilentAppHaptics
 
 /**
  * 读系统「减少动态效果」。

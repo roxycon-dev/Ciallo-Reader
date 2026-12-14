@@ -1,5 +1,10 @@
 package com.example.ui.shelf
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberCrystalSurface
 import com.example.i18n.tr
 
 
@@ -66,17 +71,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -97,8 +99,6 @@ import com.example.ui.components.paperDismiss
 import com.example.ui.components.LocalGlassBackdrop
 import com.example.ui.components.LocalRenderQuality
 import com.example.ui.components.RenderQuality
-import com.example.ui.components.iridescentBorder
-import com.example.ui.components.liquidGlass
 import com.example.ui.feedback.AppMotion
 import com.example.ui.feedback.HapticKind
 import com.example.ui.feedback.LocalHapticsEnabled
@@ -120,7 +120,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import me.trishiraj.shadowglow.consistentShadow
 
 /** 书架外壳（底部 Tab 栏）的显隐：多选态下被悬浮操作栏"替换"。 */
 object ShelfChrome {
@@ -141,11 +140,6 @@ fun dropTargetOfCategory(name: String) = "drop::cat::$name"
 const val DROP_PREFIX_FAV_CATEGORY = "drop::favcat::"
 fun dropTargetOfFavoriteCategory(name: String) = "$DROP_PREFIX_FAV_CATEGORY$name"
 
-/** 边缘自动滚动的节奏（ms / 跳）。与 [ShelfSelectionState.edgeScroll] 相乘就是实际速度。 */
-private const val EDGE_TICK_MS = 80L
-
-/** 手指进入边缘感应带后要停留多久才开始真正滚动（只是路过不算）。 */
-private const val EDGE_ARM_NS = 200_000_000L
 private const val SHELF_ACTION_EXIT_MS = 180
 
 /**
@@ -201,6 +195,7 @@ data class DragFlight(
      * 幽灵卡若收到 1.0，落位瞬间就会比卡片大一圈 —— 看着像没对齐。
      */
     val settleTo: Float = 1f,
+    val landingTarget: String? = null,
 )
 
 /** 多选态下条目左上角的圆形勾选框。 */
@@ -243,20 +238,10 @@ fun ShelfSelectBadge(
     }
 }
 
-/**
- * 多选两根栏（顶栏 / 底部操作栏）共用的「玻璃胶囊」外观。
- *
- * 与主 Tab 栏（AppBottomTabBar）同一套语言，四层叠出来而不是单层均色：
- *   ① 投影 → ② 玻璃底（按画质四档降级）→ ③ 竖向渐变（顶亮→主色淡染→底略深）
- *   → ④ 顶部 1dp 镜面高光 → ⑤ 外圈描边（LOW 用白描边，其余虹彩）。
- *
- * 为什么要分档：[RenderQuality.LOW] 档**不许**碰实时模糊与虹彩（任何设备都要满帧），
- * 走近实心底 + 1dp 白描边；MAX 档再追加更浓的主色辉光与更宽的虹彩描边。
- */
+/** Selection and Dock share one material. A lighter top-bar tint is preserved over wallpaper. */
 @Composable
 private fun Modifier.multiSelectGlassBar(
     shape: Shape,
-    primary: Color,
     /**
      * 实时毛玻璃那层的**白色基底不透明度**覆盖值（null = 用默认档位值）。
      *
@@ -269,104 +254,15 @@ private fun Modifier.multiSelectGlassBar(
     val quality = LocalRenderQuality.current
     val backdrop = LocalGlassBackdrop.current
     val surface = MaterialTheme.colorScheme.surface
-    val isMax = quality == RenderQuality.MAX
-
-    return this
-        // ① 外投影：LOW 单层黑晕；其余「主色大晕 + 黑色小晕」两层，MAX 更浓
-        .then(
-            if (quality <= RenderQuality.LOW) {
-                Modifier.consistentShadow(
-                    elevation = 8.dp,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.16f),
-                    spotColor = Color.Black.copy(alpha = 0.16f),
-                )
-            } else {
-                Modifier
-                    .consistentShadow(
-                        elevation = if (isMax) 28.dp else 22.dp,
-                        shape = shape,
-                        ambientColor = primary.copy(alpha = if (isMax) 0.26f else 0.18f),
-                        spotColor = primary.copy(alpha = if (isMax) 0.26f else 0.18f),
-                    )
-                    .consistentShadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.20f),
-                        spotColor = Color.Black.copy(alpha = 0.20f),
-                    )
-            }
-        )
-        .clip(shape)
-        // ② 玻璃底：HIGH/MAX 且有 backdrop 时走实时毛玻璃，其余按档位用半透明底
-        .then(
-            when {
-                backdrop != null && quality.realtimeGlass -> remember(backdrop, shape, surface, surfaceAlpha, isMax) {
-                    Modifier.liquidGlass(
-                        backdrop = backdrop,
-                        shape = shape,
-                        surfaceColor = surface.copy(
-                            alpha = surfaceAlpha ?: if (isMax) 0.34f else 0.44f
-                        ),
-                        blurRadius = 8.dp,
-                        refraction = false,
-                    )
-                }
-                quality <= RenderQuality.LOW -> Modifier.background(surface.copy(alpha = 0.97f), shape)
-                quality == RenderQuality.MID -> Modifier.background(surface.copy(alpha = 0.80f), shape)
-                else -> Modifier.background(surface.copy(alpha = 0.62f), shape)
-            }
-        )
-        // ③ 竖向渐变：顶高光 → 主色淡染 → 底略深。单层均色会有"塑料片"感
-        .background(
-            brush = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = if (quality <= RenderQuality.LOW) 0.10f else 0.18f),
-                0.38f to primary.copy(alpha = if (isMax) 0.22f else 0.16f),
-                1.0f to Color.Black.copy(alpha = 0.10f),
-            ),
-            shape = shape,
-        )
-        // ④ 顶部镜面高光（specular hairline）：竖渐变只亮最上面一条边。
-        //    ⚠️ 内缩 2dp：⑤ 的外圈描边本身也是半透明的一圈，不内缩的话
-        //    高光会正好压在描边底下、被吃掉，读起来就没有"内高光"这层了。
-        .drawWithCache {
-            val inset = 2.dp.toPx()
-            val innerW = (size.width - inset * 2f).coerceAtLeast(1f)
-            val innerH = (size.height - inset * 2f).coerceAtLeast(1f)
-            val outline = shape.createOutline(Size(innerW, innerH), layoutDirection, this)
-            val specular = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = 0.60f),
-                0.10f to Color.White.copy(alpha = 0.14f),
-                0.30f to Color.Transparent,
-                startY = 0f,
-                endY = innerH,
-            )
-            onDrawBehind {
-                if (outline is Outline.Rounded) {
-                    drawRoundRect(
-                        brush = specular,
-                        topLeft = Offset(inset, inset),
-                        size = Size(innerW, innerH),
-                        cornerRadius = outline.roundRect.topLeftCornerRadius,
-                        style = Stroke(width = 1.5.dp.toPx()),
-                    )
-                }
-            }
-        }
-
-        // ⑤ 外圈描边：LOW 白描边，其余虹彩（MAX 更宽更亮）
-        .then(
-            if (quality <= RenderQuality.LOW) {
-                Modifier.border(1.dp, Color.White.copy(alpha = 0.15f), shape)
-            } else {
-                Modifier.iridescentBorder(
-                    shape = shape,
-                    colors = listOf(primary, primary.copy(alpha = 0.55f), primary),
-                    width = if (isMax) 2.dp else 1.5.dp,
-                    alpha = if (isMax) 0.60f else 0.45f,
-                )
-            }
-        )
+    val tint = surface.copy(alpha = surfaceAlpha ?: if (quality == RenderQuality.MAX) .34f else .44f)
+    return then(rememberCrystalSurface(
+        shape = shape,
+        source = backdrop,
+        tint = tint,
+        fallback = surface.copy(alpha = if (quality <= RenderQuality.LOW) .97f else .90f),
+        blur = 8.dp,
+        elevation = 8.dp
+    ))
 }
 
 /** 顶部栏：✕ / 已选择 N 本（数字滚动）/ 全选-取消全选。 */
@@ -380,7 +276,7 @@ fun MultiSelectTopBar(
     enabled: Boolean = true,
 ) {
     val animatedCount by animateIntAsState(targetValue = count, animationSpec = tween(if (LocalReduceMotion.current) 0 else 220), label = "count_roll")
-    val shape = RoundedCornerShape(50)
+    val shape = PaperCrystal.Pill
     val primary = MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
@@ -396,7 +292,7 @@ fun MultiSelectTopBar(
                 // 用户说的"矩形实心白色长方形"其实是这层 0.44 白基底在浅色背景上的样子
                 // （胶囊本身不是问题）。压掉白基底后才是真正的磨砂玻璃 —— 透出背后内容，
                 // 不再是一块白板，也顺带解决"页面标题透上来叠字"的问题。
-                .multiSelectGlassBar(shape = shape, primary = primary, surfaceAlpha = 0.14f)
+                .multiSelectGlassBar(shape = shape, surfaceAlpha = 0.14f)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -414,7 +310,7 @@ fun MultiSelectTopBar(
             Box(
                 modifier = Modifier
                     .sizeIn(minWidth = 26.dp, minHeight = 20.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(PaperCrystal.Pill)
                     .background(primary),
                 contentAlignment = Alignment.Center,
             ) {
@@ -461,7 +357,7 @@ fun MultiSelectActionBar(
     visible: Boolean = true,
     hint: String? = null,
 ) {
-    val shape = RoundedCornerShape(26.dp)
+    val shape = PaperCrystal.Floating
     val primary = MaterialTheme.colorScheme.primary
     val reduce = LocalReduceMotion.current
     var outgoingActions by remember { mutableStateOf(actions) }
@@ -498,7 +394,7 @@ fun MultiSelectActionBar(
                     .fillMaxWidth()
                     // 与顶栏 / 主 Tab 栏同一套玻璃语言（原本是单层纯色 + 0.5dp 描边，
                     // 和另外两根栏质感割裂，正是用户说的「下方纯色 tab 栏不好看」）
-                    .multiSelectGlassBar(shape = shape, primary = primary)
+                    .multiSelectGlassBar(shape = shape)
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
@@ -518,7 +414,7 @@ fun MultiSelectActionBar(
                         modifier = Modifier
                             .weight(1f)
                             .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (action.enabled) 1f else .35f }
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(PaperCrystal.Panel)
                             .semantics { contentDescription = action.label }
                             .pullOutClickable(interaction, null, enabled = enabled, role = Role.Button) {
                                 activation++
@@ -600,7 +496,7 @@ fun CategoryPickerSheet(
                         }
                     }
                     OutlinedTextField(newName, { newName = it }, Modifier.fillMaxWidth(),
-                        label = { Text(tr("分类名称")) }, singleLine = true, shape = RoundedCornerShape(16.dp),
+                        label = { Text(tr("分类名称")) }, singleLine = true, shape = PaperCrystal.Panel,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submit() }))
                     WenkuTextButton(
@@ -632,7 +528,7 @@ fun ShelfSelectionHost(
     onCreateCategoryThenDrop: (List<String>) -> Unit,
     /** 短按命中某条目（BROWSE → 打开；SELECTING → 切换选中）。手势由宿主统一处理 */
     onTapItem: (String) -> Unit,
-    scrollBy: suspend (Float) -> Unit,
+    scrollBy: suspend (Float) -> Float,
     coverOf: @Composable (String) -> Unit,
     modifier: Modifier = Modifier,
     /**
@@ -664,8 +560,6 @@ fun ShelfSelectionHost(
 
     /** 松手后的飞行动画（null = 无飞行） */
     var pendingFlight by remember { mutableStateOf<DragFlight?>(null) }
-    /** 正在"接收"的 chip：果冻回弹反馈 */
-    var pulseTarget by remember { mutableStateOf<String?>(null) }
     var flightSeq by remember { mutableStateOf(0L) }
     /**
      * 「加入我喜欢的」心形迸发的位置（宿主局部坐标）。
@@ -722,8 +616,10 @@ fun ShelfSelectionHost(
                 state.endReturnFlight()
                 pendingFlight = null
             }
+            state.pulseTarget = null
             pendingFlight = DragFlight(
                 id = ++flightSeq,
+                landingTarget = target.takeIf { kind == DragFlightKind.MOVE },
                 kind = kind,
                 items = items,
                 from = from,
@@ -760,7 +656,6 @@ fun ShelfSelectionHost(
             // ③ 落到「＋新建分类」：吸入 chip，随后弹命名 Sheet
             target == DROP_TARGET_NEW -> {
                 haptics.perform(HapticKind.SUCCESS)
-                pulseTarget = target
                 launch(DragFlightKind.MOVE, state.targetRect(target)?.center?.let { it - hostOffset } ?: home, null)
                 // ⚠️ 必须退出多选：endDrag() 只把 phase 从 DRAGGING 收回 SELECTING，
                 // 而拖走的条目已经离开当前列表 —— 留着就是"选中了一本不存在的书"，
@@ -774,7 +669,6 @@ fun ShelfSelectionHost(
                 val name = target.removePrefix("drop::cat::")
                 if (name != currentCategory) {
                     haptics.perform(HapticKind.SUCCESS)
-                    pulseTarget = target
                     launch(
                         DragFlightKind.MOVE,
                         state.targetRect(target)?.center?.let { it - hostOffset } ?: home,
@@ -793,7 +687,6 @@ fun ShelfSelectionHost(
             target.startsWith(DROP_PREFIX_FAV_CATEGORY) -> {
                 val name = target.removePrefix(DROP_PREFIX_FAV_CATEGORY)
                 haptics.perform(HapticKind.SUCCESS)
-                pulseTarget = target
                 launch(
                     DragFlightKind.MOVE,
                     state.targetRect(target)?.center?.let { it - hostOffset } ?: home,
@@ -810,39 +703,26 @@ fun ShelfSelectionHost(
         if (state.hoverTarget != null) haptics.perform(HapticKind.SELECTION)
     }
 
-    // chip 的果冻反馈只闪一下，之后自动松开
-    LaunchedEffect(pulseTarget) {
-        if (pulseTarget != null) {
-            delay(560)
-            pulseTarget = null
+    val pulse = state.pulseTarget
+    LaunchedEffect(pulse, reduceMotion) {
+        if (pulse != null) {
+            if (!reduceMotion) delay(560)
+            if (state.pulseTarget == pulse) state.pulseTarget = null
         }
     }
 
-    // 边缘自动滚动
-    //
-    // ⚠️ 三个坑，都让"页面自己跑得比手指还快"（或者干脆不动）：
-    //  1) 原来 key 里带 state.edgeScroll：手指在感应带里稍微一动 edgeScroll 就变，
-    //     LaunchedEffect 立刻重启 —— 协程被取消后重新进入，第一件事又是 scrollBy 一次。
-    //     实际速度于是变成「手指事件频率 × 速度」，手抖两下页面就疯跑。
-    //     现在 key 只跟 phase，循环内读当前值，节奏固定 80ms 一跳。
-    //  2) 原来还乘了一次 density。edgeScroll 在 moveDrag 里已经按 density 换算成
-    //     真实 px（`48f * density`），这里再乘一次就是 3 倍速。
-    //  3) 「驻留 200ms 才开始滚」必须在这个循环里计时，不能放到 moveDrag 里：
-    //     moveDrag 只在收到 MOVE 事件时被调用，手指停在边缘不动就没有事件，
-    //     计时永远推不动 —— 结果反而是按住边缘页面纹丝不动。
-    LaunchedEffect(state.phase) {
-        var inEdgeSince = 0L
-        while (state.phase == ShelfPhase.DRAGGING) {
-            val v = state.edgeScroll
-            if (v == 0f) {
-                inEdgeSince = 0L
-            } else {
-                val now = System.nanoTime()
-                if (inEdgeSince == 0L) inEdgeSince = now
-                // 只是路过边缘不算数，得真的停在那里
-                if (now - inEdgeSince >= EDGE_ARM_NS) scrollBy(v)
-            }
-            delay(EDGE_TICK_MS)
+    // Only an edge or direction transition owns a new clock. Pointer jitter within the
+    // band changes speed in place instead of restarting the dwell timer.
+    val latestScroll by rememberUpdatedState(scrollBy)
+    LaunchedEffect(state) {
+        snapshotFlow {
+            if (state.phase == ShelfPhase.DRAGGING) kotlin.math.sign(state.edgeScroll).toInt() else 0
+        }.collectLatest { direction ->
+            if (direction != 0) scrollShelfEdge(
+                direction = direction,
+                velocity = { if (state.phase == ShelfPhase.DRAGGING) state.edgeScroll else 0f },
+                scrollBy = { latestScroll(it) },
+            )
         }
     }
 
@@ -967,6 +847,12 @@ fun ShelfSelectionHost(
                 // 松手后 phase 从 DRAGGING 变 SELECTING，卡片尺寸/缩放/相邻卡片布局都会变，
                 // 快照算出来的落点会和书最终停的位置差一截（用户说的"完全不对齐"）。
                 liveOrigin = { key -> localRect(state.coverRect(key)) },
+                onLanding = {
+                    val target = flight.landingTarget
+                    if (!reduceMotion && pendingFlight?.id == flight.id && target != null && target in aliveTargets) {
+                        state.pulseTarget = target to flight.id
+                    }
+                },
                 onDone = {
                     if (pendingFlight?.id == flight.id) {
                         // 幽灵卡此刻与真实卡片完全重合，交班：
@@ -1147,7 +1033,7 @@ private fun DragStack(
  * 松手之后的飞行层：幽灵卡从松手点飞到目的地 —— 这是"手感"的关键一段。
  *
  * - [DragFlightKind.MOVE]：全程加速 + 缩小到 0.15 并淡出，像被 chip "吸进去"；
- *   落点的 chip 同时做一次果冻回弹（由 [DropDock] 的 pulseTarget 表现）。
+ *   落点的 chip 同时做一次果冻回弹（由 [CategoryPill] 的 dropPulse 表现）。
  * - [DragFlightKind.RETURN] / [DragFlightKind.FAVORITE]：走一条抛物线回到原位，
  *   用 dampingRatio 0.62 的弹簧 —— 会轻轻越过原位再收住，落位时缩放/阴影/旋转一起收敛，
  *   最后与真实卡片重合后移除（视觉上无跳变），原位虚线占位框随进度淡出。
@@ -1159,30 +1045,33 @@ private fun DragFlightLayer(
     reduceMotion: Boolean,
     /** 每帧重读的「这个条目的真实卡片当前位置」；null 表示拿不到，退回起飞时的快照 */
     liveOrigin: (String) -> androidx.compose.ui.geometry.Rect? = { null },
+    onLanding: () -> Unit,
     onDone: () -> Unit,
 ) {
     val density = LocalDensity.current
     val returning = flight.kind != DragFlightKind.MOVE
 
     var started by remember(flight.id) { mutableStateOf(false) }
-    LaunchedEffect(flight.id) {
+    val progress = remember(flight.id) { androidx.compose.animation.core.Animatable(0f) }
+    val land by rememberUpdatedState(onLanding)
+    val done by rememberUpdatedState(onDone)
+    LaunchedEffect(flight.id, reduceMotion) {
         started = true
-        // 归位等弹簧收敛完再移除（此时幽灵卡与真实卡片完全重合，移除不可见）
-        delay(if (returning) AppMotion.RETURN_MS else AppMotion.DROP_MS + 80L)
-        onDone()
+        if (!reduceMotion) {
+            var landed = false
+            val spec = if (returning) AppMotion.springReturn else tween<Float>(AppMotion.DROP_MS, easing = AppMotion.easeSuckIn)
+            progress.animateTo(1f, spec) {
+                // Fire on actual contact even at non-standard Android animator scales.
+                if (!returning && !landed && value >= .83f) {
+                    landed = true
+                    land()
+                }
+            }
+        }
+        done()
     }
-
-    val p by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
-        animationSpec = if (reduceMotion) {
-            tween(120)
-        } else if (returning) {
-            AppMotion.springReturn
-        } else {
-            tween(AppMotion.DROP_MS, easing = AppMotion.easeSuckIn)
-        },
-        label = "flight_progress",
-    )
+    if (reduceMotion) return
+    val p = progress.value
     // 归位的缩放收敛：拿起时的 1.08 → 卡片真实缩放（选中态是 0.94）。
     // ⚠️ 收到 1.0 的话，落位瞬间幽灵卡比真实卡片大一圈，看着就是"没对齐"。
     val settle by animateFloatAsState(

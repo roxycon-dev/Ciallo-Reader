@@ -267,7 +267,7 @@ private class WenkuGlyphClock(symbol: WenkuSymbol, active: Boolean) {
  * 真正的手绘矢量图标（不是被变换的字体字形）。状态切换做 morph；按下时纸片的相应部位移动；
  * 可见图标在页面入场时致意一次，不淡入、不改变布局。
  *
- * @param symbol 89 个符号之一；Pause / Back / Up / Down / ArrowLeft / ArrowUp / ArrowDown /
+ * @param symbol 手绘符号；Pause / Back / Up / Down / ArrowLeft / ArrowUp / ArrowDown /
  * External / Bookmarked / LocationFilled / CheckCircle / Selected / EyeOff 这 13 个变体符号
  * 会先折叠成族符号 + 变体角，再由同一份几何绘制。
  * @param size 光学尺寸，默认 21dp；线宽系数 `contrast ? 2.05 : (size < 18dp ? 1.9 : 1.72)`。

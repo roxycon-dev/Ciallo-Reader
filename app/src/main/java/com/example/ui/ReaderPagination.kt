@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 import com.example.ui.reader.NovelInlineImages
 import com.example.ui.reader.bookSpanRanges
 import com.example.data.BookTextSpan
+import com.example.data.BookTextStyle
+import com.example.data.spansIn
 import com.example.ui.theme.AppFonts
 import java.lang.ref.WeakReference
 import kotlin.math.ceil
@@ -137,9 +139,6 @@ internal fun shouldCelebrateAfterForwardTurn(
 ): Boolean = chapterCount > 0 && chapterIndex == chapterCount - 1 && pages.isNotEmpty() &&
     pageIndex >= pages.lastIndex - 1 && pages.sumOf { it.length } == formattedLength
 
-/** Vertical padding around the chapter title block (8dp top + 12dp bottom). */
-internal const val TITLE_BLOCK_PADDING_DP = 20
-
 /** Chunk size used for large chapters (measured once per chunk, ~40k chars). */
 private const val PAGINATION_CHUNK_CHARS = 40_000
 
@@ -250,7 +249,7 @@ fun rememberChapterPages(
         val params = LayoutParams(
             widthPx = widthPx,
             pageHeightPx = heightPx,
-            firstPageHeightPx = (heightPx - titleReservePx).coerceAtLeast(80),
+            firstPageHeightPx = (heightPx - titleReservePx).coerceAtLeast(1),
             bodyStyle = bodyStyle,
             density = density,
             fontFamilyResolver = fontFamilyResolver,
@@ -450,24 +449,78 @@ internal fun paginationImageTokenRanges(
 }
 
 /** Primitive line metadata: the source text already owns every character. */
-private class PaginationItems(initialCapacity: Int) {
+internal class PaginationItems(initialCapacity: Int) {
+    private var images = BooleanArray(initialCapacity)
     private var ends = IntArray(initialCapacity)
     private var heights = FloatArray(initialCapacity)
     var size = 0
         private set
 
-    fun add(end: Int, height: Float) {
+    fun add(end: Int, height: Float, image: Boolean = false) {
         if (size == ends.size) {
             ends = ends.copyOf(size * 2)
+            images = images.copyOf(size * 2)
             heights = heights.copyOf(size * 2)
         }
+        images[size] = image
         ends[size] = end
         heights[size] = height
         size++
     }
 
+    fun isImage(index: Int) = index in 0 until size && images[index]
     fun endAt(index: Int): Int = ends[index]
     fun heightAt(index: Int): Float = heights[index]
+}
+
+// A narrow heuristic for plain-text headings. EPUB heading spans take precedence.
+private val readerSectionTitle = Regex(
+    """^(?:第[〇零一二三四五六七八九十百千万两\d０-９]+[篇章节部卷幕回]|(?:chapter|part|section)\s+[\divxlcdm]+\b|序章|尾声|番外|后记|引子)""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Keep a heading with its first body line and avoid splitting off a single line of a
+ * paragraph. Never scan a whole large chapter: inspect the immediate neighbours and
+ * at most four trailing heading lines. Images are atomic barriers. A one-line window
+ * always makes progress even when the ideal break is physically impossible.
+ */
+internal fun protectedReaderBreak(
+    text: String, lines: PaginationItems, start: Int, proposed: Int,
+    offset: Int = 0, spans: List<BookTextSpan> = emptyList(),
+): Int {
+    if (proposed >= lines.size || proposed <= start + 1) return proposed
+    fun before(i: Int) = if (i == 0) 0 else lines.endAt(i - 1)
+    fun boundary(i: Int): Boolean = i <= 0 || i >= lines.size || lines.isImage(i) ||
+        lines.isImage(i - 1) || text[before(i) - 1] == '\n'
+    fun heading(i: Int): Boolean {
+        if (lines.isImage(i)) return false
+        val a = before(i)
+        val b = lines.endAt(i)
+        if (spans.isNotEmpty() && spansIn(spans, a + offset, b + offset).any {
+                it.style and BookTextStyle.Heading != 0
+            }) return true
+        if (!boundary(i) || !boundary(i + 1) || b - a > 48) return false
+        val line = text.substring(a, b).trim()
+        return line.isNotEmpty() && readerSectionTitle.containsMatchIn(line)
+    }
+
+    var cut = proposed
+    if (!boundary(cut)) {
+        // Orphan: one line of a new paragraph would hang at the foot of this page.
+        if (boundary(cut - 1)) cut--
+        // Widow: one last line would be alone at the head of the following page.
+        else if (boundary(cut + 1)) {
+            if (boundary(cut - 2) && cut - 2 > start) cut -= 2
+            else if (!boundary(cut - 2)) cut--
+        }
+    }
+    // An orphan correction may itself have left the preceding subheading on its own.
+    var inspected = 0
+    while (cut > start + 1 && inspected++ < 4 && heading(cut - 1)) cut--
+    // Do not leave a lone paragraph line on an otherwise empty page to "fix" a widow.
+    if (cut == start + 1 && !boundary(cut)) return proposed
+    return cut
 }
 
 /**
@@ -499,7 +552,7 @@ private fun paginateChunk(
                 is NovelInlineImages.InlineBlock.Image -> {
                     // 图片块：高度 = displaySize 收敛值（不超过页高），整块不可分割
                     val h = block.heightPx.coerceAtMost(params.pageHeightPx.toFloat()).coerceAtLeast(1f)
-                    items.add(blockStart + block.raw.length, h)
+                    items.add(blockStart + block.raw.length, h, image = true)
                 }
                 is NovelInlineImages.InlineBlock.Text -> {
                     if (block.text.isEmpty()) return@forEach
@@ -572,6 +625,11 @@ private fun paginateChunk(
             }
             endItem = low
         }
+
+        // Only retreat over measured line boundaries. LineBreak.Paragraph can rebalance
+        // the final paragraph when its suffix changes, so remeasure even a shorter page.
+        val protected = protectedReaderBreak(chunk, items, startItem, endItem, chunkOffset, params.bookSpans)
+        if (protected < endItem && fits(protected)) endItem = protected
 
         val endChar = items.endAt(endItem - 1)
         pages.add(chunk.substring(startChar, endChar))

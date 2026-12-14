@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.download.*
@@ -56,8 +57,9 @@ internal fun downloadBytes(bytes: Long): String = when {
 
 internal fun downloadStatusLabel(state: DownloadState): String = when (state) {
     DownloadState.Pending -> tr("准备下载")
-    is DownloadState.Downloading -> if (state.progress >= 1f) tr("校验入库…")
-        else if (state.totalBytes > 0 || state.progress > 0) "${tr("下载中")} · ${(state.progress * 100).toInt()}%" else tr("下载中")
+    is DownloadState.Downloading -> state.libraryProgress()?.let { progress ->
+        if (progress >= 1f) tr("校验入库…") else "${tr("下载中")} · ${(progress * 100).toInt()}%"
+    } ?: tr("下载中")
     is DownloadState.Paused -> tr("已暂停")
     is DownloadState.Success -> state.notice ?: tr("已完成 · 已存入书架")
     is DownloadState.Error -> tr("下载失败")
@@ -294,6 +296,7 @@ internal fun NovelDownloadPanel(
             Text(
                 if (deletion.size == 1) deletion.single().book.title else "${deletion.size} ${tr("条下载记录")}",
                 style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontFamily = if (deletion.size == 1) com.example.ui.theme.AppFonts.Serif else com.example.ui.theme.AppFonts.Default,
             )
             Text(tr("未完成的任务会停止，已存入书架的书籍保留。"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -383,15 +386,13 @@ private fun DownloadTaskRow(
                 .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceVariant),
-                contentAlignment = Alignment.Center) {
-                WenkuIcon(if (row.isComic) WenkuSymbol.Image else WenkuSymbol.Book,
-                    size = 18.dp, tint = colors.onSurfaceVariant, entrance = false)
-                FavoriteCover(row.localCover, row.book.cover, row.book.sourceId, source, row.book.title, Modifier.matchParentSize())
+            com.example.ui.wenku.BookCoverFrame(Modifier.size(44.dp, 62.dp)) {
+                FavoriteCover(row.localCover, row.book.cover, row.book.sourceId, source,
+                    row.book.title, Modifier.matchParentSize(), author = row.book.author)
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(row.book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(row.book.title, fontFamily = com.example.ui.theme.AppFonts.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 if (subtitle.isNotEmpty()) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 val status = when {
@@ -455,7 +456,10 @@ private fun TransferStatusAction(state: DownloadState, onPause: () -> Unit, onRe
 }
 
 @Composable
-internal fun Modifier.downloadRing(progress: Float?): Modifier {
+internal fun Modifier.downloadRing(progress: Float?): Modifier = downloadRing(progress, 25.dp)
+
+@Composable
+internal fun Modifier.downloadRing(progress: Float?, diameterDp: Dp): Modifier {
     val reduceMotion = LocalReduceMotion.current
     val color = MaterialTheme.colorScheme.primary
     val fill = animateFloatAsState(
@@ -472,7 +476,7 @@ internal fun Modifier.downloadRing(progress: Float?): Modifier {
         )
     } else null
     return drawBehind {
-        val diameter = 25.dp.toPx()
+        val diameter = diameterDp.toPx().coerceAtMost(size.minDimension)
         val topLeft = center - Offset(diameter / 2, diameter / 2)
         val stroke = Stroke(1.65.dp.toPx(), cap = StrokeCap.Round)
         val size = Size(diameter, diameter)

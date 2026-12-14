@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,6 +189,7 @@ fun ArchiveShelf(
     downloadedComicIds: Set<Int> = emptySet(),
     onManage: ((Book) -> Unit)? = null,
     onShowAll: (() -> Unit)? = null,
+    catalogKey: ((Book) -> Pair<String, String>?)? = null,
 ) {
     if (books.isEmpty()) return
     val shelfBooks = remember(books) { books.take(60) }
@@ -198,6 +200,14 @@ fun ArchiveShelf(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val motion = remember { ShelfTravel() }
+    val fold = LocalShelfFold.current
+    val catalog = com.example.ui.components.LocalCatalogFlights.current
+    val latestCatalogKey by rememberUpdatedState(catalogKey)
+    val latestOpenBook by rememberUpdatedState(onBookClick)
+    val skipEntrance = remember(fold) {
+        fold?.active == true || WenkuVolumeFlightBridge.request?.returning == true ||
+            catalog?.request?.let { it.returning && it.volume != null } == true
+    }
     val tactile by rememberUpdatedState(LocalHapticsEnabled.current)
     fun tick() {
         val now = android.os.SystemClock.uptimeMillis()
@@ -207,7 +217,8 @@ fun ArchiveShelf(
         }
     }
     val volumes = remember(shelfBooks) { shelfBooks.mapIndexed { index, book -> ShelfVolume.of(index, book) } }
-    val covers = remember { ShelfCoverStore() }
+    val coverFonts = rememberShelfCoverFonts()
+    val covers = remember(coverFonts) { ShelfCoverStore() }
     val scene = remember { ShelfScenePainter() }
     // 封面贴图是画的时候才读的普通对象，画布不会自己去失效；
     // 每光栅化一批就把它 +1，让绘制块重新跑一遍（否则新贴图要等到下次动效才显示）。
@@ -224,11 +235,11 @@ fun ArchiveShelf(
             .coerceIn(0, shelfBooks.lastIndex)
     }
     val logicalFocus = remember { Animatable(starting.toFloat()) }
-    val reveal = remember { Animatable(if (a11y.reduceMotion) 1f else 0f) }
+    val reveal = remember { Animatable(if (a11y.reduceMotion || skipEntrance) 1f else 0f) }
     val frameNanos = remember { mutableStateOf(0L) }
 
     LaunchedEffect(a11y.reduceMotion) {
-        if (a11y.reduceMotion) {
+        if (a11y.reduceMotion || skipEntrance) {
             reveal.snapTo(1f)
             return@LaunchedEffect
         }
@@ -287,7 +298,7 @@ fun ArchiveShelf(
             }
             ShelfCoverTarget(book, source, pixels, drawable)
         }
-        LaunchedEffect(targets, generation, density.density) {
+        LaunchedEffect(targets, generation, density.density, coverFonts) {
             val portrait = Density(density.density)
             covers.retain(targets)
             var budget = COVER_RASTER_BUDGET
@@ -307,7 +318,8 @@ fun ArchiveShelf(
                         ).asImageBitmap()
                         placeholder -> generateShelfCover(
                             title = book.title, author = book.author, tag = book.shelfFormat(),
-                            dark = source.dark, widthPx = pixels.width, heightPx = pixels.height, density = portrait
+                            dark = source.dark, widthPx = pixels.width, heightPx = pixels.height,
+                            density = portrait, fonts = coverFonts
                         )
                         else -> return@withContext null
                     }
@@ -328,39 +340,83 @@ fun ArchiveShelf(
         // 普通 FloatArray 而非 state：onGloballyPositioned 在布局阶段写 state 会触发
         // 「布局→重组→布局」死循环（R15 实测：切列表模式直接 ANR），这里只在点击时读。
         val sceneOrigin = remember { FloatArray(2) }
+        if (fold != null) {
+            androidx.compose.runtime.DisposableEffect(fold, metrics, volumes, colors, generation) {
+                var lastX = Float.NaN
+                var lastY = Float.NaN
+                var lastFocus = Float.NaN
+                var window = emptyList<ShelfFoldVolume>()
+                val capture: () -> List<ShelfFoldVolume> = sample@{
+                    // Alpha-zero layers skip drawWithCache during the first incoming frame.
+                    // Bind lazily on that frame as well; no extra image decode or raster pass.
+                    val focus = logicalFocus.value
+                    if (lastX == sceneOrigin[0] && lastY == sceneOrigin[1] && lastFocus == focus) {
+                        return@sample window
+                    }
+                    scene.bind(metrics, volumes, covers, colors, generation)
+                    lastX = sceneOrigin[0]
+                    lastY = sceneOrigin[1]
+                    lastFocus = focus
+                    val count = volumes.size
+                    val centerIndex = focus.roundToInt()
+                    window = (-2..2).map { floorMod(centerIndex + it, count) }.distinct().mapNotNull { index ->
+                        val art = scene.artAt(index) ?: return@mapNotNull null
+                        ShelfFoldVolume(
+                            index, shelfSlotOf(metrics, focus, count, index) - metrics.focusOf(focus, count), art,
+                            sceneOrigin[0] + slotOriginX(metrics, focus, count, index),
+                            sceneOrigin[1] + slotOriginY(metrics, focus, count, index),
+                        )
+                    }.sortedBy { it.distance }
+                    window
+                }
+                fold.sample = capture
+                onDispose { if (fold.sample === capture) fold.sample = null }
+            }
+        }
 
         /**
          * 把这本书整本交给根覆盖层：**同一个渲染器、同一条时间轴**，从书架上的斜书
          * 一路画到铺满全屏。书架这边只要在起飞后不再画它，交接处就没有第二个渲染器可言。
          */
         fun launchVolume(book: Book, index: Int): Boolean {
-            if (book.isComic) return false
+            if (fold?.active == true) return false
             val art = scene.artAt(index) ?: return false
             // 书架上的静止姿态（行内坐标）→ 换成 root 坐标，覆盖层拿到的第一帧和刚看到的一模一样。
             val restOx = slotOriginX(metrics, logicalFocus.value, shelfBooks.size, index) + sceneOrigin[0]
             val restOy = slotOriginY(metrics, logicalFocus.value, shelfBooks.size, index) + sceneOrigin[1]
+            if (latestCatalogKey != null) {
+                // A favourite lands on its actual detail cover, not a fullscreen reader.
+                val identity = latestCatalogKey?.invoke(book) ?: return false
+                catalog?.launch(
+                    identity.first, identity.second,
+                    androidx.compose.ui.geometry.Rect(restOx, restOy, restOx + art.coverWidth, restOy + art.body),
+                    art.cover, ShelfFoldVolume(index, 0f, art, restOx, restOy)
+                )
+                return false // Navigate now; the destination supplies its measured target.
+            }
             return com.example.ui.wenku.WenkuVolumeFlightBridge.begin(
                 bookKey = book.id.toString(),
                 bookId = book.id,
                 art = art,
                 restOx = restOx,
                 restOy = restOy,
-                onArrive = { onBookClick(book) }
+                onArrive = { latestOpenBook(book) }
             )
         }
 
         fun openBook(book: Book) {
+            if (fold?.acceptsInput == false || catalog?.request?.volume != null) return
             val index = shelfBooks.indexOf(book)
             if (index < 0) {
-                onBookClick(book)
+                latestOpenBook(book)
                 return
             }
             ArchiveShelfMemory.remember(scopeKey, book.id)
-            if (openingLocked) return
+            if (openingLocked || fold?.active == true || WenkuVolumeFlightBridge.request != null) return
             // 起飞失败（没有封面贴图 / 素材还没准备好 / 减少动效）：直接进阅读器，
             // 不能出现"点了没反应"。
             if (a11y.reduceMotion || !launchVolume(book, index)) {
-                onBookClick(book)
+                latestOpenBook(book)
                 return
             }
             openingLocked = true
@@ -458,14 +514,15 @@ fun ArchiveShelf(
                                 // 在**绘制阶段**读飞行状态：进度每帧都变，读在组合里会让整个
                                 // 书架每帧重组；读在这里只会让这一块画布重绘。
                                 val flight = com.example.ui.wenku.WenkuVolumeFlightBridge.request
+                                val flyingFavorite = catalog?.request?.volume?.art?.id
                                 scene.draw(
                                     scope = this,
                                     logicalFocus = logicalFocus.value,
                                     entrance = reveal.value,
                                     frameNanos = frameNanos.value,
                                     reduceMotion = a11y.reduceMotion,
-                                    flyingBookId = flight?.bookId,
-                                    flyingProgress = com.example.ui.wenku.WenkuVolumeFlightBridge.progress
+                                    flyingBookId = flight?.bookId ?: flyingFavorite,
+                                    flyingProgress = if (flyingFavorite != null) 1f else WenkuVolumeFlightBridge.progress
                                 )
                             }
                         }
@@ -488,9 +545,13 @@ fun ArchiveShelf(
                                 selected = selectedNow
                                 contentDescription =
                                     "《${book.title}》，${book.author.ifBlank { com.example.i18n.AppLocale.t("未知作者") }}${if (selectedNow) com.example.i18n.AppLocale.t("，当前选中") else ""}"
-                                onClick(label = com.example.i18n.AppLocale.t("打开")) {
-                                    openBook(book)
-                                    true
+                                if (fold?.acceptsInput == false || fold?.active == true) {
+                                    disabled()
+                                } else {
+                                    onClick(label = com.example.i18n.AppLocale.t("打开")) {
+                                        openBook(book)
+                                        true
+                                    }
                                 }
                             }
                     )
@@ -622,7 +683,9 @@ fun ArchiveShelf(
                         { centre((activeIndex + 1) % shelfBooks.size) }
                     } else null,
                     onOpen = { openBook(shelfBooks[activeIndex]) },
-                    onManage = onManage?.let { manage -> { manage(shelfBooks[activeIndex]) } }
+                    onManage = onManage?.let { manage -> {
+                        if (fold?.acceptsInput != false && !openingLocked) manage(shelfBooks[activeIndex])
+                    } }
                 )
                 if (books.size > shelfBooks.size && onShowAll != null) {
                     androidx.compose.material3.TextButton(onClick = onShowAll) {

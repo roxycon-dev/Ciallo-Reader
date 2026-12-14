@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_local">本机</string>
+    <string name="service_proxy">代理</string>
+    <string name="service_target">目标源</string>
+    <string name="service_saved">代理已保存</string>
+    <string name="service_vault_account">账号</string>
+    <string name="service_copy_error">复制失败</string>
+    <string name="service_vault_edit">编辑账号</string>
+</resources>

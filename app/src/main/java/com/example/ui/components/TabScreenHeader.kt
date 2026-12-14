@@ -1,42 +1,44 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.offset
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import com.example.ui.wenku.wenkuTabTitle
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -166,23 +168,22 @@ fun TabScreenHeader(
 
 /**
  * 书库渐进折叠头部（强化版收缩）——区别于四 Tab 共享的 [TabScreenHeader] 布尔两态：
- * [fraction] 由滚动偏移连续驱动（0=完全展开，1=完全收起零占位），
+ * [fractionSource] 由滚动偏移连续驱动（0=完全展开，1=完全收起零占位），
  * 三段式映射（区间重叠交叉淡化）保证全程连续无跳变：
  * - 0→0.5：内容紧凑化（副标题双通道淡出、标题 24→19sp、内外 padding 收紧）
  * - 0.4→0.8：整卡淡出（先于压高完成，压高裁切时内容已不可见，杜绝"半截字"伪影）
  * - 0.6→1：整卡高度按比例归零（自绘 layout 压缩高度，真正释放布局空间）
- * 滚动中每帧只重排一个 layout 节点，无监听器开销；回顶按同一路径反向恢复。
+ * 连续进度在布局与绘制阶段读取。仅兼容旧 Float 接口的搜索浮层单独订阅紧凑进度。
  */
 @Composable
 fun CollapsingTabScreenHeader(
     /**
      * 折叠目标值的**来源**（不在页面体里求值）。
      *
-     * 传 lambda 而不是 Float：滚动位置、聚焦状态这些 State 的读取发生在
-     * **本组件内部**，于是它们的每一帧变化只让头部重组，不会重组整个 LibraryScreen。
+     * 传 lambda 而不是 Float，避免滚动偏移逐帧触发页面或标题栏重组。
      */
     fractionSource: () -> Float,
-    /** 目标来自搜索聚焦（状态跳变）：用 260ms 补间，否则用 120ms（滚动驱动）。 */
+    /** 聚焦和折叠开关用 260ms 补间；连续手势直接跟手，大跨度恢复用 120ms。 */
     focusDriven: Boolean = false,
     modifier: Modifier = Modifier,
     title: String = "书库",
@@ -193,54 +194,53 @@ fun CollapsingTabScreenHeader(
     onTitleClick: (() -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     titleOpacity: () -> Float = { 1f },
+    /** The IME already has a platform animation clock; never tween that clock a second time. */
+    imeProgressSource: (() -> Float)? = null,
     overlay: (@Composable androidx.compose.foundation.layout.BoxScope.(compactFraction: Float) -> Unit)? = null
 ) {
-    val target = fractionSource()
-    val reduce = com.example.ui.feedback.LocalReduceMotion.current || LocalRenderQuality.current.minimal
-    val fraction by animateFloatAsState(
-        targetValue = target,
-        animationSpec = if (reduce) tween(0) else if (focusDriven || target == 1f) tween(260) else tween(120),
-        label = "libHeaderFraction",
-    )
-    val f0 = fraction.coerceIn(0f, 1f)
-    // 三段式：0→0.5 内容紧凑化；0.4→0.8 整卡淡出；0.6→1 压高归零——
-    // 淡出先于压高完成，避免压高裁切把标题/图标拦腰截断的"半截字"伪影
-    val compact = (f0 / 0.5f).coerceIn(0f, 1f)
-    val fade = ((f0 - 0.4f) / 0.4f).coerceIn(0f, 1f)
-    val collapse = ((f0 - 0.6f) / 0.4f).coerceIn(0f, 1f)
-    val titleScale = 1f - (5f / 24f) * compact
+    val scrollFraction = rememberHeaderProgress(fractionSource, focusDriven)
+    val fraction = if (imeProgressSource == null) scrollFraction else remember(scrollFraction, imeProgressSource) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            maxOf(scrollFraction.value, imeProgressSource().coerceIn(0f, 1f))
+        }
+    }
+    val compact by remember(fraction) {
+        derivedStateOf(structuralEqualityPolicy()) { (fraction.value / .5f).coerceIn(0f, 1f) }
+    }
+    val collapse by remember(fraction) {
+        derivedStateOf(structuralEqualityPolicy()) { ((fraction.value - .6f) / .4f).coerceIn(0f, 1f) }
+    }
+    val subAlpha by remember(fraction) {
+        derivedStateOf(structuralEqualityPolicy()) { (1f - fraction.value / .3f).coerceIn(0f, 1f) }
+    }
     val titlePivot = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else 0f
-    val subAlpha = (1f - f0 / 0.3f).coerceIn(0f, 1f)
-    // 副标题槽位 20dp：12sp 字体自然行高约 17.6~19sp，17dp 会把英文降部
-    // （"LIBRARY & SEARCH" 的 Y / & 下缘）裁掉 —— 厂商字体 descent 越大裁得越狠。
-    // 槽位放大后配合 clipToBounds 只在折叠收起时裁切。
-    val subH = with(LocalDensity.current) { 12.sp.toDp() * 1.65f }.coerceAtLeast(20.dp) * subAlpha
-    val outerV = (4 * (1f - collapse) * (1f - collapse)).dp
-    val innerV = (8 - 4 * compact).dp
+    // Measure the subtitle at its full slot height even while its visible area shrinks.
+    val subtitleHeight = with(LocalDensity.current) { 12.sp.toDp() * 1.65f }.coerceAtLeast(20.dp)
 
     GlassCard(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = outerV)
-            // 高度按 (1-collapse) 等比压缩 + 淡出（淡出已完成，裁切不可见）：
-            // 完全收起后高度 0、padding 0，真正零垂直占用。
-            // placement 必须真正 place placeable——空 placement 块会让整卡不参与绘制
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val h = (placeable.height * (1f - collapse)).roundToInt()
-                layout(constraints.maxWidth, h) {
-                    if (h > 0) placeable.placeRelative(0, 0)
-                }
-            }
-            .alpha(1f - fade)
-            .clipToBounds(),
+            .padding(horizontal = 20.dp)
+            .headerHeight(
+                padding = { 4.dp * (1f - collapse) * (1f - collapse) },
+                visible = { 1f - collapse },
+            )
+            .graphicsLayer {
+                alpha = 1f - ((fraction.value - .4f) / .4f).coerceIn(0f, 1f)
+                clip = true
+            },
         shape = RoundedCornerShape(24.dp)
     ) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = innerV)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+            .headerHeight(padding = { (8f - 4f * compact).dp })) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp * (1f - compact)),
+                    .layout { measurable, constraints ->
+                        val min = constraints.constrainHeight((48.dp * (1f - compact)).roundToPx())
+                        val row = measurable.measure(constraints.copy(minHeight = min))
+                        layout(row.width, row.height) { row.placeRelative(0, 0) }
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (leading != null) {
@@ -253,10 +253,10 @@ fun CollapsingTabScreenHeader(
                         fontWeight = FontWeight.Bold,
                         color = titleColor,
                         fontFamily = AppFonts.Serif,
-                        modifier = Modifier.wenkuTabTitle(0).graphicsLayer {
+                        modifier = Modifier.fillMaxWidth().wenkuTabTitle(0).graphicsLayer {
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(titlePivot, .5f)
-                            scaleX = titleScale
-                            scaleY = titleScale
+                            scaleX = 1f - (5f / 24f) * compact
+                            scaleY = scaleX
                         },
                         maxLines = 1
                     )
@@ -264,15 +264,17 @@ fun CollapsingTabScreenHeader(
                         Text(
                             text = subtitle,
                             fontSize = 12.sp,
+                            // A body-style line height can exceed the shrinking subtitle slot.
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.Medium,
                             color = titleColor.copy(alpha = 0.75f),
                             letterSpacing = 1.5.sp,
                             maxLines = 1,
-                            modifier = Modifier
-                                .height(subH)
-                                .alpha(subAlpha)
+                            modifier = Modifier.fillMaxWidth()
+                                .graphicsLayer { alpha = subAlpha; clip = true }
+                                .headerHeight(visible = { subAlpha })
+                                .height(subtitleHeight)
                                 .wenkuTabTitle(1)
-                                .clipToBounds()
                         )
                     }
                 }
@@ -281,8 +283,48 @@ fun CollapsingTabScreenHeader(
                 }
             }
             if (overlay != null) {
-                Box(Modifier.matchParentSize().wenkuTabTitle(0, strength = .55f)) { overlay(compact) }
+                Box(Modifier.matchParentSize().wenkuTabTitle(0, strength = .55f)) {
+                    HeaderOverlay({ compact }, overlay)
+                }
             }
         }
     }
+}
+
+/** Observe scrolling outside composition, including a source replaced by a parent recompose. */
+@Composable
+private fun rememberHeaderProgress(source: () -> Float, focusDriven: Boolean): State<Float> {
+    val currentSource by rememberUpdatedState(source)
+    val target = remember { derivedStateOf { currentSource().coerceIn(0f, 1f) } }
+    if (com.example.ui.feedback.LocalReduceMotion.current || LocalRenderQuality.current.minimal) return target
+    val progress = remember { Animatable(Snapshot.withoutReadObservation { target.value }) }
+    LaunchedEffect(focusDriven) {
+        var previous = progress.value
+        snapshotFlow { target.value }.collectLatest { next ->
+            val jump = abs(next - previous) >= .5f
+            previous = next
+            if (progress.value == next) return@collectLatest
+            if (focusDriven || jump) progress.animateTo(next, tween(if (focusDriven) 260 else 120))
+            else progress.snapTo(next)
+        }
+    }
+    return progress.asState()
+}
+
+/** Changing padding / height should invalidate measurement, not rebuild the glass or its content. */
+private fun Modifier.headerHeight(
+    padding: () -> Dp = { 0.dp },
+    visible: () -> Float = { 1f },
+): Modifier = layout { measurable, constraints ->
+    val pad = padding().roundToPx().coerceAtMost(constraints.maxHeight / 2)
+    val child = measurable.measure(constraints.offset(vertical = -2 * pad))
+    val height = (child.height * visible()).roundToInt()
+    layout(child.width, constraints.constrainHeight(height + 2 * pad)) {
+        if (height > 0) child.placeRelative(0, pad)
+    }
+}
+
+@Composable
+private fun BoxScope.HeaderOverlay(compact: () -> Float, content: @Composable BoxScope.(Float) -> Unit) {
+    content(compact())
 }

@@ -37,6 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -44,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
+import com.example.ui.components.LocalRenderQuality
+import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.wenku.WenkuSheetDialog
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +56,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal data class ReaderTextSelection(val passage: String, val start: Int, val end: Int, val sourceOffset: Int)
+internal data class ReaderTextSelection @JvmOverloads constructor(
+    val passage: String,
+    val start: Int,
+    val end: Int,
+    val sourceOffset: Int,
+    // Null for the vertical WebView: that engine already has native text selection.
+    val anchor: InlineSelectionAnchor? = null,
+    // In continuous mode the pressed row may belong to the *next* chapter,
+    // even while the first visible row (and the bookmark) still belongs here.
+    val sourceChapter: Int? = null,
+)
 internal data class ReaderMark(val start: Int, val end: Int, val underline: Boolean, val color: Color)
 
 // getOffsetForPosition snaps empty space to the nearest cursor. Only reserve a
@@ -71,14 +86,6 @@ internal fun readerGlyphAt(text: String, layout: TextLayoutResult, point: Offset
     }
 }
 
-private fun wordSelection(text: String, layout: TextLayoutResult, offset: Int, sourceOffset: Int): ReaderTextSelection {
-    val word = layout.getWordBoundary(offset)
-    val rangeStart = (word.start - 220).coerceAtLeast(0)
-    val rangeEnd = (word.end + 680).coerceAtMost(text.length)
-    return ReaderTextSelection(text.substring(rangeStart, rangeEnd), word.start - rangeStart,
-        word.end.coerceAtLeast(offset + 1) - rangeStart, sourceOffset + rangeStart)
-}
-
 @Composable
 internal fun Modifier.readerTextLongPress(
     text: String,
@@ -91,7 +98,12 @@ internal fun Modifier.readerTextLongPress(
     val latestAction by rememberUpdatedState(onSelect)
     val hold = LocalReaderHold.current
     if (hold?.selectionEnabled == false) return this
-    return pointerInput(text, offset, hold) {
+    val placement = remember(text, offset) { SelectionPlacement { latestLayout() } }
+    val view = LocalView.current
+    val loupeFactory = LocalSelectionLoupeFactory.current
+    val haptics = rememberAppHaptics()
+    DisposableEffect(placement) { onDispose { placement.release() } }
+    return readerInkTrace(placement).onGloballyPositioned { placement.update(it) }.pointerInput(text, offset, hold, placement, loupeFactory) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (down.isConsumed) return@awaitEachGesture
@@ -120,11 +132,26 @@ internal fun Modifier.readerTextLongPress(
                     return@awaitEachGesture
                 }
                 if (hold?.claim(down) != false) {
-                    latestAction(wordSelection(text, current, anchor, offset))
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        event.changes.forEach { it.consume() }
-                    } while (event.changes.any { it.pressed })
+                    val word = current.getWordBoundary(anchor)
+                    val selection = InlineSelectionAnchor(text, current, placement, view, loupeFactory, word.start,
+                        word.end.coerceAtLeast(anchor + 1).coerceAtMost(text.length))
+                    if (selection.clip.isEmpty) return@awaitEachGesture
+                    haptics.perform(HapticKind.SELECTION)
+                    latestAction(ReaderTextSelection(text, selection.start, selection.end, offset, selection))
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pointer = event.changes.firstOrNull { it.id == down.id }
+                            if (pointer?.pressed == true && event.changes.count { it.pressed } == 1 &&
+                                (pointer.position - down.position).getDistance() > viewConfiguration.touchSlop &&
+                                selection.move(pointer.position, first = null, now = pointer.uptimeMillis)) {
+                                haptics.perform(HapticKind.SELECTION)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        selection.finishDrag()
+                    }
                 }
             }
         }
@@ -144,18 +171,65 @@ internal fun ReaderSelectionSheet(
     val colors = MaterialTheme.colorScheme
     val haptics = rememberAppHaptics()
     val scope = rememberCoroutineScope()
-    var value by remember(selection) {
-        mutableStateOf(TextFieldValue(selection.passage, TextRange(selection.start, selection.end)))
+    val anchor = selection.anchor
+    val inkEnabled = !LocalReduceMotion.current && LocalRenderQuality.current.enhancedMotion
+    // Both the direct action and the note editor confirm exactly once. The latter can
+    // remain open across a reflow, so measure the current placement after it closes.
+    fun confirm(range: TextRange, excerpt: String, note: String, underline: Boolean) {
+        val save = onMark ?: return
+        save(selection.sourceOffset + range.min, selection.sourceOffset + range.max, excerpt, note, underline)
+        if (underline && inkEnabled && anchor != null) {
+            anchor.refresh()
+            if (!anchor.clip.isEmpty) {
+                anchor.placement.trace = ReaderInkTrace(range, anchor.clip.translate(-anchor.origin))
+            }
+        }
     }
-    var note by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf(false) }
+    var editor by remember(selection) { mutableStateOf<SelectionAction?>(null) }
+    if (anchor != null && editor == null) {
+        InlineSelectionOverlay(anchor, allowMark = onMark != null, dismiss = onDismiss) { operation, range ->
+            val excerpt = selection.passage.substring(range.min, range.max)
+            if (excerpt.isBlank()) return@InlineSelectionOverlay
+            when (operation) {
+                SelectionAction.HIGHLIGHT, SelectionAction.UNDERLINE -> {
+                    confirm(range, excerpt, "", operation == SelectionAction.UNDERLINE)
+                    onDismiss()
+                }
+                SelectionAction.NOTE, SelectionAction.CARD -> editor = operation
+                SelectionAction.LOOKUP -> { onDismiss(); onDictionary(excerpt) }
+                SelectionAction.COPY -> {
+                    val copied = try {
+                        context.getSystemService(ClipboardManager::class.java)?.let {
+                            it.setPrimaryClip(ClipData.newPlainText(book, excerpt))
+                            true
+                        } == true
+                    } catch (_: SecurityException) { false }
+                    if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
+                        AppToast.makeText(context, tr(if (copied) "已复制选段" else "无法复制选段"),
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    if (copied) onDismiss()
+                }
+            }
+        }
+        return
+    }
+    // Only an explicit note/card action opens a sheet. The vertical WebView keeps its
+    // own native handles and its existing, manually requested lookup/annotation editor.
+    var value by remember(selection) {
+        mutableStateOf(TextFieldValue(selection.passage,
+            TextRange(anchor?.start ?: selection.start, anchor?.end ?: selection.end)))
+    }
+    var note by remember(selection) { mutableStateOf("") }
+    var editing by remember(selection) { mutableStateOf(editor == SelectionAction.NOTE) }
     var underline by remember { mutableStateOf(false) }
     var close by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     var afterExit by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val start = value.selection.min
-    val end = value.selection.max
+    val stops = remember(value.text) { SelectionStops(value.text) }
+    val start = stops.floor(value.selection.min)
+    val end = if (value.selection.collapsed) start else stops.ceil(value.selection.max)
     val excerpt = value.text.substring(start, end)
     fun exit(action: () -> Unit) {
         afterExit = action
@@ -220,45 +294,53 @@ internal fun ReaderSelectionSheet(
         requestDismiss = close,
         fitKeyboard = true
     ) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 610.dp).verticalScroll(rememberScrollState())
+        Column(Modifier.fillMaxWidth().heightIn(max = if (anchor == null) 610.dp else 430.dp)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(if (editing) "范围批注" else "正文选段"), Modifier.weight(1f),
+                Text(tr(when { editing -> "范围批注"; editor == SelectionAction.CARD -> "摘录卡"; else -> "正文选段" }),
+                    Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge)
                 AppIconButton(Icons.Filled.Close, tr("关闭"), { close = true })
             }
-            Column(
-                Modifier.fillMaxWidth()
-                    .background(colors.surfaceContainer, RoundedCornerShape(16.dp))
-                    .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(tr("选中文字"), style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                // Keep TextFieldValue and selection handles: users can still adjust both endpoints.
-                BasicTextField(value, { value = it }, Modifier.fillMaxWidth(), readOnly = true, maxLines = 7,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PullOutTextButton(onClick = { exit { onDictionary(excerpt) } }, enabled = excerpt.isNotBlank()) {
-                    Text(tr("查词"))
+            if (anchor == null) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(colors.surfaceContainer, RoundedCornerShape(16.dp))
+                        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(tr("选中文字"), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    // Keep TextFieldValue and selection handles: users can still adjust both endpoints.
+                    BasicTextField(value, { value = it }, Modifier.fillMaxWidth(), readOnly = true, maxLines = 7,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface))
                 }
-                PullOutTextButton(onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    if (clipboard != null) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText(book, excerpt))
-                        haptics.perform(HapticKind.SUCCESS)
-                        // Android 13+ already shows its own confirmation.
-                        if (android.os.Build.VERSION.SDK_INT < 33) {
-                            AppToast.makeText(context, tr("已复制选段"), android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        close = true
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    PullOutTextButton(onClick = { exit { onDictionary(excerpt) } }, enabled = excerpt.isNotBlank()) {
+                        Text(tr("查词"))
                     }
-                }, enabled = excerpt.isNotBlank()) { Text(tr("复制")) }
-                if (onMark != null) PullOutTextButton(onClick = { editing = !editing }, enabled = excerpt.isNotBlank()) {
-                    Text(tr("添加批注"))
+                    PullOutTextButton(onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        if (clipboard != null) {
+                            clipboard.setPrimaryClip(ClipData.newPlainText(book, excerpt))
+                            haptics.perform(HapticKind.SUCCESS)
+                            // Android 13+ already shows its own confirmation.
+                            if (android.os.Build.VERSION.SDK_INT < 33) {
+                                AppToast.makeText(context, tr("已复制选段"), android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            close = true
+                        }
+                    }, enabled = excerpt.isNotBlank()) { Text(tr("复制")) }
+                    if (onMark != null) PullOutTextButton(onClick = { editing = !editing }, enabled = excerpt.isNotBlank()) {
+                        Text(tr("添加批注"))
+                    }
                 }
+            } else if (editing) {
+                Text(excerpt, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
             }
             if (editing && onMark != null) {
-                OutlinedTextField(note, { note = it.take(1200) }, Modifier.fillMaxWidth(), maxLines = 5,
+                OutlinedTextField(note, { note = it.readerTextWindow(1200) }, Modifier.fillMaxWidth(), maxLines = 5,
                     label = { Text(tr("笔记（可选）")) })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PullOutTextButton(onClick = { underline = false }) {
@@ -273,36 +355,38 @@ internal fun ReaderSelectionSheet(
                     }
                     Spacer(Modifier.weight(1f))
                     PullOutTextButton(onClick = {
-                        exit { onMark(selection.sourceOffset + start, selection.sourceOffset + end, excerpt, note, underline) }
+                        exit { confirm(TextRange(start, end), excerpt, note, underline) }
                     }, enabled = excerpt.isNotBlank()) { Text(tr("保存")) }
                 }
             }
-            // A bounded preview uses exactly the same line breaks and geometry as the exported card.
-            if (excerpt.isNotBlank()) {
-                val accent = colors.primary.toArgb()
-                val preview by produceState<Bitmap?>(null, book, chapter, excerpt, accent) {
-                    this.value = null
-                    kotlinx.coroutines.delay(140)
-                    this.value = withContext(Dispatchers.Default) {
-                        drawExcerptBitmap(book, chapter, excerpt, accent, scale = .5f)
+            if (editor != SelectionAction.NOTE) {
+                // A bounded preview uses exactly the same line breaks and geometry as the exported card.
+                if (excerpt.isNotBlank()) {
+                    val accent = colors.primary.toArgb()
+                    val preview by produceState<Bitmap?>(null, book, chapter, excerpt, accent) {
+                        this.value = null
+                        kotlinx.coroutines.delay(140)
+                        this.value = withContext(Dispatchers.Default) {
+                            drawExcerptBitmap(book, chapter, excerpt, accent, scale = .5f)
+                        }
+                    }
+                    preview?.let {
+                        Image(it.asImageBitmap(), tr("摘录预览"),
+                            Modifier.fillMaxWidth().heightIn(max = 216.dp).padding(vertical = 8.dp))
                     }
                 }
-                preview?.let {
-                    Image(it.asImageBitmap(), tr("摘录预览"),
-                        Modifier.fillMaxWidth().heightIn(max = 216.dp).padding(vertical = 8.dp))
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PullOutTextButton(onClick = { export(false) }, enabled = excerpt.isNotBlank() && !working) {
+                        Text(tr("分享摘录图片"))
+                    }
+                    PullOutTextButton(onClick = { export(true) }, enabled = excerpt.isNotBlank() && !working) {
+                        Text(tr("保存摘录图片"))
+                    }
+                    if (working) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
+                if (error) Text(tr("无法生成摘录图片"), color = colors.error)
             }
-            HorizontalDivider(color = colors.outlineVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PullOutTextButton(onClick = { export(false) }, enabled = excerpt.isNotBlank() && !working) {
-                    Text(tr("分享摘录图片"))
-                }
-                PullOutTextButton(onClick = { export(true) }, enabled = excerpt.isNotBlank() && !working) {
-                    Text(tr("保存摘录图片"))
-                }
-                if (working) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            }
-            if (error) Text(tr("无法生成摘录图片"), color = colors.error)
         }
     }
 }
@@ -337,7 +421,7 @@ private fun drawExcerptBitmap(book: String, chapter: String, excerpt: String, ac
     }
     val title = layout(book, 42f, ink, 2, android.graphics.Typeface.BOLD)
     val subtitle = layout(chapter, 30f, ink, 2)
-    val passage = layout(excerpt.take(1600), 43f, ink, 24)
+    val passage = layout(excerpt.readerTextWindow(1600), 43f, ink, 24)
     val height = (inset * 2 + title.height + subtitle.height + passage.height + 138).toInt()
     val bitmap = Bitmap.createBitmap((width * scale).toInt(), (height * scale).toInt(), Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)

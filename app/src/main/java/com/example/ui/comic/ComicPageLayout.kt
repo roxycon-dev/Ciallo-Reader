@@ -200,6 +200,7 @@ object ComicPageLayout {
         config: ComicReaderConfig,
         bookState: ComicBookState = ComicBookState(),
         viewport: SizeI? = null,
+        pairingAnchor: Int? = null,
     ): ComicLayout {
         if (pages.isEmpty()) return ComicLayout(emptyList(), emptyMap())
         val rtl = config.direction == ComicDirection.RTL
@@ -277,7 +278,14 @@ object ComicPageLayout {
                 cursor++
             } else {
                 val next = pending.getOrNull(cursor + 1)
-                if (next != null && next.unitSlots.size == 1 && !next.unitSlots[0].wideFull) {
+                // Split one automatic pair BEFORE the new anchor. No source page, front
+                // cover, manual merge or half-scan is inserted, removed or reordered.
+                val nextPage = next?.unitSlots?.singleOrNull()
+                val startNewPair = pairingAnchor != null && nextPage != null && (
+                    (!nextPage.fromSplit && nextPage.slot.rawIndex == pairingAnchor) ||
+                        (nextPage.fromSplit && !cur.unitSlots[0].fromSplit && nextPage.slot.rawIndex > pairingAnchor)
+                    )
+                if (next != null && nextPage != null && !nextPage.wideFull && !startNewPair) {
                     groups.add(cur.unitSlots + next.unitSlots)
                     cursor += 2
                 } else {

@@ -88,11 +88,21 @@ fun CategoryPill(
      * 否则 FlowRow 里的兄弟胶囊会跟着位移甚至换行，手指底下的目标就跑了。
      */
     dropHighlight: Boolean = false,
+    dropPulse: Long = 0L,
 ) {
     val haptics = rememberAppHaptics()
     val hapticEnabled = LocalHapticsEnabled.current
     val reduceMotion = LocalReduceMotion.current
 
+    val squash = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(dropPulse, reduceMotion) {
+        if (dropPulse == 0L || reduceMotion) {
+            squash.snapTo(0f)
+        } else {
+            squash.animateTo(.112f, tween(68))
+            squash.animateTo(0f, spring(dampingRatio = .47f, stiffness = 585f, visibilityThreshold = .001f))
+        }
+    }
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.94f else if (dropHighlight) 1.08f else 1f,
@@ -148,7 +158,12 @@ fun CategoryPill(
             }
             .padding(vertical = 8.dp)
             .height(32.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer {
+                // Area-preserving squash without moving the registered touch target.
+                val ratio = if (reduceMotion) 1f else 1f + squash.value
+                scaleX = scale * ratio
+                scaleY = scale / ratio
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(
                 if (selected || dropHighlight) accent.copy(alpha = bgAlpha)

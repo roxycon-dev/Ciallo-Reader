@@ -7,9 +7,7 @@
 第三方或 vendored Android / Kotlin 源码；许可证见 docs/vendor-licenses/ 和相邻源码头注释。
 
 ## 内容
-- `FluidSlider.kt`
-- `FluidSliderCompose.kt`
-- `README.md`
+旧版 View 与兼容包装已移除。滑条实现现位于 `com/example/ui/components/CialloCrystalSlider.kt`，历史许可保留于 `docs/vendor-licenses/`。
 
 ## 维护提示
 

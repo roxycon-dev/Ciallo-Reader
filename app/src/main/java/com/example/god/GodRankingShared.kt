@@ -1,13 +1,15 @@
 package com.example.god
 
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalWindowInfo
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.components.LocalRenderQuality
 import com.example.i18n.tr
 
 import com.example.ui.components.pullOutClickable
 import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,10 +66,8 @@ class GodTilt {
         internal set
 }
 
-/** 设备是否支持旋转向量传感器（不支持时 UI 隐藏陀螺仪开关）。 */
-fun Context.hasRotationSensor(): Boolean =
-    (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
-        ?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
+/** Keep the same capability gate as the actual sensor registration. */
+fun Context.hasRotationSensor(): Boolean = canObserveGodTilt()
 
 /**
  * 旋转向量传感器 → 倾斜角（低通滤波，幅度 ≤ [maxDeg] 度）。
@@ -76,34 +76,19 @@ fun Context.hasRotationSensor(): Boolean =
 @Composable
 fun rememberGodTilt(enabled: Boolean, maxDeg: Float = 8f): GodTilt {
     val context = LocalContext.current
-    val state = remember { GodTilt() }
-    if (!enabled) return state
-    DisposableEffect(enabled, maxDeg) {
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (sm == null || sensor == null) return@DisposableEffect onDispose { }
-
-        val rotationMatrix = FloatArray(9)
-        val orientation = FloatArray(3)
-        var lastX = 0f
-        var lastY = 0f
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                SensorManager.getOrientation(rotationMatrix, orientation)
-                val rawY = Math.toDegrees(orientation[1].toDouble()).toFloat()  // pitch
-                val rawX = Math.toDegrees(orientation[2].toDouble()).toFloat()  // roll
-                // 一阶低通（α=0.15）：去掉手抖，保留缓慢的倾斜意图
-                lastX += 0.15f * (rawX - lastX)
-                lastY += 0.15f * (rawY - lastY)
-                state.x = lastX.coerceIn(-maxDeg, maxDeg)
-                state.y = lastY.coerceIn(-maxDeg, maxDeg)
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = LocalView.current
+    val rotation = remember(view, LocalConfiguration.current) { view.display?.rotation ?: 0 }
+    val access = rememberWenkuAccessibility()
+    val active = enabled && LocalRenderQuality.current.decorativeEffects &&
+        maxDeg.isFinite() && maxDeg > 0f &&
+        access.decorativeMotion && !access.highContrast && LocalWindowInfo.current.isWindowFocused
+    val state = remember(active, maxDeg, lifecycle, rotation) { GodTilt() }
+    if (active) {
+        DisposableEffect(state, context) {
+            val stop = observeGodTilt(context, lifecycle, state, maxDeg, rotation)
+            onDispose(stop)
         }
-        sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        onDispose { sm.unregisterListener(listener) }
     }
     return state
 }
@@ -242,19 +227,22 @@ fun GodEmptyState(
     message: String = com.example.i18n.tr("还没有神回，读完一话向后滑试试"),
     reduceMotion: Boolean = false,
 ) {
-    val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "emptyFloat")
-    val float by infinite.animateFloat(
-        initialValue = -3f,
-        targetValue = 3f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween<Float>(
-                2600,
-                easing = androidx.compose.animation.core.LinearEasing,
+    val animate = !reduceMotion && com.example.ui.wenku.LocalWenkuPaneVisible.current &&
+        com.example.ui.wenku.rememberWenkuAccessibility().decorativeMotion
+    val float = if (animate) {
+        androidx.compose.animation.core.rememberInfiniteTransition(label = "emptyFloat").animateFloat(
+            initialValue = -3f,
+            targetValue = 3f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween<Float>(
+                    2600,
+                    easing = androidx.compose.animation.core.LinearEasing,
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
             ),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "float",
-    )
+            label = "float",
+        )
+    } else null
     val gold = GodGold.goldGradient(godIsDark())
     val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
 
@@ -266,7 +254,7 @@ fun GodEmptyState(
             modifier = Modifier
                 .width(108.dp)
                 .height(84.dp)
-                .graphicsLayer { translationY = if (reduceMotion) 0f else float * 3f },
+                .graphicsLayer { translationY = (float?.value ?: 0f).dp.toPx() },
         ) {
             val w = size.width
             val h = size.height
@@ -303,7 +291,8 @@ fun GodEmptyState(
         androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
         Text(
             text = message,
-            fontSize = 13.sp,
+            fontFamily = com.example.ui.theme.AppFonts.Serif,
+            fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

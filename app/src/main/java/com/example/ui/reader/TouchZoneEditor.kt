@@ -38,7 +38,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.components.LiquidSlider
+import com.example.ui.components.CialloCrystalSlider
+import com.example.ui.components.CrystalSliderVariant
 import com.example.ui.components.acrylicPanel
 import kotlin.math.*
 
@@ -85,6 +86,15 @@ fun TouchZoneEditor(
     val hapticsEnabled = com.example.ui.feedback.LocalHapticsEnabled.current
     fun edit(zone: TouchZone) { draft = visible.map { if (it.id == zone.id) zone.normalized() else it } }
     fun startCalibration() { trying = false; calibrating = true; completed = false; sample = 0f; controlsExpanded = false }
+    fun applyOneHand(rightHand: Boolean) {
+        val preset = oneHandZones(rightHand)
+        draft = preset
+        resetRequested = false
+        selectedId = preset.last().id
+        calibrating = false
+        completed = false
+        controlsExpanded = false
+    }
     val latestPreview by rememberUpdatedState(onPreview)
     LaunchedEffect(draft, trying) { latestPreview(draft?.takeIf { it.isNotEmpty() }, trying) }
     DisposableEffect(Unit) { onDispose { latestPreview(null, false) } }
@@ -290,6 +300,8 @@ fun TouchZoneEditor(
                     controlsExpanded = true
                 }, enabled = visible.size < 64) { Text(tr("添加分区")) }
                 PullOutTextButton(onClick = { controlsExpanded = !controlsExpanded }) { Text(if (controlsExpanded) tr("收起工具") else tr("分区动作")) }
+                PullOutTextButton(onClick = { applyOneHand(false) }) { Text(tr("左手 L")) }
+                PullOutTextButton(onClick = { applyOneHand(true) }) { Text(tr("右手 L")) }
                 PullOutTextButton(onClick = { calibrating = false; controlsExpanded = false; trying = true }) { Text(tr("试读")) }
                 PullOutIconButton(icon = Icons.Default.OpenInFull, contentDescription = tr("全屏调整"),
                     onClick = { calibrating = false; geometryOnly = true })
@@ -319,8 +331,12 @@ fun TouchZoneEditor(
                         if (allowCalibration && selected.swipe == SwipeAction.PAGE) {
                             if (selected.distanceDp != null) {
                                 Text("触发距离 ${range.roundToInt()} dp", color = colors.primary, fontSize = DesignTokens.TypeCaption)
-                                LiquidSlider(range.coerceIn(12f, 360f), { edit(selected.copy(distanceDp = it)); completed = false },
-                                    valueRange = 12f..360f, formatLabel = { "${it.roundToInt()} dp" })
+                                CialloCrystalSlider(
+                                    value = range.coerceIn(12f, 360f),
+                                    onValueChange = { edit(selected.copy(distanceDp = it)); completed = false },
+                                    variant = CrystalSliderVariant.Compact, contentDescription = tr("触发距离"),
+                                    valueRange = 12f..360f, formatLabel = { "${it.roundToInt()} dp" },
+                                )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
                                 PullOutTextButton(onClick = { startCalibration() }) { Icon(Icons.Default.Gesture, null); Text(tr("校准滑动")) }

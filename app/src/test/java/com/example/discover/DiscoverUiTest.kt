@@ -125,6 +125,11 @@ class DiscoverUiTest {
         compose.onNodeWithContentDescription("关闭分类窗口").assertIsDisplayed()
     }
     private var fixtures = emptyList<FixtureSource>()
+    private var restoreImages: (() -> Unit)? = null
+
+    @org.junit.After fun releaseOfflineImageFixture() {
+        restoreImages?.invoke()
+    }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     internal open class FixtureSource(override val id: String) : ComicSource {
         var discoverCalls = 0
@@ -155,14 +160,22 @@ class DiscoverUiTest {
             .putBoolean("cache", false).apply()
         store.clearCache()
         val manager = SourceManager()
-        coil.Coil.setImageLoader(coil.ImageLoader.Builder(context).components {
+        // The fixture only handles raw file paths. Never let it intercept another test's
+        // file:// gallery requests after the Discover activity is done.
+        val previousImages = coil.Coil.imageLoader(context)
+        val fixtureImages = coil.ImageLoader.Builder(context).components {
             add(coil.intercept.Interceptor { chain ->
                 val bitmap = java.io.File(chain.request.data.toString()).inputStream().use {
                     requireNotNull(android.graphics.BitmapFactory.decodeStream(it))
                 }
                 coil.request.SuccessResult(android.graphics.drawable.BitmapDrawable(context.resources, bitmap), chain.request, coil.decode.DataSource.DISK)
             })
-        }.build())
+        }.build()
+        coil.Coil.setImageLoader(fixtureImages)
+        restoreImages = {
+            coil.Coil.setImageLoader(previousImages)
+            fixtureImages.shutdown()
+        }
         fixtures = if (partialCatalogFixture) listOf(object : FixtureSource("a") {
             override suspend fun discoverCatalog(resolveDynamic: Boolean) = SourceResult.Success(DiscoverCatalog(declared = true, capabilities = mapOf("updates" to listOf("最新"))))
         }, object : FixtureSource("b") {
@@ -331,6 +344,18 @@ class DiscoverUiTest {
         compose.waitForIdle()
         captureScreenRoboImage(java.io.File(directory, name).absolutePath)
     }
+    @Test fun partitionStaysInteractiveWhenTheFilterRowsHaveScrolledAway() {
+        mount(DiscoverLayout.LIST, fontScale = 1.3f)
+        compose.onNodeWithTag("discover_content").performScrollToIndex(7)
+        compose.waitForIdle()
+        compose.onNodeWithText("星海冒险 1").assertDoesNotExist()
+        val partition = hasAnyAncestor(hasTestTag("discover_partition"))
+        compose.onNode(partition and hasText("漫画")).assertIsDisplayed().assertIsSelected()
+        compose.onNode(partition and hasText("小说")).assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNode(partition and hasText("小说")).assertIsDisplayed().assertIsSelected()
+    }
+
     @Test fun switchingBottomTabsRestoresTheScrolledDiscoverPage() {
         mount(DiscoverLayout.LIST)
         val calls = fixtures.sumOf { it.discoverCalls }

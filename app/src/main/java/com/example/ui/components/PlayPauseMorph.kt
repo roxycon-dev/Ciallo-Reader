@@ -65,8 +65,16 @@ private fun PlayPauseGlyph(progress: () -> Float, iconBoxDp: Int, color: () -> C
 }
 
 @Composable
-fun PlayPauseMorphButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, sizeDp: Int = 40) {
-    val reduce = LocalReduceMotion.current
+fun PlayPauseMorphButton(
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    sizeDp: Int = 40,
+    enabled: Boolean = true,
+    description: String = com.example.i18n.tr(if (isPlaying) "暂停" else "播放"),
+    motion: Boolean = true,
+) {
+    val reduce = LocalReduceMotion.current || !motion
     val colors = MaterialTheme.colorScheme
     val morph = animateFloatAsState(if (isPlaying) 1f else 0f,
         if (reduce) snap() else AppMotion.icon(), label = "playPauseShape")
@@ -75,9 +83,9 @@ fun PlayPauseMorphButton(isPlaying: Boolean, onClick: () -> Unit, modifier: Modi
     val ink = if (isPlaying) colors.onPrimary else colors.onSecondary
     Box(modifier.size(sizeDp.dp).semantics {
         role = Role.Button
-        contentDescription = if (isPlaying) "暂停" else "播放"
-    }.clip(CircleShape).drawBehind { drawCircle(background.value) }
-        .clickableWithFeedback(onClick = onClick), contentAlignment = Alignment.Center) {
+        contentDescription = description
+    }.clip(CircleShape).drawBehind { drawCircle(background.value, alpha = if (enabled) 1f else .38f) }
+        .clickableWithFeedback(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
         PlayPauseGlyph({ morph.value }, sizeDp, { ink })
     }
 }

@@ -1,5 +1,8 @@
 package com.example.ui.reader
 
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.ListeningRecord
+import com.example.ui.wenku.ListeningWaveform
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -19,14 +22,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import com.example.ui.components.PlayPauseMorphButton
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -54,6 +54,7 @@ import com.example.data.EdgeVoice
 import kotlinx.coroutines.ensureActive
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
+import com.example.ui.components.CialloCrystalSlider
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.rememberWenkuAccessibility
@@ -74,7 +75,8 @@ internal fun ReaderListeningPanel(
     onFollow: (Boolean) -> Unit,
     onPlay: (Int?) -> Unit,
     onPlayFromReading: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coverUri: String? = null,
 ) {
     val live by manager.state.collectAsStateWithLifecycle()
     val state = if (live.chapter?.bookKey == bookKey) live else live.copy(
@@ -105,6 +107,7 @@ internal fun ReaderListeningPanel(
     var voicePicker by remember(manager) { mutableStateOf(false) }
     val target = state.chapter ?: chapter
     val playing = state.playing || state.preparing
+    val spinning = state.drivesRecord()
     val count = target?.paragraphs?.size ?: 0
     val paragraph = if (state.chapter != null) state.paragraph else chapter?.let(manager::savedParagraph) ?: 0
     var preview by remember(target) { mutableStateOf<Int?>(null) }
@@ -116,13 +119,11 @@ internal fun ReaderListeningPanel(
         Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState())
             .padding(start = 22.dp, end = 22.dp, bottom = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(colors.primaryContainer),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Headphones, null, tint = colors.onPrimaryContainer)
-                }
+                ListeningRecord(bookKey, target?.bookTitle.orEmpty(), coverUri, playing = spinning,
+                    readerSnapshot = true)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(tr("听书"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(target?.bookTitle.orEmpty(), color = colors.onSurfaceVariant,
+                    Text(target?.bookTitle.orEmpty(), fontFamily = AppFonts.Serif, color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AppIconButton(Icons.Filled.Close, tr("关闭"), { close = true })
@@ -130,8 +131,12 @@ internal fun ReaderListeningPanel(
             Spacer(Modifier.height(12.dp))
             Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceVariant.copy(alpha = .68f)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text(target?.title.orEmpty(), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(target?.title.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                            fontFamily = AppFonts.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(8.dp))
+                        ListeningWaveform(spinning, motion && com.example.ui.components.LocalRenderQuality.current.decorativeEffects)
+                    }
                     val excerpt = target?.paragraphs?.getOrNull(selected)?.text
                     if (excerpt != null) {
                         Spacer(Modifier.height(6.dp))
@@ -142,11 +147,14 @@ internal fun ReaderListeningPanel(
                     WenkuReaderProgressSlider(
                         value = selected.toFloat() / last.coerceAtLeast(1),
                         label = tr("本章进度"),
-                        format = { "${(it * last).roundToInt() + 1} / $count" },
+                        format = { if (count == 0) "0 / 0" else "${(it * last).roundToInt() + 1} / $count" },
+                        steps = (last - 1).coerceAtLeast(0),
                         tint = colors.primary,
                         enabled = count > 1,
                         modifier = Modifier.fillMaxWidth(),
                         onValueChange = { preview = (it * last).roundToInt() },
+                        onCancel = { preview = null },
+                        showThumbCallout = false,
                         onCommit = {
                             preview?.let { if (state.chapter == null) queued = it else manager.seek(it) }
                             preview = null
@@ -154,7 +162,8 @@ internal fun ReaderListeningPanel(
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (count > 0) "${selected + 1} / $count ${tr("段")}" else tr("本章没有可朗读的正文"),
-                            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "'tnum','lnum'"),
+                            fontFamily = AppFonts.Default, color = colors.onSurfaceVariant)
                         Text(if (state.buffering != null) tr(state.buffering) else if (state.preparing) tr("正在准备语音") else if (state.playing) tr("朗读中") else if (state.finished && state.chapter != null) tr("本章已播完") else
                             if (state.chapter != null || chapter?.let(manager::savedParagraph) != null) tr("可续听") else "",
                             style = MaterialTheme.typography.labelMedium, color = colors.primary)
@@ -167,11 +176,14 @@ internal fun ReaderListeningPanel(
                     enabled = state.chapter != null && paragraph > 0)
                 PullOutTextButton(onClick = { manager.skipSeconds(-15) }, enabled = state.chapter != null && !state.finished,
                     modifier = Modifier.semantics { contentDescription = tr("后退 15 秒") }) { Text("−15") }
-                AppIconButton(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    tr(if (playing) "暂停" else if (state.chapter != null && !state.finished) "继续听书" else "播放"),
-                    { if (playing) manager.pause() else onPlay(queued); queued = null },
-                    modifier = Modifier.size(62.dp).clip(CircleShape).background(colors.primary),
-                    enabled = count > 0, active = playing, tint = colors.onPrimary, glyphSize = 27.dp)
+                PlayPauseMorphButton(
+                    isPlaying = playing,
+                    description = tr(if (playing) "暂停" else if (state.chapter != null && !state.finished) "继续听书" else "播放"),
+                    onClick = { if (playing) manager.pause() else onPlay(queued); queued = null },
+                    sizeDp = 62,
+                    enabled = count > 0,
+                    motion = motion && com.example.ui.components.LocalRenderQuality.current.decorativeEffects,
+                )
                 PullOutTextButton(onClick = { manager.skipSeconds(15) }, enabled = state.chapter != null && !state.finished,
                     modifier = Modifier.semantics { contentDescription = tr("前进 15 秒") }) { Text("+15") }
                 AppIconButton(Icons.Filled.SkipNext, tr("下一段"), { manager.moveParagraph(1) },
@@ -322,11 +334,17 @@ private fun timerLabel(timer: Int) = when {
 private fun ListeningValue(label: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int,
     onChange: (Float) -> Unit, onCommit: () -> Unit
 ) {
+    val title = tr(label)
+    val format: (Float) -> String = { String.format(Locale.ROOT, "%.2f×", it) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(tr(label), style = MaterialTheme.typography.labelLarge)
-        Text(String.format(Locale.ROOT, "%.2f", value), style = MaterialTheme.typography.labelMedium)
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        Text(format(value), style = MaterialTheme.typography.labelMedium)
     }
-    Slider(value.coerceIn(range), onChange, valueRange = range, steps = steps, onValueChangeFinished = onCommit)
+    CialloCrystalSlider(
+        value = value.coerceIn(range), onValueChange = onChange, valueRange = range, steps = steps,
+        contentDescription = title, anchorValue = 1f, formatLabel = format,
+        onValueChangeFinished = onCommit,
+    )
 }
 
 @Composable

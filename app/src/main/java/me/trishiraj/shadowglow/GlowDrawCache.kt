@@ -59,6 +59,10 @@ internal class RoundRectGlowDrawCache(
             path.addRoundRect(left, top, right, bottom, radius, radius, Path.Direction.CW)
             @Suppress("DEPRECATION")
             path.computeBounds(bounds, true)
+            gpu.pathChanged()
+            // A hardware draw can succeed before the next software fallback.
+            shadow = null
+            previousSigma = Int.MIN_VALUE
             signature = "RR|${((right - left) * 2f).roundToInt()}|${((bottom - top) * 2f).roundToInt()}|${(radius * 2f).roundToInt()}"
         }
         if (sigma.isNaN() || sigma < 0f) { shadow = null; previousSigma = Int.MIN_VALUE; return }
@@ -88,6 +92,7 @@ internal class GlowTrailDrawCache(
     private val length = measure.length
     private val segmentLength = length * trailFraction.coerceIn(.01f, 1f)
     private val segment = Path()
+    private var previousStart = Float.NaN
     private val bounds = RectF()
     private val stroke = Stroke(strokeWidth)
     private val gpu = HardwareGlow()
@@ -95,16 +100,20 @@ internal class GlowTrailDrawCache(
     fun draw(scope: DrawScope, progress: Float, color: Color) {
         if (length <= 0f) return
         val start = (progress * length) % length
-        val end = start + segmentLength
-        segment.rewind()
-        if (end <= length) {
-            measure.getSegment(start, end, segment, true)
-        } else {
-            measure.getSegment(start, length, segment, true)
-            measure.getSegment(0f, end - length, segment, true)
+        if (start != previousStart) {
+            previousStart = start
+            val end = start + segmentLength
+            segment.rewind()
+            if (end <= length) {
+                measure.getSegment(start, end, segment, true)
+            } else {
+                measure.getSegment(start, length, segment, true)
+                measure.getSegment(0f, end - length, segment, true)
+            }
+            @Suppress("DEPRECATION")
+            segment.computeBounds(bounds, true)
+            gpu.pathChanged()
         }
-        @Suppress("DEPRECATION")
-        segment.computeBounds(bounds, true)
         if (gpu.draw(scope, segment, bounds, color.copy(alpha = alpha), sigma, stroke.width)) return
         val resolved = resolveBlurredShadow(segment, bounds, "TRAIL", color.copy(alpha = alpha), sigma,
             0f, 0f, stroke.width, stroke, useCache = false, bucket = ShadowCacheBucket.ANIMATED) ?: return
@@ -118,6 +127,10 @@ internal class GlowTrailDrawCache(
 private class HardwareGlow {
     private var renderer: RenderGlow? = null
     private var failed = false
+    private var pathRevision = 0L
+
+    // A moving path may keep exactly the same integer bounds.
+    fun pathChanged() { pathRevision++ }
 
     fun draw(scope: DrawScope, path: Path, bounds: RectF, color: Color, sigma: Float, width: Float): Boolean {
         if (Build.VERSION.SDK_INT < 31 || failed || !sigma.isFinite() || sigma <= 0f) return false
@@ -125,7 +138,7 @@ private class HardwareGlow {
         if (!canvas.isHardwareAccelerated) return false
         return try {
             val gpu = renderer ?: RenderGlow().also { renderer = it }
-            gpu.draw(canvas, path, bounds, color.toArgb(), sigma, width)
+            gpu.draw(canvas, path, bounds, color.toArgb(), sigma, width, pathRevision)
         } catch (_: RuntimeException) {
             failed = true
             renderer = null
@@ -138,10 +151,17 @@ private class HardwareGlow {
 private class RenderGlow {
     private val node = RenderNode("Ciallo glow")
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val effects = android.util.LruCache<Int, RenderEffect>(64)
+    private val recordingKey = GlowRecordingKey()
     private var lastRadius = -1
 
-    fun draw(canvas: android.graphics.Canvas, path: Path, bounds: RectF, argb: Int, sigma: Float, width: Float): Boolean {
+    // Only immutable, input-free blur effects are shared. Geometry, paint and display
+    // lists remain private to their owners. Keep API 31 types inside this guarded class.
+    private companion object {
+        val effects = android.util.LruCache<Int, RenderEffect>(64)
+    }
+
+    fun draw(canvas: android.graphics.Canvas, path: Path, bounds: RectF, argb: Int, sigma: Float,
+             width: Float, pathRevision: Long): Boolean {
         // Same half-pixel sigma buckets as the software cache; DECAL prevents smearing edges.
         val bucket = (sigma * 2).roundToInt().coerceAtLeast(1)
         val pad = ceil(3f * sigma + width / 2f).toInt() + 1
@@ -157,7 +177,11 @@ private class RenderGlow {
             node.setRenderEffect(effect)
             lastRadius = bucket
         }
-        node.setPosition(left, top, right, bottom)
+        val moved = node.setPosition(left, top, right, bottom)
+        if (recordingKey.matches(pathRevision, argb, width, moved, node.hasDisplayList())) {
+            canvas.drawRenderNode(node)
+            return true
+        }
         paint.color = argb
         paint.style = if (width > 0f) Paint.Style.STROKE else Paint.Style.FILL
         paint.strokeWidth = width
@@ -168,7 +192,24 @@ private class RenderGlow {
         } finally {
             node.endRecording()
         }
+        recordingKey.recorded(pathRevision, argb, width)
         canvas.drawRenderNode(node)
         return true
+    }
+}
+
+/** No per-frame key allocations. Blur is a node property, not a recorded paint operation. */
+internal class GlowRecordingKey {
+    private var recordedPath = Long.MIN_VALUE
+    private var recordedArgb = 0
+    private var recordedWidth = Float.NaN
+
+    fun matches(path: Long, argb: Int, width: Float, moved: Boolean, available: Boolean): Boolean =
+        available && !moved && path == recordedPath && argb == recordedArgb && width == recordedWidth
+
+    fun recorded(path: Long, argb: Int, width: Float) {
+        recordedPath = path
+        recordedArgb = argb
+        recordedWidth = width
     }
 }

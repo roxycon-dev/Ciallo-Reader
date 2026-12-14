@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.components.paperOverscroll
+import com.example.ui.theme.AppFonts
 import com.example.i18n.tr
 
 import androidx.compose.animation.AnimatedContent
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalContext
 import com.example.ui.reader.ReaderSelectionSheet
+import com.example.ui.reader.readerTextWindow
 import com.example.ui.reader.ReaderTextSelection
 import com.example.ui.reader.ReaderMark
 import com.example.ui.reader.readerTextLongPress
@@ -100,7 +103,8 @@ internal fun NovelReaderScreen(
     onRecordTime: (Long) -> Unit = {},
     onSessionEnd: (ReadingSession) -> Unit = {},
     listeningContinuation: (suspend (ListeningChapter) -> ListeningChapter?)? = null,
-    onOpenListeningChapter: ((String) -> Unit)? = null
+    onOpenListeningChapter: ((String) -> Unit)? = null,
+    listeningWork: com.example.source.SearchBook? = null,
 ) {
     ReadingTimerEffect(
         bookId = null,
@@ -108,13 +112,14 @@ internal fun NovelReaderScreen(
         onFlush = onRecordTime,
         onSessionEnd = onSessionEnd
     )
+    com.example.ui.reader.ReaderPaperScope(prefs.readerTheme, prefs) {
     val page = state.page
     var fontSizeSp by remember(prefs) { mutableFloatStateOf(prefs.onlineFontSize) }
     var showBars by remember { mutableStateOf(true) }
     val chrome = rememberWenkuReaderChrome(showBars)
     val motion = rememberWenkuAccessibility().decorativeMotion && LocalWenkuDecorativeMotion.current
     val colors = MaterialTheme.colorScheme
-    val listState = key(page?.chapter?.id) { rememberLazyListState() }
+    val listState = key(listeningBookKey, page?.chapter?.id) { rememberLazyListState() }
     val pane = remember(page, listState) { page?.let { it to listState } }
     val scope = rememberCoroutineScope()
     val canPrevious = hasPrevChapter && !state.loading
@@ -130,9 +135,13 @@ internal fun NovelReaderScreen(
     }
 
     var showListening by remember { mutableStateOf(false) }
-    var dictionaryPassage by remember { mutableStateOf<String?>(null) }
-    var dictionaryWord by remember { mutableStateOf("") }
-    var selection by remember(page?.chapter?.id) { mutableStateOf<ReaderTextSelection?>(null) }
+    // Different works routinely reuse short chapter ids ("1", "2", ...). An editor
+    // and its deferred save must stay attached to the exact same text and work.
+    val textSource = remember(listeningBookKey, page?.chapter?.id, page?.text) { Any() }
+    val liveTextSource by rememberUpdatedState(textSource)
+    var dictionaryPassage by remember(textSource) { mutableStateOf<String?>(null) }
+    var dictionaryWord by remember(textSource) { mutableStateOf("") }
+    var selection by remember(textSource) { mutableStateOf<ReaderTextSelection?>(null) }
     var previewImage by remember(page?.chapter?.id) { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
     val readerBlocks = remember(page) {
         page?.blocks?.ifEmpty { novelTextBlocks(page.text) }.orEmpty()
@@ -150,6 +159,8 @@ internal fun NovelReaderScreen(
     }
     var marks by remember(markStore) { mutableStateOf(markStore.load()) }
     var showMarks by remember(markStore) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(showBars && !showListening && !showMarks &&
+        selection == null && dictionaryPassage == null && previewImage == null) { showBars = false }
     val visibleMarks = remember(page?.text, marks) {
         val text = page?.text.orEmpty()
         marks.filter { it.mark.start >= 0 && it.mark.end <= text.length &&
@@ -160,9 +171,12 @@ internal fun NovelReaderScreen(
     val listening by rememberBodyPlayback(ttsManager.state, listeningBookKey, page?.chapter?.id, followListening)
     val ownsListening = listening.chapter?.bookKey == listeningBookKey
     val isListening = ownsListening && (listening.playing || listening.preparing)
-    val listeningChapter = remember(page, listeningBookKey, bookTitle) {
+    val listeningChapter = remember(page, listeningBookKey, bookTitle, listeningWork) {
         page?.let { ListeningChapter(listeningBookKey, it.chapter.id, bookTitle.orEmpty(), it.chapter.title,
-            spokenParagraphs(it.text)) }
+            spokenParagraphs(it.text), listeningWork?.let { work ->
+                com.example.data.ListeningOnlineBook(work.sourceId, work.id, work.author, work.cover)
+                    .takeIf { origin -> origin.key == listeningBookKey }
+            }) }
     }
     val activeParagraph = listening.paragraph.takeIf {
         isListening && followListening && listening.chapter?.chapterKey == page?.chapter?.id
@@ -278,7 +292,7 @@ internal fun NovelReaderScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(bookTitle ?: "阅读", fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        Text(bookTitle ?: "阅读", fontFamily = AppFonts.Serif, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text(title, color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
@@ -295,7 +309,7 @@ internal fun NovelReaderScreen(
                     AppIconButton(Icons.AutoMirrored.Filled.MenuBook, tr("词典查词"), {
                         val paragraphs = listeningChapter?.paragraphs.orEmpty()
                         dictionaryPassage = paragraphs.drop((listState.firstVisibleItemIndex - 1).coerceAtLeast(0))
-                            .take(6).joinToString("\n") { it.text }.take(1200)
+                            .take(6).joinToString("\n") { it.text }.readerTextWindow(1200)
                     }, enabled = page != null)
                     AppIconButton(if (isListening) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
                         tr("听书模式"), { followListening = ttsManager.followText; showListening = true },
@@ -396,6 +410,7 @@ internal fun NovelReaderScreen(
                     marks.forEach { item ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).pullOutClickable {
+                                showBars = false
                                 target = item.mark.start
                                 close = true
                             }.padding(vertical = 8.dp)) {
@@ -417,12 +432,18 @@ internal fun NovelReaderScreen(
                 onDismiss = { selection = null },
                 onDictionary = { word -> dictionaryWord = word; dictionaryPassage = word },
                 onMark = { start, end, text, note, underline ->
-                    marks = markStore.save(marks, start, end, text, note, underline)
+                    val raw = page?.text
+                    if (liveTextSource === textSource && raw != null &&
+                        start >= 0 && end in (start + 1)..raw.length && end - start == text.length &&
+                        raw.regionMatches(start, text, 0, text.length)) {
+                        marks = markStore.save(marks, start, end, text, note, underline)
+                    }
                 })
         }
         dictionaryPassage?.let { ReaderDictionarySheet(it, dictionaryWord,
             onDismiss = { dictionaryPassage = null; dictionaryWord = "" }) }
     }
+    } // reader paper scope
 }
 
 private data class OnlineNovelRow(
@@ -466,17 +487,22 @@ private fun OnlineNovelBody(
     }
     val input = if (active) Modifier.pullOutClickable(onClickLabel = tr("切换阅读控件"), onClick = onToggleChrome)
         else Modifier.clearAndSetSemantics { }.wenkuBlockPointer()
+    val body = com.example.ui.reader.readerBodyStyle(
+        MaterialTheme.typography.bodyLarge, AppFonts.ReadingSansSerif, fontSizeSp, fontSizeSp * 1.75f,
+        colors.onSurface, com.example.ui.theme.LocalAppDarkTheme.current, android.os.Build.VERSION.SDK_INT,
+    )
     WenkuLoadedContentSequence(contentKey = page.chapter.id, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().then(input)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = com.example.ui.reader.ReaderColumnWidth).fillMaxSize()
+                .paperOverscroll(enabled = active),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 80.dp, bottom = 132.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "title") {
                 Column(if (motion) Modifier.wenkuReveal(0) else Modifier) {
-                    Text(page.chapter.title, fontSize = (fontSizeSp + 4).sp, fontWeight = FontWeight.Bold,
+                    Text(page.chapter.title, fontFamily = AppFonts.Serif, fontSize = (fontSizeSp + 4).sp, fontWeight = FontWeight.Bold,
                         color = colors.onSurface)
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .4f))
@@ -502,8 +528,8 @@ private fun OnlineNovelBody(
                             append(paragraph)
                             addReaderMarks(marks, offset, length)
                             if (highlighted == row.speechIndex) addStyle(SpanStyle(background = colors.primary.copy(alpha = .16f)), 0, length)
-                        }, fontSize = fontSizeSp.sp, lineHeight = (fontSizeSp * 1.75f).sp,
-                        fontWeight = if (row.block.isHeading) FontWeight.SemiBold else FontWeight.Normal,
+                        }, style = body,
+                        fontWeight = if (row.block.isHeading) FontWeight.SemiBold else body.fontWeight,
                         color = colors.onSurface.copy(alpha = .9f),
                         onTextLayout = { layout = it },
                         modifier = (if (motion) Modifier.wenkuReveal(index + 1) else Modifier)
@@ -607,6 +633,7 @@ private fun OnlineNovelControls(
                 WenkuReaderProgressSlider(
                     value = value, label = tr("本章进度"), format = { "${(it * 100).roundToInt()}%" },
                     tint = colors.onSurface, enabled = scrollable, modifier = Modifier.weight(1f),
+                    showThumbCallout = false, onCancel = { preview = null },
                     onValueChange = { preview = it },
                     onCommit = {
                         val target = preview
@@ -618,16 +645,14 @@ private fun OnlineNovelControls(
             }
         }
         WenkuReaderChromeLayer(chrome, visible, part = WenkuReaderChromePart.Dock) {
-            val label = preview?.let { "$title · ${(it * 100).roundToInt()}%" } ?: title
-            Text(
-                label,
-                Modifier.fillMaxWidth().wenkuReaderCapsule(colors.background.copy(alpha = .97f), colors.outlineVariant)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = colors.onSurface,
-                fontSize = 13.sp
-            )
+            com.example.ui.reader.ReaderProgressDock(
+                preview = preview?.let { com.example.ui.reader.previewLabel(it, pages = 0) },
+                paper = colors.background.copy(alpha = .97f), outline = colors.outlineVariant,
+                ink = colors.onSurface,
+            ) {
+                Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurface, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -635,7 +660,7 @@ private fun OnlineNovelControls(
 @Composable
 private fun OnlineNovelSkeleton(title: String, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 80.dp)) {
-        Text(title, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, fontFamily = AppFonts.Serif, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(16.dp))
         repeat(12) { index ->
             WenkuSkeletonBlock(

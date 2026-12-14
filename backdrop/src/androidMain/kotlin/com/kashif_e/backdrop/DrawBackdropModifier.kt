@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -15,6 +16,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -161,7 +163,7 @@ private class DrawBackdropElement(
 
     override fun create(): DrawBackdropNode {
         return DrawBackdropNode(
-            backdrop = backdrop,
+            initialBackdrop = backdrop,
             shapeProvider = shapeProvider,
             effects = effects,
             layerBlock = layerBlock,
@@ -231,7 +233,7 @@ private class DrawBackdropElement(
 }
 
 private class DrawBackdropNode(
-    var backdrop: Backdrop,
+    initialBackdrop: Backdrop,
     var shapeProvider: ShapeProvider,
     var effects: BackdropEffectScope.() -> Unit,
     var layerBlock: (GraphicsLayerScope.() -> Unit)?,
@@ -243,6 +245,10 @@ private class DrawBackdropNode(
 ) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
 
     override val shouldAutoInvalidate: Boolean = false
+
+    // The draw pass is inside the clipped child layer created in measure(). Track its source
+    // there: changing just the effects or invalidating the outer node can leave stale pixels.
+    var backdrop: Backdrop by mutableStateOf(initialBackdrop, referentialEqualityPolicy())
 
     private val effectScope =
         object : BackdropEffectScopeImpl() {
@@ -287,7 +293,11 @@ private class DrawBackdropNode(
 
     private val drawBackdropLayer: DrawScope.() -> Unit = {
         val layer = graphicsLayer
-        if (layer != null) {
+        // A bitmap capture can use software even when this View and its next frame are hardware.
+        // On Q+ drawLayer delegates to Canvas.drawRenderNode, illegal on software. Leave surface,
+        // content and foreground intact; never disable the hardware layer on subsequent frames.
+        if (layer != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                drawContext.canvas.nativeCanvas.isHardwareAccelerated)) {
             val padding = padding
 
             recordLayer(

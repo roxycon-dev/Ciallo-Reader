@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -67,74 +66,105 @@ class FoldMotionParityTest {
         }
     }
 
-    @Test fun sliderCpuTenAlternatingPairs() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val old = BaselineLiquidSliderView(context)
-        val next = LiquidSliderView(context)
-        old.configure(0f..1f, 7, true, false, .05f, 0xff417c67.toInt(), false, false, false)
-        next.configure(0f..1f, 7, true, false, .05f, 0xff417c67.toInt(), false, false, false)
-        old.layout(0, 0, 411, 110); next.layout(0, 0, 411, 110)
-        old.setValues(.2f, .8f); next.setValues(.2f, .8f)
-        val bitmap = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
-        val cpuTime = Class.forName("java.lang.management.ThreadMXBean").getMethod("getCurrentThreadCpuTime")
-        fun now() = cpuTime.invoke(bean) as Long
-        fun sample(baseline: Boolean): Long {
-            val start = now()
-            repeat(1600) { frame ->
-                val value = if (frame % 40 < 20) .15f else .6f
-                if (baseline) { old.setValues(value, .9f); old.advancePhysics(1f / 120); old.draw(canvas) }
-                else { next.setValues(value, .9f); next.advancePhysics(1f / 120); next.draw(canvas) }
+    // The new ruler has different artwork and no View.draw/advancePhysics loop. Don't
+    // compare dissimilar CPU samples or publish self-comparison pixels as an improvement.
+    @Test fun sliderAgreesWithTheFrozenTouchAndCommitContract() {
+        data class Probe(val ranged: Boolean, val reversed: Boolean, val fraction: Float)
+        val probes = buildList {
+            for (range in listOf(false, true)) for (reverse in listOf(false, true)) {
+                for (fraction in listOf(.05f, .375f, .625f, .95f)) add(Probe(range, reverse, fraction))
             }
-            return now() - start
         }
-        repeat(2) { sample(true); sample(false) }
-        val before = mutableListOf<Long>(); val after = mutableListOf<Long>()
-        repeat(10) { pair ->
-            if (pair % 2 == 0) { before.add(sample(true)); after.add(sample(false)) }
-            else { after.add(sample(false)); before.add(sample(true)) }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var index by mutableIntStateOf(0)
+        var value = .25f
+        var end = .75f
+        var commits = 0
+        compose.setContent {
+            MaterialTheme {
+                key(index) {
+                    val probe = probes[index]
+                    CialloCrystalSlider(
+                        .25f, { value = it }, Modifier.width(411.dp).testTag("crystal"),
+                        steps = 7, reverse = probe.reversed, minGap = .125f,
+                        rangeEnd = if (probe.ranged) .75f else null,
+                        onRangeChange = { a, b -> value = a; end = b }, onValueChangeFinished = { commits++ },
+                    )
+                }
+            }
         }
-        File(out, "slider-cpu.json").writeText("{\"framesPerSample\":1600,\"baselineNs\":${before},\"optimizedNs\":${after}}")
-        old.stop(); next.stop(); bitmap.recycle()
+        for ((n, probe) in probes.withIndex()) {
+            compose.runOnIdle { index = n; value = .25f; end = .75f; commits = 0 }
+            val physical = if (probe.reversed) 1f - probe.fraction else probe.fraction
+            val px = 26f + (411 - 52) * physical
+            var expected = .25f
+            var expectedEnd = .75f
+            var expectedCommits = 0
+            val old = BaselineLiquidSliderView(context)
+            try {
+                old.configure(0f..1f, 7, true, probe.reversed, .125f, 0xff417c67.toInt(), false, false, false)
+                old.layout(0, 0, 411, 110)
+                old.setValues(.25f, if (probe.ranged) .75f else null)
+                old.change = { a, b -> expected = a; if (probe.ranged) expectedEnd = b }
+                old.finished = { expectedCommits++ }
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(1000L, 1000L + 32L * action, action, px, 68f, 0)
+                    try { old.onTouchEvent(event) } finally { event.recycle() }
+                }
+            } finally {
+                old.stop()
+            }
+            compose.onNodeWithTag("crystal").performTouchInput { click(center.copy(x = px)) }
+            compose.runOnIdle {
+                assertEquals("$probe baseline must move", 1, expectedCommits)
+                assertEquals("$probe commit", expectedCommits, commits)
+                assertEquals("$probe start", expected, value, .001f)
+                assertEquals("$probe end", expectedEnd, end, .001f)
+            }
+        }
+        File(out, "slider-behavior.txt").writeText("${probes.size} matched value and commit transactions")
     }
 
-    @Test fun sliderEveryPhysicsFrameMatchesFrozenRenderer() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        var frames = 0
-        for (ranged in listOf(false, true)) for (dark in listOf(false, true)) for (reverse in listOf(false, true)) {
-            val old = BaselineLiquidSliderView(context)
-            val next = LiquidSliderView(context)
-            old.configure(0f..1f, 7, true, reverse, .05f, 0xff417c67.toInt(), dark, false, false)
-            next.configure(0f..1f, 7, true, reverse, .05f, 0xff417c67.toInt(), dark, false, false)
-            old.layout(0, 0, 411, 110); next.layout(0, 0, 411, 110)
-            old.setValues(.2f, if (ranged) .8f else null); next.setValues(.2f, if (ranged) .8f else null)
-            val a = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
-            val b = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
-            val ca = Canvas(a); val cb = Canvas(b)
-            repeat(72) { frame ->
-                val action = when (frame) { 10 -> MotionEvent.ACTION_DOWN; 18 -> MotionEvent.ACTION_MOVE; 22 -> MotionEvent.ACTION_UP; else -> null }
-                if (action != null) {
-                    for (view in listOf(old, next)) {
-                        val event = MotionEvent.obtain(1000L, 1000L + frame * 16, action,
-                            if (frame == 10) 140f else 260f, 68f, 0)
-                        view.onTouchEvent(event); event.recycle()
+    @Test fun sliderShowsTheSameRestingArtworkAtEveryQualityTier() {
+        var quality by mutableStateOf(RenderQuality.HIGH)
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalRenderQuality provides quality) {
+                    Column(Modifier.width(320.dp).background(Color.White).testTag("panel")) {
+                        for (variant in CrystalSliderVariant.entries) {
+                            CialloCrystalSlider(
+                                .25f, {}, steps = 7, variant = variant,
+                                rangeEnd = if (variant == CrystalSliderVariant.Range) .75f else null,
+                                onRangeChange = { _, _ -> },
+                            )
+                        }
                     }
                 }
-                if (frame == 2 || frame == 28) {
-                    val v = if (frame == 2) .6f else .15f
-                    old.setValues(v, if (ranged) .9f else null); next.setValues(v, if (ranged) .9f else null)
-                }
-                val dt = if (frame % 3 == 0) 1f / 60 else 1f / 120
-                assertEquals(old.advancePhysics(dt), next.advancePhysics(dt))
-                a.eraseColor(android.graphics.Color.TRANSPARENT); b.eraseColor(android.graphics.Color.TRANSPARENT)
-                old.draw(ca); next.draw(cb)
-                compare(a, b, "slider-$ranged-$dark-$reverse-$frame")
-                frames++
             }
-            old.stop(); next.stop(); a.recycle(); b.recycle()
         }
-        File(out, "slider-frames.txt").writeText("$frames exact frames")
+        var reference: Bitmap? = null
+        try {
+            for (tier in RenderQuality.entries) {
+                compose.runOnIdle { quality = tier }
+                compose.waitForIdle()
+                val file = File(out, "crystal-tier-$tier.png")
+                compose.onNodeWithTag("panel").captureRoboImage(
+                    file.absolutePath, roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record)
+                )
+                val shot = requireNotNull(android.graphics.BitmapFactory.decodeFile(file.absolutePath))
+                val initial = reference
+                if (initial == null) {
+                    assertNotEquals("Empty slider image", shot.getPixel(0, 0), shot.getPixel(100, 24))
+                    reference = shot
+                } else try {
+                    compare(initial, shot, "crystal-tier-$tier")
+                } finally {
+                    shot.recycle()
+                }
+            }
+        } finally {
+            reference?.recycle()
+        }
     }
 
     @Test fun switchColorSquishAndReversalsMatchFrozenFrames() {

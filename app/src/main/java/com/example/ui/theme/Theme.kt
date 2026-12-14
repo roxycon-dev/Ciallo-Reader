@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import com.example.ui.feedback.LocalAppHaptics
+import com.example.ui.feedback.rememberSystemHaptics
 import com.example.ui.wenku.WenkuTokens as Paper
 
 val LocalAppDarkTheme = staticCompositionLocalOf { false }
@@ -50,7 +52,7 @@ internal fun paperColorScheme(dark: Boolean, primaryIndex: Int, secondaryIndex: 
     val primary = if (dark) night else day
     val accents = if (dark) darkSecondaryColors else BaseSecondaryColors
     val secondary = accents.getOrElse(secondaryIndex) { accents[2] }
-    val gold = if (dark) Color(0xFFE0C07A) else Color(0xFF885811)
+    val gold = if (dark) ChampagneGold else BronzeGold
     val error = if (dark) Color(0xFFFFB4AA) else Color(0xFFAE2923)
     val surface = if (dark) Paper.PanelDark else Paper.PanelLight
     val ink = if (dark) Paper.InkDark else Paper.InkLight
@@ -103,7 +105,11 @@ fun MyApplicationTheme(
         // 2026-09-21：Android 滚动容器默认带“边缘发光”（overscroll glow），
         // iOS 的 UIScrollView 没有这个效果（它用回弹而非光晕），这是滚动时
         // 一眼能看出的安卓味来源。全局关掉后，长列表/书架的滚动观感明显接近 iOS。
-        CompositionLocalProvider(LocalOverscrollConfiguration provides null, LocalAppDarkTheme provides darkTheme) {
+        CompositionLocalProvider(
+            LocalOverscrollConfiguration provides null,
+            LocalAppDarkTheme provides darkTheme,
+            LocalAppHaptics provides rememberSystemHaptics()
+        ) {
             content()
         }
     }

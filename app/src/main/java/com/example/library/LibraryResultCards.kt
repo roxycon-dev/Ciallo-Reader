@@ -6,6 +6,9 @@
 
 package com.example.library
 
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.asImageBitmap
@@ -14,7 +17,8 @@ import coil.compose.AsyncImage
 import com.example.ui.components.CatalogAnchor
 import com.example.ui.components.LocalCatalogFlights
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -27,24 +31,18 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,7 +50,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +76,8 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.PlayPauseMorphButton
 import com.example.ui.components.SourceAvatar
 import com.example.ui.components.pullOutClickable
-import com.example.ui.theme.MintPrimary
+import com.example.ui.components.CompletionGlyph
+import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
 import me.trishiraj.shadowglow.consistentShadow
@@ -158,26 +161,31 @@ fun LibraryBookCard(
     onStartDownload: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
-    onCancelDownload: () -> Unit
+    onOpenDownloads: () -> Unit,
+    onOpenDetails: () -> Unit,
 ) {
+    val flights = LocalCatalogFlights.current
+    val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
+    val reduced = rememberWenkuAccessibility().reduceMotion
+    // Only an explicit download/retry can queue bytes. A tap anywhere else
+    // (including on a completed transfer) opens the catalog/detail target.
+    val details = {
+        flights?.launch(book.sourceId, book.id, anchor)
+        onOpenDetails()
+    }
     GlassCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp)
+        modifier = modifier.fillMaxWidth().testTag("library_book_card"),
+        shape = PaperCrystal.Panel,
+        onClick = details,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp)
         ) {
-            // Cover：无封面或加载失败时显示占位（书名首字 + 格式）
-            Box(
-                modifier = Modifier
-                    .width(80.dp)
-                    .height(110.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Gray.copy(alpha = 0.2f))
-            ) {
-                ResultCover(book, imageLoader, coverHeaders)
+            BookCoverFrame(Modifier.width(80.dp).height(110.dp)
+                .onGloballyPositioned { anchor.coordinates = it }) {
+                ResultCover(book, imageLoader, coverHeaders, anchor)
                 // ♡ 收藏入口：不进详情也能加入「我喜欢的」
                 SearchResultFavoriteButton(
                     favorite = favorite,
@@ -192,10 +200,10 @@ fun LibraryBookCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = book.title,
+                    text = book.title, fontFamily = AppFonts.Serif, color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(4.dp))
@@ -221,175 +229,63 @@ fun LibraryBookCard(
                         book.language?.takeIf { it.isNotBlank() }?.let { add(it) }
                     }
                     Text(
-                        text = "格式：${book.displayFormat()}${if (extras.isNotEmpty()) " · " + extras.joinToString(" · ") else ""}",
+                        text = "${book.displayFormat()}${if (extras.isNotEmpty()) " · " + extras.joinToString(" · ") else ""}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MintPrimary
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // Continuous samples and pause/resume share a slot. Using the value as a
+                // transition key would create a stack of outgoing click targets for every byte tick.
                 AnimatedContent(
                     targetState = downloadState,
+                    contentKey = { if (it is DownloadState.Paused) DownloadState.Downloading::class else it::class },
                     transitionSpec = {
-                        (fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)))
-                            .togetherWith(fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing)))
+                        if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                        else fadeIn(tween(145)) togetherWith fadeOut(tween(90))
                     },
-                    label = "download_state_transition"
+                    label = "libraryTransferStatus",
                 ) { state ->
                     when (state) {
-                        is DownloadState.Idle -> {
+                        DownloadState.Idle -> AppActionButton(
+                            text = if (comicMode) tr("阅读") else tr("下载"),
+                            onClick = if (comicMode) details else onStartDownload,
+                            enabled = downloadState is DownloadState.Idle,
+                            variant = AppButtonVariant.Primary,
+                            buttonSize = AppButtonSize.Small,
+                            icon = if (comicMode) Icons.Filled.MenuBook else Icons.Default.Download,
+                            modifier = Modifier.testTag("download_button_idle"),
+                        )
+                        is DownloadState.Error -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             AppActionButton(
-                                text = if (comicMode) com.example.i18n.AppLocale.t("阅读") else com.example.i18n.AppLocale.t("下载"),
-                                onClick = onStartDownload,
-                                variant = AppButtonVariant.Primary,
-                                buttonSize = AppButtonSize.Small,
-                                icon = if (comicMode) Icons.Filled.MenuBook else Icons.Default.Download,
-                                modifier = Modifier.testTag("download_button_idle")
+                                text = tr("重试"), onClick = if (comicMode) details else onStartDownload,
+                                enabled = downloadState is DownloadState.Error,
+                                variant = AppButtonVariant.Primary, buttonSize = AppButtonSize.Small,
+                                icon = Icons.Default.Refresh, modifier = Modifier.testTag("download_button_retry"),
                             )
+                            Text(state.message.ifBlank { tr("下载失败") }, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        is DownloadState.Error -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AppActionButton(
-                                    text = com.example.i18n.AppLocale.t("重试"),
-                                    onClick = onStartDownload,
-                                    variant = AppButtonVariant.Primary,
-                                    buttonSize = AppButtonSize.Small,
-                                    icon = Icons.Default.Refresh,
-                                    modifier = Modifier.testTag("download_button_retry")
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ErrorOutline,
-                                        contentDescription = com.example.i18n.AppLocale.t("错误"),
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "下载失败: ${state.message}",
-                                        color = MaterialTheme.colorScheme.error,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                        DownloadState.Pending, is DownloadState.Downloading, is DownloadState.Paused -> {
+                            FlowRow(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(downloadStatusLabel(state), Modifier.align(Alignment.CenterVertically),
+                                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    LibraryTransferButton(state, onPauseDownload, onResumeDownload)
+                                    AppIconButton(Icons.Default.Download, tr("查看进度"), onClick = onOpenDownloads,
+                                        wenkuSymbol = WenkuSymbol.Download, glyphSize = 19.dp)
                                 }
                             }
                         }
-                        is DownloadState.Pending -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                com.example.ui.components.AppProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(com.example.i18n.AppLocale.t("正在准备..."), fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                AppIconButton(onClick = onCancelDownload, modifier = Modifier.size(24.dp)) {
-                                    com.example.ui.wenku.WenkuIcon(
-                                        com.example.ui.wenku.WenkuSymbol.Close,
-                                        size = 15.dp,
-                                        tint = Color.Gray
-                                    )
-                                }
-                            }
-                        }
-                        is DownloadState.Downloading, is DownloadState.Paused -> {
-                            val isPaused = state is DownloadState.Paused
-                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (isPaused) {
-                                            Icon(Icons.Default.Pause, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(14.dp))
-                                        } else {
-                                            com.example.ui.components.AppProgressIndicator(
-                                                progress = {
-                                                    (state as? DownloadState.Downloading)?.progress ?: 0f
-                                                },
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isPaused) com.example.i18n.AppLocale.t("已暂停") else {
-                                                val p = (state as? DownloadState.Downloading)?.progress ?: 0f
-                                                "下载中: ${(p * 100).toInt()}%"
-                                            },
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isPaused) Color.Gray else MaterialTheme.colorScheme.secondary
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        // 同一槽位：暂停↔继续时形变动画不重置
-                                        PlayPauseMorphButton(
-                                            isPlaying = !isPaused,
-                                            onClick = if (isPaused) onResumeDownload else onPauseDownload,
-                                            sizeDp = 30
-                                        )
-                                        AppIconButton(onClick = onCancelDownload, modifier = Modifier.size(30.dp)) {
-                                            com.example.ui.wenku.WenkuIcon(
-                                                com.example.ui.wenku.WenkuSymbol.Close,
-                                                size = 17.dp,
-                                                tint = Color.Gray
-                                            )
-                                        }
-                                    }
-                                }
-                                if (!isPaused) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            (state as? DownloadState.Downloading)?.progress ?: 0f
-                                        },
-                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                                        color = MaterialTheme.colorScheme.secondary,
-                                        trackColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
-                                    )
-                                }
-                            }
-                        }
-                        is DownloadState.Success -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = com.example.i18n.AppLocale.t("已完成"),
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = com.example.i18n.AppLocale.t("已存入书架"),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
+                        is DownloadState.Success -> Row(
+                            Modifier.heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            CompletionGlyph(MaterialTheme.colorScheme.primary, Modifier.size(21.dp))
+                            Text(tr("已存入书架"), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -398,16 +294,37 @@ fun LibraryBookCard(
     }
 }
 
+/** One uninterrupted morph with the same ring geometry as the downloads panel.
+ * Paused unknown-length tasks keep a stationary track rather than spinning. */
+@Composable
+internal fun LibraryTransferButton(state: DownloadState, onPause: () -> Unit, onResume: () -> Unit) {
+    if (state is DownloadState.Pending) {
+        Spacer(Modifier.size(48.dp).downloadRing(null))
+        return
+    }
+    val paused = state is DownloadState.Paused
+    val fill = state.libraryProgress() ?: if (paused) 0f else null
+    PlayPauseMorphButton(
+        isPlaying = !paused,
+        onClick = if (paused) onResume else onPause,
+        modifier = Modifier.size(48.dp).downloadRing(fill, diameterDp = 40.dp).padding(8.dp),
+        sizeDp = 32,
+        description = if (paused) tr("继续下载") else tr("暂停"),
+    )
+}
+
 /** AsyncImage resolves the bounded physical size from its constraints. No nested
- * subcomposition, no unbounded original decode, no reduction to RGB565. */
+ * subcomposition, no unbounded original decode, no reduction to RGB565.
+ * Return true only when a photo needs the grid's overlay caption. */
 @Composable
 private fun ResultCover(
-    book: SearchBook, imageLoader: ImageLoader, headers: Map<String, String>, anchor: CatalogAnchor? = null
-) {
+    book: SearchBook, imageLoader: ImageLoader, headers: Map<String, String>, anchor: CatalogAnchor? = null,
+    grid: Boolean = false,
+): Boolean {
     val url = book.cover
     if (url.isNullOrBlank()) {
-        BookCoverPlaceholder(book)
-        return
+        BookCoverPlaceholder(book, anchor, grid)
+        return false
     }
     val context = LocalContext.current
     val request = remember(context, url, headers) {
@@ -425,24 +342,40 @@ private fun ResultCover(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        if (fallback && !loaded) BookCoverPlaceholder(book)
+        if (fallback && !loaded) BookCoverPlaceholder(book, anchor, grid)
         AsyncImage(
             model = request, imageLoader = imageLoader,
-            contentDescription = book.title, contentScale = ContentScale.Crop,
+            contentDescription = if (grid) null else book.title, contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
             onSuccess = { state ->
                 loaded = true
                 anchor?.image = (state.result.drawable as? android.graphics.drawable.BitmapDrawable)
                     ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
             },
-            onError = { loaded = false; fallback = true; anchor?.image = null }
+            onError = {
+                if (!fallback || loaded) anchor?.image = null
+                loaded = false
+                fallback = true
+            }
         )
     }
+    return loaded
 }
 
 @Composable
-private fun BookCoverPlaceholder(book: SearchBook) {
-    com.example.ui.wenku.EditorialCover(book.title, book.author, book.displayFormat().take(6))
+private fun BookCoverPlaceholder(book: SearchBook, anchor: CatalogAnchor?, grid: Boolean) {
+    if (grid) {
+        // The generated artwork already typesets title + author. Keep those readable
+        // to accessibility and leave the format to the real source badge above it.
+        Box(Modifier.fillMaxSize().clearAndSetSemantics {
+            text = AnnotatedString(book.title)
+            if (book.author.isNotBlank()) stateDescription = book.author
+        }) {
+            com.example.ui.wenku.EditorialCover(book.title, book.author, "") { anchor?.image = it }
+        }
+    } else {
+        com.example.ui.wenku.EditorialCover(book.title, book.author, book.displayFormat().take(6)) { anchor?.image = it }
+    }
 }
 
 private fun SearchBook.displayFormat(): String {
@@ -507,7 +440,8 @@ internal fun StaggeredComicCard(
     // Lazy item placement owns appearance; scrolling back to a card must not replay it.
     val enterAlpha = 1f
     val enterSlide = 0f
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = PaperCrystal.BookShape
+    val shade = PaperCrystal.coverShadow(Color(com.example.ui.wenku.coverCloth(book.title)))
     val formatBadge = remember(book, novel) {
         listOfNotNull(
             book.comicId?.takeIf { it.isNotBlank() }?.let { "#$it" },
@@ -526,8 +460,8 @@ internal fun StaggeredComicCard(
             .consistentShadow(
                 elevation = 8.dp,
                 shape = cardShape,
-                ambientColor = Color.Black,
-                spotColor = Color.Black,
+                ambientColor = shade,
+                spotColor = shade,
                 drawOpacity = { shadowAlpha }
             )
             .clip(cardShape)
@@ -535,55 +469,50 @@ internal fun StaggeredComicCard(
                 interactionSource = interaction,
                 indication = null,
                 onClick = {
-                    if (!novel) flights?.launch(book.sourceId, book.id, anchor)
+                    flights?.launch(book.sourceId, book.id, anchor)
                     onClick()
                 }
             )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(coverRatio)
-                .onGloballyPositioned { anchor.coordinates = it }
-                .clip(cardShape)
-                .background(Color.Gray.copy(alpha = 0.15f))
-        ) {
-            ResultCover(book, imageLoader, coverHeaders, anchor)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.40f)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+        BookCoverFrame(Modifier.fillMaxWidth().aspectRatio(coverRatio)
+            .onGloballyPositioned { anchor.coordinates = it }) {
+            if (ResultCover(book, imageLoader, coverHeaders, anchor, grid = true)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.40f)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+                            )
                         )
-                    )
-            )
-            // 标题 + 作者压在遮罩上
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = book.title,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.consistentShadow(2.dp, RoundedCornerShape(4.dp))
                 )
-                if (book.author.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                // 标题 + 作者压在遮罩上
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
                     Text(
-                        text = book.author,
-                        color = Color.White.copy(alpha = 0.70f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = book.title, fontFamily = AppFonts.Serif,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.consistentShadow(2.dp, RoundedCornerShape(4.dp))
                     )
+                    if (book.author.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = book.author,
+                            color = Color.White.copy(alpha = 0.70f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             SearchResultFavoriteButton(favorite, onToggleFavorite, Modifier.align(Alignment.TopEnd))

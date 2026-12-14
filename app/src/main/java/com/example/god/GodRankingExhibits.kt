@@ -1,7 +1,8 @@
 package com.example.god
 
+import com.example.ui.theme.AppFonts
+
 import com.example.ui.components.pullOutClickable
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,10 +37,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.key
+import com.example.ui.components.LocalRenderQuality
+import com.example.ui.wenku.WenkuMorphText
+import com.example.ui.wenku.rememberWenkuAccessibility
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,9 +95,10 @@ internal fun GodPodiumStyle(
                         fontWeight = FontWeight.Bold,
                     )
                     Column(Modifier.weight(1f)) {
-                        Text(item.entity.effectiveTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.entity.effectiveTitle(), fontFamily = AppFonts.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             item.entity.bookTitle,
+                            fontFamily = AppFonts.Serif,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -155,24 +165,26 @@ private fun GodPodiumTopThree(
                                 .width(if (winner) 105.dp else 88.dp)
                                 .aspectRatio(GodCoverEngine.COVER_RATIO)
                                 .graphicsLayer {
-                                    translationX = if (reduceMotion) 0f else tilt.x * if (winner) 0.4f else 0.2f
+                                    translationX = if (reduceMotion) 0f else tilt.x * (if (winner) .34.dp else .17.dp).toPx()
                                 }
                                 .shadow(8.dp, RoundedCornerShape(9.dp))
-                                .clip(RoundedCornerShape(9.dp)),
+                                .clip(RoundedCornerShape(9.dp))
+                                .then(if (winner) Modifier.godFoil(tilt, FoilSurface.Jacket, reduceMotion) else Modifier),
                         ) {
                             GodCoverImage(item.entity, Modifier.fillMaxSize())
                         }
                         Spacer(Modifier.height(7.dp))
                         Text(
                             item.entity.effectiveTitle(),
+                            fontFamily = AppFonts.Serif,
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = if (winner) 11.sp else 10.sp,
                             fontWeight = if (winner) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 2,
+                            minLines = 2, maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 14.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().height(30.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp),
                         )
                         Text(
                             "${item.entity.rating} ★",
@@ -184,8 +196,8 @@ private fun GodPodiumTopThree(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(
-                                    when (item.rank) {
+                                .heightIn(
+                                    min = when (item.rank) {
                                         1 -> if (compact) 76.dp else 98.dp
                                         2 -> if (compact) 50.dp else 66.dp
                                         else -> if (compact) 38.dp else 52.dp
@@ -201,7 +213,14 @@ private fun GodPodiumTopThree(
                                     1.dp,
                                     accent.copy(alpha = if (dark) 0.48f else 0.64f),
                                     RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp),
-                                ),
+                                )
+                                .then(if (winner) Modifier.godFoil(tilt, FoilSurface.Pedestal, reduceMotion) else Modifier)
+                                // Let the number grow with font scale without flattening the podium.
+                                .padding(vertical = when (item.rank) {
+                                    1 -> 16.dp
+                                    2 -> 8.dp
+                                    else -> 2.dp
+                                }),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -232,6 +251,23 @@ private fun GodPodiumTopThree(
     }
 }
 
+/** Signed distance, not just offsetFraction: a pager swaps its current page at
+ * ±0.5. The jacket and record must not jump when that integer changes. */
+@JvmInline
+internal value class VinylPose private constructor(private val f: Float) {
+    private val distance get() = kotlin.math.abs(f)
+    val exposure get() = .35f * (1f - distance)
+    val rotation get() = -108f * f
+    val scale get() = 1f - .15f * distance
+    val yaw get() = 12f * f
+
+    companion object {
+        fun at(current: Int, fraction: Float, page: Int, reduce: Boolean): VinylPose =
+            VinylPose(if (reduce || !fraction.isFinite()) 0f
+                else ((current - page) + fraction).coerceIn(-1f, 1f))
+    }
+}
+
 @Composable
 internal fun GodVinylStyle(
     items: List<GodMomentItem>,
@@ -245,66 +281,93 @@ internal fun GodVinylStyle(
     val pager = rememberPagerState { items.size }
     val scope = rememberCoroutineScope()
     val selected = items[pager.currentPage.coerceIn(items.indices)]
-    val sleeveWidth = if (compact) 152.dp else 190.dp
-    val pageWidth = if (compact) 220.dp else 260.dp
+    val still = reduceMotion || !LocalRenderQuality.current.decorativeEffects ||
+        !rememberWenkuAccessibility().decorativeMotion
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     val exhibitHeight = if (compact) 228.dp else 282.dp
 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val side = ((maxWidth - pageWidth) / 2).coerceAtLeast(0.dp)
+            // Let adjacent sleeves peek even on a 320dp phone. The perspective
+            // layer retracts a side assembly to ~62% of a page; overlap only
+            // the empty margins, never the artwork or its tap targets.
+            val available = if (items.size > 1) maxWidth * .80f else maxWidth
+            val pageWidth = minOf(available, if (compact) 220.dp else 260.dp)
+            val sleeveWidth = minOf(pageWidth * .73f, if (compact) 152.dp else 190.dp)
+            val disc = sleeveWidth * .78f
+            val side = (maxWidth - pageWidth) / 2
             HorizontalPager(
                 state = pager,
                 pageSize = PageSize.Fixed(pageWidth),
+                pageSpacing = if (still || items.size == 1) 0.dp else pageWidth * -.16f,
                 contentPadding = PaddingValues(horizontal = side),
-                modifier = Modifier.fillMaxWidth().height(exhibitHeight),
+                modifier = Modifier.fillMaxWidth().height(exhibitHeight).testTag("god_vinyl_pager"),
             ) { page ->
                 val item = items[page]
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // 唱片只露出套封的一侧；纹路是材质细节，静态且低对比度。
-                    GodRecordDisc(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 9.dp)
-                            .graphicsLayer { translationX = if (reduceMotion) 0f else tilt.x * 0.4f }
-                            .size(if (compact) 116.dp else 148.dp),
-                    )
-                    GodItemCard(
-                        moment = item.entity,
-                        reduceMotion = reduceMotion,
-                        interactions = interactions,
-                        onItemClick = onItemClick,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 12.dp)
-                            .width(sleeveWidth)
-                            .aspectRatio(GodCoverEngine.COVER_RATIO)
-                            .shadow(10.dp, RoundedCornerShape(11.dp)),
-                        onTap = {
-                            if (page == pager.currentPage) onItemClick(item.entity)
-                            else scope.launch { pager.animateScrollToPage(page) }
-                        },
-                    ) { _ ->
-                        Box(
+                fun pose() = VinylPose.at(pager.currentPage, pager.currentPageOffsetFraction, page, still)
+                // One perspective layer keeps the grooves and jacket coplanar. The
+                // full assembly stays centred as the visible part of the disc shrinks.
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.width(sleeveWidth + disc * .35f).fillMaxHeight()
+                            .graphicsLayer {
+                                val frame = pose()
+                                scaleX = frame.scale
+                                scaleY = frame.scale
+                                rotationY = direction * frame.yaw
+                                cameraDistance = 10f * size.width
+                                translationX = direction * disc.toPx() * (.35f - frame.exposure) / 2f
+                            },
+                    ) {
+                        GodRecordDisc(
+                            tilt = tilt, reduceMotion = still,
+                            modifier = Modifier.align(Alignment.CenterEnd).size(disc)
+                                .graphicsLayer {
+                                    val frame = pose()
+                                    translationX = direction * size.width * (frame.exposure - .35f)
+                                    rotationZ = direction * frame.rotation
+                                },
+                        )
+                        GodItemCard(
+                            moment = item.entity,
+                            reduceMotion = still,
+                            // Dragging the cover belongs to HorizontalPager, not the
+                            // card's two-axis tilt recognizer. Keep the tap and menu.
+                            allowDragTilt = false,
+                            interactions = interactions,
+                            onItemClick = onItemClick,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                        ) {
-                            GodCoverImage(item.entity, Modifier.fillMaxSize())
-                            Text(
-                                "${item.rank.toString().padStart(2, '0')}",
+                                .align(Alignment.CenterStart)
+                                .testTag("god_vinyl_sleeve_$page")
+                                .width(sleeveWidth)
+                                .aspectRatio(GodCoverEngine.COVER_RATIO)
+                                .shadow(10.dp, RoundedCornerShape(11.dp)),
+                            onTap = {
+                                if (page == pager.currentPage) onItemClick(item.entity)
+                                else scope.launch {
+                                    if (still) pager.scrollToPage(page) else pager.animateScrollToPage(page)
+                                }
+                            },
+                        ) { _ ->
+                            Box(
                                 modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(9.dp)
-                                    .background(Color(0xC11C1B1A), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                            ) {
+                                GodCoverImage(item.entity, Modifier.fillMaxSize())
+                                Text(
+                                    "${item.rank.toString().padStart(2, '0')}",
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(9.dp)
+                                        .background(Color(0xC11C1B1A), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }
@@ -319,17 +382,24 @@ internal fun GodVinylStyle(
                 .background(GodGold.LightMid.copy(alpha = 0.32f)),
         )
         Spacer(Modifier.height(14.dp))
-        Text(
-            selected.entity.effectiveTitle(),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        // Discard previous text immediately on a membership/re-lock change.
+        val title = selected.entity.effectiveTitle()
+        val canMorph = !still && title.length <= 512 && title.none { it.isSurrogate() }
+        key(items, canMorph) {
+            WenkuMorphText(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = AppFonts.Serif),
+                color = MaterialTheme.colorScheme.onSurface,
+                morphOnChange = canMorph,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(Modifier.height(5.dp))
         GodStarsReadonly(selected.entity.rating, starSize = 14.dp)
         Spacer(Modifier.height(5.dp))
         Text(
             "${selected.entity.bookTitle}  ·  ${pager.currentPage + 1} / ${items.size}",
+            fontFamily = AppFonts.Serif,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 11.sp,
             maxLines = 1,
@@ -345,23 +415,6 @@ internal fun GodVinylStyle(
                 modifier = Modifier.pullOutClickable { interactions.noteFor = selected.entity },
             )
         }
-    }
-}
-
-@Composable
-private fun GodRecordDisc(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val radius = size.minDimension / 2f
-        drawCircle(Color(0xFF202124), radius)
-        for (i in 1..7) {
-            drawCircle(
-                Color.White.copy(alpha = 0.045f),
-                radius * (0.40f + i * 0.075f),
-                style = Stroke(width = 1.dp.toPx()),
-            )
-        }
-        drawCircle(Color(0xFFB89A67), radius * 0.27f)
-        drawCircle(Color(0xFF25231F), radius * 0.035f)
     }
 }
 
@@ -412,7 +465,7 @@ internal fun GodPolaroidStyle(
                         modifier = Modifier
                             .weight(1f)
                             .graphicsLayer {
-                                translationX = if (reduceMotion) 0f else tilt.x * 0.25f
+                                translationX = if (reduceMotion) 0f else tilt.x * .2.dp.toPx()
                             }
                             .shadow(5.dp, RoundedCornerShape(4.dp)),
                     ) { _ ->
@@ -421,6 +474,7 @@ internal fun GodPolaroidStyle(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(paper)
+                                .godFoil(tilt, FoilSurface.Photograph, reduceMotion)
                                 .padding(7.dp),
                         ) {
                             Box(
@@ -444,6 +498,7 @@ internal fun GodPolaroidStyle(
                             Spacer(Modifier.height(9.dp))
                             Text(
                                 item.entity.effectiveTitle(),
+                                fontFamily = AppFonts.Serif,
                                 color = Color(0xFF302C27),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -453,6 +508,7 @@ internal fun GodPolaroidStyle(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 "${item.entity.rating} ★  ·  ${item.entity.bookTitle}",
+                                fontFamily = AppFonts.Serif,
                                 color = Color(0xFF8C7250),
                                 fontSize = 9.sp,
                                 maxLines = 1,

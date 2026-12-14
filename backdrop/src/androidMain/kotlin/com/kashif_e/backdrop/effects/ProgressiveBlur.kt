@@ -18,11 +18,14 @@ uniform float fadeStart;
 uniform float fadeEnd;
 
 half4 main(float2 coord) {
-    float normalizedY = coord.y / size.y;
-    float blurAlpha = smoothstep(fadeStart, fadeEnd, normalizedY);
-    float tintAlpha = smoothstep(fadeStart, fadeEnd, normalizedY);
-    half4 blurred = content.eval(coord) * blurAlpha;
-    return mix(blurred, tint * tintAlpha, tintIntensity);
+    // GLSL smoothstep has undefined results for reversed (top toolbar)
+    // stops. Evaluate a signed Hermite ramp for either orientation.
+    float normalizedY = coord.y / max(size.y, 1.0);
+    float span = fadeEnd - fadeStart;
+    float t = abs(span) < 0.0001 ? step(fadeStart, normalizedY)
+                                 : clamp((normalizedY - fadeStart) / span, 0.0, 1.0);
+    half coverage = half(t * t * (3.0 - 2.0 * t));
+    return mix(content.eval(coord), half4(tint.rgb * tint.a, tint.a), half(tintIntensity)) * coverage;
 }
 """
 

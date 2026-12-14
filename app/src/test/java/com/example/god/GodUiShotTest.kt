@@ -181,7 +181,7 @@ class GodUiShotTest {
                     style = GodRankingStyle.PODIUM,
                     gyroEnabled = false,
                     onBack = {}, onItemClick = {}, onEdit = {}, onDelete = {},
-                    onOpenStyleSettings = {},
+                    onStyleChange = {},
                 )
             }
         }

@@ -3,13 +3,21 @@ package com.example.ui.components
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.graphics.layer.drawLayer
+import com.example.ui.wenku.LocalWallpaperGlass
+import com.example.ui.wenku.WallpaperGlass
+import com.kashif_e.backdrop.backdrops.LayerBackdrop
 import com.kashif_e.backdrop.backdrops.layerBackdrop
+import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.dialog
 import androidx.navigation.compose.composable
 import com.example.ui.design.DesignTokens
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
+import com.example.ui.wenku.predictiveCard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -200,17 +208,37 @@ internal val LocalPaperPageWallpaper = staticCompositionLocalOf<PaperPageWallpap
 
 /** Owns all destination pixels so a sliding glass page cannot reveal the previous route. */
 @Composable
-private fun PaperPageSurface(showWallpaper: Boolean, content: @Composable () -> Unit) {
+private fun PaperPageSurface(showWallpaper: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     val wallpaper = LocalPaperPageWallpaper.current.takeIf { showWallpaper }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val source = LocalGlassBackdrop.current
+    val shared = LocalWallpaperGlass.current
+    // The page translates with NavHost. Rebase both samples on its wallpaper, not the
+    // fixed window. Each local display list retains just one reference to its parent
+    // layer; there is no image readback, second blur, or recording of page content.
+    val local = if (wallpaper != null && source is LayerBackdrop)
+        rememberLayerBackdrop { drawLayer(source.graphicsLayer) } else null
+    val proxy = if (local != null && shared != null && shared.source === source) {
+        val filtered = rememberLayerBackdrop { drawLayer(shared.filtered.graphicsLayer) }
+        remember(local, filtered, shared) { WallpaperGlass(local, filtered, shared.radiusPx) }
+    } else null
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (wallpaper != null) {
-            Image(wallpaper.painter, contentDescription = null, modifier = Modifier.matchParentSize(),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            if (wallpaper.dim > 0f) {
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = wallpaper.dim)))
+            var layer = Modifier.matchParentSize()
+            if (proxy != null) layer = layer.layerBackdrop(proxy.filtered)
+            if (local != null) layer = layer.layerBackdrop(local)
+            Box(layer) {
+                Image(wallpaper.painter, contentDescription = null, modifier = Modifier.matchParentSize(),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                if (wallpaper.dim > 0f) {
+                    Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = wallpaper.dim)))
+                }
             }
         }
-        content()
+        CompositionLocalProvider(
+            LocalGlassBackdrop provides (local ?: source),
+            LocalWallpaperGlass provides (proxy ?: shared),
+            content = content
+        )
     }
 }
 
@@ -222,11 +250,29 @@ fun NavGraphBuilder.paperComposable(
     content: @Composable androidx.compose.animation.AnimatedContentScope.(androidx.navigation.NavBackStackEntry) -> Unit,
 ) {
     composable(route = route, arguments = arguments) { entry ->
-        PaperPageSurface(showWallpaper = revealContent) {
-            // 整页导航页统一消费系统返回：页面自己的 BackHandler（如阅读器、互传页）在更内层，
-            // 会先拿到事件；没有自备处理器的页面（缓存管理、统计、书源管理…）以前会把返回键
-            // 漏给 Activity 直接退出应用 —— issue #14 里灰屏后按返回被弹回桌面就是这条路径。
-            BackHandler { navController.dismissPaperPage() }
+        // Reuse NavHost’s seek clock. A second dispatcher here would suppress the
+        // previous destination's preview, steal nested edits, or pop twice.
+        val card = if (android.os.Build.VERSION.SDK_INT >= 34 &&
+            route.substringBefore('/') !in setOf("reader", "cover_gallery", "onboarding") &&
+            com.example.ui.wenku.rememberWenkuAccessibility().decorativeMotion
+        ) {
+            // A push also has a PostExit phase, but that entry is no longer top.
+            // Latch ownership while seeking; do not let the commit undo a live transform.
+            val top = navController.currentBackStackEntry === entry
+            val fraction = transition.animateFloat(
+                transitionSpec = {
+                    if (initialState == EnterExitState.Visible && targetState == EnterExitState.PostExit)
+                        androidx.compose.animation.core.tween(320, easing = androidx.compose.animation.core.LinearEasing)
+                    else androidx.compose.animation.core.snap()
+                },
+                label = "secondaryPageBack",
+            ) { phase -> if (phase == EnterExitState.PostExit && top) 1f else 0f }
+            Modifier.predictiveCard(
+                progress = { fraction.value },
+                keepWallpaperScale = revealContent && LocalPaperPageWallpaper.current != null,
+            )
+        } else Modifier
+        PaperPageSurface(showWallpaper = revealContent, modifier = card) {
             if (revealContent) com.example.ui.wenku.WenkuPageEntrance(transition) { content(entry) }
             else content(entry)
         }

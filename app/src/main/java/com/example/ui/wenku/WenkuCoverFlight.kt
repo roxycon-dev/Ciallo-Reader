@@ -189,6 +189,11 @@ object WenkuFlightPose {
     }
 
 /** （历史注释在批量改写中损坏，已按实现删除） */
+    fun cornerRadius(source: Float, target: Float, progress: Float, departing: Boolean): Float {
+        val t = smooth(if (departing) progress else 1f - progress)
+        return source.coerceAtLeast(0f) * (1f - t) + target.coerceAtLeast(0f) * t
+    }
+
     fun travel(progress: Float): Float =
         easeInOutCubic(((progress - .12f) / .46f).coerceIn(0f, 1f))
 
@@ -417,6 +422,21 @@ private class WenkuPaperBrush {
     /** 圆角裁剪路径：drawBitmapMesh 本身不带圆角，起飞/落地阶段靠它保持卡片形状。 */
     val clip: AndroidPath = AndroidPath()
 
+    val crop = RectF()
+    val scrim = Paint()
+    val silhouette = AndroidPath()
+    private val lip = RectF()
+    private var lastRadius = Float.NaN
+
+    fun prepareLip(bounds: Rect, height: Float, radius: Float) {
+        val end = bounds.bottom + height
+        if (lip.left == bounds.left && lip.top == bounds.bottom && lip.right == bounds.right &&
+            lip.bottom == end && lastRadius == radius) return
+        lip.set(bounds.left, bounds.bottom, bounds.right, end)
+        lastRadius = radius
+        silhouette.rewind()
+        silhouette.addRoundRect(lip, radius, radius, AndroidPath.Direction.CW)
+    }
 }
 
 // （历史注释在批量改写中损坏，已按实现删除）
@@ -448,6 +468,9 @@ fun WenkuCoverFlight(
     /** true = 接着上一段动效继续放大：去掉起步 12% 的"停顿"，矩形立刻开始运动。 */
     seamless: Boolean = false,
     coverOnly: Boolean = false,
+    directScale: Boolean = false,
+    initialVelocity: Float = 0f,
+    onCoverProgress: ((Float) -> Unit)? = null,
     onFinished: () -> Unit = {}
 ) {
     val a11y = rememberWenkuAccessibility()
@@ -469,7 +492,11 @@ fun WenkuCoverFlight(
         progress.snapTo(0f)
 // （历史注释在批量改写中损坏，已按实现删除）
         if (coverOnly) {
-            progress.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = .88f, stiffness = 360f))
+            progress.animateTo(
+                1f, androidx.compose.animation.core.spring(
+                    dampingRatio = if (directScale) 1f else .88f, stiffness = 360f
+                ), initialVelocity = initialVelocity.coerceIn(-4f, 12f)
+            ) { onCoverProgress?.invoke(value.coerceIn(0f, 1f)) }
         } else progress.animateTo(1f, tween(durationMillis = durationMs, easing = LinearEasing))
         finish.value()
     }
@@ -483,6 +510,7 @@ fun WenkuCoverFlight(
     val end = if (departing) to.bounds else from.bounds
     val image = from.image ?: to.image
     val cornerRadiusPx = with(LocalDensity.current) { from.cornerRadius.toPx() }
+    val targetRadiusPx = with(LocalDensity.current) { to.cornerRadius.toPx() }
     val bitmap = remember(image) { image?.asAndroidBitmap() }
     val mesh = remember { WenkuPaperMesh() }
     val brush = remember { WenkuPaperBrush() }
@@ -501,6 +529,7 @@ fun WenkuCoverFlight(
                     scrimColor = scrimColor,
                     seamless = seamless,
                     coverOnly = coverOnly,
+                    directScale = directScale,
                     progress = progress.value,
                     begin = begin,
                     end = end,
@@ -509,6 +538,7 @@ fun WenkuCoverFlight(
                     silhouetteBounds = from.bounds,
                     bitmap = bitmap,
                     cornerRadiusPx = cornerRadiusPx,
+                    targetRadiusPx = targetRadiusPx,
                     mesh = mesh,
                     brush = brush,
                     maskPaint = maskPaint
@@ -654,6 +684,7 @@ private fun DrawScope.drawWenkuCoverFlight(
     scrimColor: Int,
     seamless: Boolean,
     coverOnly: Boolean,
+    directScale: Boolean,
     progress: Float,
     begin: Rect,
     end: Rect,
@@ -662,6 +693,7 @@ private fun DrawScope.drawWenkuCoverFlight(
     silhouetteBounds: Rect,
     bitmap: android.graphics.Bitmap?,
     cornerRadiusPx: Float,
+    targetRadiusPx: Float,
     mesh: WenkuPaperMesh,
     brush: WenkuPaperBrush,
     maskPaint: Paint
@@ -678,7 +710,7 @@ private fun DrawScope.drawWenkuCoverFlight(
         val scrimAlpha = rise * (1f - fall)
         if (scrimAlpha > .004f) {
             drawIntoCanvas { canvas ->
-                val paint = android.graphics.Paint()
+                val paint = brush.scrim
                 paint.color = scrimColor
                 paint.alpha = (scrimAlpha * 255f).toInt().coerceIn(0, 255)
                 canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
@@ -696,7 +728,8 @@ private fun DrawScope.drawWenkuCoverFlight(
     val rectValue = if (seamless && !returning && !coverOnly) {
         (.12f + .46f * (p / .58f)).coerceIn(0f, 1f)
     } else p
-    val rectDp = WenkuFlightPose.rectAt(
+    val rectDp = if (directScale) androidx.compose.ui.geometry.lerp(begin, end, p)
+        .toFlightRect(units) else WenkuFlightPose.rectAt(
         begin = begin.toFlightRect(units),
         end = end.toFlightRect(units),
         returning = returning,
@@ -706,16 +739,12 @@ private fun DrawScope.drawWenkuCoverFlight(
     if (rectDp.width <= 0f || rectDp.height <= 0f) return
     val rect = rectDp.toRect(units)
 
-// （历史注释在批量改写中损坏，已按实现删除）
-    val paintBounds = rectDp.inflate(28f)
-
-// （历史注释在批量改写中损坏，已按实现删除）
     val pose = WenkuFlightPose.heroClock(progress.coerceIn(0f, 1f))
-    val liftPx = WenkuFlightPose.lift(pose) * units
-    val rollDegrees = WenkuFlightPose.roll(pose) * (180f / PI_F)
+    val liftPx = if (directScale) 0f else WenkuFlightPose.lift(pose) * units
+    val rollDegrees = if (directScale) 0f else WenkuFlightPose.roll(pose) * (180f / PI_F)
 
-    val occlusion = if (coverOnly) null else wenkuCoverSilhouette(
-// （历史注释在批量改写中损坏，已按实现删除）
+    val occlusion = if (coverOnly) 0f else wenkuCoverSilhouette(
+        brush = brush,
         progress = pose,
         departing = departing,
         bounds = silhouetteBounds,
@@ -727,18 +756,18 @@ private fun DrawScope.drawWenkuCoverFlight(
     val openingProgress = if (departing) progress else 1f - progress
     // 封面一直保持不透明，直到铺满整屏（约 78%）才开始淡出交给阅读器：
     // 旧版从 42% 就开始透明，放大过程"发灰"，看起来像另做了一段动画。
-    val opacity = 1f - WenkuFlightPose.smooth(((openingProgress - .78f) / .22f).coerceIn(0f, 1f))
+    val opacity = if (coverOnly) 1f else 1f - WenkuFlightPose.smooth(((openingProgress - .78f) / .22f).coerceIn(0f, 1f))
     if (opacity <= 0f) return
     val alpha = (opacity * 255).toInt()
 
     drawIntoCanvas { composeCanvas ->
         val canvas = composeCanvas.nativeCanvas
-        if (occlusion != null) {
+        if (occlusion > 0f) {
             canvas.saveLayer(
-                paintBounds.left * units,
-                paintBounds.top * units,
-                paintBounds.right * units,
-                paintBounds.bottom * units,
+                (rectDp.left - 28f) * units,
+                (rectDp.top - 28f) * units,
+                (rectDp.right + 28f) * units,
+                (rectDp.bottom + 28f) * units,
                 null
             )
         }
@@ -746,10 +775,8 @@ private fun DrawScope.drawWenkuCoverFlight(
         canvas.translate(rect.left + rect.width * .5f, rect.top + rect.height * .5f - liftPx)
         canvas.rotate(rollDegrees)
         canvas.translate(-rect.width * .5f, -rect.height * .5f)
-        // 圆角跟着行程从"卡片的圆角"过渡到"目标页的直角"。
-        // `drawBitmapMesh` 本身没有圆角，不裁的话起飞那一帧卡片就从圆角变成尖角。
-        val traveled = if (departing) progress.coerceIn(0f, 1f) else 1f - progress.coerceIn(0f, 1f)
-        val flightRadius = cornerRadiusPx * (1f - WenkuFlightPose.smooth(traveled))
+        val flightRadius = WenkuFlightPose.cornerRadius(cornerRadiusPx, targetRadiusPx, p, departing)
+            .coerceAtMost(min(rect.width, rect.height) * .5f)
         if (flightRadius > .35f) {
             val roundClip = brush.clip
             roundClip.rewind()
@@ -760,7 +787,17 @@ private fun DrawScope.drawWenkuCoverFlight(
             )
             canvas.clipPath(roundClip)
         }
-        if (bitmap != null) {
+        if (bitmap != null && !bitmap.isRecycled && coverOnly) {
+            // A landscape Discover tile and portrait detail never share an aspect ratio.
+            // Interpolate the frame, crop the same texture from its centre; never stretch it.
+            val scale = max(rect.width / bitmap.width, rect.height / bitmap.height)
+            val x = (rect.width - scale * bitmap.width) * .5f
+            val y = (rect.height - scale * bitmap.height) * .5f
+            canvas.clipRect(0f, 0f, rect.width, rect.height)
+            brush.crop.set(x, y, rect.width - x, rect.height - y)
+            brush.fill.alpha = alpha
+            canvas.drawBitmap(bitmap, null, brush.crop, brush.fill)
+        } else if (bitmap != null && !bitmap.isRecycled) {
             brush.fill.alpha = alpha
             mesh.fill(pose, rect.width, rect.height)
             canvas.drawBitmapMesh(
@@ -786,35 +823,34 @@ private fun DrawScope.drawWenkuCoverFlight(
             )
         }
         canvas.restore()
-        if (occlusion != null) {
-            maskPaint.alpha = (occlusion.second * 255f).toInt().coerceIn(0, 255)
-            canvas.drawPath(occlusion.first, maskPaint)
+        if (occlusion > 0f) {
+            maskPaint.alpha = (occlusion * 255f).toInt().coerceIn(0, 255)
+            canvas.drawPath(brush.silhouette, maskPaint)
             canvas.restore()
         }
     }
 }
 
-/** （历史注释在批量改写中损坏，已按实现删除） */
+/** The lip clipping path changes only when the real source dimensions or density change. */
 private fun wenkuCoverSilhouette(
+    brush: WenkuPaperBrush,
     progress: Float,
     departing: Boolean,
     bounds: Rect,
     lipHeightPx: Float,
     cornerRadiusPx: Float
-): Pair<AndroidPath, Float>? {
-    if (bounds.width <= 0f || bounds.height <= 0f) return null
+): Float {
+    if (bounds.width <= 0f || bounds.height <= 0f) return 0f
     val alpha = if (departing) {
-        if (progress >= .12f) return null
+        if (progress >= .12f) return 0f
         1f - WenkuFlightPose.easeInOut((progress / .12f).coerceIn(0f, 1f))
     } else {
-        if (progress <= .88f) return null
+        if (progress <= .88f) return 0f
         WenkuFlightPose.easeInOut(((progress - .88f) / .12f).coerceIn(0f, 1f))
     }
-    if (alpha <= 0.001f) return null
-    val path = AndroidPath()
-    val lip = RectF(bounds.left, bounds.bottom, bounds.right, bounds.bottom + lipHeightPx)
-    path.addRoundRect(lip, cornerRadiusPx, cornerRadiusPx, AndroidPath.Direction.CW)
-    return path to alpha
+    if (alpha <= .001f) return 0f
+    brush.prepareLip(bounds, lipHeightPx, cornerRadiusPx)
+    return alpha
 }
 
 /**

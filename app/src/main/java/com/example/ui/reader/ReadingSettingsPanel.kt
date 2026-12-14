@@ -1,19 +1,6 @@
 package com.example.ui.reader
 
-import com.example.ui.components.PullOutDialog
-import com.example.ui.components.PullOutVisibility
-import com.example.ui.design.DesignTokens
-
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import com.example.ui.feedback.LocalReduceMotion
-import com.example.ui.feedback.AppMotion
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -26,17 +13,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import com.example.ui.components.LocalOverlayClose
+import com.example.ui.components.overlayTouchShield
+import com.example.ui.design.DesignTokens
+import com.example.ui.wenku.LocalViewportSheetHandle
+import com.example.ui.wenku.LocalViewportSheetSurface
+import com.example.ui.wenku.WenkuSheetHost
 import com.kashif_e.backdrop.backdrops.LayerBackdrop
 import com.kashif_e.backdrop.drawPlainBackdrop
 import com.kashif_e.backdrop.effects.blur
-import com.example.ui.components.pullOutClickable
-import com.example.ui.components.overlayTouchShield
+import com.kashif_e.backdrop.effects.progressiveBlur
 
-/** A theme-tinted overlay; the app theme (and its switches) stays untouched. */
+/** A transparent window retains focus isolation; the shared sheet owns all motion and back. */
 @Composable
 internal fun ReadingSettingsPanel(
     themeColor: Color,
@@ -45,43 +40,55 @@ internal fun ReadingSettingsPanel(
     onDismiss: () -> Unit,
     content: @Composable (close: () -> Unit) -> Unit,
 ) {
-    val visibility = remember { MutableTransitionState(false).apply { targetState = true } }
-    val reduceMotion = LocalReduceMotion.current
-    val close = com.example.ui.components.rememberPaperClose(visibility, onDismiss)
-    PullOutDialog(
-        animateContent = false, lifecycleState = visibility,
-        onDismissRequest = { close {} },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    var closing by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    Dialog(
+        onDismissRequest = { closing = true },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+            dismissOnClickOutside = false),
     ) {
-        val view = LocalView.current
-        SideEffect { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0f) }
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val wide = maxWidth >= 600.dp || maxWidth > maxHeight
-            val shape = RoundedCornerShape(DesignTokens.RadiusOverlay)
-            com.example.ui.components.ScrimEntrance(visibility = visibility) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = com.example.ui.components.PullOutConfig.SCRIM)).pullOutClickable { close {} })
-            }
-            PullOutVisibility(
-                visibleState = visibility,
-                modifier = Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
-                    .padding(horizontal = if (wide) DesignTokens.SpaceXl else DesignTokens.SpaceTight, vertical = DesignTokens.SpaceTight),
-            ) {
-                Box(
-                    Modifier.widthIn(max = if (wide) 440.dp else 560.dp).fillMaxWidth()
-                        .heightIn(max = maxHeight * if (wide) 0.94f else 0.80f)
-                        .shadow(DesignTokens.SpaceTight, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.08f), spotColor = Color.Black.copy(alpha = 0.10f))
-                        .clip(shape)
-                        .then(if (backdrop != null) Modifier.drawPlainBackdrop(
-                            backdrop = backdrop, shape = { shape },
-                            effects = { blur(20.dp.toPx()) },
-                        ) else Modifier)
-                        .background(themeColor.copy(alpha = if (backdrop != null) .86f else .94f))
-                        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent)))
-                        .border(1.dp, contentColor.copy(alpha = 0.12f), shape)
-                        .overlayTouchShield(),
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(0f) }
+        WenkuSheetHost(
+            visible = true, anchorBounds = null, onDismiss = onDismiss, viewportContent = true,
+            grabber = false, dismissRequested = closing, scrimAlpha = 0f,
+        ) {
+            val close = LocalOverlayClose.current
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
+                val wide = maxWidth >= 600.dp || maxWidth > maxHeight
+                val shape = RoundedCornerShape(DesignTokens.RadiusOverlay)
+                val cap = if (wide) maxHeight * .90f else maxHeight * .48f
+                val width = if (wide) minOf(420.dp, maxWidth * .65f).coerceAtLeast(288.dp) else 560.dp
+                val glass = if (backdrop == null) Modifier else Modifier.drawPlainBackdrop(
+                    backdrop = backdrop, shape = { shape },
+                    effects = {
+                        // Fade down into the glass, never blur above the panel into the sample text.
+                        if (Build.VERSION.SDK_INT >= 33) progressiveBlur(
+                            blurRadius = 18.dp.toPx(), tintColor = themeColor, tintIntensity = .18f,
+                            fadeStart = 0f, fadeEnd = .22f,
+                        ) else blur(16.dp.toPx())
+                    },
+                )
+                Column(
+                    Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
+                        .widthIn(max = width).fillMaxWidth().heightIn(max = cap)
+                        .then(LocalViewportSheetSurface.current).testTag("reading-settings-panel")
+                        .shadow(8.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .08f),
+                            spotColor = Color.Black.copy(alpha = .10f))
+                        .clip(shape).then(glass)
+                        .background(Brush.verticalGradient(listOf(
+                            themeColor.copy(alpha = if (backdrop != null) .78f else .97f),
+                            themeColor.copy(alpha = if (backdrop != null) .91f else 1f),
+                        )))
+                        .border(.8.dp, contentColor.copy(alpha = .14f), shape).overlayTouchShield(),
                 ) {
+                    Box(Modifier.fillMaxWidth().height(28.dp).then(LocalViewportSheetHandle.current)
+                        .testTag("reading-settings-handle"), contentAlignment = Alignment.Center) {
+                        Spacer(Modifier.width(40.dp).height(4.dp)
+                            .background(contentColor.copy(alpha = .34f), RoundedCornerShape(2.dp)))
+                    }
                     CompositionLocalProvider(
-                        com.example.ui.components.LocalOverlayClose provides close,
+                        LocalHapticFeedback provides haptic,
                         LocalContentColor provides contentColor,
                         LocalReadingGlass provides ReadingGlassStyle(backdrop, themeColor, contentColor),
                     ) { content { close {} } }

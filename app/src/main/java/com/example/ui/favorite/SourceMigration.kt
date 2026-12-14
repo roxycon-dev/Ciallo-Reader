@@ -222,6 +222,7 @@ private fun SourceCandidateRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = candidate.book.title,
+                    fontFamily = com.example.ui.theme.AppFonts.Serif,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

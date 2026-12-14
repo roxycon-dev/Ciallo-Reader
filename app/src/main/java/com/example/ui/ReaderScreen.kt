@@ -2,6 +2,14 @@
 
 package com.example.ui
 
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.example.ui.reader.tabletopKeyboardVisible
+import com.example.ui.wenku.LocalFoldPosture
+import com.example.ui.reader.ReaderTabletop
+import com.example.ui.reader.ReaderTopPane
+import com.example.ui.reader.readerLeaves
+import com.example.ui.reader.rememberReaderFoldLayout
 import com.example.R
 import com.example.i18n.readerStringResource
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,15 +28,44 @@ import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.components.PullOutDropdownMenu
 import com.example.ui.components.PullOutVisibility
 import com.example.ui.reader.ReaderListeningPanel
+import com.example.ui.components.paperOverscroll
+import com.example.ui.reader.ContinuousNovelBody
+import com.example.ui.reader.ContinuousProgressEffect
+import com.example.ui.reader.ContinuousScrollState
+import com.example.ui.reader.DelayedChapterProgress
+import com.example.ui.reader.ReaderHandoff
+import com.example.ui.reader.ReaderPaintFrame
+import com.example.ui.reader.RetainedReaderPage
+import com.example.ui.reader.rememberContinuousWindow
+import com.example.ui.reader.rememberRailMarks
+import com.example.ui.reader.rememberReaderWindow
+import com.example.ui.reader.NovelWarmWhite
+import com.example.ui.reader.ReaderBookmarkRibbon
+import com.example.ui.reader.readerRibbonInput
+import com.example.ui.reader.rememberReaderRibbon
+import com.example.ui.reader.ReaderPeekFooter
+import com.example.ui.reader.ReaderPageSlot
+import com.example.ui.reader.ReaderProgressDock
+import com.example.ui.reader.openScrubberOnLift
+import com.example.ui.reader.previewLabel
+import com.example.ui.reader.scrubberEntryLabel
+import androidx.compose.ui.platform.testTag
+import com.example.ui.reader.ReaderPaperScope
+import com.example.ui.reader.readerPaperColors
+import com.example.ui.reader.readerBodyStyle
+import com.example.ui.reader.minimumReaderLineHeight
+import com.example.ui.reader.ReaderColumnWidth
+import com.example.ui.reader.ReaderMinuteClock
+import com.example.ui.reader.novelPaper
+import com.example.ui.reader.rememberChapterOpening
+import com.example.ui.reader.rememberNovelPaper
 import com.example.ui.reader.ReaderDictionarySheet
-import com.example.ui.reader.addListeningHighlight
-import com.example.ui.reader.addBookSpans
+import com.example.ui.reader.ReadingScrollClock
 import com.example.ui.reader.ReaderTextSelection
 import com.example.ui.reader.ReaderSelectionSheet
+import com.example.ui.reader.readerTextWindow
 import com.example.ui.reader.ReaderTextCoordinates
 import com.example.ui.reader.ReaderMark
-import com.example.ui.reader.readerTextLongPress
-import com.example.ui.reader.addReaderMarks
 import com.example.ui.reader.toReaderMark
 import com.example.ui.reader.VerticalNovelBody
 import com.example.data.ListeningChapter
@@ -51,7 +88,9 @@ import com.example.ui.reader.ReaderTouchBinding
 import com.example.ui.reader.touchZoneGestures
 import com.example.ui.reader.allowsNativeSwipe
 import com.example.ui.reader.zoneAt
-import com.example.ui.components.Slider
+import com.example.ui.components.CialloCrystalSlider
+import com.example.ui.components.CrystalSliderVariant
+import kotlin.math.roundToInt
 import com.example.ui.design.DesignTokens
 import com.example.ui.design.ReadingPalette
 
@@ -114,11 +153,13 @@ import androidx.compose.foundation.border
 
 import androidx.compose.foundation.clickable
 
-import androidx.compose.foundation.gestures.awaitEachGesture
 
-import androidx.compose.foundation.gestures.awaitFirstDown
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 
 
@@ -175,8 +216,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.ui.reader.ReaderBoundaryPull
+import com.example.ui.reader.readerBoundaryPull
 
-import androidx.compose.ui.input.pointer.positionChange
 
 
 
@@ -187,7 +229,6 @@ import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.ui.platform.LocalDensity
 
-import androidx.compose.ui.platform.LocalFontFamilyResolver
 
 import androidx.compose.ui.text.PlatformTextStyle
 
@@ -210,7 +251,6 @@ import com.example.data.*
 
 import com.example.ui.pageturn.PageCurlReaderContainer
 import com.example.ui.reader.NovelImageFullscreenViewer
-import com.example.ui.reader.NovelInlineImage
 import com.example.ui.reader.NovelInlineImages
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.positionInRoot
@@ -249,6 +289,7 @@ import com.example.ui.components.AppButtonVariant
 import com.example.ui.theme.clickableWithFeedback
 
 import com.example.ui.theme.MintGold
+import com.example.ui.theme.goldOnPaper
 
 import com.example.ui.theme.MintPrimary
 
@@ -263,7 +304,6 @@ import kotlinx.coroutines.launch
 
 import kotlinx.coroutines.withContext
 
-import java.text.SimpleDateFormat
 
 import java.util.*
 
@@ -272,7 +312,27 @@ import androidx.compose.foundation.layout.widthIn
 import com.example.ui.adaptive.AdaptiveSpec
 import com.example.ui.components.AppToast
 
+/** A dictionary session belongs to the row it came from, not the last loaded book. */
+private class ReaderLookup(
+    val index: Int, val chapter: Chapter, val onlineKey: String?,
+    val passage: String, val query: String,
+)
 
+
+
+/** Only suppress the echo of an already reported end when the chapter handoff is cancelled. */
+private class SpreadEndHandoff {
+    var returning = false
+    private var end: Triple<Int, String, Int>? = null
+
+    fun shouldReport(index: Int, key: String, leaf: Int, count: Int): Boolean {
+        val current = if (leaf == count - 1) Triple(index, key, count) else null
+        val echo = returning && current != null && current == end
+        end = current
+        returning = false
+        return !echo
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 
@@ -357,14 +417,10 @@ fun ReaderScreen(
     var showEasterEgg by remember { mutableStateOf(false) }
 
     var showTtsBar by remember { mutableStateOf(false) }
-    var dictionaryPassage by remember { mutableStateOf<String?>(null) }
-    var dictionaryWord by remember { mutableStateOf("") }
-    var textSelection by remember { mutableStateOf<ReaderTextSelection?>(null) }
     var pendingAnnotation by remember { mutableStateOf<Highlight?>(null) }
     var followListening by remember(ttsManager) { mutableStateOf(ttsManager.followText) }
     var pendingListeningChapter by remember(book?.id) { mutableStateOf<Int?>(null) }
-    var listeningBodyTop by remember { mutableFloatStateOf(0f) }
-    var listeningViewportTop by remember { mutableFloatStateOf(0f) }
+    var pendingSearchJump by remember { mutableStateOf<SearchResultItem?>(null) }
 
     var showRestDialog by remember { mutableStateOf(false) }
 
@@ -384,11 +440,37 @@ fun ReaderScreen(
     var currentChapterIndex by remember(book?.id, chapters.isNotEmpty()) {
         mutableIntStateOf(book?.currentChapterIndex ?: 0)
     }
+    // Streamed works may have no persisted local id, or all share the same sentinel.
+    val readingIdentity: Any = onlineBookKey?.takeIf { it.isNotBlank() }
+        ?: book?.id?.takeIf { it > 0 }
+        ?: Triple(bookTitle, book?.sourceId, book?.comicId)
+    var textSelection by remember(readingIdentity, currentChapterIndex) {
+        mutableStateOf<ReaderTextSelection?>(null)
+    }
+    var lookup by remember(readingIdentity, currentChapterIndex) { mutableStateOf<ReaderLookup?>(null) }
+    fun openLookup(index: Int, passage: String, query: String = "") {
+        val source = chapters.getOrNull(index) ?: return
+        if (index !in loadedChapterIndices) return
+        lookup = ReaderLookup(index, source, onlineChapterKeys?.getOrNull(index), passage, query)
+    }
+    val activeLookup = lookup?.takeIf {
+        it.index in loadedChapterIndices && chapters.getOrNull(it.index) == it.chapter &&
+            onlineChapterKeys?.getOrNull(it.index) == it.onlineKey
+    }
+    if (activeLookup == null) lookup?.let { stale ->
+        LaunchedEffect(stale) { if (lookup === stale) lookup = null }
+    }
     var reachedBookEnd by remember(book?.id) { mutableStateOf(false) }
 
     var showBars by remember { mutableStateOf(false) }
-    val secondaryOpen = showTouchEditor || showTocSheet || showSettingsSheet || showSearchDialog ||
-        showAnnotationsSheet || showTtsBar || showRestDialog || textSelection != null || dictionaryPassage != null
+    var scrubberVisible by remember(readingIdentity, currentChapterIndex) { mutableStateOf(false) }
+    val openScrubber: () -> Unit = {
+        showBars = false
+        isAutoScrolling = false
+        scrubberVisible = true
+    }
+    val secondaryOpen = scrubberVisible || showTouchEditor || showTocSheet || showSettingsSheet || showSearchDialog ||
+        showAnnotationsSheet || showTtsBar || showRestDialog || textSelection != null || activeLookup != null
     val hudVisible = showBars && !secondaryOpen && readerLoadError == null
     val chrome = rememberWenkuReaderChrome(hudVisible)
     LaunchedEffect(readerLoadError) {
@@ -423,9 +505,13 @@ fun ReaderScreen(
 
 
 
-    var fontSize by remember { mutableFloatStateOf(prefs.fontSize) }
+    var fontSize by remember { mutableFloatStateOf(prefs.fontSize.takeIf(Float::isFinite)?.coerceIn(12f, 36f) ?: 18f) }
 
-    var lineHeight by remember { mutableFloatStateOf(prefs.lineHeight) }
+    var lineHeight by remember { mutableFloatStateOf(prefs.lineHeight.takeIf(Float::isFinite) ?: 28f) }
+    // Retain the user's preferred leading. Lowering the type size restores it automatically.
+    val minLeading = minimumReaderLineHeight(fontSize, LocalDensity.current)
+    val maxLeading = maxOf(48f, minLeading + 3f)
+    val effectiveLineHeight = lineHeight.coerceIn(minLeading, maxLeading)
 
     var marginHorizontal by remember { mutableIntStateOf(prefs.marginHorizontal) }
 
@@ -451,7 +537,6 @@ fun ReaderScreen(
     val isVertical = writingMode == "vertical-rl" || writingMode == "vertical-lr"
     val isScrollMode = !isVertical && pageTurnMode == PageTurnType.SCROLL.id
     val touchProfile = if (isVertical) "novel_${writingMode}" else "novel_page_$pageTurnMode"
-    var scrubberVisible by remember(book?.id, currentChapterIndex, touchProfile) { mutableStateOf(false) }
     var savedTouchZones by remember(touchProfile) { mutableStateOf<List<TouchZone>?>(null) }
     var touchZonesLoaded by remember(touchProfile) { mutableStateOf(false) }
     LaunchedEffect(touchStore, touchProfile) {
@@ -535,65 +620,47 @@ fun ReaderScreen(
 
     val currentChapter = chapters.getOrNull(currentChapterIndex)
 
-    val scrollState = rememberScrollState(
-        initial = if (isScrollMode) book?.scrollOffset ?: 0 else 0
-    )
+    val scrollState = remember(book?.id, onlineBookKey, isScrollMode) { ContinuousScrollState() }
+    val handoff = remember(book?.id, onlineBookKey) { ReaderHandoff<ReaderPaintFrame>() }
 
 
 
-    // ── 自动滚屏引擎（仅滚动模式生效，逐帧平滑推进）──
-
-    LaunchedEffect(isAutoScrolling, autoScrollSpeed, isScrollMode) {
-
+    // 30 dp/s matches the old medium setting (1.2 px / 16 ms) at 2.5× density.
+    val scrollPxPerSecond = with(LocalDensity.current) { 30.dp.toPx() } * autoScrollSpeed
+    val scrollLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(isAutoScrolling, scrollPxPerSecond, isScrollMode, scrollState, scrollLifecycle, readerLoading, readerLoadError) {
         if (!isAutoScrolling || !isScrollMode) return@LaunchedEffect
-
-        while (isAutoScrolling && scrollState.value < scrollState.maxValue) {
-
-            scrollState.dispatchRawDelta(1.2f * autoScrollSpeed)
-
-            delay(16) // ~60fps
-
+        scrollLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val clock = ReadingScrollClock(scrollPxPerSecond)
+            while (isAutoScrolling) {
+                val now = withFrameNanos { it }
+                val limit = scrollState.maxValue
+                val paused = limit == Int.MAX_VALUE || !scrollState.owns(currentChapterIndex) ||
+                    scrollState.isScrollInProgress || readerLoading || readerLoadError != null
+                val delta = clock.delta(now, paused)
+                if (paused) continue
+                if (delta > 0f) scrollState.scrollBy(delta)
+                if (!scrollState.canScrollForward) {
+                    isAutoScrolling = false
+                    break
+                }
+            }
         }
-
-        // 滚到底自动关闭
-
-        if (scrollState.value >= scrollState.maxValue) {
-
-            isAutoScrolling = false
-
-        }
-
     }
-
-
 
     // 滚动阅读：章末/章首继续拖拽切章的阈值与状态
 
     val scrollThresholdPx = with(LocalDensity.current) { 120.dp.toPx() }
 
-    var overscrollPx by remember { mutableFloatStateOf(0f) }
-
-    var overscrollDirection by remember { mutableIntStateOf(0) } // 1=下一章 -1=上一章 0=无
-
-    // 越界拉动时正文的实时位移（跟手反馈），松手未达阈值时弹簧归零
-
-    val overscrollOffset = remember { Animatable(0f) }
+    val chapterPull = remember(scrollState) { ReaderBoundaryPull() }
+    val overscrollDirection by remember(chapterPull) {
+        androidx.compose.runtime.derivedStateOf { chapterPull.direction }
+    }
 
     // 切章动画进行中：期间不再累积越界，避免连跳两章
 
     var switchingChapter by remember { mutableStateOf(false) }
 
-    // 新章节入场动画（淡入 + 从对应方向滑入），记录上次切章方向决定滑动方向
-
-    var lastChapterSwitchDir by remember { mutableIntStateOf(1) }
-
-    val chapterEntryAlpha = remember { Animatable(1f) }
-
-    val chapterEntryOffsetY = remember { Animatable(0f) }
-
-    var skipFirstChapterEntry by remember { mutableStateOf(true) }
-
-    val chapterEntryPullPx = with(LocalDensity.current) { 42.dp.toPx() }
 
     // 翻页<->滚动模式切换时的位置锚点
 
@@ -603,131 +670,21 @@ fun ReaderScreen(
 
 
 
-    // 切章触发（只在“松手且拉满阈值”时调用一次）：
-
-    // 拉穿动画 → 切换章节 → 新章节入场动画
-
-    val triggerSwitch: (Int) -> Unit = { dir ->
-
-        if (!switchingChapter) {
-
-            overscrollPx = 0f
-
-            overscrollDirection = 0
-
+    // A ready neighbour belongs to LazyColumn. Only an UNLOADED boundary can pull to
+    // request a chapter. Keep the old page still until its replacement is ready.
+    val triggerSwitch: (Int) -> Unit = { direction ->
+        val next = currentChapterIndex + direction
+        if (!switchingChapter && next in chapters.indices) {
             switchingChapter = true
-
-            lastChapterSwitchDir = dir
-
-            scope.launch {
-
-                // 拉穿动画：正文先跟着手指方向冲一段（有翻页的“拉动感”）
-
-                val pullSign = if (dir == 1) -1f else 1f
-
-                overscrollOffset.animateTo(pullSign * 130f, tween(110))
-
-                when (dir) {
-
-                    1 -> if (currentChapterIndex < chapters.size - 1) {
-
-                        currentChapterIndex++
-
-                        scrollState.scrollTo(0)
-
-                    }
-
-                    -1 -> if (currentChapterIndex > 0) {
-
-                        currentChapterIndex--
-
-                        scrollState.scrollTo(0)
-
-                    }
-
-                }
-
-                switchingChapter = false
-
-            }
-
+            pendingScrollOffset = if (direction < 0) Int.MAX_VALUE else 0
+            currentChapterIndex = next
+            currentCharOffset = 0
         }
-
     }
-
-
-
-    // 松手/方向归零后，正文位移用弹簧平滑归零（拉穿切章时由 switchingChapter 延迟到切章后）
-
-    LaunchedEffect(overscrollDirection, switchingChapter) {
-
-        if (overscrollDirection == 0 && !switchingChapter) {
-
-            overscrollOffset.animateTo(
-
-                0f,
-
-                spring(
-
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-
-                    stiffness = Spring.StiffnessMediumLow
-
-                )
-
-            )
-
-        }
-
+    LaunchedEffect(currentChapterIndex, readerLoadError) {
+        switchingChapter = false
+        chapterPull.reset()
     }
-
-
-
-    // 新章节入场：淡入 + 按切章方向滑入（复用全软件统一弹簧）
-
-    LaunchedEffect(currentChapterIndex, isScrollMode) {
-
-        if (!isScrollMode) return@LaunchedEffect
-
-        if (skipFirstChapterEntry) {
-
-            skipFirstChapterEntry = false
-
-            return@LaunchedEffect
-
-        }
-
-        chapterEntryAlpha.snapTo(0f)
-
-        chapterEntryOffsetY.snapTo(if (lastChapterSwitchDir == 1) chapterEntryPullPx else -chapterEntryPullPx)
-
-        launch {
-
-            chapterEntryAlpha.animateTo(1f, tween(220))
-
-        }
-
-        launch {
-
-            chapterEntryOffsetY.animateTo(
-
-                0f,
-
-                spring(
-
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-
-                    stiffness = Spring.StiffnessMediumLow
-
-                )
-
-            )
-
-        }
-
-    }
-
-
 
     DisposableEffect(prefs.keepScreenOn) {
 
@@ -812,7 +769,7 @@ fun ReaderScreen(
     }
 
     LaunchedEffect(book?.id, currentChapterIndex, chapters.size) {
-        if (book != null && !book.isComic && chapters.isNotEmpty()) {
+        if (book != null && !book.isComic && currentChapterIndex in chapters.indices) {
             onEnsureChapterLoaded(book.id, currentChapterIndex)
         }
     }
@@ -823,20 +780,22 @@ fun ReaderScreen(
     val canSavePosition = positionRestored && pendingScrollOffset == null && currentChapter != null &&
         (if (isScrollMode) pendingScrollRatio < 0f else pendingCharTarget < 0) &&
         !readerLoading && readerLoadError == null && currentChapterIndex in loadedChapterIndices &&
+        pendingAnnotation == null && pendingSearchJump == null &&
         (isScrollMode || currentCharOffset != Int.MAX_VALUE)
     LaunchedEffect(canSavePosition, currentChapterIndex, isScrollMode, if (isScrollMode) 0 else currentCharOffset) {
-        if (canSavePosition && book != null) {
+        if (canSavePosition && book != null && restoredChapter == currentChapterIndex &&
+            (!isScrollMode || scrollState.owns(restoredChapter))) {
             onUpdateProgress(book.id, currentChapterIndex, positionOffset(), book.isFinished || reachedBookEnd)
         }
     }
 
-    ReaderScrollProgressEffect(
-        scrollState = scrollState,
+    ContinuousProgressEffect(
+        state = scrollState,
         enabled = isScrollMode && book != null && canSavePosition,
         bookId = book?.id,
-        chapterIndex = currentChapterIndex,
+        chapter = restoredChapter,
     ) { offsetToSave ->
-        if (book != null) {
+        if (book != null && restoredChapter == currentChapterIndex && scrollState.owns(restoredChapter)) {
             val isFinished = book.isFinished || reachedBookEnd ||
                 (currentChapterIndex == chapters.lastIndex && currentChapter?.content?.isNotEmpty() == true &&
                     scrollState.maxValue > 0 && offsetToSave >= scrollState.maxValue)
@@ -854,7 +813,7 @@ fun ReaderScreen(
     val saveLatestProgress by rememberUpdatedState(newValue = {
 
         if (book != null && canSavePosition && restoredChapter == currentChapterIndex &&
-            pendingScrollOffset == null && (isScrollMode || currentCharOffset != Int.MAX_VALUE)) {
+            pendingScrollOffset == null && (if (isScrollMode) scrollState.owns(restoredChapter) else currentCharOffset != Int.MAX_VALUE)) {
             val offsetToSave = positionOffset()
 
                 val isFinished = book.isFinished || reachedBookEnd ||
@@ -877,7 +836,7 @@ fun ReaderScreen(
 
 
 
-    // 书签切换（滚动模式停用下拉手势后，菜单按钮作为唯一入口）
+    // Bookmarks share one callback for menu, page turns and the scroll-mode corner.
 
     val toggleBookmark: () -> Unit = {
 
@@ -956,23 +915,8 @@ fun ReaderScreen(
 
 
 
-    val (bgColor, textColor) = when (readerTheme) {
-
-        0 -> Color.White to ReadingPalette.NovelDarkSurface // Pure Light
-
-        1 -> Color.White to ReadingPalette.NovelDarkSurface // Default White
-
-        2 -> ReadingPalette.NovelPaperSurface to ReadingPalette.NovelPaperInk // Sepia
-
-        3 -> ReadingPalette.NovelDarkSurface to ReadingPalette.NovelDarkInk // Dark
-
-        4 -> ReadingPalette.NovelGreenSurface to ReadingPalette.NovelGreenInk // Eye Green
-
-        5 -> Color.Black to ReadingPalette.NovelNeutralInk // OLED Black
-
-        else -> Color.White to ReadingPalette.NovelDarkSurface
-
-    }
+    val (bgColor, textColor) = remember(readerTheme) { readerPaperColors(readerTheme) }
+    val readerPaper = rememberNovelPaper(readerTheme, bgColor, if (isVertical) writingMode else null)
 
 
 
@@ -1001,55 +945,16 @@ fun ReaderScreen(
     // 搜索结果点击后的精确跳转与页内高亮：
     // pendingSearchJump 携带结果条目（含逻辑章内字符偏移 logicalPosition），跳转后
     // 在目标页/目标块高亮关键词；翻页离开目标页自动清除（见 BoxWithConstraints 内的监听）。
-    var pendingSearchJump by remember { mutableStateOf<SearchResultItem?>(null) }
     var searchHighlightQuery by remember { mutableStateOf<String?>(null) }
-    val searchHighlightStyle = SpanStyle(
-        background = MintPrimary.copy(alpha = 0.45f),
-        fontWeight = FontWeight.Bold
-    )
     var searchHighlightPage by remember { mutableIntStateOf(-1) }
-    var searchHighlightChunk by remember { mutableIntStateOf(-1) }
+    var searchHighlightChunk by remember(currentChapterIndex) { mutableIntStateOf(-1) }
     // 跳转时刻：大章渐进分页期间页数未稳定，清除判定加保护期防误清
     var searchHighlightAt by remember { mutableLongStateOf(0L) }
 
-    val prepared = rememberReaderLayout(currentChapter, firstLineIndent)
+    val chapterLayouts = rememberReaderWindow(chapters, loadedChapterIndices, currentChapterIndex, firstLineIndent)
+    val prepared = chapterLayouts[currentChapterIndex]
     val formattedContent = prepared?.formatted.orEmpty()
-    val scrollChunks = prepared?.chunks.orEmpty()
     val contentReady = prepared != null
-    // Chapter A and B often have the same number of chunks but different image blocks.
-    val chunkTextLayouts = remember(prepared, currentChapterIndex) { mutableStateMapOf<Int, TextLayoutResult>() }
-    val chunkTopYs = remember(prepared, currentChapterIndex) { mutableStateMapOf<Int, Float>() }
-
-    val positionReady = book != null && currentChapter != null && !readerLoading &&
-        currentChapterIndex in loadedChapterIndices && contentReady && readerLoadError == null
-    LaunchedEffect(positionReady, currentChapterIndex, isScrollMode, pendingScrollOffset) {
-        if (!positionReady) return@LaunchedEffect
-        if (isScrollMode) pendingScrollOffset?.let { target ->
-            // Wait for the new chapter's scroll range before clamping a bookmark.
-            androidx.compose.runtime.withFrameNanos { }
-            scrollState.scrollTo(target)
-        }
-        positionRestored = true
-        pendingScrollOffset = null
-    }
-
-    LaunchedEffect(isScrollMode, contentReady, pendingScrollRatio, scrollState.maxValue) {
-
-        if (isScrollMode && contentReady && pendingScrollRatio >= 0f) {
-            androidx.compose.runtime.withFrameNanos { }
-            if (scrollState.maxValue == Int.MAX_VALUE) return@LaunchedEffect
-
-            val ratio = pendingScrollRatio.coerceIn(0f, 1f)
-
-            pendingScrollRatio = -1f
-
-            val target = (scrollState.maxValue * ratio).toInt().coerceIn(0, scrollState.maxValue)
-
-            scrollState.scrollTo(target)
-
-        }
-
-    }
 
     LaunchedEffect(isScrollMode, contentReady) {
 
@@ -1078,20 +983,28 @@ fun ReaderScreen(
         label = "readerContentAlpha"
     )
 
+    val fold = LocalFoldPosture.current
+    val horizontalPages = !isScrollMode && !isVertical
+    ReaderPaperScope(readerTheme, prefs) {
+    val searchHighlightStyle = SpanStyle(
+        // A search hit must not change glyph advances after the page was measured.
+        background = MintPrimary.copy(alpha = 0.45f),
+    )
+    val scrubSlot = remember { ReaderPageSlot() }
     val readerSettingsBackdrop = com.kashif_e.backdrop.backdrops.rememberLayerBackdrop()
     Box(Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .then(if (showSettingsSheet && com.example.ui.components.LocalRenderQuality.current.realtimeGlass) Modifier.layerBackdrop(readerSettingsBackdrop) else Modifier)
-            .background(bgColor)
+            .novelPaper(readerPaper)
     ) {
         BoxWithConstraints(
 
             modifier = Modifier
 
                 .align(Alignment.Center)
-                .widthIn(max = 820.dp)
+                .onGloballyPositioned { scrubSlot.viewport = it }
                 .fillMaxSize()
 
                 .graphicsLayer {
@@ -1104,9 +1017,17 @@ fun ReaderScreen(
 
         ) {
 
-            var pageContainerSize by remember { mutableStateOf<IntSize?>(null) }
 
             val density = LocalDensity.current
+            val panes = rememberReaderFoldLayout(
+                fold, constraints.maxWidth, constraints.maxHeight, horizontalPages, marginHorizontal
+            )
+            val spread = panes.spread
+            val desk = panes.desk
+            val folio = prefs.showOverlayHeaderFooter && desk == null
+            // A vertical fold changes the measure, not the measured header/footer height.
+            // Retaining that actual height avoids a speculative extra line on the first spread.
+            var pageContainerSize by remember(desk, constraints.maxHeight, folio) { mutableStateOf<IntSize?>(null) }
 
             // 安全区：stateBars/navigationBars 与 displayCutout(挖孔/刘海) 取**较大值**。
             // 多数竖屏机型上 statusBars 已经把顶部刘海算进去，两者相等 → 什么都不变；
@@ -1128,13 +1049,13 @@ fun ReaderScreen(
 
 
 
-            val fallbackWidthPx = with(density) { (maxWidth - marginHorizontal.dp * 2).toPx().toInt() }.coerceAtLeast(100)
+            val fallbackWidthPx = with(density) { (spread?.leafWidth ?: minOf(maxWidth, ReaderColumnWidth).roundToPx()) - 2 * marginHorizontal.dp.roundToPx() }.coerceAtLeast(1)
 
             val headerFooterPaddingPx = with(density) {
 
                 var pad = DesignTokens.SpaceXxl.toPx().toInt()
 
-                if (prefs.showOverlayHeaderFooter) {
+                if (folio) {
 
                     pad += 48.dp.toPx().toInt()
 
@@ -1146,7 +1067,7 @@ fun ReaderScreen(
 
             val fallbackHeightPx = with(density) {
 
-                (maxHeight.toPx().toInt() - statusBarsTopPx - navBarsBottomPx - headerFooterPaddingPx).coerceAtLeast(100)
+                ((desk?.topHeight ?: (maxHeight.toPx().toInt() - navBarsBottomPx)) - statusBarsTopPx - headerFooterPaddingPx).coerceAtLeast(100)
 
             }
 
@@ -1154,7 +1075,7 @@ fun ReaderScreen(
 
             val containerWidthPx = pageContainerSize?.let {
 
-                (it.width - with(density) { (marginHorizontal.dp * 2).toPx().toInt() }).coerceAtLeast(100)
+                ((spread?.leafWidth ?: it.width) - with(density) { 2 * marginHorizontal.dp.roundToPx() }).coerceAtLeast(1)
 
             } ?: fallbackWidthPx
 
@@ -1162,65 +1083,24 @@ fun ReaderScreen(
 
             val containerHeightPx = pageContainerSize?.let {
 
-                (it.height - with(density) { (PAGE_VERTICAL_PADDING_DP * 2).dp.toPx().toInt() }).coerceAtLeast(100)
+                (it.height - with(density) { 2 * PAGE_VERTICAL_PADDING_DP.dp.roundToPx() }).coerceAtLeast(1)
 
             } ?: fallbackHeightPx
 
 
 
-            val bodyTextStyle = MaterialTheme.typography.bodyLarge.copy(
-
-                fontSize = fontSize.sp,
-
-                lineHeight = lineHeight.sp,
-
-                fontFamily = selectedFontFamily,
-
-                color = textColor.copy(alpha = 0.92f),
-
-                platformStyle = PlatformTextStyle(includeFontPadding = false)
-
+            val bodyTextStyle = readerBodyStyle(
+                MaterialTheme.typography.bodyLarge, selectedFontFamily, fontSize, effectiveLineHeight,
+                textColor, readingAtNight, android.os.Build.VERSION.SDK_INT,
             )
-
-
-
-            val titleStyle = MaterialTheme.typography.headlineSmall.copy(
-
-                fontWeight = FontWeight.Bold,
-
-                color = textColor,
-
-                platformStyle = PlatformTextStyle(includeFontPadding = false)
-
-            )
-
             val textWidthPx = containerWidthPx
-
-            val textHeightPx = containerHeightPx - with(density) { PAGE_TEXT_BOTTOM_PADDING_DP.dp.toPx().toInt() }.coerceAtLeast(16)
-
-            val fontFamilyResolver = LocalFontFamilyResolver.current
-
-            val currentTitleReservePx = remember(currentChapter?.title, textWidthPx, textHeightPx, titleStyle, density, fontFamilyResolver) {
-
-                measureTitleReservePx(
-
-                    title = currentChapter?.title,
-
-                    widthPx = textWidthPx,
-
-                    maxHeightPx = textHeightPx,
-
-                    titleStyle = titleStyle,
-
-                    density = density,
-
-                    fontFamilyResolver = fontFamilyResolver
-
-                )
-
-            }
-
-
+            val textHeightPx = (containerHeightPx - with(density) {
+                PAGE_TEXT_BOTTOM_PADDING_DP.dp.roundToPx()
+            }).coerceAtLeast(1)
+            val currentOpening = if (isScrollMode) null else rememberChapterOpening(
+                currentChapter?.title, currentChapterIndex + 1, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, scrolling = isScrollMode,
+            )
 
             val coordinates = prepared?.coordinates ?: remember { ReaderTextCoordinates("", false) }
             val chapterMarks = remember(currentChapter, highlights, coordinates, currentChapterIndex) {
@@ -1235,30 +1115,57 @@ fun ReaderScreen(
             }
 
             val bookSpans = prepared?.spans.orEmpty()
-            val pagesList = rememberChapterPages(
-
-                content = formattedContent,
-
-                widthPx = textWidthPx,
-
-                heightPx = textHeightPx,
-
-                bodyStyle = bodyTextStyle,
-
-                titleReservePx = currentTitleReservePx,
-
-                isScrollMode = isScrollMode || isVertical,
-                bookSpans = bookSpans
-
-            )
-
-
-
+            // Cold book posture: use the real header and footer to measure the empty text slot once.
+            // Never expose guessed leaf heights to gestures, progress, or the retained page.
+            val measuringSpread = spread != null && pageContainerSize == null && contentReady &&
+                !currentChapter?.content.isNullOrBlank()
+            val pagesList = if (measuringSpread) emptyList() else androidx.compose.runtime.key(panes) {
+                rememberChapterPages(
+                    content = formattedContent,
+                    widthPx = textWidthPx,
+                    heightPx = textHeightPx,
+                    bodyStyle = bodyTextStyle,
+                    titleReservePx = currentOpening?.reservePx ?: 0,
+                    isScrollMode = isScrollMode || isVertical,
+                    bookSpans = bookSpans
+                )
+            }
+            val continuous = if (isScrollMode) rememberContinuousWindow(
+                chapters, chapterLayouts, currentChapterIndex, textWidthPx, textHeightPx, bodyTextStyle,
+                textColor, writingPreference,
+            ) else null
+            val railMarks = if (continuous != null) rememberRailMarks(continuous, chapters, chapterLayouts, highlights)
+                else emptyMap()
+            val slotReady = contentReady && (if (isScrollMode) continuous != null else pagesList.isNotEmpty())
+            val positionReady = book != null && currentChapter != null && !readerLoading && slotReady &&
+                currentChapterIndex in loadedChapterIndices && readerLoadError == null
+            LaunchedEffect(positionReady, restoredChapter, isScrollMode, pendingScrollOffset, pendingScrollRatio,
+                continuous?.current) {
+                if (!positionReady) return@LaunchedEffect
+                if (isScrollMode && formattedContent.isNotBlank()) {
+                    scrollState.awaitChapter(restoredChapter)
+                    val ratio = pendingScrollRatio
+                    val target = pendingScrollOffset
+                    if (ratio >= 0f) {
+                        scrollState.scrollTo((scrollState.maxValue * ratio.coerceIn(0f, 1f)).toInt())
+                        pendingScrollRatio = -1f
+                    } else if (target != null) {
+                        val end = (continuous!!.rail.current.height - scrollState.viewportSize).coerceAtLeast(0)
+                        scrollState.scrollTo(if (target == Int.MAX_VALUE) end else target)
+                    }
+                }
+                if (restoredChapter == currentChapterIndex) {
+                    positionRestored = true
+                    pendingScrollOffset = null
+                }
+            }
             // 只在用户主动向前翻到书末时庆祝。进度恢复和渐进分页会改写页索引，不能据此触发动画。
             var celebratedBookComplete by remember(book?.id) { mutableStateOf(false) }
 
             val pageAnchors = remember(pagesList) { ReaderPageAnchors(pagesList) }
-            val activeSubPageIndex = pageAnchors.pageAt(currentCharOffset)
+            val focusedLeaf = pageAnchors.pageAt(currentCharOffset)
+            val leaves = readerLeaves(focusedLeaf, pagesList.size, spread != null)
+            val activeSubPageIndex = leaves.first
             // A previous-chapter turn targets its last page. Wait for the final pagination
             // chunk before replacing the sentinel with an offset that can be persisted.
             LaunchedEffect(positionReady, pageAnchors, currentCharOffset == Int.MAX_VALUE) {
@@ -1268,93 +1175,53 @@ fun ReaderScreen(
                 }
             }
             val paged = !isScrollMode && !isVertical && pagesList.isNotEmpty()
-            val nextChapter = if (paged && activeSubPageIndex >= pagesList.lastIndex - 2)
+            val nextChapter = if (paged && leaves.last >= pagesList.lastIndex - 2)
                 chapters.getOrNull(currentChapterIndex + 1) else null
 
-            val nextTitleReservePx = remember(nextChapter?.title, textWidthPx, textHeightPx, titleStyle, density, fontFamilyResolver) {
+            val nextOpening = rememberChapterOpening(
+                nextChapter?.title, currentChapterIndex + 2, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, scrolling = false,
+            )
 
-                measureTitleReservePx(
-
-                    title = nextChapter?.title,
-
-                    widthPx = textWidthPx,
-
-                    maxHeightPx = textHeightPx,
-
-                    titleStyle = titleStyle,
-
-                    density = density,
-
-                    fontFamilyResolver = fontFamilyResolver
-
-                )
-
-            }
-
-            val nextPrepared = rememberReaderLayout(nextChapter, firstLineIndent, prefetch = true)
+            val nextPrepared = nextChapter?.let { chapterLayouts[currentChapterIndex + 1] }
             val nextChapterFormattedContent = nextPrepared?.formatted.orEmpty()
             val nextBookSpans = nextPrepared?.spans.orEmpty()
-            val nextChapterPages = rememberChapterPages(
-
-                content = nextChapterFormattedContent,
-
-                widthPx = textWidthPx,
-
-                heightPx = textHeightPx,
-
-                bodyStyle = bodyTextStyle,
-
-                titleReservePx = nextTitleReservePx,
-
-                isScrollMode = isScrollMode || isVertical,
-                bookSpans = nextBookSpans
-
-            )
+            val nextChapterPages = androidx.compose.runtime.key(panes) {
+                rememberChapterPages(
+                    content = nextChapterFormattedContent,
+                    widthPx = textWidthPx,
+                    heightPx = textHeightPx,
+                    bodyStyle = bodyTextStyle,
+                    titleReservePx = nextOpening?.reservePx ?: 0,
+                    isScrollMode = isScrollMode || isVertical,
+                    bookSpans = nextBookSpans
+                )
+            }
 
 
 
             val prevChapter = if (paged && activeSubPageIndex <= 2)
                 chapters.getOrNull(currentChapterIndex - 1) else null
 
-            val prevTitleReservePx = remember(prevChapter?.title, textWidthPx, textHeightPx, titleStyle, density, fontFamilyResolver) {
+            val prevOpening = rememberChapterOpening(
+                prevChapter?.title, currentChapterIndex, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, scrolling = false,
+            )
 
-                measureTitleReservePx(
-
-                    title = prevChapter?.title,
-
-                    widthPx = textWidthPx,
-
-                    maxHeightPx = textHeightPx,
-
-                    titleStyle = titleStyle,
-
-                    density = density,
-
-                    fontFamilyResolver = fontFamilyResolver
-
-                )
-
-            }
-
-            val prevPrepared = rememberReaderLayout(prevChapter, firstLineIndent, prefetch = true)
+            val prevPrepared = prevChapter?.let { chapterLayouts[currentChapterIndex - 1] }
             val prevChapterFormattedContent = prevPrepared?.formatted.orEmpty()
             val prevBookSpans = prevPrepared?.spans.orEmpty()
-            val prevChapterPages = rememberChapterPages(
-
-                content = prevChapterFormattedContent,
-
-                widthPx = textWidthPx,
-
-                heightPx = textHeightPx,
-
-                bodyStyle = bodyTextStyle,
-
-                titleReservePx = prevTitleReservePx,
-
-                isScrollMode = isScrollMode || isVertical,
-                bookSpans = prevBookSpans
-
-            )
+            val prevChapterPages = androidx.compose.runtime.key(panes) {
+                rememberChapterPages(
+                    content = prevChapterFormattedContent,
+                    widthPx = textWidthPx,
+                    heightPx = textHeightPx,
+                    bodyStyle = bodyTextStyle,
+                    titleReservePx = prevOpening?.reservePx ?: 0,
+                    isScrollMode = isScrollMode || isVertical,
+                    bookSpans = prevBookSpans
+                )
+            }
 
 
 
@@ -1371,30 +1238,50 @@ fun ReaderScreen(
             val listeningBookKey = onlineBookKey ?: "local:${book?.id ?: bookTitle}"
             val listeningChapterKey = onlineChapterKeys?.getOrNull(currentChapterIndex) ?: currentChapterIndex.toString()
             val listening by rememberBodyPlayback(ttsManager.state, listeningBookKey,
-                listeningChapterKey, followListening && textSelection == null)
+                listeningChapterKey, followListening && textSelection == null && !scrubberVisible)
             val reportOnline by rememberUpdatedState(onOnlinePosition)
-            if (onlineBookKey != null && currentChapterIndex in loadedChapterIndices &&
-                contentReady && readerLoadError == null && (isScrollMode || pagesList.isNotEmpty())) {
+            var reportedEnd by remember(onlineBookKey, restoredChapter) { mutableStateOf(false) }
+            val spreadEnd = if (spread != null && onlineBookKey != null && !prefs.incognitoBrowsingEnabled)
+                remember(book?.id, book?.sourceId, onlineBookKey) { SpreadEndHandoff() }
+            else null
+            if (onlineBookKey != null && canSavePosition && positionReady && slotReady &&
+                (spread == null || (formattedContent.isNotBlank() &&
+                    pageAnchors.startOf(pagesList.size) == formattedContent.length))) {
                 val visibleIndex = currentChapterIndex
-                val screen = if (isScrollMode) 0 else activeSubPageIndex
                 val screens = if (isScrollMode) 0 else pagesList.size
-                LaunchedEffect(visibleIndex, screen, screens, isScrollMode) {
+                LaunchedEffect(visibleIndex, screens, leaves.last, isScrollMode, spreadEnd) {
                     if (isScrollMode) {
                         snapshotFlow { Triple(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress) }
                             .collect { (offset, limit, moving) ->
-                                if (limit < Int.MAX_VALUE && !moving)
-                                    reportOnline?.invoke(visibleIndex, offset, limit + 1, offset == limit)
+                                if (limit < Int.MAX_VALUE && !moving && visibleIndex == currentChapterIndex &&
+                                    scrollState.owns(visibleIndex) && !prefs.incognitoBrowsingEnabled) {
+                                    reportedEnd = offset == limit
+                                    reportOnline?.invoke(visibleIndex, offset, limit + 1, reportedEnd)
+                                }
                             }
-                    } else reportOnline?.invoke(visibleIndex, screen, screens, screen == screens - 1)
+                    } else if (!prefs.incognitoBrowsingEnabled) {
+                        if (reportOnline == null ||
+                            spreadEnd?.shouldReport(visibleIndex, listeningChapterKey, leaves.last, screens) == false
+                        ) return@LaunchedEffect
+                        reportOnline?.invoke(visibleIndex, leaves.last, screens, leaves.last == screens - 1)
+                    }
                 }
             }
             val ownsListening = listening.chapter?.bookKey == listeningBookKey
             val isTtsPlaying = ownsListening && (listening.playing || listening.preparing)
-            val listeningChapter by remember(listeningBookKey, currentChapterIndex, currentChapter?.title, formattedContent) {
+            val listeningOrigin = remember(onlineBookKey, book?.sourceId, book?.comicId, book?.coverUri) {
+                val source = book?.sourceId
+                val work = book?.comicId
+                if (onlineBookKey != null && book != null && !source.isNullOrBlank() && !work.isNullOrBlank())
+                    com.example.data.ListeningOnlineBook(source, work, book.author, book.coverUri)
+                        .takeIf { it.key == onlineBookKey }
+                else null
+            }
+            val listeningChapter by remember(listeningBookKey, currentChapterIndex, currentChapter?.title, formattedContent, listeningOrigin) {
                 val title = currentChapter?.title.orEmpty()
                 val chapterKey = listeningChapterKey
                 lazy {
-                    ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent))
+                    ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent), listeningOrigin)
                 }
             }
             val spoken = listening.chapter?.takeIf {
@@ -1402,40 +1289,8 @@ fun ReaderScreen(
             }?.paragraphs?.getOrNull(listening.paragraph)
             val listeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }
             val listeningHighlightColor = textColor.copy(alpha = .15f)
-            // The scroll body, search and TTS must agree on block boundaries. Keep the
-            // pixel-based seek/selection contract; do not eagerly split paged chapters.
-            val blockDensity = LocalDensity.current.density
-            val scrollBlocks by remember(scrollChunks, textWidthPx, blockDensity) {
-                lazy {
-                    scrollChunks.map { chunk ->
-                        NovelInlineImages.splitIntoBlocks(chunk, textWidthPx.toFloat(), Float.MAX_VALUE, blockDensity)
-                    }
-                }
-            }
-            val scrollBlockOffsets by remember(scrollChunks, textWidthPx, blockDensity) {
-                lazy {
-                    var offset = 0
-                    buildList {
-                        scrollBlocks.forEach { blocks ->
-                            blocks.forEach { block ->
-                                add(offset)
-                                offset += block.raw.length
-                            }
-                        }
-                    }
-                }
-            }
-
-            fun readingOffset(): Int {
-                if (!isScrollMode) return currentCharOffset
-                val viewportTop = scrollState.value - listeningBodyTop
-                val block = chunkTextLayouts.keys.filter { (chunkTopYs[it] ?: Float.MAX_VALUE) <= viewportTop }
-                    .maxOrNull() ?: return 0
-                val layout = chunkTextLayouts[block] ?: return 0
-                val localY = viewportTop - (chunkTopYs[block] ?: return 0)
-                return (scrollBlockOffsets.getOrNull(block) ?: 0) +
-                    layout.getLineStart(layout.getLineForVerticalPosition(localY))
-            }
+            fun readingOffset(): Int = if (!isScrollMode) currentCharOffset
+                else continuous?.current?.offsetAt(scrollState.value) ?: 0
 
             fun startListening(from: Int? = null, useReadingPosition: Boolean = false) {
                 isAutoScrolling = false
@@ -1467,18 +1322,19 @@ fun ReaderScreen(
                     index != currentChapterIndex && index in chapters.indices) {
                     currentChapterIndex = index
                     currentCharOffset = 0
-                    scrollState.scrollTo(0)
+                    pendingScrollOffset = null
                 }
             }
 
-            LaunchedEffect(listening.completion) {
+            LaunchedEffect(listening.completion, textSelection == null) {
+                if (textSelection != null) return@LaunchedEffect
                 val finished = listening.chapter ?: return@LaunchedEffect
                 if (!ownsListening || !ttsManager.awaitingChapter(finished)) return@LaunchedEffect
                 if (finished.chapterKey == listeningChapterKey && currentChapterIndex < chapters.lastIndex) {
                     pendingListeningChapter = currentChapterIndex + 1
                     currentChapterIndex++
                     currentCharOffset = 0
-                    scrollState.scrollTo(0)
+                    pendingScrollOffset = null
                 } else ttsManager.finishBook()
             }
             LaunchedEffect(pendingListeningChapter, currentChapterIndex, contentReady, formattedContent, readerLoadError, isTtsPlaying) {
@@ -1500,37 +1356,35 @@ fun ReaderScreen(
                 if (isVertical) {
                     currentCharOffset = offset
                 } else if (!isScrollMode) {
-                    if (pagesList.isNotEmpty() && (!follow || pageAnchors.pageAt(offset) != activeSubPageIndex)) {
+                    if (pagesList.isNotEmpty() && (!follow || pageAnchors.pageAt(offset) != focusedLeaf)) {
                         currentCharOffset = offset
                     }
                 } else {
-                    val block = scrollBlockOffsets.binarySearch(offset).let { if (it >= 0) it else -it - 2 }
-                    if (block < 0) return
-                    repeat(6) {
-                        val top = chunkTopYs[block]
-                        val layout = chunkTextLayouts[block]
-                        if (top != null && layout != null && layout.layoutInput.text.isNotEmpty()) {
-                            val local = (offset - scrollBlockOffsets[block]).coerceIn(0, layout.layoutInput.text.length - 1)
-                            val line = layout.getLineForOffset(local)
-                            val y = (listeningBodyTop + top + layout.getLineTop(line)).toInt()
-                            val viewport = scrollState.viewportSize
-                            if (!follow || y < scrollState.value || y >= scrollState.value + viewport * .75f) {
-                                scrollState.scrollTo((y - viewport / 5).coerceIn(0, scrollState.maxValue))
-                            }
-                            return
-                        }
-                        withFrameNanos { }
-                    }
+                    continuous?.current?.let { scrollState.reveal(it, offset, follow) }
                 }
             }
 
-            LaunchedEffect(listeningHighlight?.start, isScrollMode, isVertical, pagesList.isNotEmpty(), contentReady) {
+            com.example.ui.reader.PendingListeningJump(
+                ttsManager, listeningBookKey, onlineChapterKeys, chapters.size, currentChapterIndex,
+                ready = positionReady && positionRestored && pendingScrollOffset == null && slotReady,
+                onChapter = { index ->
+                    currentChapterIndex = index
+                    currentCharOffset = 0
+                    pendingScrollOffset = if (isScrollMode) 0 else null
+                },
+                onParagraph = { paragraph ->
+                    listeningChapter.paragraphs.getOrNull(paragraph)?.let {
+                        revealTextOffset(it.start, follow = false)
+                    }
+                },
+            )
+            LaunchedEffect(listeningHighlight?.start, isScrollMode, isVertical, slotReady, continuous?.current) {
                 val offset = listeningHighlight?.start ?: return@LaunchedEffect
-                if (contentReady) revealTextOffset(offset, follow = true)
+                if (slotReady) revealTextOffset(offset, follow = true)
             }
-            LaunchedEffect(pendingAnnotation, currentChapterIndex, contentReady, pagesList.isNotEmpty()) {
+            LaunchedEffect(pendingAnnotation, currentChapterIndex, slotReady, continuous?.current) {
                 val annotation = pendingAnnotation ?: return@LaunchedEffect
-                if (annotation.chapterIndex != currentChapterIndex || !contentReady ||
+                if (annotation.chapterIndex != currentChapterIndex || !slotReady ||
                     currentChapterIndex !in loadedChapterIndices) return@LaunchedEffect
                 annotation.toReaderMark(currentChapter?.content.orEmpty(), coordinates)?.let {
                     revealTextOffset(it.start, follow = false)
@@ -1542,7 +1396,7 @@ fun ReaderScreen(
             // 由搜索对话框点击处设置）。防竞态：必须等 currentChapterIndex 切到目标章、
             // 文本/分页就绪后才执行；大章异步准备时由 key 变化自然重触发。
 
-            LaunchedEffect(pendingSearchJump, formattedContent, scrollChunks, currentChapterIndex) {
+            LaunchedEffect(pendingSearchJump, formattedContent, continuous?.current, currentChapterIndex) {
 
                 val jump = pendingSearchJump ?: return@LaunchedEffect
 
@@ -1550,7 +1404,7 @@ fun ReaderScreen(
 
                 if (currentChapterIndex != jump.chapterIndex) return@LaunchedEffect
 
-                if (scrollChunks.isEmpty() || formattedContent.isEmpty()) return@LaunchedEffect
+                if (continuous == null || formattedContent.isEmpty()) return@LaunchedEffect
 
                 val q = searchHighlightQuery ?: ""
 
@@ -1560,89 +1414,8 @@ fun ReaderScreen(
 
                 if (pos < 0) { pendingSearchJump = null; return@LaunchedEffect }
 
-                // 定位 pos 所在的全局块（与渲染同源的块遍历：块 raw 拼接 == formattedContent）。
-                // 文本块精确到块内偏移；图片块滚到块顶。
-                var gb = 0
-
-                var acc = 0
-
-                var targetBlock = -1
-
-                var targetIsText = false
-
-                var localInBlock = 0
-
-                blockLoop@ for (blocks in scrollBlocks) {
-
-                    for (b in blocks) {
-
-                        val len = b.raw.length
-
-                        if (pos < acc + len) {
-
-                            targetBlock = gb
-
-                            targetIsText = b is com.example.ui.reader.NovelInlineImages.InlineBlock.Text
-
-                            localInBlock = (pos - acc).coerceAtLeast(0)
-
-                            break@blockLoop
-
-                        }
-
-                        acc += len
-
-                        gb++
-
-                    }
-
-                }
-
-                if (targetBlock < 0) { targetBlock = (gb - 1).coerceAtLeast(0); targetIsText = false }
-
-                searchHighlightChunk = targetBlock
-
-                // 等待目标块完成组合与文本布局（onTextLayout 填充），最多让出几帧
-                var foundLayout: TextLayoutResult? = chunkTextLayouts[targetBlock]
-
-                var foundTop: Float? = chunkTopYs[targetBlock]
-
-                var tries = 0
-
-                while ((foundTop == null || (targetIsText && foundLayout == null)) && tries < 6) {
-
-                    withFrameNanos { }
-
-                    foundLayout = chunkTextLayouts[targetBlock]
-
-                    foundTop = chunkTopYs[targetBlock]
-
-                    tries++
-
-                }
-
-                val layout = foundLayout
-
-                val top = foundTop
-
-                if (top != null) {
-
-                    val lineTop = if (targetIsText && layout != null && layout.layoutInput.text.text.isNotEmpty()) {
-
-                        val line = layout.getLineForOffset(localInBlock.coerceIn(0, layout.layoutInput.text.text.length - 1))
-
-                        layout.getLineTop(line)
-
-                    } else 0f
-
-                    scrollState.scrollTo((top + lineTop).toInt().coerceIn(0, scrollState.maxValue))
-
-                } else {
-
-                    scrollState.scrollTo(0)
-
-                }
-
+                searchHighlightChunk = continuous.current.blockAt(pos)
+                scrollState.reveal(continuous.current, pos, follow = false, alignStart = true)
                 pendingSearchJump = null
 
             }
@@ -1654,8 +1427,8 @@ fun ReaderScreen(
                 if (!isScrollMode && pagesList.isNotEmpty()) {
 
                     val upcoming = listOfNotNull(
-                        pagesList.getOrNull(activeSubPageIndex + 1),
-                        pagesList.getOrNull(activeSubPageIndex - 1)
+                        pagesList.getOrNull(leaves.next),
+                        pagesList.getOrNull(leaves.previous)
                     ).flatMap { p ->
                         NovelInlineImages.TOKEN_REGEX.findAll(p).map { m -> m.groupValues[1] }
                     }
@@ -1712,7 +1485,7 @@ fun ReaderScreen(
             // 跳转后 1.5s 内是渐进分页期，页数未稳定，不判定"离开"
             LaunchedEffect(activeSubPageIndex) {
 
-                if (searchHighlightQuery != null && activeSubPageIndex != searchHighlightPage &&
+                if (!isScrollMode && searchHighlightQuery != null && pagesList.isNotEmpty() && searchHighlightPage !in leaves.first..leaves.last &&
                     System.currentTimeMillis() - searchHighlightAt > 1500
                 ) {
 
@@ -1732,14 +1505,14 @@ fun ReaderScreen(
 
                         currentChapterIndex++
 
-                        scope.launch { scrollState.scrollTo(0) }
+                        pendingScrollOffset = null
 
                     }
 
                 } else {
 
                     if (!celebratedBookComplete && shouldCelebrateAfterForwardTurn(
-                            currentChapterIndex, chapters.size, activeSubPageIndex,
+                            currentChapterIndex, chapters.size, (leaves.next - 1).coerceAtMost(pagesList.lastIndex),
                             pagesList, formattedContent.length
                         )) {
                         celebratedBookComplete = true
@@ -1747,9 +1520,9 @@ fun ReaderScreen(
                         MascotAnimationController.play(MascotEvent.BookComplete)
                     }
 
-                    if (activeSubPageIndex < pagesList.size - 1) {
+                    if (leaves.next < pagesList.size) {
 
-                        updateSubPage(activeSubPageIndex + 1)
+                        updateSubPage(leaves.next)
 
                     } else if (currentChapterIndex < chapters.size - 1) {
 
@@ -1758,7 +1531,7 @@ fun ReaderScreen(
                         currentCharOffset = 0
 
 
-                        scope.launch { scrollState.scrollTo(0) }
+                        pendingScrollOffset = null
 
                     }
 
@@ -1776,7 +1549,7 @@ fun ReaderScreen(
 
                         currentChapterIndex--
 
-                        scope.launch { scrollState.scrollTo(0) }
+                        pendingScrollOffset = null
 
                     }
 
@@ -1784,7 +1557,7 @@ fun ReaderScreen(
 
                     if (activeSubPageIndex > 0) {
 
-                        updateSubPage(activeSubPageIndex - 1)
+                        updateSubPage(leaves.previous)
 
                     } else if (currentChapterIndex > 0) {
 
@@ -1793,7 +1566,7 @@ fun ReaderScreen(
                         currentCharOffset = Int.MAX_VALUE
 
 
-                        scope.launch { scrollState.scrollTo(0) }
+                        pendingScrollOffset = null
 
                     }
 
@@ -1824,6 +1597,9 @@ fun ReaderScreen(
                     manager = ttsManager,
                     bookKey = listeningBookKey,
                     chapter = listeningChapter,
+                    coverUri = book?.coverUri?.takeIf {
+                        !it.startsWith("http", ignoreCase = true) && (book.isCoverValid || it.startsWith("content://"))
+                    },
                     prefs = prefs,
                     follow = followListening,
                     onFollow = { followListening = it; ttsManager.followText = it },
@@ -1832,55 +1608,92 @@ fun ReaderScreen(
                     onDismiss = { showTtsBar = false }
                 )
             }
-            dictionaryPassage?.let { passage ->
-                ReaderDictionarySheet(passage, dictionaryWord, onDismiss = { dictionaryPassage = null; dictionaryWord = "" })
+            activeLookup?.let { session ->
+                key(session) {
+                    ReaderDictionarySheet(session.passage, session.query,
+                        onDismiss = { if (lookup === session) lookup = null })
+                }
             }
             textSelection?.let { selected ->
-                val raw = currentChapter?.content.orEmpty()
-                val addMark = onAddRangeHighlight
-                val bookId = book?.id
-                ReaderSelectionSheet(selected, bookTitle, currentChapter?.title.orEmpty(),
-                    onDismiss = { textSelection = null },
-                    onDictionary = { word -> dictionaryWord = word; dictionaryPassage = word },
-                    onMark = if (addMark == null || bookId == null) null else { start, end, _, note, underline ->
-                        val rawStart = coordinates.raw(start).coerceIn(0, raw.length)
-                        val rawEnd = coordinates.raw(end).coerceIn(rawStart, raw.length)
-                        if (rawEnd > rawStart) {
-                            addMark(bookId, currentChapterIndex, rawStart, rawEnd, raw.substring(rawStart, rawEnd), note, underline)
+                // Capture one source and its coordinate table. A deferred note save must
+                // never combine text from one chapter with another chapter's live index.
+                val owner = selected.sourceChapter ?: currentChapterIndex
+                val source = remember(selected) { chapters.getOrNull(owner) }
+                val layout = remember(selected) { chapterLayouts[owner] }
+                val sourceKey = remember(selected) { onlineChapterKeys?.getOrNull(owner) }
+                if (source == null || layout == null || owner !in loadedChapterIndices ||
+                    source != chapters.getOrNull(owner) || sourceKey != onlineChapterKeys?.getOrNull(owner) ||
+                    layout !== chapterLayouts[owner]) {
+                    // Lost the source (eviction, replacement or reflow): no stale marks.
+                    LaunchedEffect(selected) { textSelection = null }
+                } else {
+                    val raw = source.content
+                    val addMark = onAddRangeHighlight
+                    val bookId = book?.id
+                    ReaderSelectionSheet(selected, bookTitle, source.title,
+                        onDismiss = { textSelection = null },
+                        onDictionary = { word -> openLookup(owner, word, word) },
+                        onMark = if (addMark == null || bookId == null) null else { start, end, _, note, underline ->
+                            val rawStart = layout.coordinates.raw(start).coerceIn(0, raw.length)
+                            val rawEnd = layout.coordinates.raw(end).coerceIn(rawStart, raw.length)
+                            if (rawEnd > rawStart) {
+                                addMark(bookId, owner, rawStart, rawEnd, raw.substring(rawStart, rawEnd), note, underline)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
-            if (readerLoadError != null) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(DesignTokens.SpaceSection),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("章节加载失败：$readerLoadError", color = textColor)
-                    Spacer(Modifier.height(DesignTokens.SpaceLg))
-                    PullOutButton(onClick = onRetryLoad) {
-                        Text(if (readerLoadError == "此章节需要在源站阅读") tr("在源站阅读") else tr("重试加载"))
-                    }
-                    if (onReturnToLoaded != null) {
-                        PullOutButton(onClick = {
-                            val previous = onReturnToLoaded()
-                            if (previous in chapters.indices) currentChapterIndex = previous else onBack()
-                        }) { Text(tr("返回阅读")) }
+            val waiting = readerLoading || chapters.isEmpty() || (!slotReady && !measuringSpread) ||
+                (book?.isComic == false && currentChapterIndex !in loadedChapterIndices)
+            val retained = handoff.page
+            val holding = (waiting || readerLoadError != null) && retained != null
+            val canReturn = holding && handoff.chapter != currentChapterIndex && handoff.chapter in chapters.indices
+            fun returnToLastPage() {
+                val last = handoff.returnPoint() ?: return
+                spreadEnd?.returning = true
+                pendingSearchJump = null
+                pendingAnnotation = null
+                pendingListeningChapter = null
+                searchHighlightQuery = null
+                pendingScrollRatio = -1f
+                pendingCharTarget = -1
+                showBars = false
+                if (readerLoadError != null) onReturnToLoaded?.invoke()
+                jumpToPosition(last.first, last.second)
+            }
+            androidx.activity.compose.BackHandler(enabled = canReturn && !secondaryOpen && !hudVisible && !scrubberVisible) { returnToLastPage() }
+            // Sheet/selection/scrubber handlers have priority; the page exits only on the next Back.
+            androidx.activity.compose.BackHandler(enabled = hudVisible && !scrubberVisible) { showBars = false }
+            if (waiting || readerLoadError != null) {
+                ReaderTopPane(desk, singleColumn = spread == null) {
+                    if (retained != null) RetainedReaderPage(retained, scrollState)
+                    if (readerLoadError == null) {
+                        DelayedChapterProgress(currentChapterIndex, textColor)
+                    } else {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(DesignTokens.SpaceSection)
+                                .background(bgColor, RoundedCornerShape(16.dp)).padding(DesignTokens.SpaceLg),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("章节加载失败：$readerLoadError", color = textColor)
+                            Spacer(Modifier.height(DesignTokens.SpaceLg))
+                            PullOutButton(onClick = { spreadEnd?.returning = false; onRetryLoad() }) {
+                                Text(if (readerLoadError == "此章节需要在源站阅读") tr("在源站阅读") else tr("重试加载"))
+                            }
+                            if (canReturn || onReturnToLoaded != null) {
+                                PullOutButton(onClick = {
+                                    if (canReturn) returnToLastPage() else {
+                                        val previous = onReturnToLoaded?.invoke()
+                                        if (previous != null && previous in chapters.indices) currentChapterIndex = previous
+                                        else onBack()
+                                    }
+                                }) { Text(tr("返回阅读")) }
+                            }
+                        }
                     }
                 }
-            } else if (readerLoading || chapters.isEmpty() ||
-                (book?.isComic == false && currentChapterIndex !in loadedChapterIndices) ||
-                !contentReady ||
-                (!isScrollMode && pagesList.isEmpty())) {
-
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-
-                    com.example.ui.components.AppProgressIndicator(color = MintPrimary)
-
-                }
-
             } else if (currentChapter?.title == UNSUPPORTED_CHAPTER_TITLE &&
 
                 currentChapter?.content?.isBlank() == true
@@ -1904,18 +1717,41 @@ fun ReaderScreen(
                 }
 
             } else if (currentChapter?.content.isNullOrBlank()) {
+                SideEffect { handoff.clear() }
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(com.example.i18n.AppLocale.t("本章暂无正文"), color = textColor.copy(alpha = 0.75f))
                 }
             } else {
 
                 currentChapter?.let { chapter ->
-
-                    Box(
-
-                        modifier = Modifier.fillMaxSize()
-
-                    ) {
+                    val shown = currentChapterIndex
+                    if (measuringSpread && retained != null) RetainedReaderPage(retained, scrollState)
+                    if (!measuringSpread && !isVertical && currentCharOffset != Int.MAX_VALUE) {
+                        val frame = remember(shown, chapters.size, chapter, pagesList, activeSubPageIndex, continuous,
+                            currentOpening, bookSpans, chapterMarks, railMarks, textWidthPx, textHeightPx,
+                            bodyTextStyle, marginHorizontal, textColor, readerPaper, folio, spread) {
+                            ReaderPaintFrame(
+                                shown, chapters.size, chapter.title, activeSubPageIndex, pagesList.size,
+                                pagesList.getOrNull(activeSubPageIndex).orEmpty(), pageAnchors.startOf(activeSubPageIndex),
+                                currentOpening, continuous, bookSpans,
+                                if (continuous == null) mapOf(shown to chapterMarks) else railMarks,
+                                textWidthPx, textHeightPx, bodyTextStyle, marginHorizontal, textColor,
+                                readerPaper, folio,
+                                pageAnchors.startOf(leaves.last + 1).toFloat() / formattedContent.length.coerceAtLeast(1),
+                                spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.first + 1) else null,
+                            )
+                        }
+                        SideEffect {
+                            handoff.present(currentChapterIndex, shown, frame, if (isScrollMode)
+                                (pendingScrollOffset ?: if (scrollState.owns(shown)) scrollState.value else 0)
+                                else currentCharOffset)
+                        }
+                        if (isScrollMode) LaunchedEffect(shown, scrollState) {
+                            snapshotFlow { if (scrollState.owns(shown)) scrollState.value else null }
+                                .collect { pixel -> if (pixel != null) handoff.recordScroll(shown, pixel) }
+                        }
+                    } else if (isVertical) SideEffect { handoff.clear() }
+                    ReaderTopPane(desk, singleColumn = spread == null) {
 
                             Column(
 
@@ -1926,12 +1762,19 @@ fun ReaderScreen(
                                     // 状态栏隐藏后仍保留刘海/导航栏留白，菜单与正文都不贴边
 
                                     .safeDrawingPadding()
+                                    .then(when {
+                                        measuringSpread -> Modifier.clearAndSetSemantics { }.drawWithContent { }
+                                        // The cylinder is modal. Do not expose the underlying page,
+                                        // peek footer or selection target to assistive traversal.
+                                        scrubberVisible -> Modifier.clearAndSetSemantics { }
+                                        else -> Modifier
+                                    })
 
                             ) {
 
                             // 常驻占位版页眉：尺寸永不随菜单开合变化（只切透明度）——
                             // 正文容器高度与 showBars 彻底解耦，分页缓存键不再失配触发整章重算
-                            if (prefs.showOverlayHeaderFooter) {
+                            if (folio) {
 
                                 Row(
 
@@ -1950,11 +1793,12 @@ fun ReaderScreen(
 
                                 ) {
 
-                                    Text(chapter.title, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = 0.5f), maxLines = 1)
-
-                                    val timeStr = remember(showBars) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()) }
-
-                                    Text(timeStr, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = 0.5f))
+                                    Text(chapter.title, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = .64f),
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontFamily = AppFonts.Default, fontFeatureSettings = com.example.ui.reader.READER_FIGURES),
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    ReaderMinuteClock(textColor)
 
                                 }
 
@@ -1970,9 +1814,10 @@ fun ReaderScreen(
 
                                     .fillMaxWidth()
 
+                                    .onGloballyPositioned { scrubSlot.body = it }
                                     .onSizeChanged { size ->
 
-                                        if (size.width > 0 && size.height > 0) {
+                                        if (measuringSpread || (size.width > 0 && size.height > 0)) {
 
                                             pageContainerSize = size
 
@@ -1986,136 +1831,54 @@ fun ReaderScreen(
 
                                 // SIMULATE 档走 pagecurl 卷页引擎，其余档位保持原容器
 
+                                if (measuringSpread) return@Box
                                 val currentSlot: @Composable () -> Unit = {
 
                                         if (isScrollMode) {
 
-                                            Column(
-
-                                                modifier = Modifier
-
-                                                    .fillMaxSize()
-
-                                                    .graphicsLayer {
-
-                                                        // 越界拉动跟手位移 + 新章节入场动画叠加
-
-                                                        translationY = overscrollOffset.value + chapterEntryOffsetY.value
-
-                                                        alpha = chapterEntryAlpha.value
-
+                                            ContinuousNovelBody(
+                                                window = checkNotNull(continuous), scroll = scrollState,
+                                                restored = pendingScrollOffset, margin = marginHorizontal,
+                                                body = bodyTextStyle, ink = textColor, marks = railMarks,
+                                                spoken = listeningHighlight, spokenColor = listeningHighlightColor,
+                                                searchBlock = searchHighlightChunk, query = searchHighlightQuery,
+                                                searchStyle = searchHighlightStyle, onChapter = { index ->
+                                                    if (index in loadedChapterIndices && currentChapterIndex == shown) {
+                                                        // A fling need not stop on the final pixel of this chapter.
+                                                        // Only a committed forward change of the first visible row
+                                                        // can close it, never a restore, backward swipe or TOC jump.
+                                                        if (index == shown + 1 && onlineBookKey != null && !reportedEnd &&
+                                                            canSavePosition && positionReady && !prefs.incognitoBrowsingEnabled) {
+                                                            val limit = scrollState.maxValue
+                                                            if (limit < Int.MAX_VALUE) {
+                                                                reportedEnd = true
+                                                                reportOnline?.invoke(shown, limit, limit + 1, true)
+                                                            }
+                                                        }
+                                                        currentCharOffset = 0
+                                                        pendingScrollOffset = null
+                                                        searchHighlightQuery = null
+                                                        searchHighlightChunk = -1
+                                                        currentChapterIndex = index
                                                     }
-
+                                                },
+                                                onImage = { fullscreenNovelImage = it }, onSelect = openSelection,
+                                                modifier = Modifier.fillMaxSize()
                                                     .onGloballyPositioned { touchBinding.onViewport(androidx.compose.ui.geometry.Rect(it.positionInWindow(), androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
                                                     .touchZoneGestures(touchZones, { it * .15f }, touchBinding.onAction,
                                                         vertical = true, menuVisible = showBars,
                                                         defaultTap = { _, _ -> TouchAction.CONTROLS }, prioritizeChildTap = true,
                                                         nativePageDrag = true, swipesWithChrome = true)
-                                                    // 滚动模式统一手势（与 PageTurnContainer 拉下书签手势同款 awaitEachGesture 写法）：
-
-                                                    //  - 章节中部拖拽一律不消费，完全交给 verticalScroll，互不干扰；
-
-                                                    //  - 仅在章首/章尾继续越界拖动时接管（消费增量），累积到阈值切章；
-
-                                                    //  - 纯点击（无位移）唤起/关闭菜单。
-
-                                                    // 注意：本手势必须放在 verticalScroll 之前（外层），
-
-                                                    // 才能先于滚动组件接管边界拖拽，避免两套手势互相打架。
-
-                                                    .pointerInput(scrollState, currentChapterIndex, chapters.size, touchZones) {
-
-                                                        awaitEachGesture {
-
-                                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                                            if (!touchZones.zoneAt(down.position, size).allowsNativeSwipe()) return@awaitEachGesture
-
-                                                            var boundaryPulling = false
-
-                                                            while (true) {
-
-                                                                val event = awaitPointerEvent()
-
-                                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                                                                if (!change.pressed) break
-
-                                                                val deltaY = change.positionChange().y
-
-                                                                val atBottom = scrollState.value >= scrollState.maxValue
-
-                                                                val atTop = scrollState.value <= 0
-
-                                                                val pullNext = atBottom && deltaY < 0 &&
-
-                                                                    currentChapterIndex < chapters.size - 1 && !switchingChapter
-
-                                                                val pullPrev = atTop && deltaY > 0 &&
-
-                                                                    currentChapterIndex > 0 && !switchingChapter
-
-                                                                if (pullNext || pullPrev) {
-
-                                                                    boundaryPulling = true
-
-                                                                    change.consume()
-
-                                                                    overscrollPx += abs(deltaY)
-
-                                                                    overscrollDirection = if (pullNext) 1 else -1
-
-                                                                    scope.launch {
-
-                                                                        overscrollOffset.snapTo(
-
-                                                                            if (pullNext) -overscrollPx * 0.35f
-
-                                                                            else overscrollPx * 0.35f
-
-                                                                        )
-
-                                                                    }
-
-                                                                    // 只累积，不在这里切章——等松手再判定（避免“没松手就翻页”）
-
-                                                                } else if (boundaryPulling) {
-
-                                                                    // 手指反向离开边界：取消越界，交还滚动
-
-                                                                    boundaryPulling = false
-
-                                                                    overscrollPx = 0f
-
-                                                                    overscrollDirection = 0
-
-                                                                }
-
-                                                            }
-
-                                                            // 手势结束（松手）：边界拉满阈值 → 切章（拉穿动画 + 新章入场）。
-
-                                                            // 点击唤菜单交给独立的 detectTapGestures，滑动绝不会被误判成点击。
-
-                                                            if (boundaryPulling &&
-
-                                                                overscrollPx >= scrollThresholdPx &&
-
-                                                                !switchingChapter
-
-                                                            ) {
-
-                                                                triggerSwitch(overscrollDirection)
-
-                                                            }
-
-                                                            overscrollPx = 0f
-
-                                                            overscrollDirection = 0
-
-                                                        }
-
-                                                    }
-
+                                                    // Only unloaded edges pull; the lazy list owns all interior swipes.
+                                                    .readerBoundaryPull(
+                                                        pull = chapterPull, scroll = scrollState, chapter = shown,
+                                                        last = chapters.lastIndex, zones = touchZones, threshold = scrollThresholdPx,
+                                                        enabled = {
+                                                            currentChapterIndex == shown && !switchingChapter &&
+                                                                textSelection == null && !scrubberVisible
+                                                        },
+                                                        switch = triggerSwitch,
+                                                    )
                                                     // 标准点击判定（自带 touchSlop 过滤）：只有真正的点按才唤起/关闭菜单
 
                                                     .pointerInput(touchZones == null) {
@@ -2124,163 +1887,7 @@ fun ReaderScreen(
 
                                                     }
 
-                                                    .onGloballyPositioned { listeningViewportTop = it.positionInRoot().y }
-                                                    .verticalScroll(scrollState)
-
-                                                    .padding(horizontal = marginHorizontal.dp, vertical = DesignTokens.SpaceLg)
-
-                                            ) {
-
-                                                if (currentChapterIndex > 0) {
-
-                                                    Text(
-
-                                                        text = com.example.i18n.AppLocale.t("↓ 已到本章开头 · 继续下拉返回上一章"),
-
-                                                        fontSize = DesignTokens.TypeCaption,
-
-                                                        color = textColor.copy(alpha = 0.45f),
-
-                                                        modifier = Modifier
-
-                                                            .fillMaxWidth()
-
-                                                            .padding(bottom = DesignTokens.SpaceMd)
-
-                                                    )
-
-                                                }
-
-                                                Text(
-
-                                                    text = chapter.title,
-
-                                                    style = MaterialTheme.typography.headlineSmall,
-
-                                                    fontWeight = FontWeight.Bold,
-
-                                                    color = textColor,
-
-                                                    modifier = Modifier.padding(bottom = DesignTokens.SpaceXl, top = DesignTokens.SpaceMd)
-
-                                                )
-
-
-
-                                                Box {
-
-                                                    Column(Modifier.onGloballyPositioned {
-                                                        listeningBodyTop = it.positionInRoot().y - listeningViewportTop + scrollState.value
-                                                    }) {
-
-                                                        // 大章节块驱动渲染：文本块 BasicText、图片块独立占空间。
-                                                        // 全局块序号（跨 chunk 累计）供搜索跳转定位；图片块不走
-                                                        // 文本流内联占位，占位失效/叠绘/点击错位一并根除。
-                                                        var globalBlockIndex = 0
-
-                                                        scrollBlocks.forEach { blocks ->
-                                                            val scrollDensity = LocalDensity.current
-                                                            blocks.forEach { block ->
-                                                                val gb = globalBlockIndex
-                                                                globalBlockIndex++
-                                                                when (block) {
-                                                                    is com.example.ui.reader.NovelInlineImages.InlineBlock.Image -> {
-                                                                        Box(
-                                                                            modifier = Modifier
-                                                                                .fillMaxWidth()
-                                                                                .height(with(scrollDensity) { block.heightPx.toDp() })
-                                                                                .clipToBounds()
-                                                                                .onGloballyPositioned { coords ->
-                                                                                    chunkTopYs[gb] = coords.positionInParent().y
-                                                                                }
-                                                                        ) {
-                                                                            NovelInlineImage(
-                                                                                path = block.path,
-                                                                                onTap = { fullscreenNovelImage = block.path }
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                    is com.example.ui.reader.NovelInlineImages.InlineBlock.Text -> {
-                                                                        // 文本块：搜索关键词高亮标注（坐标精确，无 token 混杂）
-                                                                        val blockAnnotated = buildAnnotatedString {
-                                                                            append(block.text)
-                                                                            if (bookSpans.isNotEmpty() || chapterMarks.isNotEmpty()) {
-                                                                                scrollBlockOffsets.getOrNull(gb)?.let { offset ->
-                                                                                    addBookSpans(bookSpans, offset, block.text.length)
-                                                                                    addReaderMarks(chapterMarks, offset, block.text.length)
-                                                                                }
-                                                                            }
-                                                                            if (listeningHighlight != null) {
-                                                                                scrollBlockOffsets.getOrNull(gb)?.let { offset ->
-                                                                                    addListeningHighlight(listeningHighlight, offset,
-                                                                                        block.text.length, listeningHighlightColor)
-                                                                                }
-                                                                            }
-                                                                            if (searchHighlightChunk == gb && searchHighlightQuery != null && searchHighlightStyle != null) {
-                                                                                var at = block.text.indexOf(searchHighlightQuery!!, ignoreCase = true)
-                                                                                while (at >= 0) {
-                                                                                    addStyle(searchHighlightStyle!!, at, at + searchHighlightQuery!!.length)
-                                                                                    at = block.text.indexOf(searchHighlightQuery!!, at + searchHighlightQuery!!.length, ignoreCase = true)
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        BasicText(
-                                                                            text = blockAnnotated,
-                                                                            onTextLayout = { chunkTextLayouts[gb] = it },
-                                                                            modifier = Modifier
-                                                                                .fillMaxWidth()
-                                                                                .readerTextLongPress(
-                                                                                    block.text, scrollBlockOffsets.getOrElse(gb) { 0 },
-                                                                                    { chunkTextLayouts[gb] }, openSelection
-                                                                                )
-                                                                                .onGloballyPositioned { coords ->
-                                                                                    chunkTopYs[gb] = coords.positionInParent().y
-                                                                                },
-                                                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                                                fontSize = fontSize.sp,
-                                                                                lineHeight = lineHeight.sp,
-                                                                                fontFamily = selectedFontFamily,
-                                                                                color = textColor.copy(alpha = 0.92f),
-                                                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                                                            )
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-
-                                                        }
-
-                                                    }
-
-                                                }
-
-
-
-                                                Spacer(modifier = Modifier.height(DesignTokens.SpaceXl))
-
-                                                Text(
-
-                                                    text = if (currentChapterIndex < chapters.size - 1) {
-
-                                                        "—— 本章完 · 继续上滑进入下一章 ——"
-
-                                                    } else {
-
-                                                        "—— 全书完 ——"
-
-                                                    },
-
-                                                    fontSize = DesignTokens.TypeLabel,
-
-                                                    color = textColor.copy(alpha = 0.5f),
-
-                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-
-                                                    modifier = Modifier.fillMaxWidth()
-
-                                                )
-
-                                            }
+                                            )
 
                                         } else {
 
@@ -2288,25 +1895,20 @@ fun ReaderScreen(
                                             interactive = false,
 
                                                 pageIndex = activeSubPageIndex,
+                                                spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
 
                                                 pageText = pagesList.getOrNull(activeSubPageIndex) ?: "",
 
-                                                chapterTitle = currentChapter?.title,
+                                                opening = currentOpening,
 
                                                 // 只有当前页的插图注册命中矩形 —— 翻页容器的
                                                 // next/prev 层与快速翻页预览层同屏叠放（PageCurl
                                                 // 三页同位），全注册会让点击命中前/后一层的图
                                                 registerImageHit = true,
 
-                                                bgColor = bgColor,
-
-                                                textColor = textColor,
+                                                paper = readerPaper,
 
                                                 bodyStyle = bodyTextStyle,
-
-                                                titleStyle = titleStyle,
-
-                                                titleReservePx = currentTitleReservePx,
 
                                                 marginHorizontal = marginHorizontal,
 
@@ -2316,7 +1918,6 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                showBars = showBars,
                                                 highlightQuery = searchHighlightQuery,
                                                 highlightStyle = searchHighlightStyle,
                                                 spokenParagraph = listeningHighlight,
@@ -2338,26 +1939,21 @@ fun ReaderScreen(
 
                                         if (!isScrollMode) {
 
-                                            if (activeSubPageIndex < pagesList.size - 1) {
+                                            if (leaves.next < pagesList.size) {
 
                                                 RenderSinglePage(
                                                 interactive = false,
 
-                                                    pageIndex = activeSubPageIndex + 1,
+                                                    pageIndex = leaves.next,
+                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.next + 1) else null,
 
-                                                    pageText = pagesList.getOrNull(activeSubPageIndex + 1) ?: "",
+                                                    pageText = pagesList.getOrNull(leaves.next) ?: "",
 
-                                                    chapterTitle = currentChapter?.title,
+                                                    opening = currentOpening,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = currentTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2367,35 +1963,43 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
                                                     bookSpans = bookSpans,
                                                     marks = chapterMarks,
-                                                    pageOffset = pageAnchors.startOf(activeSubPageIndex + 1),
+                                                    pageOffset = pageAnchors.startOf(leaves.next),
 
                                                 )
 
+                                            } else if (currentChapterIndex < chapters.lastIndex &&
+                                                (nextPrepared == null || nextChapterPages.isEmpty() ||
+                                                    nextChapterFormattedContent.isBlank())) {
+                                                // Keep the visible page behind the turn until the destination exists.
+                                                RenderSinglePage(
+                                                    interactive = false, pageIndex = activeSubPageIndex,
+                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
+                                                    opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
+                                                    marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
+                                                    maxImageHeightPx = textHeightPx.toFloat(), onImageClick = {},
+                                                    pageOffset = pageAnchors.startOf(activeSubPageIndex),
+                                                    bookSpans = bookSpans, marks = chapterMarks,
+                                                )
                                             } else if (nextChapter != null) {
 
                                                 RenderSinglePage(
                                                 interactive = false,
 
                                                     pageIndex = 0,
+                                                    spread = spread, facingText = if (spread != null) nextChapterPages.getOrNull(1) else null,
 
                                                     pageText = nextChapterPages.firstOrNull() ?: "",
 
-                                                    chapterTitle = nextChapter.title,
+                                                    opening = nextOpening,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = nextTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2405,7 +2009,6 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
                                                     bookSpans = nextBookSpans,
@@ -2419,20 +2022,15 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = 0,
+                                                    spread = spread,
 
                                                     pageText = com.example.i18n.AppLocale.t("已经是最后一页了"),
 
-                                                    chapterTitle = null,
+                                                    opening = null,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = currentTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2442,7 +2040,6 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
 
@@ -2465,21 +2062,16 @@ fun ReaderScreen(
                                                 RenderSinglePage(
                                                 interactive = false,
 
-                                                    pageIndex = activeSubPageIndex - 1,
+                                                    pageIndex = leaves.previous,
+                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.previous + 1) else null,
 
-                                                    pageText = pagesList.getOrNull(activeSubPageIndex - 1) ?: "",
+                                                    pageText = pagesList.getOrNull(leaves.previous) ?: "",
 
-                                                    chapterTitle = currentChapter?.title,
+                                                    opening = currentOpening,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = currentTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2489,37 +2081,45 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
                                                     bookSpans = bookSpans,
                                                     marks = chapterMarks,
-                                                    pageOffset = pageAnchors.startOf(activeSubPageIndex - 1),
+                                                    pageOffset = pageAnchors.startOf(leaves.previous),
 
                                                 )
 
+                                            } else if (currentChapterIndex > 0 &&
+                                                (prevPrepared == null || prevChapterPages.isEmpty() ||
+                                                    prevChapterFormattedContent.isBlank())) {
+                                                // Keep the visible page behind the turn until the destination exists.
+                                                RenderSinglePage(
+                                                    interactive = false, pageIndex = activeSubPageIndex,
+                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
+                                                    opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
+                                                    marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
+                                                    maxImageHeightPx = textHeightPx.toFloat(), onImageClick = {},
+                                                    pageOffset = pageAnchors.startOf(activeSubPageIndex),
+                                                    bookSpans = bookSpans, marks = chapterMarks,
+                                                )
                                             } else if (prevChapter != null) {
 
-                                                val lastIdx = (prevChapterPages.size - 1).coerceAtLeast(0)
+                                                val lastIdx = leaves.firstOf(prevChapterPages.lastIndex)
 
                                                 RenderSinglePage(
                                                 interactive = false,
 
                                                     pageIndex = lastIdx,
+                                                    spread = spread, facingText = if (spread != null) prevChapterPages.getOrNull(lastIdx + 1) else null,
 
                                                     pageText = prevChapterPages.getOrNull(lastIdx) ?: "",
 
-                                                    chapterTitle = prevChapter.title,
+                                                    opening = prevOpening,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = prevTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2529,12 +2129,12 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
                                                     bookSpans = prevBookSpans,
-                                                    pageOffset = (prevChapterFormattedContent.length -
-                                                        prevChapterPages.getOrNull(lastIdx).orEmpty().length).coerceAtLeast(0),
+                                            pageOffset = (prevChapterFormattedContent.length -
+                                                prevChapterPages.getOrNull(lastIdx).orEmpty().length -
+                                                prevChapterPages.getOrNull(lastIdx + 1).orEmpty().length).coerceAtLeast(0),
 
                                                 )
 
@@ -2544,20 +2144,15 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = 0,
+                                                    spread = spread,
 
                                                     pageText = com.example.i18n.AppLocale.t("已经是第一页了"),
 
-                                                    chapterTitle = null,
+                                                    opening = null,
 
-                                                    bgColor = bgColor,
-
-                                                    textColor = textColor,
+                                                    paper = readerPaper,
 
                                                     bodyStyle = bodyTextStyle,
-
-                                                    titleStyle = titleStyle,
-
-                                                    titleReservePx = currentTitleReservePx,
 
                                                     marginHorizontal = marginHorizontal,
 
@@ -2567,7 +2162,6 @@ fun ReaderScreen(
 
                                                     onImageClick = { p -> fullscreenNovelImage = p },
 
-                                                    showBars = showBars,
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
 
@@ -2585,15 +2179,27 @@ fun ReaderScreen(
                                         com.example.ui.reader.LocalReaderHold provides
                                             com.example.ui.reader.rememberReaderHold(prefs, currentChapterIndex, book?.id)
                                     ) {
+                                    val ribbonMarked = bookmarks.any {
+                                        (it.bookId == (book?.id ?: 0) || it.bookId == 0) && it.chapterIndex == currentChapterIndex
+                                    }
+                                    val ribbonBlocked = showBars || secondaryOpen || scrubberVisible || isAutoScrolling
+                                    val ribbonPage = Triple(readingIdentity, currentChapterIndex, activeSubPageIndex)
                                     if (isVertical) {
                                         val searchMark = searchHighlightQuery?.takeIf { it.isNotBlank() &&
                                             formattedContent.regionMatches(currentCharOffset, it, 0, it.length, ignoreCase = true)
-                                        }?.let { ReaderMark(currentCharOffset, currentCharOffset + it.length, false, MintGold) }
+                                        }?.let { ReaderMark(currentCharOffset, currentCharOffset + it.length, false, goldOnPaper(bgColor)) }
+                                        val ribbon = rememberReaderRibbon()
+                                        Box(Modifier.fillMaxSize().readerRibbonInput(
+                                            ribbon, ribbonPage, touchBinding.zones, !ribbonBlocked,
+                                            ribbonMarked, true, toggleBookmark,
+                                        )) {
                                         VerticalNovelBody(
-                                            title = chapter.title, text = formattedContent, spans = bookSpans,
+                                            title = chapter.title, chapterNumber = currentChapterIndex + 1,
+                                            text = formattedContent, spans = bookSpans,
                                             marks = if (searchMark == null) chapterMarks else chapterMarks + searchMark,
-                                            mode = writingMode.orEmpty(), fontSize = fontSize, lineHeight = lineHeight,
-                                            foreground = textColor, background = bgColor, offset = currentCharOffset,
+                                            mode = writingMode.orEmpty(), fontSize = fontSize, lineHeight = effectiveLineHeight,
+                                            foreground = textColor, offset = currentCharOffset,
+                                            background = if (readerPaper.grain == null) bgColor else Color.Transparent,
                                             highlight = listeningHighlight?.start, onOffset = { currentCharOffset = it },
                                             onToggleChrome = { showBars = !showBars }, onSelect = openSelection,
                                             onImage = { fullscreenNovelImage = it },
@@ -2609,6 +2215,8 @@ fun ReaderScreen(
                                             },
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                        ReaderBookmarkRibbon(ribbon, ribbonMarked, ribbonBlocked, bgColor, marginHorizontal)
+                                        }
                                     } else if (!isScrollMode && pageTurnMode == PageTurnType.SIMULATE.id && !com.example.ui.components.LocalRenderQuality.current.minimal) {
 
                                         // C1 pagecurl 引擎（SIMULATE 专用）：三页窗口 + 中央点击唤出菜单
@@ -2630,16 +2238,15 @@ fun ReaderScreen(
 
                                             onToggleBookmark = { toggleBookmark() },
 
-                                            isCurrentBookmarked = bookmarks.any {
-                                                (it.bookId == (book?.id ?: 0) || it.bookId == 0) &&
-                                                        it.chapterIndex == currentChapterIndex
-                                            },
+                                            isCurrentBookmarked = ribbonMarked,
+                                            pageKey = ribbonPage,
+                                            bookmarkGutter = marginHorizontal,
 
-                                            onLongPressCenter = if (textSelection == null && pagesList.size >= 2) {
-                                                { scrubberVisible = true }
+                                            onLongPressCenter = if (textSelection == null && leaves.count(pagesList.size) >= 2) {
+                                                openScrubber
                                             } else null,
 
-                                            menuVisible = showBars,
+                                            menuVisible = ribbonBlocked,
 
                                             // 卷页背面的纸：跟随阅读主题（夜间/OLED 下自动变深），
                                             // 修掉"翻页背面永远是米黄色不透明纯色"的老问题。
@@ -2668,9 +2275,9 @@ fun ReaderScreen(
 
                                             pageTurnMode = pageTurnMode,
 
-                                            pageKey = "$currentChapterIndex-$activeSubPageIndex",
+                                            pageKey = ribbonPage to leaves.stride,
 
-                                            menuVisible = showBars,
+                                            menuVisible = ribbonBlocked,
 
                                             currentContent = currentSlot,
 
@@ -2688,12 +2295,13 @@ fun ReaderScreen(
 
                                             onClickRight = handleNextPage,
 
-                                            isBookmarked = bookmarks.any { (it.bookId == (book?.id ?: 0) || it.bookId == 0) && it.chapterIndex == currentChapterIndex },
+                                            isBookmarked = ribbonMarked,
+                                            bookmarkGutter = marginHorizontal,
 
                                             onToggleBookmark = toggleBookmark,
 
-                                            onLongPressCenter = if (textSelection == null && pagesList.size >= 2) {
-                                                { scrubberVisible = true }
+                                            onLongPressCenter = if (textSelection == null && leaves.count(pagesList.size) >= 2) {
+                                                openScrubber
                                             } else null,
 
                                             // 点击位置命中正文插图 → 打开全屏并跳过翻页分派
@@ -2717,49 +2325,6 @@ fun ReaderScreen(
                                     }
                                     }
 
-                                    // 串珠快速翻页：本章页面缩至 75% 排开，滑动掠页（振动+翻纸声），松手跳转
-                                    if (!isScrollMode && scrubberVisible && pagesList.size >= 2) {
-                                        androidx.compose.runtime.key(
-                                            book?.id, currentChapterIndex, textWidthPx, textHeightPx,
-                                            bodyTextStyle, titleStyle, currentTitleReservePx
-                                        ) {
-                                        PageScrubberOverlay(
-                                            pageCount = pagesList.size,
-                                            initialPage = activeSubPageIndex,
-                                            pageContent = { idx ->
-                                                RenderSinglePage(
-                                                interactive = false,
-                                                    pageIndex = idx,
-                                                    pageText = pagesList.getOrNull(idx) ?: "",
-                                                    chapterTitle = currentChapter?.title,
-                                                    bgColor = bgColor,
-                                                    textColor = textColor,
-                                                    bodyStyle = bodyTextStyle,
-                                                    titleStyle = titleStyle,
-                                                    titleReservePx = currentTitleReservePx,
-                                                    marginHorizontal = marginHorizontal,
-
-                                                    contentWidthPx = textWidthPx.toFloat(),
-
-                                                    maxImageHeightPx = textHeightPx.toFloat(),
-
-                                                    onImageClick = { p -> fullscreenNovelImage = p },
-                                                    showBars = false,
-                                                    highlightQuery = searchHighlightQuery,
-                                                    highlightStyle = searchHighlightStyle,
-                                                    bookSpans = bookSpans,
-                                                    marks = chapterMarks,
-                                                    pageOffset = pageAnchors.startOf(idx)
-                                                )
-                                            },
-                                            onDismiss = { scrubberVisible = false },
-                                            onPageSelected = { idx -> updateSubPage(idx) }
-                                        )
-                                        }
-                                    }
-
-
-
                                 // 滚动模式：章首/章尾继续拖拽时的切章提示
 
                                 // （方向修正：章尾手指上滑→下一章；章首手指下拉→上一章）
@@ -2776,7 +2341,7 @@ fun ReaderScreen(
 
                                     val isNext = overscrollDirection == 1
 
-                                    val pullProgress = (overscrollPx / scrollThresholdPx).coerceIn(0f, 1f)
+                                    val pullProgress = (abs(chapterPull.raw) / scrollThresholdPx).coerceIn(0f, 1f)
 
                                     Surface(
 
@@ -2879,71 +2444,45 @@ fun ReaderScreen(
 
 
 
-                                val isCurrentBookmarked = bookmarks.any { (it.bookId == (book?.id ?: 0) || it.bookId == 0) && it.chapterIndex == currentChapterIndex }
-
-                                PullOutVisibility(
-
-                                    visible = isCurrentBookmarked && !showBars && !secondaryOpen,
-
-                                    modifier = Modifier
-
-                                        .align(Alignment.TopEnd)
-
-                                        .padding(end = 1.dp)
-
-                                ) {
-
-                                    // Keep the ribbon inside the page gutter, even with the header disabled.
-                                    BookmarkHangingRibbon(
-                                        Modifier.width((marginHorizontal - 2).coerceIn(6, 12).dp).height(22.dp)
-                                    )
-
-                                }
 
                             }
 
 
 
-                            if (prefs.showOverlayHeaderFooter) {
+                            if (folio) {
 
-                                val pct = if (chapters.isNotEmpty()) ((currentChapterIndex + 1).toFloat() / chapters.size * 100).toInt() else 0
-
-                                // 常驻占位版页脚：同页眉原理 —— 菜单开合只改透明度，绝不挤压正文
-                                // 此链禁止添加 clickable/pointerInput：alpha=0 不豁免命中测试
-                                Row(
-
-                                    modifier = Modifier
-
-                                        .fillMaxWidth()
-
-                                        .padding(horizontal = marginHorizontal.dp, vertical = DesignTokens.SpaceCompact)
-
-                                        .wenkuReaderLocation(chrome),
-
-                                    horizontalArrangement = Arrangement.SpaceBetween
-
-                                ) {
-
-                                    val pageProgressText = if (isScrollMode) {
-
-                                        com.example.i18n.readerStringResource(
-                                            com.example.R.string.reader_chapter_progress, currentChapterIndex + 1, chapters.size
-                                        )
-
-                                    } else {
-
-                                        com.example.i18n.readerStringResource(
-                                            com.example.R.string.reader_page_progress,
-                                            activeSubPageIndex + 1, pagesList.size, currentChapterIndex + 1, chapters.size
-                                        )
-
-                                    }
-
-                                    Text(pageProgressText, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = 0.5f))
-
-                                    Text("$pct%", fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = 0.5f))
-
+                                val pageProgressText = if (isScrollMode || isVertical) {
+                                    com.example.i18n.readerStringResource(
+                                        com.example.R.string.reader_chapter_progress, currentChapterIndex + 1, chapters.size
+                                    )
+                                } else {
+                                    com.example.i18n.readerStringResource(
+                                        com.example.R.string.reader_page_progress,
+                                        activeSubPageIndex / leaves.stride + 1, leaves.count(pagesList.size), currentChapterIndex + 1, chapters.size
+                                    )
                                 }
+                                // Keep all pixel subscriptions inside the running folio, never on the page body.
+                                ReaderPeekFooter(
+                                    label = pageProgressText, ink = textColor, chrome = chrome, page = readerPaper,
+                                    enabled = !showBars && !secondaryOpen && !scrubberVisible && !isAutoScrolling &&
+                                        !readerLoading && readerLoadError == null,
+                                    chapterIndex = currentChapterIndex, chapterCount = chapters.size,
+                                    chapterLength = formattedContent.length,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = marginHorizontal.dp)
+                                        .wenkuReaderLocation(chrome),
+                                    localProgress = {
+                                        when {
+                                            isScrollMode -> when (val limit = scrollState.maxValue) {
+                                                Int.MAX_VALUE -> 0f
+                                                0 -> 1f
+                                                else -> scrollState.value.toFloat() / limit
+                                            }
+                                            isVertical -> currentCharOffset.toFloat() / formattedContent.length.coerceAtLeast(1)
+                                            else -> pageAnchors.startOf(leaves.last + 1).toFloat() /
+                                                formattedContent.length.coerceAtLeast(1)
+                                        }
+                                    },
+                                )
 
                             }
 
@@ -2952,7 +2491,7 @@ fun ReaderScreen(
 
 
                         PullOutVisibility(
-                            visible = showReturnChip && previousPosition != null,
+                            visible = showReturnChip && previousPosition != null && !hudVisible && !secondaryOpen,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 // B5：原 80.dp 是拍脑袋的魔法数字，刘海/挖孔更高的机型
@@ -2990,11 +2529,39 @@ fun ReaderScreen(
 
 
 
+        if (desk != null) {
+            val keyboard = tabletopKeyboardVisible()
+            LaunchedEffect(keyboard, secondaryOpen) {
+                if (keyboard || secondaryOpen) isAutoScrolling = false
+            }
+            val canScroll by remember(scrollState) { derivedStateOf { scrollState.canScrollForward } }
+            val complete = pageAnchors.startOf(pagesList.size) == formattedContent.length
+            ReaderTabletop(
+                desk = desk, ink = textColor, paper = bgColor, title = currentChapter?.title.orEmpty(),
+                chapter = currentChapterIndex, page = activeSubPageIndex,
+                ready = !waiting && readerLoadError == null && contentReady && formattedContent.isNotBlank(),
+                hidden = showBars || secondaryOpen || keyboard || readerLoadError != null,
+                playing = isTtsPlaying, vertical = isVertical, scroll = isScrollMode,
+                scrolling = isAutoScrolling,
+                canAdvance = if (isScrollMode) canScroll || currentChapterIndex < chapters.lastIndex
+                    else leaves.next < pagesList.size || (complete && currentChapterIndex < chapters.lastIndex),
+                onListen = {
+                    if (isTtsPlaying) ttsManager.pause() else startListening()
+                },
+                onListeningSettings = openListening,
+                onPrevious = { touchBinding.onAction(TouchAction.PREVIOUS) },
+                onNext = { touchBinding.onAction(TouchAction.NEXT) },
+                onToggleScroll = {
+                    isAutoScrolling = !isAutoScrolling
+                    if (isAutoScrolling && isTtsPlaying) ttsManager.pause()
+                }
+            )
+        }
         // 自动滚屏运行指示器（点击停止）
 
         PullOutVisibility(
 
-            visible = isAutoScrolling,
+            visible = desk == null && isAutoScrolling && !showBars && !secondaryOpen && readerLoadError == null,
 
             // B5：同上，三键导航机型（导航栏 ≈48dp）会把浮层压在导航栏后面
             modifier = Modifier
@@ -3042,11 +2609,13 @@ fun ReaderScreen(
 
         // 滚动模式：滚过 20% 时显示com.example.i18n.AppLocale.t("回到顶部")按钮
 
-        val scrollTopVisible by rememberReaderScrollTopVisible(scrollState, isScrollMode && !isAutoScrolling)
+        val scrollTopVisible by remember(scrollState, isScrollMode, isAutoScrolling) {
+            derivedStateOf { isScrollMode && !isAutoScrolling && scrollState.value > scrollState.maxValue * .2f }
+        }
 
         PullOutVisibility(
 
-            visible = scrollTopVisible,
+            visible = desk == null && scrollTopVisible && !hudVisible && !secondaryOpen,
 
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = DesignTokens.SpaceXl, bottom = 80.dp)
 
@@ -3121,6 +2690,7 @@ fun ReaderScreen(
         // 无论选什么阅读主题/自定义背景都不会出现“黑字压黑底”。
 
         val barContentColor = bgColor.onColor()
+        val barGold = remember(bgColor) { goldOnPaper(bgColor) }
 
         Box(modifier = Modifier.fillMaxSize()) {
 
@@ -3219,7 +2789,7 @@ fun ReaderScreen(
                                                 contentDescription = com.example.i18n.AppLocale.t("书签"),
                                                 onClick = { toggleBookmark() },
                                                 active = currentBookmarked,
-                                                tint = if (currentBookmarked) MintGold else barContentColor,
+                                                tint = if (currentBookmarked) barGold else barContentColor,
                                                 glyphSize = DesignTokens.SpaceXl
                                             )
 
@@ -3256,10 +2826,10 @@ fun ReaderScreen(
                                                             showReaderMoreMenu = false
                                                             isAutoScrolling = false
                                                             val excerpt = if (isScrollMode) readingOffset().coerceIn(0, formattedContent.length).let { offset ->
-                                                                formattedContent.substring(offset, (offset + 1200).coerceAtMost(formattedContent.length))
+                                                                formattedContent.readerTextWindow(1200, offset)
                                                             }
-                                                                else pagesList.getOrNull(activeSubPageIndex).orEmpty()
-                                                            dictionaryPassage = NovelInlineImages.stripTokens(excerpt)
+                                                                else pagesList.getOrNull(focusedLeaf).orEmpty()
+                                                            openLookup(currentChapterIndex, NovelInlineImages.stripTokens(excerpt))
                                                         }
                                                     )
                                                     PullOutDropdownMenuItem(
@@ -3275,7 +2845,11 @@ fun ReaderScreen(
                                                                 AppToast.makeText(context, tr("自动滚屏需切换到滚动模式"), Toast.LENGTH_SHORT).show()
                                                             } else {
                                                                 isAutoScrolling = !isAutoScrolling
-                                                                if (isAutoScrolling && isTtsPlaying) ttsManager.pause()
+                                                                if (isAutoScrolling) {
+                                                                    // The stop chip occupies the progress slider's vertical band.
+                                                                    showBars = false
+                                                                    if (isTtsPlaying) ttsManager.pause()
+                                                                }
                                                             }
                                                         }
                                                     )
@@ -3293,9 +2867,9 @@ fun ReaderScreen(
             if (chapters.isNotEmpty()) {
                 val chromeTint = bgColor.copy(alpha = .97f)
                 val chromeOutline = barContentColor.copy(alpha = .12f)
-                var dragPos by remember { mutableStateOf<Float?>(null) }
-                val pageCount = pagesList.size
-                val pagedProgress = !isScrollMode && pageCount >= 2
+                var dragPos by remember(readingIdentity, currentChapterIndex, touchProfile, hudVisible) { mutableStateOf<Float?>(null) }
+                val pageCount = leaves.count(pagesList.size)
+                val pagedProgress = horizontalPages && pageCount >= 2 && !waiting && readerLoadError == null
                 val lastPage = (pageCount - 1).coerceAtLeast(1)
                 Column(
                     Modifier.align(Alignment.BottomCenter)
@@ -3313,11 +2887,13 @@ fun ReaderScreen(
                             !onstage -> 0f
                             isScrollMode -> scrollState.value.toFloat() / scrollState.maxValue.coerceAtLeast(1)
                             isVertical -> (currentCharOffset.toFloat() / formattedContent.length.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            pagedProgress -> activeSubPageIndex.toFloat() / lastPage
+                            pagedProgress -> (activeSubPageIndex / leaves.stride).toFloat() / lastPage
                             else -> 0f
                         }
                         Row(
                             Modifier.fillMaxWidth().wenkuReaderCapsule(chromeTint, chromeOutline)
+                                .testTag("reader-progress-track")
+                                .openScrubberOnLift(hudVisible && pagedProgress, openScrubber)
                                 .padding(horizontal = DesignTokens.SpaceSm),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -3330,7 +2906,7 @@ fun ReaderScreen(
                                     if (currentChapterIndex > 0) {
                                         currentChapterIndex--
                                         currentCharOffset = 0
-                                        scope.launch { scrollState.scrollTo(0) }
+                                        pendingScrollOffset = null
                                     }
                                 }
                             )
@@ -3340,6 +2916,9 @@ fun ReaderScreen(
                                 label = com.example.i18n.AppLocale.t("本章进度"),
                                 tint = barContentColor,
                                 enabled = pagedProgress || isScrollMode || isVertical,
+                                steps = if (isScrollMode || isVertical) 0 else (lastPage - 1).coerceAtLeast(0),
+                                showThumbCallout = false,
+                                onCancel = { dragPos = null },
                                 onValueChange = { dragPos = it },
                                 onCommit = {
                                     val target = dragPos
@@ -3351,14 +2930,18 @@ fun ReaderScreen(
                                             currentCharOffset = (target * formattedContent.length).toInt()
                                         } else if (pagedProgress) {
                                             val targetPage = Math.round(target * lastPage).coerceIn(0, pageCount - 1)
-                                            if (targetPage != activeSubPageIndex) updateSubPage(targetPage)
+                                            if (targetPage * leaves.stride != activeSubPageIndex) updateSubPage(targetPage * leaves.stride)
                                         }
                                     }
                                 },
                                 format = {
-                                    if (isScrollMode) "${(it * 100).toInt()}%"
+                                    if (isScrollMode || isVertical) "${(it * 100).roundToInt()}%"
                                     else "第 ${Math.round(it * lastPage) + 1} 页"
                                 }
+                            )
+                            if (pagedProgress) AppIconButton(
+                                icon = Icons.Filled.ViewCarousel, contentDescription = scrubberEntryLabel(),
+                                onClick = openScrubber, tint = barContentColor,
                             )
                             AppIconButton(
                                 icon = Icons.Filled.SkipNext,
@@ -3369,61 +2952,72 @@ fun ReaderScreen(
                                     if (currentChapterIndex < chapters.lastIndex) {
                                         currentChapterIndex++
                                         currentCharOffset = 0
-                                        scope.launch { scrollState.scrollTo(0) }
+                                        pendingScrollOffset = null
                                     }
                                 }
                             )
                         }
                     }
                     WenkuReaderChromeLayer(chrome, hudVisible, part = WenkuReaderChromePart.Dock) {
-                        Row(
-                            Modifier.fillMaxWidth().wenkuReaderCapsule(chromeTint, chromeOutline)
-                                .padding(horizontal = DesignTokens.SpaceComfortable),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        ReaderProgressDock(
+                            preview = dragPos?.let { previewLabel(it, if (pagedProgress) pageCount else 0) },
+                            paper = chromeTint, outline = chromeOutline, ink = barContentColor,
                         ) {
-                            val preview = dragPos
-                            if (preview != null) {
-                                Text(
-                                    text = if (pagedProgress) "跳转 → 本章第 ${Math.round(preview * lastPage) + 1}/$pageCount 页"
-                                        else "跳转 → 本章 ${(preview * 100).toInt()}%",
-                                    fontSize = DesignTokens.TypeCaption, color = barContentColor,
-                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
-                                )
-                            } else {
-                                AppIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents), { showTocSheet = true }, tint = barContentColor)
-                                AppIconButton(
-                                    icon = if (isTtsPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
-                                    contentDescription = if (isTtsPlaying) readerStringResource(R.string.reader_speaking) else readerStringResource(R.string.reader_listening),
-                                    tint = if (isTtsPlaying) MintGold else barContentColor,
-                                    active = isTtsPlaying, onClick = openListening
-                                )
-                                AppIconButton(
-                                    icon = if (readingAtNight) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                                    contentDescription = if (readingAtNight) readerStringResource(R.string.reader_day) else readerStringResource(R.string.reader_night),
-                                    tint = barContentColor,
-                                    onClick = {
-                                        readerTheme = if (readingAtNight) lastDayTheme else lastNightTheme
-                                        prefs.readerTheme = readerTheme
-                                    }
-                                )
-                                AppIconButton(Icons.Filled.Settings, readerStringResource(R.string.reader_typography), { showSettingsSheet = true }, tint = barContentColor)
-                            }
+                            AppIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents), { showTocSheet = true }, tint = barContentColor)
+                            AppIconButton(
+                                icon = if (isTtsPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
+                                contentDescription = if (isTtsPlaying) readerStringResource(R.string.reader_speaking) else readerStringResource(R.string.reader_listening),
+                                tint = if (isTtsPlaying) barGold else barContentColor,
+                                active = isTtsPlaying, onClick = openListening
+                            )
+                            AppIconButton(
+                                icon = if (readingAtNight) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = if (readingAtNight) readerStringResource(R.string.reader_day) else readerStringResource(R.string.reader_night),
+                                tint = barContentColor,
+                                onClick = {
+                                    readerTheme = if (readingAtNight) lastDayTheme else lastNightTheme
+                                    prefs.readerTheme = readerTheme
+                                }
+                            )
+                            AppIconButton(Icons.Filled.Settings, readerStringResource(R.string.reader_typography), { showSettingsSheet = true }, tint = barContentColor)
                         }
                     }
                 }
             }
+        } // reader chrome
 
+        // The cylinder is a sibling of the entire reader, not a descendant of the
+        // content slot or of the capped column. It obscures the folio and all insets.
+        if (scrubberVisible) {
+            val turns = leaves.count(pagesList.size)
+            if (horizontalPages && turns >= 2 && !waiting && readerLoadError == null) {
+                key(readingIdentity, currentChapterIndex, textWidthPx, textHeightPx, bodyTextStyle,
+                    currentOpening, readerPaper, panes) {
+                    val initial = remember { activeSubPageIndex / leaves.stride }
+                    PageScrubberOverlay(
+                        modifier = Modifier.testTag("reader-page-cylinder"),
+                        sourceBounds = scrubSlot.bounds(), pageCount = turns, initialPage = initial,
+                        pageContent = { turn ->
+                            val idx = turn * leaves.stride
+                            RenderSinglePage(
+                                interactive = false, pageIndex = idx, spread = spread,
+                                facingText = if (spread != null) pagesList.getOrNull(idx + 1) else null,
+                                pageText = pagesList.getOrNull(idx).orEmpty(),
+                                opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
+                                marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
+                                maxImageHeightPx = textHeightPx.toFloat(), onImageClick = {},
+                                highlightQuery = searchHighlightQuery, highlightStyle = searchHighlightStyle,
+                                bookSpans = bookSpans, marks = chapterMarks, pageOffset = pageAnchors.startOf(idx),
+                            )
+                        },
+                        onDismiss = { scrubberVisible = false },
+                        onPageSelected = { turn -> updateSubPage(turn * leaves.stride) },
+                    )
+                }
+            } else LaunchedEffect(Unit) { scrubberVisible = false }
         }
-
-
-
-        }
-
-    }
-
-
+        } // viewport
+    } // reading surface
 
     if (showTocSheet) {
 
@@ -3453,13 +3047,7 @@ fun ReaderScreen(
 
 
 
-        PullOutBottomSheet(
-
-            onDismissRequest = { showTocSheet = false },
-
-            containerColor = MaterialTheme.colorScheme.surface
-
-        ) {
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showTocSheet = false }, fitKeyboard = true) {
 
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
 Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth().padding(DesignTokens.SpaceLg).padding(bottom = DesignTokens.SpaceSection)) {
@@ -3498,7 +3086,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
 
 
-                LazyColumn(state = tocListState) {
+                LazyColumn(state = tocListState, modifier = Modifier.paperOverscroll(allowStart = false)) {
 
                     // 2026-09-21：补 key。animateItemPlacement 依赖 key 追踪元素身份，
                     // 没有 key 时 Compose 只能用下标当身份，筛选/重排时动画会错位。
@@ -3517,10 +3105,11 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
                                 showReturnChip = true
 
+                                showBars = false
                                 currentChapterIndex = index
                                 currentCharOffset = 0
 
-                                scope.launch { scrollState.scrollTo(0) }
+                                pendingScrollOffset = null
 
                             },
 
@@ -3588,13 +3177,10 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
             backdrop = readerSettingsBackdrop.takeIf { com.example.ui.components.LocalRenderQuality.current.realtimeGlass },
             onDismiss = { showSettingsSheet = false },
         ) { closePanel ->
-
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth().padding(horizontal = DesignTokens.SpaceXl).padding(bottom = DesignTokens.SpaceSection).verticalScroll(rememberScrollState())) {
-
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 /* ── 头部 ── */
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.SpaceCompact, bottom = DesignTokens.SpaceLoose),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = DesignTokens.SpaceTight),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -3604,7 +3190,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         modifier = Modifier.clip(CircleShape).background(accentColor.copy(alpha = 0.10f)).padding(9.dp).size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(DesignTokens.SpaceTight))
-                    Text(tr("阅读排版"), fontSize = DesignTokens.TypeDisplay, fontWeight = FontWeight.SemiBold, color = textColor,
+                    Text(tr("阅读排版"), fontSize = DesignTokens.TypeSection, fontWeight = FontWeight.SemiBold, color = textColor,
                         modifier = Modifier.weight(1f))
                     PullOutTextButton(onClick = {
                         fontSize = 18f
@@ -3627,73 +3213,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                     )
                 }
 
-                PullOutFilledTonalButton(onClick = com.example.ui.components.paperDismiss { showBars = false; isAutoScrolling = false; showTouchEditor = true }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.TouchApp, null); Spacer(Modifier.width(8.dp)); Text(com.example.i18n.AppLocale.t("自定义触控功能分区"))
-                }
-                com.example.ui.reader.ReaderSelectionControls(
-                    prefs, Modifier.padding(vertical = DesignTokens.SpaceTight), contentColor = textColor
-                )
-                /* ── 分组：显示（亮度 + 首行缩进）── */
-                Text(
-                    "显 示",
-                    fontSize = DesignTokens.TypeCaption,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.5.sp,
-                    color = textColor.copy(alpha = 0.65f)
-                )
-                Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
-                Surface(
-                    shape = RoundedCornerShape(DesignTokens.RadiusXl),
-                    color = Color.Transparent,
-                    contentColor = textColor,
-                    border = BorderStroke(1.dp, textColor.copy(alpha = 0.07f)),
-                    modifier = Modifier.fillMaxWidth().readingGlass(RoundedCornerShape(DesignTokens.RadiusXl), strong = true)
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceTight)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Filled.WbSunny,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(DesignTokens.SpaceLg)
-                            )
-                            Spacer(modifier = Modifier.width(DesignTokens.SpaceSm))
-                            Text(tr("亮度"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text("${(readerBrightness * 100).toInt()}%", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
-                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
-                        }
-                        Slider(
-                            compact = true,
-                            value = ((readerBrightness - 0.2f) / 0.8f).coerceIn(0f, 1f),
-                            onValueChange = { readerBrightness = 0.2f + it * 0.8f; prefs.readerBrightness = readerBrightness },
-                            formatLabel = { "${(readerBrightness * 100).toInt()}%" },
-                            colors = SliderDefaults.colors(
-                                thumbColor = accentColor,
-                                activeTrackColor = accentColor,
-                                inactiveTrackColor = textColor.copy(alpha = 0.10f)
-                            )
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr("首行缩进"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "段落首行自动空两格",
-                                    fontSize = DesignTokens.TypeCaptionSmall,
-                                    color = textColor.copy(alpha = 0.65f).copy(alpha = 0.75f)
-                                )
-                            }
-                            AppSwitch(
-                                checked = firstLineIndent,
-                                onCheckedChange = { firstLineIndent = it; prefs.firstLineIndent = it }
-                            )
-                        }
-                    }
-                }
-
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
                 /* ── 分组：文字（字号 / 字体 / 行间距 / 页边距）── */
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceLoose))
                 Text(
@@ -3846,19 +3366,15 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("行间距"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
                             Spacer(modifier = Modifier.weight(1f))
-                            Text("${lineHeight.toInt()} sp", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
+                            Text("${effectiveLineHeight.roundToInt()} sp", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
                                 modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
                         }
-                        Slider(
-                            compact = true,
-                            value = ((lineHeight - 20f) / 28f).coerceIn(0f, 1f),
-                            onValueChange = { lineHeight = 20f + it * 28f; prefs.lineHeight = lineHeight },
-                            formatLabel = { "${lineHeight.toInt()} sp" },
-                            colors = SliderDefaults.colors(
-                                thumbColor = accentColor,
-                                activeTrackColor = accentColor,
-                                inactiveTrackColor = textColor.copy(alpha = 0.10f)
-                            )
+                        CialloCrystalSlider(
+                            variant = CrystalSliderVariant.Compact,
+                            value = effectiveLineHeight, valueRange = minLeading..maxLeading,
+                            onValueChange = { lineHeight = it; prefs.lineHeight = it },
+                            contentDescription = tr("行间距"), tint = accentColor,
+                            formatLabel = { "${it.roundToInt()} sp" },
                         )
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("页边距"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
@@ -3866,17 +3382,71 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             Text("${marginHorizontal} dp", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
                                 modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
                         }
-                        Slider(
-                            compact = true,
-                            value = ((marginHorizontal - 8f) / 40f).coerceIn(0f, 1f),
-                            onValueChange = { marginHorizontal = Math.round(8f + it * 40f); prefs.marginHorizontal = marginHorizontal },
-                            formatLabel = { "$marginHorizontal dp" },
-                            colors = SliderDefaults.colors(
-                                thumbColor = accentColor,
-                                activeTrackColor = accentColor,
-                                inactiveTrackColor = textColor.copy(alpha = 0.10f)
-                            )
+                        CialloCrystalSlider(
+                            variant = CrystalSliderVariant.Compact,
+                            value = marginHorizontal.toFloat(), valueRange = 8f..48f, steps = 39,
+                            onValueChange = { marginHorizontal = it.roundToInt(); prefs.marginHorizontal = marginHorizontal },
+                            contentDescription = tr("页边距"), tint = accentColor,
+                            formatLabel = { "${it.roundToInt()} dp" },
                         )
+                    }
+                }
+
+                Spacer(Modifier.height(DesignTokens.SpaceLoose))
+                /* ── 分组：显示（亮度 + 首行缩进）── */
+                Text(
+                    "显 示",
+                    fontSize = DesignTokens.TypeCaption,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.5.sp,
+                    color = textColor.copy(alpha = 0.65f)
+                )
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
+                Surface(
+                    shape = RoundedCornerShape(DesignTokens.RadiusXl),
+                    color = Color.Transparent,
+                    contentColor = textColor,
+                    border = BorderStroke(1.dp, textColor.copy(alpha = 0.07f)),
+                    modifier = Modifier.fillMaxWidth().readingGlass(RoundedCornerShape(DesignTokens.RadiusXl), strong = true)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceTight)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.WbSunny,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(DesignTokens.SpaceLg)
+                            )
+                            Spacer(modifier = Modifier.width(DesignTokens.SpaceSm))
+                            Text(tr("亮度"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text("${(readerBrightness * 100).roundToInt()}%", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
+                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
+                        }
+                        CialloCrystalSlider(
+                            variant = CrystalSliderVariant.Compact,
+                            value = readerBrightness.coerceIn(.2f, 1f), valueRange = .2f..1f,
+                            onValueChange = { readerBrightness = it; prefs.readerBrightness = it },
+                            contentDescription = tr("亮度"), tint = accentColor,
+                            formatLabel = { "${(it * 100).roundToInt()}%" },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr("首行缩进"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "段落首行自动空两格",
+                                    fontSize = DesignTokens.TypeCaptionSmall,
+                                    color = textColor.copy(alpha = 0.65f).copy(alpha = 0.75f)
+                                )
+                            }
+                            AppSwitch(
+                                checked = firstLineIndent,
+                                onCheckedChange = { firstLineIndent = it; prefs.firstLineIndent = it }
+                            )
+                        }
                     }
                 }
 
@@ -3892,7 +3462,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
                 // 与阅读区 when(readerTheme) 的真实配色一一对应，选中态用描边+角标
                 val themePreviews = listOf(
-                    ReaderThemePreview(1, "白底", Color.White, ReadingPalette.NovelDarkSurface),
+                    ReaderThemePreview(1, "暖白", NovelWarmWhite, ReadingPalette.NovelDarkSurface),
                     ReaderThemePreview(2, "羊皮", ReadingPalette.NovelPaperSurface, ReadingPalette.NovelPaperInk),
                     ReaderThemePreview(3, "夜间", ReadingPalette.NovelDarkSurface, ReadingPalette.NovelDarkInk),
                     ReaderThemePreview(4, "护眼", ReadingPalette.NovelGreenSurface, ReadingPalette.NovelGreenInk),
@@ -3943,6 +3513,13 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                     }
                 }
 
+                Spacer(Modifier.height(DesignTokens.SpaceLoose))
+                PullOutFilledTonalButton(onClick = com.example.ui.components.paperDismiss { showBars = false; isAutoScrolling = false; showTouchEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.TouchApp, null); Spacer(Modifier.width(8.dp)); Text(com.example.i18n.AppLocale.t("自定义触控功能分区"))
+                }
+                com.example.ui.reader.ReaderSelectionControls(
+                    prefs, Modifier.padding(vertical = DesignTokens.SpaceTight), contentColor = textColor
+                )
                 /* ── 分组：翻页（选中态明显的紧凑选择卡）── */
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceLoose))
                 Text(
@@ -4012,7 +3589,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
         val query = if (searchScope == 0) chapterQuery else searchKeyword
         val matches = if (searchScope == 0) chapterMatches.orEmpty() else searchResults
         val searching = query.isNotBlank() && if (searchScope == 0) chapterMatches == null else isSearching
-        PullOutBottomSheet(onDismissRequest = { showSearchDialog = false }) {
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showSearchDialog = false }, fitKeyboard = true) {
             val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
             val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
             Column(
@@ -4055,6 +3632,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                             itemsIndexed(matches, key = { index, _ -> index }) { _, item ->
                                 val jump = paperDismiss {
+                                    showBars = false
                                     previousPosition = currentChapterIndex to positionOffset()
                                     showReturnChip = true
                                     currentChapterIndex = item.chapterIndex
@@ -4114,6 +3692,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f).clickableWithFeedback {
                                     closeAnnotations {
+                                        showBars = false
                                         currentChapterIndex = mark.chapterIndex
                                         pendingAnnotation = mark
                                     }
@@ -4161,6 +3740,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
                                         showReturnChip = true
 
+                                        showBars = false
                                         jumpToPosition(bm.chapterIndex, bm.scrollOffset)
 
                                     } }
@@ -4390,4 +3970,5 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     }
 
     } // reading scene and in-place touch editor
+    } // reader paper scope
 }

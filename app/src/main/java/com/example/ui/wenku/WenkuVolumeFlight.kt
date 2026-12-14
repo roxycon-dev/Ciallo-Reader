@@ -1,5 +1,7 @@
 package com.example.ui.wenku
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -15,7 +17,6 @@ import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
@@ -24,7 +25,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import kotlinx.coroutines.delay
 
 /**
  * **3D 书架的打开 / 归位飞行（单渲染器）。**
@@ -48,8 +48,11 @@ internal data class WenkuVolumeFlightRequest(
     /** 归位方向：封面从阅读器这一侧淡入，几何走同一条路径的反向。 */
     val returning: Boolean = false,
     /** 打开时封面铺满屏幕的那一帧要做什么（切路由）。 */
-    val onArrive: (() -> Unit)? = null
+    val onArrive: (() -> Unit)? = null,
+    val handoff: ReaderReturnPose? = null
 ) {
+    // remember/LaunchedEffect compare keys structurally. Identical taps still need a fresh clock.
+    internal val token = Any()
     /** 供覆盖层与书架共享的当前进度：`0` = 还在架子上，`1` = 铺满整屏。 */
     var progress: Float = 0f
 }
@@ -104,30 +107,40 @@ internal object WenkuVolumeFlightBridge {
         return true
     }
 
+    /** Keep the shelf series artwork and return position, but bind it to the chosen chapter. */
+    internal fun routeToChapter(seriesKey: String, chapterKey: String) {
+        val source = last?.takeIf { it.bookKey == seriesKey && !it.returning } ?: return
+        last = source.copy(bookKey = chapterKey)
+    }
+
     internal fun isOpening(bookKey: String): Boolean =
         request?.let { !it.returning && it.bookKey == bookKey } == true
 
-    /** 归位：`last` 里存着起飞时的同一份素材与静止姿态，所以回程是去程的反向。 */
-    internal fun reverse(bookKey: String): Boolean {
+    internal fun canReturn(bookKey: String): Boolean =
+        (request ?: last)?.let { !it.returning && it.bookKey == bookKey && it.art.cover != null } == true
+
+    /** The same art and resting coordinates, with an optional in-progress page transform. */
+    internal fun reverse(bookKey: String, handoff: ReaderReturnPose? = null): Boolean {
         val previous = request ?: last ?: return false
         if (previous.returning || previous.bookKey != bookKey) return false
         last = null
         progress = 1f
         suppressRouteMotion = true
-        request = previous.copy(returning = true, onArrive = null)
+        request = previous.copy(returning = true, onArrive = null, handoff = handoff)
         return true
     }
 
     private var last: WenkuVolumeFlightRequest? = null
 
-    internal fun publish(value: Float) {
+    internal fun publish(current: WenkuVolumeFlightRequest, value: Float) {
+        if (request !== current) return
         progress = value
-        request?.progress = value
+        current.progress = value
     }
 
     internal fun finished(current: WenkuVolumeFlightRequest) {
         if (request !== current) return
-        if (!current.returning) last = current
+        if (!current.returning) last = current.copy(onArrive = null)
         request = null
         progress = 0f
         suppressRouteMotion = false
@@ -140,13 +153,20 @@ internal object WenkuVolumeFlightBridge {
         suppressRouteMotion = false
     }
 
-    /** 等这次飞行彻底结束（书架用它解锁"连点保护"）。 */
+    /** Wait on state, not a 16 ms frame poll. A newer flight owns its own tap lock. */
     suspend fun awaitIdle(bookKey: String) {
-        while (true) {
-            val current = request
-            if (current == null || current.bookKey != bookKey) return
-            delay(16)
-        }
+        val flight = request?.takeIf { it.bookKey == bookKey } ?: return
+        // The longest supported developer animation scale (10x) still fits this guard.
+        withTimeoutOrNull(12_000L) {
+            snapshotFlow { request !== flight }.first { it }
+        } ?: if (request === flight) cancel() else Unit
+    }
+
+    /** Pop only once the actual cover has arrived, not after a fixed wall-clock delay. */
+    suspend fun awaitCover(flight: WenkuVolumeFlightRequest) {
+        withTimeoutOrNull(2_000L) {
+            snapshotFlow { request !== flight || progress <= 1f - CLOSE_FADE_IN }.first { it }
+        } ?: if (request === flight) cancel() else Unit
     }
 }
 
@@ -161,16 +181,17 @@ fun WenkuVolumeFlightOverlay(modifier: Modifier = Modifier) {
     val a11y = rememberWenkuAccessibility()
     var viewport by remember { mutableStateOf<Rect?>(null) }
     val request = WenkuVolumeFlightBridge.request
-    val artist = remember { ShelfVolumeArtist() }
-    val clock = remember { Animatable(0f) }
+    val artist = remember(request?.token) { ShelfVolumeArtist() }
+    val clock = remember(request?.token) { Animatable(if (request?.returning == true) 1f else 0f) }
+    val handoff = request?.handoff
 
     DisposableEffect(Unit) { onDispose { WenkuVolumeFlightBridge.cancel() } }
 
-    LaunchedEffect(request, a11y.reduceMotion) {
+    LaunchedEffect(request?.token, a11y.reduceMotion) {
         val current = request ?: return@LaunchedEffect
         if (a11y.reduceMotion) {
             // 减少动效：不飞行，直接切页面。
-            current.onArrive?.invoke()
+            if (WenkuVolumeFlightBridge.request === current) current.onArrive?.invoke()
             WenkuVolumeFlightBridge.finished(current)
             return@LaunchedEffect
         }
@@ -180,17 +201,17 @@ fun WenkuVolumeFlightOverlay(modifier: Modifier = Modifier) {
         val from = if (current.returning) 1f else 0f
         val to = if (current.returning) 0f else 1f
         clock.snapTo(from)
-        WenkuVolumeFlightBridge.publish(from)
+        WenkuVolumeFlightBridge.publish(current, from)
         var arrived = false
         clock.animateTo(to, tween(durationMillis = duration, easing = LinearEasing)) {
             val value = this.value
-            WenkuVolumeFlightBridge.publish(value)
+            WenkuVolumeFlightBridge.publish(current, value)
             if (!current.returning && !arrived && value >= ARRIVE_P) {
                 arrived = true
-                current.onArrive?.invoke()
+                if (WenkuVolumeFlightBridge.request === current) current.onArrive?.invoke()
             }
         }
-        if (!current.returning && !arrived) current.onArrive?.invoke()
+        if (!current.returning && !arrived && WenkuVolumeFlightBridge.request === current) current.onArrive?.invoke()
         WenkuVolumeFlightBridge.finished(current)
     }
 
@@ -206,6 +227,10 @@ fun WenkuVolumeFlightOverlay(modifier: Modifier = Modifier) {
                     )
                 }
             }
+            .then(if (handoff == null) Modifier else Modifier.predictiveCard(
+                progress = { handoff.at(clock.value) },
+                direction = { handoff.direction }
+            ))
             .then(
                 if (request == null) Modifier else Modifier.drawFlightVolume(
                     request = request,
@@ -253,4 +278,4 @@ private fun Modifier.drawFlightVolume(
 private const val ARRIVE_P = .78f
 
 /** 归位时封面盖住阅读器所需的时间比例（对应 [ShelfOpenTimeline.CLOSE_COVER_IN_MS]）。 */
-private val CLOSE_FADE_IN = ShelfOpenTimeline.CLOSE_COVER_IN_MS.toFloat() / ShelfOpenTimeline.CLOSE_MS
+internal val CLOSE_FADE_IN = ShelfOpenTimeline.CLOSE_COVER_IN_MS.toFloat() / ShelfOpenTimeline.CLOSE_MS

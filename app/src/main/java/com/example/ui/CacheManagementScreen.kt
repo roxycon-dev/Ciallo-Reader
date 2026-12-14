@@ -16,6 +16,9 @@ import android.os.storage.StorageManager
 import android.app.usage.StorageStatsManager
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -39,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -74,6 +76,10 @@ import com.example.ui.design.DesignTokens
 import com.example.ui.components.AppToast
 import com.example.ui.components.GlassCard
 import com.example.ui.components.paperDismiss
+import com.example.ui.components.paperOverscroll
+import com.example.ui.wenku.WenkuSectionHeader
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.wenku.wenkuColors
 import com.example.ui.glasskit.GlassManagementPage
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuIcon
@@ -107,10 +113,11 @@ fun CacheManagementScreen(
     var isClearing by remember { mutableStateOf(false) }
     var detailTargets by remember { mutableStateOf<Map<String, List<File>>>(emptyMap()) }
     val breakdown = remember(storageRows) { storageBreakdown(storageRows) }
-    val appTotalSize = breakdown.total
-    val otherSize = breakdown.other
-    val reduceMotion = com.example.ui.feedback.LocalReduceMotion.current ||
-        com.example.ui.components.LocalRenderQuality.current.minimal
+    val reduceMotion = !rememberWenkuAccessibility().decorativeMotion
+    // Keep the clock above the lazy grid: an off-screen overview must not replay from zero.
+    val storageFrame = rememberStorageFrame(breakdown, reduceMotion)
+    val dark = wenkuColors().isDark
+    val zoneInks = remember(breakdown, dark) { storageInks(breakdown, dark) }
     var systemMeasured by remember { mutableStateOf(false) }
     var freeBytes by remember { mutableLongStateOf(0L) }
     var deviceTotalBytes by remember { mutableLongStateOf(0L) }
@@ -128,7 +135,6 @@ fun CacheManagementScreen(
             successFreed = null
         }
     }
-    // 总占用数字：从 0 滚动到实测值，而不是直接蹦出来
     fun formatSize(bytes: Long): String = when {
         bytes >= 1_073_741_824 -> String.format(Locale.getDefault(), "%.1f GB", bytes / 1_073_741_824.0)
         bytes >= 1_048_576 -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1_048_576.0)
@@ -438,12 +444,12 @@ fun CacheManagementScreen(
         )
     }
 
-    GlassManagementPage("缓存管理", "ARCHIVE / LOCAL STORAGE", onBack) { insets ->
+    GlassManagementPage(tr("缓存管理"), "ARCHIVE / LOCAL STORAGE", onBack) { insets ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                modifier = Modifier.widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize(),
+                modifier = Modifier.widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize().paperOverscroll(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 24.dp)
@@ -454,69 +460,31 @@ fun CacheManagementScreen(
                             // 骨架 → 内容交接（loading_handoff.dart）：内容从顶部擦除揭示，
                             // 骨架只留在未揭示的那一段下面，内容晚到一帧也不会露白。
                             com.example.ui.wenku.WenkuLoadingHandoff(
-                                loaded = !isScanning,
+                                loaded = !isScanning || storageRows.isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
                                 skeleton = { ScanningSkeleton() }
                             ) {
                                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                // B1：数字从 0 滚动到实测值
-                                StorageTotal(appTotalSize, reduceMotion, ::formatSize)
-                                Text(if (systemMeasured) tr("应用总占用 · 系统统计") else tr("已扫描占用 · 含安装包"),
-                                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                                // 占比条：缓存 / 用户数据 / 书籍数据与设置（+ 其他杂项，让总数与分段自洽）
-                                val userTotal = breakdown.user
-                                val appDataTotal = breakdown.core
-                                if (appTotalSize > 0) {
-                                    Spacer(Modifier.height(16.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(8.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                    ) {
-                                        StorageBar(breakdown, reduceMotion)
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    val legend = buildList {
-                                        add(Triple("可直接清理", cacheTotal, Color(0xFF00B894)))
-                                        add(Triple("按需管理与离线内容", userTotal, Color(0xFFE17055)))
-                                        add(Triple("应用数据与设置", appDataTotal, Color(0xFF74B9FF)))
-                                        if (otherSize > 0) add(Triple("其他", otherSize, Color(0xFF90A4AE)))
-                                    }
-                                    legend.forEach { (label, size, color) ->
+                                    StorageOverview(storageFrame, systemMeasured, ::formatSize)
+                                    if (freeBytes > 0) {
+                                        Spacer(Modifier.height(12.dp))
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                        Spacer(Modifier.height(10.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(Modifier.size(8.dp).background(color, CircleShape))
+                                            WenkuIcon(
+                                                WenkuSymbol.Storage, size = 14.dp,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant, entrance = false
+                                            )
                                             Spacer(Modifier.width(6.dp))
-                                            Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Spacer(Modifier.weight(1f))
-                                            Text(formatSize(size), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                com.example.i18n.remainingOfTotal(formatSize(freeBytes), formatSize(deviceTotalBytes)),
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                 }
-
-                                if (freeBytes > 0) {
-                                    Spacer(Modifier.height(12.dp))
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            Icons.Filled.Storage, contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            com.example.i18n.remainingOfTotal(formatSize(freeBytes), formatSize(deviceTotalBytes)),
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                             }
-                                }
                         }
                     }
                 }
@@ -551,10 +519,21 @@ fun CacheManagementScreen(
                     val zoneRows = storageRows.filter { it.zone == zone && it.size > 0 }
                     if (zoneRows.isNotEmpty()) {
                         val headerIndex = revealIndex
+                        val subtotal = zoneRows.sumOf { it.size }
                         revealIndex += 1 + zoneRows.size
                         item(key = "zone_header_$zone", span = { GridItemSpan(maxLineSpan) }) {
-                            Text(title, modifier = Modifier.padding(top = 2.dp).wenkuPagePart(headerIndex), fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            WenkuSectionHeader(
+                                index = "0${zone + 1}",
+                                latin = when (zone) { 0 -> "CACHE"; 1 -> "FILES"; else -> "SYSTEM" },
+                                title = title,
+                                modifier = Modifier.wenkuPagePart(headerIndex),
+                            ) {
+                                Text(
+                                    formatSize(subtotal),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                         itemsIndexed(zoneRows, key = { _, row -> row.key }) { index, row ->
                             val hasDetails = detailTargets[row.key].orEmpty().isNotEmpty()
@@ -565,7 +544,7 @@ fun CacheManagementScreen(
                                 onClick = if (hasDetails) ({ detailRow = row }) else null,
                             ) {
                                 Row(
-                                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
@@ -579,6 +558,7 @@ fun CacheManagementScreen(
                                     }
                                     Text(
                                         formatSize(row.size), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     if (row.deletable) {
@@ -602,6 +582,11 @@ fun CacheManagementScreen(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant, entrance = false)
                                     }
                                 }
+                                StorageShareLine(
+                                    fraction = breakdown.fraction(row.size),
+                                    color = zoneInks[if (row.key == "other") 3 else zone].color,
+                                    reduceMotion = reduceMotion,
+                                )
                             }
                         }
                     }
@@ -633,45 +618,125 @@ fun CacheManagementScreen(
     }
 }
 
-/** 总览占比条：缓存/用户数据/书籍数据与设置，可选「其他」段。 */
-@Composable
-private fun StorageTotal(bytes: Long, reduceMotion: Boolean, format: (Long) -> String) {
-    val current = if (reduceMotion || bytes == 0L) bytes else {
-        val progress = remember(bytes) { Animatable(0f) }
-        LaunchedEffect(progress) {
-            progress.animateTo(1f, androidx.compose.animation.core.tween(650, easing = FastOutSlowInEasing))
-        }
-        if (progress.value >= 1f) bytes else (bytes.toDouble() * progress.value).toLong()
+/** One clock for numbers, legend and chart. Extent changes only on entry or emptying. */
+internal data class StorageFrame(
+    val amounts: StorageBreakdown,
+    val extent: Float = if (amounts.total > 0L) 1f else 0f,
+) {
+    fun toward(target: StorageFrame, progress: Float): StorageFrame {
+        if (progress <= 0f || !progress.isFinite()) return this
+        if (progress >= 1f) return target
+        fun mix(a: Long, b: Long): Long = a + ((b - a).toDouble() * progress).toLong()
+        val next = target.amounts
+        return StorageFrame(
+            StorageBreakdown(
+                mix(amounts.cache, next.cache), mix(amounts.user, next.user),
+                mix(amounts.core, next.core), mix(amounts.other, next.other),
+            ),
+            extent + (target.extent - extent) * progress,
+        )
     }
-    Text(format(current), fontSize = 32.sp, fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
-private fun StorageBar(data: StorageBreakdown, reduceMotion: Boolean) {
-    val segments = remember(data) {
-        listOf(
-            data.cache to Color(0xFF00B894), data.user to Color(0xFFE17055),
-            data.core to Color(0xFF74B9FF), data.other to Color(0xFF90A4AE)
-        ).filter { it.first > 0 }
+internal fun rememberStorageFrame(target: StorageBreakdown, reduceMotion: Boolean): State<StorageFrame> {
+    val frame = remember { mutableStateOf(StorageFrame(StorageBreakdown(0, 0, 0, 0))) }
+    LaunchedEffect(target, reduceMotion) {
+        val from = frame.value
+        val to = StorageFrame(target)
+        if (!reduceMotion && from != to) {
+            animate(0f, 1f, animationSpec = tween(560, easing = FastOutSlowInEasing)) { t, _ ->
+                frame.value = from.toward(to, t)
+            }
+        }
+        frame.value = to
     }
-    val entrance = if (reduceMotion) null else remember(data) { Animatable(0f) }
-    if (entrance != null) LaunchedEffect(entrance) {
-        entrance.animateTo(1f, androidx.compose.animation.core.tween(790, easing = LinearEasing))
+    return frame
+}
+
+@Composable
+internal fun StorageOverview(
+    frame: State<StorageFrame>,
+    systemMeasured: Boolean,
+    format: (Long) -> String,
+) {
+    val shown = frame.value
+    val data = shown.amounts
+    val dark = wenkuColors().isDark
+    val legend = storageInks(data, dark)
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val number = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    StorageTotal(data.total, format)
+    Text(
+        if (systemMeasured) tr("应用总占用 · 系统统计") else tr("已扫描占用 · 含安装包"),
+        fontSize = 13.sp, color = secondary,
+    )
+    Spacer(Modifier.height(16.dp))
+    StorageBar(shown, legend)
+    Spacer(Modifier.height(12.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        legend.forEach { (label, bytes, color) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(color, CircleShape))
+                Spacer(Modifier.width(6.dp))
+                Text(tr(label), Modifier.weight(1f), fontSize = 11.sp, color = secondary)
+                Spacer(Modifier.width(6.dp))
+                Text(format(bytes), style = number, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = secondary)
+            }
+        }
     }
-    // No minimum percentage for an empty or tiny category. Only drawing changes
-    // during the reveal, not Row weights/layout or the containing screen.
-    Canvas(Modifier.fillMaxSize()) {
-        val elapsed = (entrance?.value ?: 1f) * 790f
+}
+
+@Composable
+private fun StorageTotal(bytes: Long, format: (Long) -> String) {
+    Text(
+        format(bytes), fontSize = 32.sp, fontWeight = FontWeight.Bold,
+        style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+internal data class StorageInk(val label: String, val bytes: Long, val color: Color)
+
+/** Pine, ochre, indigo and plum from the same cloth family as ShelfCoverArt.
+ * Tint toward warm paper on dark panels. Never communicate category by hue alone. */
+internal fun storageInks(data: StorageBreakdown, dark: Boolean): List<StorageInk> {
+    fun tint(cloth: Color): Color = if (dark) {
+        androidx.compose.ui.graphics.lerp(cloth, com.example.ui.wenku.WenkuTokens.PaperLight, .48f)
+    } else cloth
+    return buildList {
+        add(StorageInk("可直接清理", data.cache, tint(Color(0xFF254E4B))))
+        add(StorageInk("按需管理与离线内容", data.user, tint(Color(0xFF88472F))))
+        add(StorageInk("应用数据与设置", data.core, tint(Color(0xFF314B72))))
+        if (data.other > 0) add(StorageInk("其他", data.other, tint(Color(0xFF584260))))
+    }
+}
+
+@Composable
+private fun StorageBar(frame: StorageFrame, legend: List<StorageInk>) {
+    val rail = MaterialTheme.colorScheme.onSurface.copy(alpha = .06f)
+    Canvas(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(rail)) {
+        val total = frame.amounts.total
+        if (total <= 0L) return@Canvas
+        var sum = 0L
         var x = 0f
-        for (index in segments.indices) {
-            val (bytes, color) = segments[index]
-            val end = if (index == segments.lastIndex) size.width
-                else x + size.width * data.fraction(bytes)
-            val p = FastOutSlowInEasing.transform(((elapsed - index * 90f) / 520f).coerceIn(0f, 1f))
-            drawRect(color, Offset(x, 0f), ComposeSize((end - x).coerceAtLeast(0f) * p, size.height))
+        for ((_, bytes, color) in legend) {
+            sum += bytes
+            // Recompute shared boundaries from cumulative bytes, not independent widths.
+            val end = size.width * frame.extent * frame.amounts.fraction(sum)
+            if (end > x) drawRect(color, Offset(x, 0f), ComposeSize(end - x, size.height))
             x = end
         }
+    }
+}
+
+@Composable
+private fun StorageShareLine(fraction: Float, color: Color, reduceMotion: Boolean) {
+    val share = animateFloatAsState(fraction, tween(if (reduceMotion) 0 else 560), label = "storageShare")
+    Canvas(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 13.dp)
+        .height(2.dp).clip(CircleShape)) {
+        drawRect(color.copy(alpha = .13f))
+        drawRect(color, size = ComposeSize(size.width * share.value.coerceIn(0f, 1f), size.height))
     }
 }
 
@@ -760,7 +825,7 @@ private fun CleanSuccessBadge(freedText: String) {
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .background(Color(0xFF00B894), CircleShape),
+                    .background(Color(0xFF254E4B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedCheckMark()

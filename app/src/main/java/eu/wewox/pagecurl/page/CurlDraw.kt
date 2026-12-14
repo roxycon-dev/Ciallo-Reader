@@ -25,7 +25,7 @@ import kotlin.math.atan2
 
 /** Reusable four-point flap and its expanded shadow. Duplicate a collapsed corner exactly
  * as the original Polygon.offset did; normals on zero-length edges must be zero. */
-private class FlapGeometry {
+internal class FlapGeometry {
     val front = Path()
     val back = Path()
     val shadow = Path()

@@ -23,7 +23,12 @@ import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.example.ui.components.paperOverscroll
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.Crossfade
@@ -107,11 +112,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -184,7 +191,7 @@ import com.example.ui.components.AppToast
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /* ── 圆角 ────────────────────────────────────────────────────────────── */
-private val SourceAvatarRadius = 12.dp        // 书源行头像
+private val SourceInputRadius = 12.dp        // 书源导入输入框
 private val SourceIconRadius = 10.dp          // 快捷入口的淡染图标底
 private val SourceImportRadius = 20.dp        // D 导入行（虚线）
 private val PillShape: Shape = RoundedCornerShape(50)
@@ -448,6 +455,7 @@ fun SourceManagementScreen(
                         .widthIn(max = if (columns == 2) 1200.dp else 760.dp)
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .paperOverscroll()
                         .padding(horizontal = SourcePageMargin),
                     verticalArrangement = Arrangement.spacedBy(SourceCardGap),
                     horizontalArrangement = Arrangement.spacedBy(SourceCardGap),
@@ -608,7 +616,7 @@ fun SourceManagementScreen(
                 label = { Text(tr("JSON 配置")) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                 minLines = 4, maxLines = 6,
-                shape = RoundedCornerShape(SourceAvatarRadius)
+                shape = RoundedCornerShape(SourceInputRadius)
             )
             WenkuTextButton(
                 com.example.i18n.tr("确定导入"),
@@ -634,7 +642,7 @@ fun SourceManagementScreen(
                 label = { Text(tr("书源地址")) },
                 placeholder = { Text("https://…/shuyuan") },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(SourceAvatarRadius),
+                shape = RoundedCornerShape(SourceInputRadius),
                 singleLine = true
             )
             Text(tr("快速选择社区源"), style = MaterialTheme.typography.labelLarge)
@@ -982,9 +990,9 @@ private fun BreathingDot(modifier: Modifier = Modifier) {
  * ⑤ B / C 分组卡（结构完全一致）
  * ══════════════════════════════════════════════════════════════════════════ */
 
-private enum class SourceGroupKind { NOVEL, COMIC, CUSTOM, OTHER }
+internal enum class SourceGroupKind { NOVEL, COMIC, CUSTOM, OTHER }
 
-private class SourceGroup(
+internal class SourceGroup(
     val title: String,
     val kind: SourceGroupKind,
     val sources: List<BookSource>,
@@ -1011,7 +1019,7 @@ private fun SourceLine(modifier: Modifier = Modifier) {
  * 满足「列表内的行不要各自做模糊，只在分组卡上做一次」。
  */
 @Composable
-private fun SourceGroupCard(
+internal fun SourceGroupCard(
     group: SourceGroup,
     expanded: Boolean,
     showAll: Boolean,
@@ -1043,14 +1051,12 @@ private fun SourceGroupCard(
     ) {
         SourceGroupHeader(
             title = group.title,
-            badge = "$enabledCount / ${group.sources.size}",
+            enabledCount = enabledCount,
+            total = group.sources.size,
             expanded = expanded,
             onToggleExpand = onToggleExpand
         )
-        // 头部与列表之间：0.5px 分割线，左右**不缩进**
-        SourceLine()
-
-        val animate = !LocalReduceMotion.current
+        val animate = rememberWenkuAccessibility().decorativeMotion
         AnimatedVisibility(
             visible = expanded,
             modifier = Modifier.fillMaxWidth(),
@@ -1063,8 +1069,10 @@ private fun SourceGroupCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(animationSpec = tween(AppMotion.TRANSITION_MS))
+                    .then(if (animate) Modifier.animateContentSize(tween(AppMotion.TRANSITION_MS)) else Modifier)
             ) {
+                // Keep the separator inside the folding body, never under a closed header.
+                if (group.sources.isNotEmpty()) SourceLine()
                 val visibleSources = if (showAll || hidden == 0) {
                     group.sources
                 } else {
@@ -1117,14 +1125,15 @@ private fun SourceGroupCard(
 @Composable
 private fun SourceGroupHeader(
     title: String,
-    badge: String,
+    enabledCount: Int,
+    total: Int,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val chevron by animateFloatAsState(
         targetValue = if (expanded) 0f else -180f,
-        animationSpec = spring(
+        animationSpec = if (!rememberWenkuAccessibility().decorativeMotion) tween(0) else spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
@@ -1134,21 +1143,22 @@ private fun SourceGroupHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(SourceHeaderHeight)
+            .heightIn(min = SourceHeaderHeight)
             .pressScale(scale = 0.96f, onTap = onToggleExpand)
             .padding(horizontal = SourcePageMargin),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
+            modifier = Modifier.weight(1f),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = GROUP_LETTER_SPACING,
             color = primaryText()
         )
         Spacer(modifier = Modifier.width(8.dp))
-        SourceCountBadge(text = badge)
-        Spacer(modifier = Modifier.weight(1f))
+        SourceCountBadge(enabledCount, total)
+        Spacer(modifier = Modifier.width(8.dp))
         WenkuIcon(
             WenkuSymbol.Down,
             size = 20.dp,
@@ -1163,22 +1173,35 @@ private fun SourceGroupHeader(
 
 /** 卡头的数量徽标（primary 12% 底 + 加深 20% 的主色文字，数字等宽 + tnum）。 */
 @Composable
-private fun SourceCountBadge(text: String, modifier: Modifier = Modifier) {
-    Box(
+internal fun SourceCountBadge(enabledCount: Int, total: Int, modifier: Modifier = Modifier) {
+    val animate = rememberWenkuAccessibility().decorativeMotion
+    val style = TextStyle(
+        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFonts.Monospace,
+        color = accentText(), fontFeatureSettings = NUMERIC_FEATURE,
+    )
+    Row(
         modifier = modifier
+            .clearAndSetSemantics { contentDescription = "$enabledCount / $total" }
             .clip(PillShape)
             .background(accentContainer())
             .padding(horizontal = 8.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = text,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = AppFonts.Monospace,
-            color = accentText(),
-            style = TextStyle(fontFeatureSettings = NUMERIC_FEATURE)
-        )
+        // Roll only the changed counter. TalkBack always receives one current value.
+        if (animate) {
+            AnimatedContent(
+                targetState = enabledCount,
+                transitionSpec = {
+                    val direction = if (targetState > initialState) 1 else -1
+                    (slideInVertically(tween(235, easing = WenkuMotion.ease)) { it * direction } +
+                        fadeIn(tween(150))) togetherWith
+                        (slideOutVertically(tween(210, easing = WenkuMotion.ease)) { -it * direction } +
+                            fadeOut(tween(135)))
+                },
+                label = "sourceEnabledCount",
+            ) { value -> Text(value.toString(), style = style) }
+        } else Text(enabledCount.toString(), style = style)
+        Text(" / $total", style = style)
     }
 }
 
@@ -1233,12 +1256,8 @@ private fun SourceExpandRestRow(
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /**
- * 一行书源：36×36 圆角方形头像（圆角 12）+ 12 间距 + 文字块 + [可选] 小胶囊 + 8 + 开关。
- *
- * - 行高固定 60（垂直 padding 10，行高不再随内容浮动）；
- * - 头像沿用 [SourceAvatar]，**保留每个书源自己的既定配色**（由 sourceId 哈希出的
- *   稳定 HSV 色，换形状不改色），本页显式传 `RoundedCornerShape(12)` 走圆角方形，
- *   禁用时再叠一层 [desaturate]；
+ * 一行书源：36dp 藏书印鉴、12dp 间距、名称与 ID、可选标记和开关。
+ * 字号增大时允许行高增长。印鉴按 sourceId 映射到九色馆藏布，禁用时叠加 [desaturate]。
  * - 开关用全项目统一的 [AppSwitch]，本页按规范缩到 44×26 / 滑块 20（弹簧动效与
  *   触觉反馈原样保留，只是尺寸变小）；
  * - 禁用态：整行 0.55 透明 + 头像去饱和。
@@ -1269,13 +1288,19 @@ private fun SourceRow(
     LaunchedEffect(source.id, sourceAuthEpoch.intValue) {
         if (needsAuth) authed = runCatching { source.isLoggedIn() }.getOrDefault(false)
     }
+    val motion = rememberWenkuAccessibility().decorativeMotion
+    val strength = animateFloatAsState(
+        targetValue = if (isEnabled) 1f else 0f,
+        animationSpec = tween(if (motion) 260 else 0, easing = WenkuMotion.ease),
+        label = "sourceStrength",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             // 文档硬性：只用 minHeight，**禁止固定 height** ——
             // 固定高度 + 上下内边距会把 ID 那一行压出可视区（此前的"ID 被裁掉半截"）。
             .heightIn(min = SourceRowHeight)
-            .graphicsLayer { alpha = if (isEnabled) 1f else 0.55f }
+            .graphicsLayer { alpha = .55f + .45f * strength.value }
             .padding(horizontal = SourcePageMargin, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1283,11 +1308,7 @@ private fun SourceRow(
             sourceId = source.id,
             sourceName = source.name,
             size = SourceAvatarSize,
-            // 36px **圆角方形**（小元素圆角 12）。
-            // SourceAvatar 默认是 CircleShape，这里显式传圆角方形；
-            // 其它调用点不传 => 仍是圆形，零回归。
-            shape = RoundedCornerShape(SourceAvatarRadius),
-            modifier = if (isEnabled) Modifier else Modifier.desaturate()
+            modifier = Modifier.sourceSaturation { strength.value }
         )
         Spacer(modifier = Modifier.width(12.dp))
 
@@ -1497,16 +1518,18 @@ private fun Modifier.dashedOutline(
     }
 }
 
-/**
- * 去饱和：在不改动 [SourceAvatar] 的前提下把它那份既定配色抽成灰。
- *
- * 先画完内容，再用 [BlendMode.Saturation] 铺一层灰：结果是取「源的饱和度(0)」
- * 配「目标的色相与明度」，正好等于"保留明暗层次、抽掉颜色"。
- * 必须挂在 Offscreen 合成层上，否则会和下层内容共用 alpha 通道导致整块变灰一块。
- */
-private fun Modifier.desaturate(): Modifier = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(color = Color.Gray, blendMode = BlendMode.Saturation)
+/** Only the small seal is filtered; a colour matrix also works before API 29. */
+private fun Modifier.sourceSaturation(strength: () -> Float): Modifier = drawWithCache {
+    val saturation = strength().coerceIn(0f, 1f)
+    val filter = if (saturation < 1f) Paint().apply {
+        colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
+    } else null
+    val bounds = Rect(Offset.Zero, size)
+    onDrawWithContent {
+        if (filter == null) drawContent() else {
+            val canvas = drawContext.canvas
+            canvas.saveLayer(bounds, filter)
+            try { drawContent() } finally { canvas.restore() }
+        }
     }
+}

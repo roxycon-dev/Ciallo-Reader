@@ -1,5 +1,6 @@
 package com.example.discover
 
+import com.example.ui.wenku.awaitPaneSelection
 import com.example.ui.components.buttonContract
 import com.example.i18n.tr
 
@@ -7,10 +8,8 @@ import com.example.ui.components.pullOutCombinedClickable
 import com.example.ui.components.pullOutClickable
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -19,8 +18,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.components.CatalogAnchor
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Rect
@@ -28,8 +28,6 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import android.util.LruCache
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -41,6 +39,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.example.source.SearchBook
 import com.example.source.isKnownComicAuthor
 import com.example.ui.feedback.*
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.EditorialCover
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.WenkuIcon
+import com.example.ui.wenku.WenkuSymbol
+import com.example.ui.wenku.coverCloth
+import com.example.ui.wenku.rememberCoverAtmosphere
 import com.example.ui.wenku.wenkuReveal
 import kotlinx.coroutines.delay
 
@@ -53,42 +59,49 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
     coverSource: BookSource?,
     coverRequests: LruCache<String, ImageRequest>,
     coverResumeCount: Int,
+    coverAnchor: CatalogAnchor? = null,
+    grid: LazyGridState? = null,
 ) {
-    val reduce = LocalReduceMotion.current
     val haptics = rememberAppHaptics()
     val anchor = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
-    val scale by animateFloatAsState(if (menuActive) .97f else 1f, tween(if (reduce) 0 else 120), label = "discoverPress")
-    val primary = MaterialTheme.colorScheme.primary
+    // Read the existing cover only on long press. Never issue a second image request for a tint.
+    val tone = rememberCoverAtmosphere(work.key,
+        if (menuActive) coverAnchor?.image?.asAndroidBitmap() else null, Color(coverCloth(work.book.title)))
     val sourceCount = work.variants.map { it.book.sourceId }.distinct().size
     val source = if (sourceCount > 1) com.example.i18n.sourcesReadable(sourceCount) else sourceLabel(work.book.sourceId)
     val medal = rank?.takeIf { it in 1..3 }?.let { DiscoverMedals[it - 1] }
-    val shape = RoundedCornerShape(if (layout == DiscoverLayout.LARGE) 24.dp else if (layout == DiscoverLayout.GRID) 16.dp else 20.dp)
-    Box(Modifier.fillMaxWidth().wenkuReveal(entryIndex).graphicsLayer { scaleX = scale; scaleY = scale }
+    val shape = if (layout == DiscoverLayout.LARGE) PaperCrystal.Floating else PaperCrystal.Panel
+    Box(Modifier.fillMaxWidth().wenkuReveal(entryIndex).discoverFocus(menuActive, shape, tone)
         .onGloballyPositioned { anchor[0] = it }) {
         val cardModifier = Modifier.fillMaxWidth()
             .then(if (rank == 1 && medal != null) Modifier.shadow(8.dp, shape, ambientColor = medal.copy(alpha = .16f), spotColor = medal.copy(alpha = .24f)) else Modifier)
             .then(if (medal != null) Modifier.border(if (rank == 1) 1.5.dp else 1.dp, Brush.linearGradient(listOf(medal.copy(alpha = .40f), medal, medal.copy(alpha = .56f))), shape) else Modifier)
             .clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f))
             .pullOutCombinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = { anchor[0]?.takeIf { it.isAttached }?.let { onMenu(it.boundsInWindow()); haptics.perform(HapticKind.MEDIUM) } })
-            // Consume a horizontal drag after touch slop so releasing it cannot open a work.
-            .pointerInput(Unit) { detectHorizontalDragGestures { change, _ -> change.consume() } }
+            // The catalogue owns horizontal navigation; combinedClickable still owns taps and long presses.
         Column(cardModifier) {
             when (layout) {
                 DiscoverLayout.LIST -> {
                     val largeText = LocalDensity.current.fontScale > 1.15f
                     val displayRank = rank ?: work.variants.firstNotNullOfOrNull { it.rank?.takeIf { _ -> it.native } }
-                    Row(Modifier.fillMaxWidth().height(160.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.width(120.dp).fillMaxHeight()) {
-                            Cover(work.book, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)), work.updatedAt, false, null, null, coverSource, coverRequests, coverResumeCount)
+                    val compact = rank != null && rank > 3 && !largeText
+                    // A scaled chapter, date and attribution may need more space than the jacket.
+                    // Keep the artwork's 3:4 crop and let the text determine the final row height.
+                    val jacketHeight = if (compact) 124.dp else 160.dp
+                    Row(Modifier.fillMaxWidth().heightIn(min = jacketHeight),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.size(if (compact) 93.dp else 120.dp, jacketHeight)) {
+                            Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, false, null, null, coverSource, coverRequests, coverResumeCount, coverAnchor = coverAnchor)
                             if (displayRank != null) SourceBadge("No.$displayRank", Modifier.align(Alignment.BottomCenter).padding(4.dp))
                         }
-                        Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp, bottom = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
                             Row(verticalAlignment = Alignment.Top) {
-                                Text(work.book.title, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                                Text(work.book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-                                FollowButton(followed, false) { onFollow(!followed); haptics.perform(HapticKind.SUCCESS) }
+                                FollowButton(followed, false) { onFollow(!followed) }
                             }
-                            if (!largeText && work.book.author.isKnownComicAuthor()) Text(work.book.author, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!largeText && !compact && work.book.author.isKnownComicAuthor()) Text(work.book.author, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             work.variants.firstNotNullOfOrNull { it.latestChapter?.takeIf(String::isNotBlank) }?.let { chapter ->
                                 Text(chapter, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold, color = discoverAccentText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -100,18 +113,18 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                 }
                 DiscoverLayout.GRID -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f)) {
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source)
-                        FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed); haptics.perform(HapticKind.SUCCESS) }
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source, coverAnchor)
+                        FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.45f).align(Alignment.BottomCenter)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
-                            Text(work.book.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(work.book.title, fontFamily = AppFonts.Serif, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (work.book.author.isNotBlank()) Text(work.book.author, fontSize = 11.sp, color = Color.White.copy(alpha = .7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(metric(work, dimension), Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, color = discoverInk(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(metric(work, dimension), Modifier.weight(1f), fontSize = 12.sp, fontFamily = AppFonts.Default, fontWeight = FontWeight.Medium, color = discoverInk(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (dimension != DiscoverDimension.UPDATES) Trend(work, dimension, reverseColors)
                         }
                         TagRow(work.tags.take(2))
@@ -119,15 +132,25 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                 }
                 DiscoverLayout.LARGE -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f)) {
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source)
+                        val depth = if (grid == null || !discoverEffectsEnabled()) Modifier else Modifier.graphicsLayer {
+                            // Read layoutInfo in the layer only. Keep badges, title, hit box and flight bounds fixed.
+                            val info = grid.layoutInfo
+                            val visible = info.visibleItemsInfo.firstOrNull { it.key == work.key }
+                            scaleX = DiscoverCoverZoom
+                            scaleY = DiscoverCoverZoom
+                            translationY = if (visible == null) 0f else discoverParallax(
+                                visible.offset.y, size.height, info.viewportStartOffset, info.viewportEndOffset, 8.dp.toPx())
+                        }
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource,
+                            coverRequests, coverResumeCount, source, coverAnchor, artwork = depth)
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) {
-                            onFollow(!followed); haptics.perform(HapticKind.SUCCESS)
+                            onFollow(!followed)
                         }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .90f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-                            Text(work.book.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(work.book.title, fontFamily = AppFonts.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(metric(work, dimension), fontSize = 12.sp, color = Color.White, fontFamily = FontFamily.Monospace)
+                                Text(metric(work, dimension), fontSize = 12.sp, color = Color.White, fontFamily = AppFonts.Default)
                                 if (dimension != DiscoverDimension.UPDATES) Trend(work, dimension, reverseColors, Color.White)
                             }
                         }
@@ -145,7 +168,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
 }
 
 @Composable
-private fun Cover(
+internal fun Cover(
     book: SearchBook,
     modifier: Modifier,
     updatedAt: Long?,
@@ -156,6 +179,9 @@ private fun Cover(
     requests: LruCache<String, ImageRequest>,
     resumeCount: Int,
     sourceLabel: String? = null,
+    coverAnchor: CatalogAnchor? = null,
+    artwork: Modifier = Modifier,
+    onPixels: ((android.graphics.Bitmap?) -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val url = book.cover?.takeIf(String::isNotBlank)
@@ -165,8 +191,11 @@ private fun Cover(
     var retried by remember(cacheKey) { mutableStateOf(false) }
     var failed by remember(cacheKey) { mutableStateOf(false) }
     var loaded by remember(cacheKey) { mutableStateOf(false) }
-    LaunchedEffect(cacheKey, source, generation) {
+    val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val paneState by paneLifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(cacheKey, source, generation, paneLifecycle) {
         if (url == null || cacheKey == null || (generation == 0 && request != null)) return@LaunchedEffect
+        paneLifecycle.awaitPaneSelection()
         val headers = try {
             withTimeoutOrNull(5_000) { source?.getCoverHeaders(url).orEmpty() }.orEmpty()
         } catch (e: CancellationException) {
@@ -200,27 +229,49 @@ private fun Cover(
     val imageLoader = remember(context, book.sourceId) {
         if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else GenericCoverLoader.get(context)
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
-        if (!loaded) Icon(Icons.Outlined.MenuBook, null, Modifier.align(Alignment.Center).size(32.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        request?.let { image ->
-            AsyncImage(
-                model = image,
-                imageLoader = imageLoader,
-                contentDescription = book.title,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                onSuccess = {
-                    loaded = true
-                    failed = false
-                    cacheKey?.let { requests.put(it, image) }
-                },
-                onError = {
-                    loaded = false
-                    failed = true
-                    cacheKey?.let { requests.remove(it) }
-                },
-            )
+    BookCoverFrame(modifier.onGloballyPositioned { coverAnchor?.coordinates = it }, reflected = Color(coverCloth(book.title))) {
+        Box(Modifier.fillMaxSize().then(artwork), contentAlignment = Alignment.Center) {
+            // Keep the retry path cheap; only typeset a cover when there is no URL
+            // or the final attempt has actually failed.
+            if (url == null || (failed && retried)) {
+                val tag = when {
+                    book.novelInfo != null -> "NOVEL"
+                    book.comicInfo != null || !book.comicId.isNullOrBlank() -> "COMIC"
+                    else -> "BOOK"
+                }
+                EditorialCover(book.title, book.author, tag) {
+                    coverAnchor?.image = it
+                    onPixels?.invoke(it?.asAndroidBitmap())
+                }
+            } else if (!loaded) {
+                WenkuIcon(WenkuSymbol.Book, size = 24.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant, animated = false)
+            }
+            // Keep an already decoded cover, but never enqueue a cold preview request.
+            if (loaded || paneState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) request?.let { image ->
+                AsyncImage(
+                    model = image,
+                    imageLoader = imageLoader,
+                    contentDescription = book.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = {
+                        val bitmap = (it.result.drawable as? android.graphics.drawable.BitmapDrawable)
+                            ?.bitmap?.takeUnless { pixels -> pixels.isRecycled }
+                        coverAnchor?.image = bitmap?.asImageBitmap()
+                        onPixels?.invoke(bitmap)
+                        loaded = true
+                        failed = false
+                        cacheKey?.let { requests.put(it, image) }
+                    },
+                    onError = {
+                        coverAnchor?.image = null
+                        onPixels?.invoke(null)
+                        loaded = false
+                        failed = true
+                        cacheKey?.let { requests.remove(it) }
+                    },
+                )
+            }
         }
         val today = (updatedAt ?: 0) >= (DiscoverEngine.rangeStart("今日", System.currentTimeMillis()) ?: Long.MAX_VALUE)
         if (sourceLabel != null || today) Row(
@@ -246,14 +297,16 @@ private fun SourceBadge(label: String, modifier: Modifier) {
         color = Color.White, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 @Composable
-private fun FollowButton(followed: Boolean, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    // Foundation expands the small visual icon's touch target without stretching the title row.
+internal fun FollowButton(followed: Boolean, compact: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    var pulse by remember { mutableIntStateOf(0) }
     Box(
-        modifier.buttonContract(selectedState = followed).size(48.dp).pullOutClickable(
+        modifier.buttonContract(selectedState = followed).size(48.dp)
+            .discoverStarburst(pulse, if (compact) PaperCrystal.WarmWhite else MaterialTheme.colorScheme.primary)
+            .pullOutClickable(
             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
             indication = null,
             role = androidx.compose.ui.semantics.Role.Button,
-            onClick = onClick,
+            onClick = { pulse++; onClick() },
         ),
         contentAlignment = Alignment.Center,
     ) {
@@ -305,7 +358,7 @@ private fun CardDataLine(work: DiscoverWork, dimension: DiscoverDimension) {
                 DiscoverDimension.RANKING -> if (count != null) Icons.Outlined.Visibility else Icons.Outlined.FavoriteBorder
                 else -> Icons.Outlined.Visibility }, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(count?.let(::cardCompact) ?: statistic.orEmpty().substringAfter(' ').replace("万", "w"),
-                Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace,
+                Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, fontFamily = AppFonts.Default,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -340,7 +393,7 @@ private fun Trend(work: DiscoverWork, dimension: DiscoverDimension, reverse: Boo
         if (value != null && value >= 100 && dimension != DiscoverDimension.RANKING)
             Icon(Icons.Outlined.LocalFireDepartment, tr("飙升"), Modifier.size(12.dp), tint = if (reverse) DiscoverFall else DiscoverRise)
         Text(label, if (label == "NEW") Modifier.background(discoverTint(), CircleShape).padding(horizontal = 4.dp, vertical = 2.dp) else Modifier,
-            fontSize = if (label == "NEW") 10.sp else 11.sp, fontFamily = FontFamily.Monospace,
+            fontSize = if (label == "NEW") 10.sp else 11.sp, fontFamily = AppFonts.Default,
             color = if (label == "NEW") discoverAccentText() else if (value == null || value == 0.0) idleColor ?: discoverInk().copy(alpha = .64f)
             else if ((value > 0) != reverse) DiscoverRise else DiscoverFall)
     }

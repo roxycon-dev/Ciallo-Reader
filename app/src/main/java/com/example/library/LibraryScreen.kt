@@ -6,6 +6,7 @@
 
 package com.example.library
 
+import com.example.ui.wenku.awaitPaneSelection
 import com.example.i18n.tr
 
 import com.example.ui.wenku.WenkuSectionHeader
@@ -13,47 +14,21 @@ import com.example.ui.wenku.wenkuPagePart
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutIconButton
 import com.example.ui.components.PullOutVisibility
-import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuLoadingHandoff
-import com.example.ui.wenku.WenkuSkeletonBlock
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.wenkuReveal
-import com.example.ui.components.pullOutClickable
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyColumn
-// 2026-09-21：本文件同时存在 LazyColumn 与 LazyVerticalStaggeredGrid，
-// 两者各有一个同名 items。先前直接 import 两个同名 items，编译器无法确定
-// lambda 的 receiver 是 LazyItemScope 还是 LazyStaggeredGridItemScope，
-// 导致 animateItemPlacement() 无法解析（书架页列表重排动画因此一直没做）。
-// 用别名区分调用点后 receiver 唯一确定，动画即可启用。
-import androidx.compose.foundation.lazy.items as columnItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as gridItemsIndexed
-import androidx.compose.foundation.lazy.staggeredgrid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Book
-import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,16 +36,9 @@ import androidx.compose.runtime.*
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.draw.alpha
-import me.trishiraj.shadowglow.consistentShadow
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,12 +54,12 @@ import com.example.ui.components.CollapsingTabScreenHeader
 import com.example.ui.components.GlassCard
 import com.example.ui.components.scrollTiltSource
 import com.example.ui.theme.glassTitleColor
-import com.example.ui.theme.MintPrimary
 import com.example.ui.source.ZLibraryLoginDialog
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.widthIn
 import com.example.ui.design.DesignTokens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.paperOverscroll
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,6 +78,8 @@ fun LibraryScreen(
     onBack: (() -> Unit)? = null,
     onOpenDownloads: () -> Unit = {},
 ) {
+    val dockCovers = com.example.ui.components.LocalDockCovers.current
+    val previewOnly = dockCovers == com.example.ui.components.DockCovers.LocalOnly
     val currentSource by viewModel.currentSource.collectAsStateWithLifecycle()
     val aggregateMode by viewModel.aggregateMode.collectAsStateWithLifecycle()
     // 聚合搜索类别（v1.0.1）："comic" 漫画源 / "novel" 小说源，书源弹层分区选择、互斥过滤
@@ -171,8 +141,13 @@ fun LibraryScreen(
 
     LaunchedEffect(novelDetailBook?.sourceId, novelDetailBook?.id) {
         val book = novelDetailBook ?: return@LaunchedEffect
-        novelDetailLoading = true
         novelDetailError = null
+        // Download-only sources already provide the card metadata. They do not implement novelDetail.
+        if (availableSources.any { it.id == book.sourceId && !it.isNovelSource }) {
+            novelDetailLoading = false
+            return@LaunchedEffect
+        }
+        novelDetailLoading = true
         try {
             when (val result = viewModel.novelDetail(book)) {
                 is com.example.source.SourceResult.Success -> novelDetailBook = result.data
@@ -212,13 +187,19 @@ fun LibraryScreen(
     }
 
     // 进入书库自动检测登录状态；未登录时弹出软件内登录窗口
-    LaunchedEffect(isZlibSource, aggregateMode) {
+    val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(isZlibSource, aggregateMode, paneLifecycle) {
         if (isZlibSource && !aggregateMode && !loginChecked) {
-            loginChecked = true
+            paneLifecycle.awaitPaneSelection()
             kotlinx.coroutines.delay(1200)
+            paneLifecycle.awaitPaneSelection()
+            if (viewModel.currentSource.value?.id != "zlibrary" || viewModel.aggregateMode.value) return@LaunchedEffect
+            loginChecked = true
             // 登录检测只读 Cookie，无需提前创建隐藏 WebView（首次搜索/登录时再创建）
             viewModel.checkSourceLoginStatus()
-            if (!viewModel.isCurrentSourceLoggedIn.value) {
+            if (!viewModel.isCurrentSourceLoggedIn.value &&
+                paneLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+                viewModel.currentSource.value?.id == "zlibrary" && !viewModel.aggregateMode.value) {
                 showLoginDialog = true
                 loginMessage = tr("检测到未登录，登录后可正常下载（搜索无需登录）")
             }
@@ -255,50 +236,33 @@ fun LibraryScreen(
     // 搜索聚焦时强制完全收起，给搜索结果让出首屏。回顶自然恢复。
     val headerCollapsePx = with(androidx.compose.ui.platform.LocalDensity.current) { 150.dp.toPx() }
 
-    // ⚠️ 键盘收起瞬间卡顿的缓解：IME 关闭那一帧里，会同时发生
-    //   ① 搜索框失焦 → 头部从"完全收起"重新展开（重排 + 重绘）
-    //   ② imePadding 收缩 → 结果网格整体重排
-    // 两件重活撞在同一帧 → 掉帧。这里把"头部恢复"延后 120ms，
-    // 让输入法的收起动画先跑完，避开同一帧的峰值。聚焦时仍然**立即**收起（手感不变）。
-    var headerForceCollapse by remember { mutableStateOf(false) }
-    LaunchedEffect(searchFieldFocused) {
-        if (searchFieldFocused) {
-            headerForceCollapse = true
-        } else {
-            kotlinx.coroutines.delay(120)
-            headerForceCollapse = false
-        }
-    }
-    val searchFocusedNow by rememberUpdatedState(headerForceCollapse)
-    // ⚠️ 刻意**不用** derivedStateOf 在页面体里读取滚动状态：那样「滚动」或「聚焦折叠动画」
-    // 的每一帧都会重组整个 LibraryScreen（3000+ 行），这是搜索弹/收键盘以及滚动卡顿的
-    // 最大单项来源。改成 lambda 交给头部组件，状态读取发生在它内部，
-    // 重组范围就收缩到头部那一小块。
+    // Merge the IME clock with the independent scroll collapse in the header, not the whole screen.
+    val searchIme = com.example.ui.wenku.rememberSearchImeProgress(searchFieldFocused)
     val headerFractionSource: () -> Float = {
-        if (searchFocusedNow) {
+        if (staggeredGridState.firstVisibleItemIndex > 0 || listState.firstVisibleItemIndex > 0) {
             1f
         } else {
-            val gridIdx = staggeredGridState.firstVisibleItemIndex
-            val listIdx = listState.firstVisibleItemIndex
-            if (gridIdx > 0 || listIdx > 0) {
-                1f
-            } else {
-                val off = max(
-                    staggeredGridState.firstVisibleItemScrollOffset,
-                    listState.firstVisibleItemScrollOffset
-                )
-                (off / headerCollapsePx).coerceIn(0f, 1f)
-            }
+            val off = max(
+                staggeredGridState.firstVisibleItemScrollOffset,
+                listState.firstVisibleItemScrollOffset
+            )
+            (off / headerCollapsePx).coerceIn(0f, 1f)
         }
+    }
+
+    // A submitted search is a new set of positions even when the text has not changed.
+    // Request each independently: the inactive layout may never receive a first measure.
+    var searchRevision by remember { mutableIntStateOf(0) }
+    fun resetSearchPosition() {
+        searchRevision++
+        staggeredGridState.requestScrollToItem(0)
+        listState.requestScrollToItem(0)
     }
 
     val performSearch: (String) -> Unit = { keyword ->
         if (keyword.isNotBlank()) {
             // 新搜索从顶部开始：结果首屏回到中上部（修复视觉重心下移）
-            scope.launch {
-                staggeredGridState.scrollToItem(0)
-                listState.scrollToItem(0)
-            }
+            resetSearchPosition()
             viewModel.recordSearch(keyword)
             if (aggregateMode) {
                 viewModel.aggregateSearch(keyword)
@@ -309,6 +273,7 @@ fun LibraryScreen(
     }
     val retryKeywordLookup: () -> Unit = {
         searchKeywords.firstOrNull()?.let { keyword ->
+            searchRevision++
             if (aggregateMode) viewModel.aggregateSearch(keyword, forceKeywordRefresh = true)
             else viewModel.search(keyword, forceKeywordRefresh = true)
         }
@@ -326,8 +291,10 @@ fun LibraryScreen(
     // 搜索词跨导航保持（1.05 修复）：进详情页回来后搜索结果原样还在
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val detailSearchRequest by viewModel.detailSearchRequest.collectAsStateWithLifecycle()
-    LaunchedEffect(detailSearchRequest?.token) {
+    LaunchedEffect(detailSearchRequest?.token, paneLifecycle) {
         detailSearchRequest?.let { request ->
+            paneLifecycle.awaitPaneSelection()
+            if (viewModel.detailSearchRequest.value?.token != request.token) return@LaunchedEffect
             searchQuery = request.keyword
             performSearch(request.keyword)
             viewModel.consumeDetailSearch(request.token)
@@ -356,9 +323,6 @@ fun LibraryScreen(
             }
     }
 
-    // 聚合结果「源速跳」：面板开关 / 当前所处源组 / 流式结果跳转防漂移目标
-    var showJumpSheet by remember { mutableStateOf(false) }
-    var pendingJumpSourceId by remember { mutableStateOf<String?>(null) }
     // 每源结果预览折叠状态（任务一）：默认 false=只显示前 6 条；速跳定位也依赖此状态。
     // 1.05 修复：rememberSaveable 跨导航保持——进详情页回来后已展开的组不再收起。
     val expandedGroups = rememberSaveable(
@@ -368,42 +332,6 @@ fun LibraryScreen(
         )
     ) { mutableStateMapOf<String, Boolean>() }
     val aggResults = uiState as? LibraryUiState.AggregateResults
-    val hasAggregateBooks = aggResults?.groups?.any { it.books.isNotEmpty() } == true
-    // Only follow the first hit while waiting at the top. On navigation back, initialize
-    // from the restored results so this effect preserves the reader's saved position.
-    var hadAggregateBooks by remember { mutableStateOf(hasAggregateBooks) }
-    var waitingForFirstHitAtTop by remember { mutableStateOf(false) }
-    LaunchedEffect(hasAggregateBooks) {
-        if (!hasAggregateBooks) {
-            hadAggregateBooks = false
-            snapshotFlow {
-                staggeredGridState.firstVisibleItemIndex == 0 &&
-                    staggeredGridState.firstVisibleItemScrollOffset == 0 &&
-                    !staggeredGridState.isScrollInProgress
-            }.collect { waitingForFirstHitAtTop = it }
-        }
-        if (!hadAggregateBooks && waitingForFirstHitAtTop && aggregateKind == "comic" &&
-            pendingJumpSourceId == null && !staggeredGridState.isScrollInProgress &&
-            hasAggregateBooks
-        ) {
-            staggeredGridState.scrollToItem(0)
-        }
-        hadAggregateBooks = hasAggregateBooks
-    }
-
-    // 跳转后数据仍在流式刷新（加载组完成会改变 item 数）→ 数据一变就对准目标组头，直至该组加载完成
-    LaunchedEffect(aggResults?.groups, keywordPreviewCount) {
-        val targetId = pendingJumpSourceId ?: return@LaunchedEffect
-        val groups = aggResults?.groups ?: return@LaunchedEffect
-        val idx = groups.indexOfFirst { it.sourceId == targetId }
-        if (idx < 0) {
-            pendingJumpSourceId = null
-            return@LaunchedEffect
-        }
-        staggeredGridState.scrollToItem(groupHeaderIndex(groups, idx, expandedGroups, keywordPreviewCount))
-        if (!groups[idx].loading) pendingJumpSourceId = null
-    }
-
     loginDialogSource?.let { src ->
         ZLibraryLoginDialog(
             source = src,
@@ -476,7 +404,7 @@ fun LibraryScreen(
     // 这样动画的每一帧只重组头部，不再牵动整个页面。
     CollapsingTabScreenHeader(
         fractionSource = headerFractionSource,
-        focusDriven = searchFieldFocused,
+        imeProgressSource = searchIme,
         modifier = Modifier.statusBarsPadding(),
         title = com.example.i18n.AppLocale.t("书库"),
         subtitle = "LIBRARY & SEARCH",
@@ -506,7 +434,7 @@ fun LibraryScreen(
                 controls = { split ->
                     Column(
                         Modifier.fillMaxWidth().then(
-                            if (split) Modifier.verticalScroll(toolsScroll).padding(bottom = extraBottomPadding)
+                            if (split) Modifier.paperOverscroll().verticalScroll(toolsScroll).padding(bottom = extraBottomPadding)
                             else Modifier
                         )
                     ) {
@@ -529,7 +457,9 @@ fun LibraryScreen(
                         sourceLabel = if (aggregateMode)
                             if (aggregateKind == "novel") com.example.i18n.AppLocale.t("全部小说") else com.example.i18n.AppLocale.t("全部漫画")
                         else currentSource?.name ?: com.example.i18n.AppLocale.t("书源"),
-                        searchFocused = searchFieldFocused,
+                        searchFocused = searchFieldFocused, split = split,
+                        searching = isSearching || nativeSearching || aggResults?.running == true ||
+                            (uiState as? LibraryUiState.SearchResults)?.loading == true,
                         modifier = Modifier.fillMaxWidth().wenkuPagePart(1)
                     )
 
@@ -564,8 +494,7 @@ fun LibraryScreen(
                 
         LibraryDownloadBanner(viewModel, onOpenDownloads)
 
-                // 面板显隐条件（玻璃外观与动画均保持原有实现，只做了两处不改视觉的提速：
-                // 动画时长 320/280 → 200/180；聚焦期间禁用网格的 animateItemPlacement）
+                // 仅在空查询聚焦时展开历史，窗帘运动时使用轻量玻璃。
                 val historyPanelVisible =
                     searchFieldFocused && searchQuery.isBlank() && searchHistory.isNotEmpty()
                 var historyPanelSettled by remember { mutableStateOf(false) }
@@ -585,6 +514,7 @@ fun LibraryScreen(
                         history = searchHistory,
                         lightweight = !historyPanelSettled,
                         onPick = { q ->
+                            focusManager.clearFocus()
                             searchQuery = q
                             performSearch(q)
                         },
@@ -599,223 +529,78 @@ fun LibraryScreen(
                     }
                 },
             ) { split ->
-                val hasAggregateResults = (uiState as? LibraryUiState.AggregateResults)?.groups
-                    ?.any { it.books.isNotEmpty() } == true
                 WenkuLoadingHandoff(
                     loading = isSearching,
-                    contentKey = Triple(currentSource?.id, searchKeywords.firstOrNull(), hasAggregateResults),
+                    contentKey = Triple(currentSource?.id, searchKeywords.firstOrNull(), aggregateMode),
                     modifier = Modifier.fillMaxSize(),
-                    skeleton = { LibrarySearchSkeleton() }
+                    skeleton = { LibrarySearchSkeleton(aggregateMode, split, aggregateKind == "novel") }
                 ) {
                 Column(Modifier.fillMaxSize()) {
                 if (aggregateMode && uiState is LibraryUiState.AggregateResults) {
                     val agg = uiState as LibraryUiState.AggregateResults
-                    // 每源结果预览折叠（任务一）：换搜索词才复位展开组。
-                    // 1.05 修复：此前 LaunchedEffect(searchQuery) 首次组合必跑，
-                    // 从详情页返回时把 rememberSaveable 恢复的展开状态全清了——
-                    // 这就是“展开的会不见+页面跳位”的直接根因。
+                    // Only a new submitted query resets expansion, not a draft edit or a return from details.
+                    val submitted = searchKeywords.firstOrNull()
                     var lastQueryForExpandReset by rememberSaveable { mutableStateOf<String?>(null) }
-                    LaunchedEffect(searchQuery) {
-                        when (lastQueryForExpandReset) {
-                            null -> lastQueryForExpandReset = searchQuery   // 恢复态：不清
-                            searchQuery -> {}                                // 同词重组：不清
-                            else -> {
-                                expandedGroups.clear()                       // 真正换了词：复位
-                                lastQueryForExpandReset = searchQuery
-                            }
+                    LaunchedEffect(submitted) {
+                        if (submitted != null) {
+                            if (lastQueryForExpandReset != null && lastQueryForExpandReset != submitted) expandedGroups.clear()
+                            lastQueryForExpandReset = submitted
                         }
                     }
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    LazyVerticalStaggeredGrid(
-                        // 列数按结果区实宽（Adaptive）算，不再只看整屏断点：
-                        // 840dp 横屏减去导航栏/侧栏后 Fixed 列会把封面撑到失控。
-                        columns = when {
-                            split -> StaggeredGridCells.Adaptive(156.dp)
-                            com.example.ui.adaptive.rememberWindowWidthClass() ==
-                                com.example.ui.adaptive.WindowWidthClass.EXPANDED ->
-                                StaggeredGridCells.Adaptive(150.dp)
-                            com.example.ui.adaptive.rememberWindowWidthClass() ==
-                                com.example.ui.adaptive.WindowWidthClass.MEDIUM ->
-                                StaggeredGridCells.Fixed(3)
-                            else -> StaggeredGridCells.Fixed(2)
+                    val novelIds = remember(availableSources) {
+                        availableSources.filter { it.isNovelSource }.mapTo(mutableSetOf()) { it.id }
+                    }
+                    AggregateResultsPane(
+                        results = agg, state = staggeredGridState, expandedGroups = expandedGroups,
+                        query = submitted, searchRevision = searchRevision, keywordPreviewCount = keywordPreviewCount,
+                        split = split, novels = aggregateKind == "novel", extraBottomPadding = extraBottomPadding,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        preview = {
+                            keywordSearchPreviewItem(keywordPreviewWords, keywordStatus, keywordOrigins, keywordDispatches,
+                                keywordProviders, retryKeywordLookup)
                         },
-                        state = staggeredGridState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            top = 8.dp,
-                            end = 16.dp,
-                            bottom = 16.dp + extraBottomPadding
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalItemSpacing = 10.dp
-                    ) {
-                        keywordSearchPreviewItem(keywordPreviewWords, keywordStatus, keywordOrigins, keywordDispatches, keywordProviders, retryKeywordLookup)
-                        agg.groups.forEachIndexed { groupIndex, group ->
-                            item(
-                                key = "agg_group_header_${group.sourceId}",
-                                contentType = "fullspan",
-                                span = StaggeredGridItemSpan.FullLine
-                            ) {
-                                AggregateSourceHeader(
-                                    name = group.sourceName,
-                                    loading = group.loading,
-                                    resultCount = group.books.size,
-                                    onClick = { showJumpSheet = true },
-                                    modifier = Modifier.wenkuReveal(groupIndex)
+                        fullSpan = { it.sourceId in novelIds },
+                        card = { group, book, order ->
+                            val bookSource = availableSources.firstOrNull { it.id == book.sourceId }
+                            if (bookSource?.isNovelSource == true) {
+                                val taskId = com.example.download.DownloadManager.taskId(book.sourceId, book.id)
+                                NovelSearchCard(
+                                    dockCovers.search(book), group.sourceName,
+                                    if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else imageLoader,
+                                    state = downloadStatesState.value[taskId] ?: DownloadState.Idle,
+                                    downloaded = taskId in downloadedNovelKeys,
+                                    onClick = { novelDetailBook = book },
+                                    modifier = Modifier.wenkuReveal(order),
+                                    supportsDownload = bookSource.capabilities.supportDownload,
                                 )
-                            }
-                            // 已有结果即显示，loading 仅表示后台仍在补充其它语言。
-                            if (group.books.isNotEmpty()) {
-                                val groupExpanded = expandedGroups[group.sourceId] == true
-                                val visibleBooks = if (groupExpanded) group.books
-                                    else group.books.take(AGGREGATE_PREVIEW_COUNT)
-                                gridItemsIndexed(visibleBooks, key = { _, book -> "${group.sourceId}_${book.id}" }, contentType = { _, _ -> "book" },
-                                    span = { _, book -> if (availableSources.any { it.id == book.sourceId && it.isNovelSource }) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane }) { index, book ->
-                                    val bookSource = availableSources.firstOrNull { it.id == book.sourceId }
-                                    if (bookSource?.isNovelSource == true) {
-                                        NovelSearchCard(book, group.sourceName, if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else imageLoader,
-                                            state = downloadStatesState.value[com.example.download.DownloadManager.taskId(book.sourceId, book.id)] ?: DownloadState.Idle,
-                                            downloaded = com.example.download.DownloadManager.taskId(book.sourceId, book.id) in downloadedNovelKeys,
-                                            onClick = { novelDetailBook = book },
-                                            modifier = Modifier.wenkuReveal(groupIndex + index + 1),
-                                            supportsDownload = bookSource.capabilities.supportDownload)
-                                    } else {
-                                    StaggeredComicCard(
-                                        book = book,
-                                        imageLoader = imageLoader,
-                                        coverHeaders = rememberCoverHeaders(book, availableSources),
-                                        sourceName = group.sourceName,
-                                        novel = bookSource?.isNovelSource == true,
-                                        favorite = com.example.data.favorite.favoriteKey(
-                                            book.sourceId, book.id
-                                        ) in favoriteKeys,
-                                        onToggleFavorite = { next -> onToggleFavorite(book, next) },
-                                        // 2026-09-21：书架瀑布流重排动画（此前因 items 同名
-                                        // 导致 receiver 歧义一直没做）。折叠/展开分组、
-                                        // 删除书籍后，其余卡片平滑归位而不是瞬间跳排。
-                                        // 输入法弹出/收起时 IME insets 动画会持续改变网格高度，
-                                        // 若此时保留 animateItemPlacement，每个可见卡片都会跟着做
-                                        // 位移动画（几十个动画器同时跑）→ 掉帧。聚焦期间直接跳位。
-                                        modifier = (if (searchFieldFocused) Modifier else Modifier.animateItemPlacement())
-                                            .wenkuReveal(groupIndex + index + 1),
-                                        onClick = {
-                                            onOpenComic(book)
-                                        }
-                                    )
-                                    }
-                                }
-                                // 展开按钮：还有隐藏结果时出现在第 6 条之后
-                                if (!groupExpanded && group.books.size > AGGREGATE_PREVIEW_COUNT) {
-                                    item(
-                                        key = "agg_expand_${group.sourceId}",
-                                        span = StaggeredGridItemSpan.FullLine
-                                    ) {
-                                        AggregateExpandButton(
-                                            hiddenCount = group.books.size - visibleBooks.size,
-                                            onExpand = { expandedGroups[group.sourceId] = true }
-                                        )
-                                    }
-                                }
-                            } else if (group.loading) {
-                                gridItems(List(4) { it }, key = { "skeleton:${group.sourceId}:$it" }, contentType = { "skeleton" }) { index ->
-                                    WenkuSkeletonBlock(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(STAGGER_RATIO_PALETTE[index % STAGGER_RATIO_PALETTE.size])
-                                    )
-                                }
                             } else {
-                                item(
-                                    key = "agg_group_error_${group.sourceId}",
-                                    span = StaggeredGridItemSpan.FullLine
-                                ) {
-                                    AggregateSourceError(
-                                        error = group.error
-                                    )
-                                }
-                            }
-                        }
-                        if (!agg.running && agg.groups.none { it.books.isNotEmpty() }) {
-                            item(
-                                key = "agg_empty",
-                                span = StaggeredGridItemSpan.FullLine
-                            ) {
-                                com.example.ui.components.MascotEmptyState(
-                                    mascotResId = com.example.ui.mascot.MascotSpriteSheet.sadDrawable,
-                                    title = com.example.i18n.AppLocale.t("未找到结果"),
-                                    description = "所有${if (aggregateKind == "novel") com.example.i18n.AppLocale.t("小说源") else com.example.i18n.AppLocale.t("漫画源")}都没有匹配“$searchQuery”的内容",
-                                    actionLabel = com.example.i18n.AppLocale.t("管理与导入书源"),
-                                    onActionClick = onOpenSourceManagement,
-                                    testTagPrefix = "aggregate_empty_state"
+                                StaggeredComicCard(
+                                    book = dockCovers.search(book),
+                                    imageLoader = imageLoader,
+                                    coverHeaders = if (previewOnly) emptyMap() else rememberCoverHeaders(book, availableSources),
+                                    sourceName = group.sourceName, novel = false,
+                                    favorite = com.example.data.favorite.favoriteKey(book.sourceId, book.id) in favoriteKeys,
+                                    onToggleFavorite = { next -> onToggleFavorite(book, next) },
+                                    modifier = Modifier.wenkuReveal(order),
+                                    onClick = { onOpenComic(book) },
                                 )
                             }
-                        }
-                    }
-                    // 聚合结果回顶：滑过一屏后浮现，点击回到搜索顶部
-                    val showTopFab by remember {
-                        derivedStateOf { staggeredGridState.firstVisibleItemIndex > 8 }
-                    }
-                    PullOutVisibility(
-                        visible = showTopFab,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 20.dp, bottom = extraBottomPadding + 16.dp)) {
-                        SmallFloatingActionButton(
-                            onClick = { scope.launch { staggeredGridState.animateScrollToItem(0) } },
-                            modifier = Modifier.size(48.dp).consistentShadow(3.dp, CircleShape),
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MintPrimary,
-                            shape = CircleShape,
-                            elevation = FloatingActionButtonDefaults.elevation(
-                                defaultElevation = 0.dp,
-                                pressedElevation = 0.dp,
-                                focusedElevation = 0.dp,
-                                hoveredElevation = 0.dp
+                        },
+                        emptyContent = {
+                            com.example.ui.components.MascotEmptyState(
+                                mascotResId = com.example.ui.mascot.MascotSpriteSheet.sadDrawable,
+                                title = tr("未找到结果"),
+                                description = tr("所有%s都没有匹配“%s”的内容")
+                                    .format(if (aggregateKind == "novel") tr("小说源") else tr("漫画源"), submitted ?: searchQuery),
+                                actionLabel = tr("管理与导入书源"), onActionClick = onOpenSourceManagement,
+                                testTagPrefix = "aggregate_empty_state",
                             )
-                        ) {
-                            Icon(Icons.Filled.ArrowUpward, contentDescription = com.example.i18n.AppLocale.t("回到顶部"))
-                        }
-                    }
-                    }
-                    if (showJumpSheet) {
-                val activeGroupIdx by remember(aggResults?.groups, keywordPreviewCount) {
-                    derivedStateOf {
-                        val groups = aggResults?.groups ?: return@derivedStateOf -1
-                        val first = staggeredGridState.firstVisibleItemIndex
-                        var acc = keywordPreviewCount
-                        var result = if (groups.isEmpty()) -1 else 0
-                        groups.forEachIndexed { i, g ->
-                            if (first >= acc) result = i
-                            acc += 1 + aggregateGroupItemCount(g, expandedGroups[g.sourceId] == true)
-                        }
-                        result
-                    }
-                }
-                        AggregateJumpSheet(
-                            groups = agg.groups,
-                            activeGroupIdx = activeGroupIdx,
-                            onDismiss = { showJumpSheet = false },
-                            onJump = { idx ->
-                                showJumpSheet = false
-                                scope.launch {
-                                    if (idx < 0) {
-                                        pendingJumpSourceId = null
-                                        staggeredGridState.animateScrollToItem(0)
-                                    } else {
-                                        pendingJumpSourceId = agg.groups[idx].sourceId
-                                        staggeredGridState.animateScrollToItem(
-                                            groupHeaderIndex(agg.groups, idx, expandedGroups, keywordPreviewCount)
-                                        )
-                                    }
-                                }
-                            }
-                        )
-                    }
+                        },
+                    )
                 } else if (isSearching || uiState is LibraryUiState.Error || searchResults.isEmpty()) {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f).paperOverscroll(),
                         contentPadding = PaddingValues(start = DesignTokens.SpacePage, end = DesignTokens.SpacePage,
                             bottom = DesignTokens.SpacePage + extraBottomPadding),
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
@@ -850,7 +635,7 @@ fun LibraryScreen(
                                     description = if (searchQuery.isBlank()) {
                                         com.example.i18n.AppLocale.t("在上方输入书名、作者或关键词")
                                     } else {
-                                        "未找到与“$searchQuery”匹配的内容，请尝试更换关键词或书源"
+                                        tr("未找到与“%s”匹配的内容，请尝试更换关键词或书源").format(searchQuery)
                                     },
                                     action = com.example.i18n.AppLocale.t("管理与导入书源"),
                                     tag = "search_empty_state",
@@ -865,7 +650,7 @@ fun LibraryScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .weight(1f).paperOverscroll(),
                         contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp + extraBottomPadding),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -877,19 +662,19 @@ fun LibraryScreen(
                                 }
                             }
                             if (currentSource?.isNovelSource == true) {
-                                NovelSearchCard(book, currentSource?.name.orEmpty(), imageLoader, state = st,
+                                NovelSearchCard(dockCovers.search(book), currentSource?.name.orEmpty(), imageLoader, state = st,
                                     downloaded = com.example.download.DownloadManager.taskId(book.sourceId, book.id) in downloadedNovelKeys,
                                     onClick = { novelDetailBook = book },
                                     modifier = Modifier.wenkuReveal(index),
                                     supportsDownload = currentSource?.capabilities?.supportDownload != false)
                             } else LibraryBookCard(
-                                book = book,
+                                book = dockCovers.search(book),
                                 downloadState = st,
                                 // 同上：输入法动画期间不做卡片位移动画，避免几十个动画器并发
                                 modifier = (if (searchFieldFocused) Modifier else Modifier.animateItemPlacement())
                                     .wenkuReveal(index),
                                 imageLoader = imageLoader,
-                                coverHeaders = rememberCoverHeaders(book, availableSources),
+                                coverHeaders = if (previewOnly) emptyMap() else rememberCoverHeaders(book, availableSources),
                                 comicMode = currentSource?.capabilities?.supportComic == true ||
                                         currentSource?.capabilities?.supportOnlineText == true,
                                 favorite = com.example.data.favorite.favoriteKey(
@@ -910,7 +695,12 @@ fun LibraryScreen(
                                 },
                                 onPauseDownload = { viewModel.pauseDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
                                 onResumeDownload = { viewModel.resumeDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
-                                onCancelDownload = { onOpenDownloads() }
+                                onOpenDetails = {
+                                    if (currentSource?.capabilities?.supportComic == true ||
+                                        currentSource?.capabilities?.supportOnlineText == true) onOpenComic(book)
+                                    else novelDetailBook = book
+                                },
+                                onOpenDownloads = onOpenDownloads,
                             )
                         }
                     }
@@ -953,14 +743,15 @@ LibraryLoginDialog(
                             close {
                                 activeDownloadBook = book
                                 onOpenDownloads()
-                                if (book.sourceId == "zlibrary") viewModel.startDownload(book)
+                                if (book.sourceId == "zlibrary" || source?.isNovelSource == false) viewModel.startDownload(book)
                                 else viewModel.startDownload(book, book.format)
                             }
                         }
                     }
                 },
                 onRead = { scope.launch { viewModel.localNovel(book)?.let { local -> novelDetailBook = null; onOpenLocalNovel(local) } } },
-                onPause = { viewModel.pauseDownload(id) }, onResume = { viewModel.resumeDownload(id) }, onCancel = { onOpenDownloads() },
+                onPause = { viewModel.pauseDownload(id) }, onResume = { viewModel.resumeDownload(id) },
+                onCancel = { novelDetailBook = null; onOpenDownloads() },
                 onOpenCatalog = if (canOpenCatalog) ({ novelDetailBook = null; onOpenComic(book) }) else null,
                 catalogOnly = catalogOnly)
         }
@@ -1006,18 +797,12 @@ LibraryLoginDialog(
                     viewModel.setAggregateMode(true)
                     viewModel.setAggregateKind(kind)
                     // 双状态残留修复：切模式后非活跃视图的滚动位置不清零会让折叠头部错误保持收起
-                    scope.launch {
-                        staggeredGridState.scrollToItem(0)
-                        listState.scrollToItem(0)
-                    }
+                    resetSearchPosition()
                     showSourceSheet = false
                 },
                 onSelectSource = { id ->
                     viewModel.selectSource(id)
-                    scope.launch {
-                        staggeredGridState.scrollToItem(0)
-                        listState.scrollToItem(0)
-                    }
+                    resetSearchPosition()
                     showSourceSheet = false
                 },
                 onManageSources = {
@@ -1029,175 +814,4 @@ LibraryLoginDialog(
         }
     }
 }
-}
-
-@Composable
-fun LibraryWelcomeScreen(
-    onImportLocal: () -> Unit,
-    onOnlineSearch: () -> Unit,
-    onSourceManage: () -> Unit,
-    hasOnlineSource: Boolean
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(24.dp)
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Image(
-            painter = painterResource(id = com.example.ui.mascot.MascotSpriteSheet.idleDrawable),
-            contentDescription = "Roxy",
-            modifier = Modifier.size(120.dp)
-        )
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        Text(
-            text = com.example.i18n.AppLocale.t("欢迎使用书库"),
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center
-        )
-        
-        Spacer(modifier = Modifier.height(8.dp))
-        
-        Text(
-            text = tr("在这里，您可以轻松导入本地电子书，或开启云端在线书源自由搜索。"),
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        
-        Spacer(modifier = Modifier.height(32.dp))
-        
-        // Option 1: Local Reading
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pullOutClickable { onImportLocal() }
-                .testTag("welcome_import_local_card"),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = com.example.i18n.AppLocale.t("本地图书"),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(com.example.i18n.AppLocale.t("本地阅读"), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                    Text(tr("直接导入手机中的 EPUB / TXT 电子书开始阅读"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        // Option 2: Online Search
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pullOutClickable { onOnlineSearch() }
-                .testTag("welcome_online_search_card"),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = com.example.i18n.AppLocale.t("在线搜索"),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(com.example.i18n.AppLocale.t("在线搜索"), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                    Text(
-                        if (hasOnlineSource) tr("开启云端搜索，检索图书资源") else tr("连接 Z-Library 云端书源检索图书"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
-        // Option 3: Advanced Source Management
-        GlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pullOutClickable { onSourceManage() }
-                .testTag("welcome_source_manage_card"),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.tertiaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = com.example.i18n.AppLocale.t("高级设置"),
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(com.example.i18n.AppLocale.t("高级设置"), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                    Text(tr("管理书源或导入自定义 JSON 配置"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryDownloadBanner(viewModel: LibraryViewModel, onOpenDownloads: () -> Unit) {
-    val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
-    val comicDownloading by viewModel.comicDownloading.collectAsStateWithLifecycle()
-    val visibleDownloads = downloadStates.values.filter { it !is DownloadState.Idle && it !is DownloadState.Success }
-    if (visibleDownloads.isNotEmpty() || comicDownloading.isNotEmpty()) {
-        GlassCard(onClick = onOpenDownloads,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceCompact)
-                .testTag("download_progress_banner")) {
-            Row(Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceMd), verticalAlignment = Alignment.CenterVertically) {
-                WenkuIcon(WenkuSymbol.Download, size = 22.dp, tint = MaterialTheme.colorScheme.primary, entrance = false)
-                Spacer(Modifier.width(DesignTokens.SpaceTight))
-                Column(Modifier.weight(1f)) {
-                    Text("下载任务 · ${visibleDownloads.size + comicDownloading.size} 项", fontWeight = FontWeight.SemiBold)
-                    Text(visibleDownloads.firstOrNull()?.let { downloadStatusLabel(it) } ?: com.example.i18n.AppLocale.t("漫画正在下载"),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                Text(com.example.i18n.AppLocale.t("查看进度"), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    }
 }

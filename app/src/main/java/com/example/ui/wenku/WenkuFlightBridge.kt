@@ -69,10 +69,14 @@ object WenkuFlightBridge {
         request = current.copy(targetBounds = viewport)
     }
 
+    internal fun canReturn(bookKey: String): Boolean =
+        (request ?: last)?.let { !it.returning && it.bookKey == bookKey } == true
+
     fun reverse(bookKey: String) {
-        val previous = last
+        val previous = request ?: last ?: return
+        if (previous.returning || previous.bookKey != bookKey) return
         last = null
-        request = previous?.takeIf { it.bookKey == bookKey }?.copy(returning = true)
+        request = previous.copy(returning = true)
     }
 
     internal fun finished(current: WenkuFlightRequest) {

@@ -43,6 +43,7 @@ private class VerticalDocument(val html: String, val images: List<String>, val t
 @Composable
 internal fun VerticalNovelBody(
     title: String,
+    chapterNumber: Int,
     text: String,
     spans: List<BookTextSpan>,
     marks: List<ReaderMark>,
@@ -62,8 +63,8 @@ internal fun VerticalNovelBody(
     onTurnAtEdge: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val document = remember(title, text, spans, marks, mode, fontSize, lineHeight, foreground, background) {
-        verticalDocument(title, text, spans, marks, mode, fontSize, lineHeight, foreground, background)
+    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background) {
+        verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background)
     }
     AndroidView(
         factory = { VerticalTextView(it) },
@@ -319,6 +320,7 @@ private class VerticalTextView(context: Context) : WebView(context) {
 
 private fun verticalDocument(
     title: String,
+    chapterNumber: Int,
     text: String,
     spans: List<BookTextSpan>,
     marks: List<ReaderMark>,
@@ -335,7 +337,7 @@ private fun verticalDocument(
         append("<!doctype html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
         append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src https://reader.ciallo.invalid; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">")
         append("<style>html{")
-        append("background:").append(htmlColor(background)).append(";color:").append(htmlColor(foreground))
+        append("background:").append(if (background.alpha == 0f) "transparent" else htmlColor(background)).append(";color:").append(htmlColor(foreground))
         append(";font-size:").append(fontSize.coerceIn(8f, 80f)).append("px;line-height:")
         append(lineHeight.coerceIn(10f, 130f)).append("px;}#reader{writing-mode:").append(cssMode)
         append(";text-orientation:mixed;}")
@@ -344,12 +346,20 @@ private fun verticalDocument(
             #reader{position:fixed;top:0;right:0;bottom:0;left:0;overflow-x:auto;overflow-y:hidden;
                 box-sizing:border-box;padding:16px 14px;font-family:serif;scrollbar-width:none;}
             #reader::-webkit-scrollbar{display:none;}
-            h1{font-size:1.24em;margin:0 0.8em;font-weight:700;}
+            h1{font-size:22px;line-height:1.4;margin:0 14px 0 26px;font-weight:700;}
+            h1 small{display:block;font:500 10px/1.5 sans-serif;letter-spacing:1.4px;
+                font-variant-numeric:tabular-nums lining-nums;opacity:.69;margin-block-end:4px;}
+            h1:after{content:'◆';display:block;font-size:6px;line-height:1;opacity:.65;
+                padding-inline-start:34px;background:linear-gradient(currentColor,currentColor) center top / 1px 28px no-repeat;}
             p{margin:0 0.35em;white-space:pre-wrap;overflow-wrap:anywhere;}
             .spoken{background:rgba(92,172,151,.22)}
             img{max-height:82vh;max-width:86vw;object-fit:contain;margin:0 8px;}
             """.trimIndent())
-        append("</style></head><body><main id='reader'><h1>").append(escapeReaderHtml(title)).append("</h1>")
+        append("</style></head><body><main id='reader'>")
+        if (title.isNotBlank()) {
+            append("<h1><small>").append(chapterEyebrow(chapterNumber)).append("</small>")
+                .append(escapeReaderHtml(title)).append("</h1>")
+        }
         var lineStart = 0
         for (line in text.split('\n')) {
             val lineEnd = lineStart + line.length

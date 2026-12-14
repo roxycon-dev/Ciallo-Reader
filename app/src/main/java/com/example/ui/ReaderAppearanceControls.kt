@@ -38,52 +38,6 @@ import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.rememberWenkuAccessibility
 import java.util.*
 
-@Composable
-
-internal fun BookmarkHangingRibbon(
-    modifier: Modifier = Modifier
-
-) {
-    Canvas(
-        modifier = modifier
-            .width(DesignTokens.SpaceXl)
-            .height(34.dp)
-            .graphicsLayer {
-                shadowElevation = 6f
-            }
-    ) {
-        val w = size.width
-        val h = size.height
-
-        val ribbonPath = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(w, 0f)
-            lineTo(w, h)
-            lineTo(w / 2f, h - DesignTokens.SpaceSm.toPx()) // Triangular V-notch
-            lineTo(0f, h)
-            close()
-        }
-
-        drawPath(
-            path = ribbonPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    MintGold,
-                    Color(0xFFFFB300),
-                    Color(0xFFE65100)
-                )
-            )
-        )
-
-        drawPath(
-            path = ribbonPath,
-            color = Color.White.copy(alpha = 0.6f),
-            style = Stroke(width = 1.dp.toPx())
-        )
-    }
-
-}
-
 /** 阅读排版面板：主题预览数据（id 与阅读区 readerTheme 配置一致）。 */
 internal data class ReaderThemePreview(val id: Int, val name: String, val bg: Color, val fg: Color)
 

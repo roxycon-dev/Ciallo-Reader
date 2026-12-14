@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.EditorialCover
+import com.example.ui.theme.AppFonts
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.geometry.Offset
@@ -22,9 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.MenuBook
+import com.example.ui.wenku.WenkuIcon
+import com.example.ui.wenku.WenkuSymbol
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -129,12 +131,7 @@ fun WeeklyReadingChart(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Filled.BarChart,
-                                contentDescription = null,
-                                tint = MintPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            WenkuIcon(WenkuSymbol.ChartBar, size = 20.dp, tint = MintPrimary, entrance = false)
                         }
                     }
                     Spacer(modifier = Modifier.width(10.dp))
@@ -348,12 +345,7 @@ fun WeeklyReadingChart(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.Filled.MenuBook,
-                            contentDescription = null,
-                            tint = MintPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        WenkuIcon(WenkuSymbol.Book, size = 16.dp, tint = MintPrimary, entrance = false)
                         Text(
                             text = com.example.i18n.dayReadLog(selDayName),
                             fontSize = 12.sp,
@@ -481,17 +473,7 @@ private fun DayCoverCard(
                 }
             )
     ) {
-        Box(
-            modifier = Modifier
-                .width(84.dp)
-                .height(112.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(MintSecondary.copy(alpha = 0.55f), MintPrimary.copy(alpha = 0.65f))
-                    )
-                )
-        ) {
+        BookCoverFrame(Modifier.width(84.dp).height(112.dp)) {
             val coverData = remember(book?.coverUri, book?.isCoverValid, remoteCover) {
                 if (book == null || book.coverUri.isNullOrEmpty()) {
                     remoteCover
@@ -514,20 +496,11 @@ private fun DayCoverCard(
                     sourceId = recordBook?.sourceId,
                     headers = recordCoverHeaders[record.id].orEmpty(),
                     contentDescription = record.bookTitle,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    fallbackAuthor = book?.author ?: recordBook?.author.orEmpty(), fallbackTag = "BOOK"
                 )
             } else {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.MenuBook,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                EditorialCover(record.bookTitle, book?.author ?: recordBook?.author.orEmpty(), "BOOK")
             }
             Surface(
                 modifier = Modifier
@@ -550,6 +523,7 @@ private fun DayCoverCard(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = record.bookTitle,
+            fontFamily = AppFonts.Serif,
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

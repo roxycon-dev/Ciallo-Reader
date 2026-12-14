@@ -1,5 +1,14 @@
 package com.example.library
 
+import com.example.ui.wenku.BookCoverFrame
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.components.CatalogAnchor
+import com.example.ui.components.CatalogDialogOverlay
+import com.example.ui.components.LocalCatalogDialogOverlay
+import com.example.ui.components.LocalCatalogFlights
+import com.example.ui.components.catalogCoverMotion
+import com.example.ui.wenku.EditorialCover
+import com.example.ui.theme.AppFonts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.i18n.tr
 
@@ -20,16 +29,14 @@ import com.example.ui.reader.CoverImageGallery
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
-import com.example.ui.theme.clickableWithFeedback
+import com.example.ui.wenku.PaperCrystal
 
 import com.example.ui.components.PullOutButton
-import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutOutlinedButton
 import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.components.pullOutClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,7 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.download.DownloadState
 import com.example.download.DownloadWorker
 import com.example.source.SearchBook
-import com.example.ui.theme.luminance
+import androidx.compose.ui.graphics.luminance
 
 @Composable
 private fun novelAccentColor(): Color {
@@ -77,19 +84,18 @@ internal fun novelActionColors(): ButtonColors {
 }
 
 @Composable
-private fun NovelCover(book: SearchBook, loader: ImageLoader, modifier: Modifier, flightKey: String? = null) {
-    Box(modifier.clip(RoundedCornerShape(12.dp))
-        .then(if (flightKey != null) Modifier.onGloballyPositioned {
-            com.example.ui.wenku.WenkuFlightSources.put(flightKey, it.boundsInRoot())
-        } else Modifier)
-        .background(Brush.linearGradient(listOf(
-        MaterialTheme.colorScheme.primary.copy(alpha = .22f), MaterialTheme.colorScheme.secondaryContainer)))) {
+private fun NovelCover(
+    book: SearchBook, loader: ImageLoader, modifier: Modifier, flightKey: String? = null,
+    anchor: CatalogAnchor? = null,
+) {
+    BookCoverFrame(
+        modifier.then(if (anchor == null) Modifier else Modifier.onGloballyPositioned { anchor.coordinates = it })
+            .then(if (flightKey != null) Modifier.onGloballyPositioned {
+                com.example.ui.wenku.WenkuFlightSources.put(flightKey, it.boundsInRoot())
+            } else Modifier)
+    ) {
         @Composable fun Placeholder() {
-            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Icon(Icons.Default.MenuBook, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(book.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                Text(book.format.uppercase(), fontSize = 9.sp, color = MaterialTheme.colorScheme.primary)
-            }
+            EditorialCover(book.title, book.author, book.format.uppercase().ifBlank { "BOOK" }) { anchor?.image = it }
         }
         val context = LocalContext.current
         val request = remember(context, book.cover, book.sourceId) { novelCoverRequest(context, book) }
@@ -97,11 +103,16 @@ private fun NovelCover(book: SearchBook, loader: ImageLoader, modifier: Modifier
             model = request, imageLoader = loader, contentDescription = book.title,
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
         ) {
-            if (painter.state is AsyncImagePainter.State.Success) {
+            val result = painter.state as? AsyncImagePainter.State.Success
+            if (anchor != null && result != null) SideEffect {
+                anchor.image = (result.result.drawable as? android.graphics.drawable.BitmapDrawable)
+                    ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+            }
+            if (result != null) {
                 // 详情面板的「阅读」要飞这一张：把已解码的 painter 登记成飞行贴图。
                 if (flightKey != null) com.example.ui.wenku.WenkuCoverSnapshot(flightKey, painter)
                 SubcomposeAsyncImageContent()
-            } else Placeholder()
+            } else if (painter.state is AsyncImagePainter.State.Error) Placeholder()
         }
     }
 }
@@ -131,14 +142,17 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
     state: DownloadState = DownloadState.Idle, downloaded: Boolean = false,
     onClick: () -> Unit, modifier: Modifier = Modifier, supportsDownload: Boolean = true) {
     val info = book.novelInfo
-    Surface(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickableWithFeedback(onClick = onClick),
-        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))) {
+    val flights = LocalCatalogFlights.current
+    val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
+    GlassCard(modifier.fillMaxWidth(), shape = PaperCrystal.Panel, onClick = {
+        flights?.launch(book.sourceId, book.id, anchor)
+        onClick()
+    }) {
         Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            NovelCover(book, imageLoader, Modifier.width(86.dp).height(124.dp))
+            NovelCover(book, imageLoader, Modifier.width(86.dp).height(124.dp), anchor = anchor)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
-                    Text(book.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    Text(book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Text(listOfNotNull(book.author.takeIf(String::isNotBlank), sourceName).joinToString(" · "),
@@ -156,7 +170,7 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
                 if (facts.isNotEmpty()) Text(facts.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val downloadLabel = when (state) {
                     is DownloadState.Success -> tr("已在书架 · 离线阅读")
-                    is DownloadState.Downloading -> "整本下载 ${(state.progress * 100).toInt()}%"
+                    is DownloadState.Downloading -> downloadStatusLabel(state)
                     is DownloadState.Pending -> tr("正在准备整本下载")
                     is DownloadState.Paused -> tr("整本下载已暂停")
                     is DownloadState.Error -> if (downloaded) tr("可读离线版本 · 更新下载失败") else tr("下载失败 · 点开重试")
@@ -166,7 +180,13 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
                         else -> tr("查看详情 · 在线目录")
                     }
                 }
-                Text(downloadLabel, fontSize = 11.sp, color = novelAccentColor(), fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state is DownloadState.Downloading || state is DownloadState.Paused || state is DownloadState.Pending) {
+                        val progress = state.libraryProgress() ?: if (state is DownloadState.Paused) 0f else null
+                        Spacer(Modifier.size(22.dp).downloadRing(progress, diameterDp = 18.dp))
+                    }
+                    Text(downloadLabel, fontSize = 11.sp, color = novelAccentColor(), fontWeight = FontWeight.Medium)
+                }
             }
         }
     }
@@ -190,12 +210,13 @@ fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageL
                 Modifier
             }
             val cover: @Composable () -> Unit = {
-                NovelCover(book, imageLoader, Modifier.size(coverWidth, coverWidth * 1.4f).then(coverAction), flightKey)
+                NovelCover(book, imageLoader, Modifier.size(coverWidth, coverWidth * 1.4f).then(coverAction)
+                .catalogCoverMotion(book.sourceId, book.id, dialog = true), flightKey)
             }
             val identity: @Composable (Modifier) -> Unit = { identityModifier ->
                 Column(identityModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        book.title,
+                        book.title, fontFamily = AppFonts.Serif,
                         modifier = Modifier.wenkuReveal(0, axis = WenkuRevealAxis.Horizontal),
                         style = MaterialTheme.typography.headlineSmall,
                         fontSize = if (wide) 28.sp else 24.sp,
@@ -311,112 +332,117 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
     catalogOnly: Boolean = onOpenCatalog != null) {
     val context = LocalContext.current
     var previewBook by remember { mutableStateOf<SearchBook?>(null) }
-    PullOutBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        wideMaxWidth = 900.dp) {
-        val close = com.example.ui.components.LocalOverlayClose.current
-        val download = { onDownload(close) }
-        val read: () -> Unit = {
-            val bounds = flightKey?.let(com.example.ui.wenku.WenkuFlightSources::get)
-            val image = flightKey?.let(com.example.ui.wenku.WenkuCoverSnapshots::get)
-            close {
-                if (flightKey != null && bounds != null) {
-                    com.example.ui.wenku.WenkuFlightBridge.begin(flightKey, bounds, image, radius = 12.dp)
+    val flights = LocalCatalogFlights.current
+    val token = remember(book.sourceId, book.id) {
+        flights?.request?.takeIf { !it.returning && it.matches(book.sourceId, book.id) }?.token
+    }
+    DisposableEffect(flights, token) {
+        onDispose { flights?.releaseDialog(token) }
+    }
+    var forwarding by remember(book.sourceId, book.id) { mutableStateOf(false) }
+    val overlay: (@Composable () -> Unit)? = if (token != null) {
+        { CatalogDialogOverlay(flights, token) }
+    } else null
+    CompositionLocalProvider(LocalCatalogDialogOverlay provides overlay) {
+        PullOutBottomSheet(onDismissRequest = {
+            if (forwarding) flights?.discard(token) else flights?.reverse(book.sourceId, book.id, token)
+            onDismiss()
+        }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            wideMaxWidth = 900.dp) {
+            val close = com.example.ui.components.LocalOverlayClose.current
+            val forward: (() -> Unit) -> Unit = { action -> forwarding = true; close(action) }
+            val download = { onDownload(forward) }
+            val read: () -> Unit = {
+                val bounds = flightKey?.let(com.example.ui.wenku.WenkuFlightSources::get)
+                val image = flightKey?.let(com.example.ui.wenku.WenkuCoverSnapshots::get)
+                val generation = flights?.generation
+                forward {
+                    if (flightKey != null && bounds != null && flights != null && generation == flights.generation) {
+                        com.example.ui.wenku.WenkuFlightBridge.begin(flightKey, bounds, image, radius = 6.dp)
+                    }
+                    onRead()
                 }
-                onRead()
             }
-        }
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.94f)) {
-            Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp)) {
-                WenkuIconButton(
-                    Icons.Default.Close,
-                    com.example.i18n.tr("关闭小说详情"),
-                    onClick = { close {} },
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(tr("小说详情"), style = MaterialTheme.typography.titleSmall)
-                    Text("ARCHIVE / DETAIL", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.94f)) {
+                Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp)) {
+                    WenkuIconButton(
+                        Icons.Default.Close,
+                        com.example.i18n.tr("关闭小说详情"),
+                        onClick = { close {} },
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("小说详情"), style = MaterialTheme.typography.titleSmall)
+                        Text("ARCHIVE / DETAIL", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-            }
-            WenkuLoadedContentSequence(
-                contentKey = book.sourceId to book.id,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                NovelDetailContent(
-                    book, sourceName, imageLoader, loading, error,
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
-                    flightKey,
-                    onOpenCover = { previewBook = book },
-                )
-            }
-            Surface(color = MaterialTheme.colorScheme.surface) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                WenkuLoadedContentSequence(
+                    contentKey = book.sourceId to book.id,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    if (catalogOnly && onOpenCatalog != null) {
-                        WenkuTextButton(tr("查看在线目录"), { close(onOpenCatalog) }, Modifier.fillMaxWidth(),
-                            selected = true, enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
-                    } else {
-                        if (DownloadWorker.isChapterPackedNovel(book.sourceId) &&
-                            state !is DownloadState.Downloading && state !is DownloadState.Pending &&
-                            state !is DownloadState.Paused && !(state is DownloadState.Success && hasLocal)) {
-                            DownloadOrderSwitch(book.sourceId, book.id, novel = true)
-                        }
-                        when (state) {
-                        DownloadState.Pending, is DownloadState.Downloading -> {
-                            val transfer = state as? DownloadState.Downloading
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (transfer == null) tr("准备整本文件…") else downloadStatusLabel(transfer),
-                                    Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                if (transfer != null) {
-                                    val known = transfer.totalBytes > 0 || transfer.progress > 0f
-                                    AppIconButton(
-                                        Icons.Default.Pause,
-                                        "暂停",
-                                        onClick = onPause,
-                                        modifier = Modifier.downloadRing(transfer.progress.takeIf { known }),
-                                        glyphSize = 16.dp,
-                                        wenkuSymbol = WenkuSymbol.Pause,
+                    NovelDetailContent(
+                        book, sourceName, imageLoader, loading, error,
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
+                        flightKey,
+                        onOpenCover = { previewBook = book },
+                    )
+                }
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (catalogOnly && onOpenCatalog != null) {
+                            WenkuTextButton(tr("查看在线目录"), { forward(onOpenCatalog) }, Modifier.fillMaxWidth(),
+                                selected = true, enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
+                        } else {
+                            if (DownloadWorker.isChapterPackedNovel(book.sourceId) &&
+                                state !is DownloadState.Downloading && state !is DownloadState.Pending &&
+                                state !is DownloadState.Paused && !(state is DownloadState.Success && hasLocal)) {
+                                DownloadOrderSwitch(book.sourceId, book.id, novel = true)
+                            }
+                            when (state) {
+                            DownloadState.Pending, is DownloadState.Downloading, is DownloadState.Paused -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (state is DownloadState.Pending) tr("准备整本文件…") else downloadStatusLabel(state),
+                                        Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
                                     )
+                                    LibraryTransferButton(state, onPause, onResume)
+                                    // Both library and discovery route this callback to the downloads center.
+                                    AppIconButton(Icons.Default.Download, tr("查看进度"), onClick = onCancel,
+                                        wenkuSymbol = WenkuSymbol.Download)
                                 }
-                                WenkuIconButton(Icons.Default.Close, "取消", onClick = onCancel)
                             }
-                        }
-                        is DownloadState.Paused -> WenkuTextButton(
-                            com.example.i18n.tr("继续整本下载"), onResume, Modifier.fillMaxWidth(),
-                            selected = true, wenkuSymbol = WenkuSymbol.Play,
-                        )
-                        is DownloadState.Success -> WenkuTextButton(
-                            if (hasLocal) tr("打开书架里的小说") else tr("整本下载到书架"),
-                            if (hasLocal) read else download,
-                            Modifier.fillMaxWidth(), selected = true,
-                            wenkuSymbol = if (hasLocal) WenkuSymbol.Book else WenkuSymbol.Download,
-                        )
-                        else -> {
-                            if (state is DownloadState.Error) {
-                                Text(state.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                            WenkuTextButton(
-                                if (state is DownloadState.Error) tr("重试整本下载") else tr("整本下载到书架"),
-                                download,
-                                Modifier.fillMaxWidth(), selected = true, enabled = !loading,
-                                wenkuSymbol = if (state is DownloadState.Error) WenkuSymbol.Refresh else WenkuSymbol.Download,
+                            is DownloadState.Success -> WenkuTextButton(
+                                if (hasLocal) tr("打开书架里的小说") else tr("整本下载到书架"),
+                                if (hasLocal) read else download,
+                                Modifier.fillMaxWidth(), selected = true,
+                                wenkuSymbol = if (hasLocal) WenkuSymbol.Book else WenkuSymbol.Download,
                             )
+                            else -> {
+                                if (state is DownloadState.Error) {
+                                    Text(state.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                WenkuTextButton(
+                                    if (state is DownloadState.Error) tr("重试整本下载") else tr("整本下载到书架"),
+                                    download,
+                                    Modifier.fillMaxWidth(), selected = true, enabled = !loading,
+                                    wenkuSymbol = if (state is DownloadState.Error) WenkuSymbol.Refresh else WenkuSymbol.Download,
+                                )
+                            }
                         }
-                    }
-                    if (!catalogOnly && onOpenCatalog != null) {
-                        WenkuTextButton(tr("查看在线目录"), { close(onOpenCatalog) }, Modifier.fillMaxWidth(),
-                            enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
-                    }
-                    if (hasLocal && state !is DownloadState.Success) {
-                        WenkuTextButton(tr("阅读已下载版本"), read, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Book)
-                    }
+                        if (!catalogOnly && onOpenCatalog != null) {
+                            WenkuTextButton(tr("查看在线目录"), { forward(onOpenCatalog) }, Modifier.fillMaxWidth(),
+                                enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
+                        }
+                        if (hasLocal && state !is DownloadState.Success) {
+                            WenkuTextButton(tr("阅读已下载版本"), read, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Book)
+                        }
+                        }
                     }
                 }
             }
@@ -467,9 +493,22 @@ fun NovelUpdateSheet(update: LibraryViewModel.NovelUpdate, state: DownloadState,
                                 PullOutButton(onClick = com.example.ui.components.paperDismiss(onDismiss), colors = novelActionColors(), modifier = Modifier.fillMaxWidth()) { Text(tr("完成，继续阅读")) }
                             } else PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) { Text(if (update.changed == true) tr("下载整本新版") else tr("重新下载整本")) }
                         }
-                        is DownloadState.Downloading -> { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()); Text("正在下载整本新版 ${(state.progress * 100).toInt()}%"); Row { PullOutTextButton(onClick = onPause) { Text(tr("暂停")) }; PullOutTextButton(onClick = onCancel) { Text(tr("取消")) } } }
-                        is DownloadState.Pending -> { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(tr("正在准备整本新版…")) }
-                        is DownloadState.Paused -> PullOutButton(onClick = onResume, colors = novelActionColors(), modifier = Modifier.fillMaxWidth()) { Text(tr("继续下载新版")) }
+                        DownloadState.Pending, is DownloadState.Downloading, is DownloadState.Paused -> {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    when (state) {
+                                        DownloadState.Pending -> tr("正在准备整本新版…")
+                                        is DownloadState.Paused -> tr("整本下载已暂停")
+                                        else -> downloadStatusLabel(state)
+                                    }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium
+                                )
+                                LibraryTransferButton(state, onPause, onResume)
+                                if (state is DownloadState.Downloading) {
+                                    AppIconButton(Icons.Default.Close, tr("取消"), onClick = onCancel,
+                                        wenkuSymbol = WenkuSymbol.Close)
+                                }
+                            }
+                        }
                         else -> {
                             if (state is DownloadState.Error) Text(state.message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {

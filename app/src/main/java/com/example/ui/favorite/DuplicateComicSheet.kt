@@ -17,12 +17,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.BookCoverFrame
 import com.example.data.favorite.FavoriteAddRequest
 import com.example.data.favorite.FavoriteEntity
 import com.example.source.anilist.TitleNormalizer
@@ -53,7 +52,7 @@ fun DuplicateComicSheet(
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text("「${request.book.title}」 · ${sourceName(request.book.sourceId)}",
-                style = MaterialTheme.typography.titleSmall)
+                style = MaterialTheme.typography.titleSmall, fontFamily = AppFonts.Serif)
             Spacer(Modifier.height(8.dp))
             Text(tr("喜欢里有名称相似的作品。选一本替换并迁移阅读标记，或让两个来源并存。"),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -76,11 +75,15 @@ fun DuplicateComicSheet(
                                 selected = if (chosen) null else favorite
                             }) {
                             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AsyncImage(model = favorite.localThumbPath ?: favorite.coverUrl, contentDescription = null,
-                                    contentScale = ContentScale.Crop, modifier = Modifier.size(56.dp, 78.dp).clip(RoundedCornerShape(8.dp)))
+                                BookCoverFrame(Modifier.size(56.dp, 78.dp)) {
+                                    FavoriteCover(
+                                        favorite.localThumbPath, favorite.coverUrl, favorite.sourceId, null,
+                                        favorite.title, Modifier.matchParentSize(), author = favorite.author,
+                                    )
+                                }
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(favorite.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(favorite.title, fontFamily = AppFonts.Serif, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     if (favorite.author.isNotBlank()) Text(favorite.author, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                                     Text(sourceName(favorite.sourceId), style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary)

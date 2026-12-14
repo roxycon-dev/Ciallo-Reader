@@ -1,11 +1,11 @@
 package com.example.ui
 
+import com.example.ui.wenku.awaitPaneSelection
 import com.example.R
 import com.example.i18n.readerStringResource
 import com.example.i18n.tr
 
-import androidx.compose.material.icons.filled.AddCircleOutline
-import androidx.compose.material.icons.filled.RemoveCircleOutline
+import com.example.ui.components.ReadingGoalControl
 import com.example.ui.wenku.WenkuTextButton
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuIconButton
@@ -15,7 +15,6 @@ import com.example.ui.components.pullOutClickable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,10 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Book
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,8 +38,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
@@ -56,7 +50,7 @@ import coil.compose.AsyncImage
 import com.example.data.Book
 import com.example.data.ReadingRecord
 import com.example.data.ReadingSession
-import com.example.ui.components.AcrylicBottomOverlay
+import com.example.ui.wenku.WenkuSheetDialog
 import com.example.ui.components.GlassCard
 import com.example.ui.components.SegmentedPillSelector
 import com.example.ui.components.TabScreenHeader
@@ -115,20 +109,27 @@ fun StatisticsScreen(
     godMoments: List<com.example.god.GodMomentEntity> = emptyList(),
     godStyle: com.example.god.GodRankingStyle = com.example.god.GodRankingStyle.PODIUM,
     godGyroEnabled: Boolean = true,
+    onGodStyleChange: ((com.example.god.GodRankingStyle) -> Unit)? = null,
     onOpenGodRanking: () -> Unit = {},
     onGodMomentClick: (com.example.god.GodMomentEntity) -> Unit = {},
     onEditGodMoment: (com.example.god.GodMomentEntity) -> Unit = {},
     onDeleteGodMoment: (com.example.god.GodMomentEntity) -> Unit = {},
+    plateCategories: List<com.example.data.CategoryEntity> = emptyList(),
+    plateIncognito: Boolean = true,
+    plateEligibleIds: kotlinx.coroutines.flow.Flow<Set<Int>>? = null,
 ) {
     val totalReadTimeSeconds by totalReadTimeSecondsFlow.collectAsStateWithLifecycle()
     val finishedCount = books.count { it.isFinished }
 
     // 已删除书籍的封面补抓
-    LaunchedEffect(readingRecords) {
+    val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(readingRecords, paneLifecycle) {
+        paneLifecycle.awaitPaneSelection()
         onResolveRecordCovers(readingRecords)
     }
 
-    LaunchedEffect(readingRecords, recordBooks) {
+    LaunchedEffect(readingRecords, recordBooks, paneLifecycle) {
+        paneLifecycle.awaitPaneSelection()
         onResolveRecordCoverHeaders(readingRecords)
     }
 
@@ -202,11 +203,21 @@ fun StatisticsScreen(
                             PeriodOverviewCard(
                                 dailyTotals = dailyTotals,
                                 books = books,
+                                plateRecords = readingRecords,
+                                plateCategories = plateCategories,
+                                plateIncognito = plateIncognito,
+                                plateEligibleIds = plateEligibleIds,
                                 finishedCount = finishedCount,
                                 dailyGoalMinutes = dailyGoalMinutes,
                                 onGoalChange = onGoalChange
                             )
                         }
+                    }
+
+                    item(key = "stats_patterns", span = { GridItemSpan(maxLineSpan) }) {
+                        val label = if (com.example.i18n.AppLocale.language == com.example.i18n.AppLanguage.EN)
+                            "Reading patterns" else "阅读足迹"
+                        WenkuSectionHeader("02", "READING PATTERNS", label)
                     }
 
                     // ---------- 日历视图 ----------
@@ -232,16 +243,20 @@ fun StatisticsScreen(
                     // ---------- 神回排行榜（核心数据卡片之后） ----------
                     item(key = "stats_god_ranking", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.fillMaxWidth().wenkuPagePart(4)) {
-                            com.example.god.GodRankingCard(
-                                moments = godMoments,
-                                style = godStyle,
-                                gyroEnabled = godGyroEnabled,
-                                reduceMotion = com.example.god.rememberReduceMotion(),
-                                onOpenAll = onOpenGodRanking,
-                                onItemClick = onGodMomentClick,
-                                onEdit = onEditGodMoment,
-                                onDelete = onDeleteGodMoment,
-                            )
+                            // A re-lock also disposes the open note/menu and old cover painters.
+                            key(godMoments) {
+                                com.example.god.GodRankingCard(
+                                    moments = godMoments,
+                                    style = godStyle,
+                                    onStyleChange = onGodStyleChange,
+                                    gyroEnabled = godGyroEnabled,
+                                    reduceMotion = com.example.god.rememberReduceMotion(),
+                                    onOpenAll = onOpenGodRanking,
+                                    onItemClick = onGodMomentClick,
+                                    onEdit = onEditGodMoment,
+                                    onDelete = onDeleteGodMoment,
+                                )
+                            }
                         }
                     }
 
@@ -332,6 +347,10 @@ fun StatisticsScreen(
 private fun PeriodOverviewCard(
     dailyTotals: Map<String, Long>,
     books: List<Book>,
+    plateRecords: List<ReadingRecord>,
+    plateCategories: List<com.example.data.CategoryEntity>,
+    plateIncognito: Boolean,
+    plateEligibleIds: kotlinx.coroutines.flow.Flow<Set<Int>>?,
     finishedCount: Int,
     dailyGoalMinutes: Int = 60,
     onGoalChange: (Int) -> Unit = {}
@@ -394,14 +413,6 @@ private fun PeriodOverviewCard(
             else -> ((periodTotal - prevTotal) * 100 / prevTotal).toInt()
         }
     }
-    val goalProgress = (avgDaily / (dailyGoalMinutes * 60f)).coerceIn(0f, 1f)
-    // 复用全软件统一弹簧（AppBottomTabBar/DownloadGlassCard 同款：
-    // MediumBouncy + StiffnessMediumLow），切换周/月/年时数字与圆环平滑过渡。
-    val animatedGoal by animateFloatAsState(
-        targetValue = goalProgress,
-        animationSpec = com.example.ui.feedback.AppMotion.settle(),
-        label = "goalRingProgress"
-    )
     val animatedPeriodTotal by animateFloatAsState(
         targetValue = periodTotal.toFloat(),
         animationSpec = com.example.ui.feedback.AppMotion.settle(),
@@ -410,28 +421,18 @@ private fun PeriodOverviewCard(
     val periodName = listOf(com.example.i18n.AppLocale.t("本周"), com.example.i18n.AppLocale.t("本月"), com.example.i18n.AppLocale.t("今年"))[period]
     val prevName = listOf(com.example.i18n.AppLocale.t("上周"), com.example.i18n.AppLocale.t("上月"), com.example.i18n.AppLocale.t("去年"))[period]
 
-    val shareCtx = androidx.compose.ui.platform.LocalContext.current
-    val shareLabel = when (period) { 0 -> com.example.i18n.AppLocale.t("周"); 1 -> com.example.i18n.AppLocale.t("月"); else -> com.example.i18n.AppLocale.t("年") }
-    val shareReport: () -> Unit = {
-        val shareText = buildString {
-            appendLine("📚 " + com.example.i18n.shareReportTitle(shareLabel))
-            appendLine("────────────────────")
-            if (periodTotal > 0) {
-                appendLine(tr("⏱ %s阅读 %s（日均 %s）").format(periodName, formatReadDuration(periodTotal), if (avgDaily in 1..59) tr("不足1分钟") else formatShortDuration(avgDaily)))
-            } else {
-                appendLine(tr("⏱ %s暂无阅读记录，从一页开始 ✨").format(periodName))
-            }
-            appendLine(tr("🎯 每日目标 %d 分钟 · 完成 %d%%").format(dailyGoalMinutes, (animatedGoal * 100).toInt()))
-            if (streak > 0) appendLine("🔥 " + com.example.i18n.streakLine(streak))
-            if (daysRead > 0) appendLine("📖 " + com.example.i18n.periodDaysLine(periodName, daysRead, finishedCount))
-            appendLine("━━━━━━━━━━━━━━━━")
-            appendLine(tr("Ciallo Reader · Roxy 陪伴 ✨"))
+    var preview by remember { mutableStateOf(false) }
+    if (preview) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val english = com.example.i18n.AppLocale.language == com.example.i18n.AppLanguage.EN
+        val report = remember(period, dailyTotals, range, streak, english) {
+            readingPlate(period, dailyTotals, range.start, range.end, streak, english)
         }
-        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-        }
-        shareCtx.startActivity(android.content.Intent.createChooser(intent, com.example.i18n.AppLocale.t("分享阅读报告")))
+        ReadingPlatePreview(
+            report, books, plateRecords, plateCategories, plateIncognito,
+            eligibleIds = plateEligibleIds,
+            onClose = { preview = false }, launchChooser = { context.startActivity(it) },
+        )
     }
 
     GlassCard(
@@ -441,7 +442,7 @@ private fun PeriodOverviewCard(
         Column(modifier = Modifier.padding(20.dp)) {
             WenkuSectionHeader("01", "READING OVERVIEW", com.example.i18n.AppLocale.t("阅读总览"), trailing = {
                 WenkuIconButton(
-                    Icons.Filled.Share, tr("分享%s阅读报告").format(periodName), shareReport,
+                    Icons.Filled.Share, tr("分享%s阅读报告").format(periodName), { preview = true },
                     wenkuSymbol = WenkuSymbol.Share,
                 )
             })
@@ -484,63 +485,7 @@ private fun PeriodOverviewCard(
             }
             Spacer(modifier = Modifier.height(12.dp))
 
-            // ── Block 2: 目标环 + 步进器（单行紧凑布局）──
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val primary = MintPrimary
-                        val secondary = MintSecondary
-                        Canvas(modifier = Modifier.size(54.dp)) {
-                            val stroke = 6.dp.toPx()
-                            drawArc(
-                                color = primary.copy(alpha = 0.15f),
-                                startAngle = -90f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = Stroke(width = stroke)
-                            )
-                            if (animatedGoal > 0f) {
-                                if (animatedGoal >= 0.99f) {
-                                    drawCircle(
-                                        color = MintGold.copy(alpha = 0.35f),
-                                        radius = stroke * 1.8f,
-                                        style = Stroke(width = 3.dp.toPx())
-                                    )
-                                }
-                                drawArc(
-                                    brush = Brush.sweepGradient(listOf(primary, secondary)),
-                                    startAngle = -90f,
-                                    sweepAngle = 360f * animatedGoal,
-                                    useCenter = false,
-                                    style = Stroke(width = stroke, cap = StrokeCap.Round)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "${(animatedGoal * 100).toInt()}%",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MintPrimary
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(com.example.i18n.AppLocale.t("每日目标"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(com.example.i18n.minutesValue("$dailyGoalMinutes"), style = MaterialTheme.typography.titleSmall, color = MintPrimary)
-                    }
-                    WenkuIconButton(
-                        Icons.Filled.RemoveCircleOutline, com.example.i18n.AppLocale.t("减少目标15分钟"),
-                        { onGoalChange(dailyGoalMinutes - 15) },
-                        enabled = dailyGoalMinutes > 15, wenkuSymbol = WenkuSymbol.RemoveCircle,
-                    )
-                    WenkuIconButton(
-                        Icons.Filled.AddCircleOutline, com.example.i18n.AppLocale.t("增加目标15分钟"),
-                        { onGoalChange(dailyGoalMinutes + 15) },
-                        enabled = dailyGoalMinutes < 480, wenkuSymbol = WenkuSymbol.AddCircle,
-                    )
-                }
+            ReadingGoalControl(dailyGoalMinutes, avgDaily, onGoalChange)
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -549,13 +494,13 @@ private fun PeriodOverviewCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 MiniStatCard(
-                    icon = { Icon(Icons.Filled.Book, contentDescription = null, tint = MintSecondary) },
+                    icon = { WenkuIcon(WenkuSymbol.Book, size = 18.dp, tint = MintSecondary, entrance = false) },
                     label = if (period == 0) com.example.i18n.AppLocale.t("本周阅读天数") else com.example.i18n.AppLocale.t("周期阅读天数"),
                     value = com.example.i18n.daysCount(daysRead),
                     modifier = Modifier.weight(1f)
                 )
                 MiniStatCard(
-                    icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MintGold) },
+                    icon = { WenkuIcon(WenkuSymbol.CheckCircle, size = 18.dp, tint = MintGold, entrance = false) },
                     label = com.example.i18n.AppLocale.t("当前连续"),
                     value = com.example.i18n.daysCount(streak),
                     modifier = Modifier.weight(1f)
@@ -671,13 +616,13 @@ private fun MiniStatCard(
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(value, fontFamily = com.example.ui.theme.AppFonts.Serif, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
-/** 某天详情：亚克力底部弹层，展示当天书籍时长与阅读时段。 */
+/** 某天详情：可拖动的阅读明细面板，展示当天书籍时长与阅读时段。 */
 @Composable
 private fun DayDetailSheet(
     date: String,
@@ -693,10 +638,12 @@ private fun DayDetailSheet(
     onDeleteRecord: (ReadingRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AcrylicBottomOverlay(onDismissRequest = onDismiss) {
+    WenkuSheetDialog(onDismissRequest = onDismiss) {
+        val close = com.example.ui.components.LocalOverlayClose.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(top = 20.dp, bottom = 32.dp)
         ) {
@@ -712,7 +659,7 @@ private fun DayDetailSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             if (records.isEmpty() && sessions.isEmpty()) {
-                Text(com.example.i18n.AppLocale.t("这一天没有阅读记录"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(com.example.i18n.AppLocale.t("这一天没有阅读记录"), fontFamily = com.example.ui.theme.AppFonts.Serif, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             records.forEach { record ->
@@ -723,37 +670,36 @@ private fun DayDetailSheet(
                         .fillMaxWidth()
                         .padding(vertical = 6.dp)
                         .pullOutClickable(enabled = localBook != null || recordBook != null) {
-                            if (localBook != null) onOpenBook(localBook)
-                            else if (recordBook != null) onOpenRecordDetail(recordBook)
+                            if (localBook != null) close { onOpenBook(localBook) }
+                            else if (recordBook != null) close { onOpenRecordDetail(recordBook) }
                         },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val cover = localBook?.coverUri ?: recordCovers[record.id]
-                    if (cover != null) {
-                        com.example.ui.components.ReadingRecordCover(
-                            cover = cover,
-                            sourceId = recordBooks[record.id]?.sourceId,
-                            headers = recordCoverHeaders[record.id].orEmpty(),
-                            contentDescription = record.bookTitle,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MintPrimary.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.Book, contentDescription = null, tint = MintPrimary, modifier = Modifier.size(18.dp))
+                    val cover = localBook?.coverUri?.takeIf(String::isNotBlank) ?: recordCovers[record.id]
+                    val author = localBook?.author ?: recordBook?.author.orEmpty()
+                    com.example.ui.wenku.BookCoverFrame(
+                        modifier = Modifier.size(40.dp, 54.dp),
+                        reflected = Color(com.example.ui.wenku.coverCloth(record.bookTitle)),
+                    ) {
+                        if (!cover.isNullOrBlank()) {
+                            com.example.ui.components.ReadingRecordCover(
+                                cover = cover,
+                                sourceId = recordBooks[record.id]?.sourceId,
+                                headers = recordCoverHeaders[record.id].orEmpty(),
+                                contentDescription = record.bookTitle,
+                                modifier = Modifier.fillMaxSize(),
+                                fallbackAuthor = author,
+                                fallbackTag = "BOOK",
+                            )
+                        } else {
+                            com.example.ui.wenku.EditorialCover(record.bookTitle, author, "BOOK")
                         }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             record.bookTitle,
+                            fontFamily = com.example.ui.theme.AppFonts.Serif,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,

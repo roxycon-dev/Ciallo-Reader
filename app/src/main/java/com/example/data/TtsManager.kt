@@ -841,6 +841,15 @@ class TtsManager(context: Context) {
         }.also { handler.postDelayed(it, minutes * 60_000L) }
     }
 
+    /** The global mini player controls this same session. A delayed touch must
+     * not pause another book; resume reuses the current voice, speed and continuation. */
+    internal fun toggleFromMiniPlayer(bookKey: String) {
+        val snapshot = _state.value
+        val chapter = snapshot.chapter?.takeIf { it.bookKey == bookKey } ?: return
+        if (snapshot.playing || snapshot.preparing) pause()
+        else play(chapter, null, rate, pitch)
+    }
+
     fun pause() = pause(stopService = true)
 
     private fun pause(stopService: Boolean) {

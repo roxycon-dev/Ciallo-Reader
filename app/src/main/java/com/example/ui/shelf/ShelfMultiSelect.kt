@@ -50,6 +50,10 @@ enum class ShelfPhase { BROWSE, SELECTING, DRAGGING }
 enum class ShelfSelectionScope { BOOK, FAV }
 
 class ShelfSelectionState {
+    // A sequence, not a Boolean: quick successive drops onto the same pill must retrigger it.
+    internal var pulseTarget by mutableStateOf<Pair<String, Long>?>(null)
+    internal fun pulseFor(id: String): Long = pulseTarget?.takeIf { it.first == id }?.second ?: 0L
+
     /** 当前阶段 */
     var phase: ShelfPhase by mutableStateOf(ShelfPhase.BROWSE)
         private set
@@ -113,7 +117,7 @@ class ShelfSelectionState {
     var hoverTarget: String? by mutableStateOf(null)
         private set
 
-    /** 边缘自动滚动速度（px / 帧；由宿主用 LaunchedEffect 驱动 scrollBy） */
+    /** Autoscroll target in px/s, read on the frame clock while dragging. */
     var edgeScroll: Float by mutableStateOf(0f)
         private set
 
@@ -136,9 +140,6 @@ class ShelfSelectionState {
     private companion object {
         /** 落点迟滞（dp）：已高亮的胶囊要移出这么多才肯让位 */
         const val HYSTERESIS = 12f
-
-        /** 边缘自动滚动的感应带宽度（dp） */
-        const val EDGE_BAND_DP = 96f
     }
 
     /**
@@ -430,15 +431,8 @@ class ShelfSelectionState {
         if (now != lastHoverId) lastHoverId = now
         hoverTarget = now
 
-        // 边缘自动滚动：靠近上下边缘时给一个 px/帧 的速度，由宿主的 LaunchedEffect 驱动
-        val edge = EDGE_BAND_DP * density
-        val speed = 16f * density
-        val rootY = root.y
-        edgeScroll = when {
-            rootY < hostTop + edge -> -speed
-            rootY > hostBottom - edge -> speed
-            else -> 0f
-        }
+        // Host owns elapsed time; crossing the band does not depend on MOVE event frequency.
+        edgeScroll = shelfEdgeVelocity(root.y, hostTop, hostBottom, density)
 
         // 跟手倾角：横向移动越快歪得越多，松手时作为飞行动画的起始值
         val dx = at.x - lastDragX

@@ -3,6 +3,9 @@ package com.example.ui.wenku
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.text.font.FontWeight
+import com.example.ui.theme.AppFonts
 import androidx.compose.runtime.key
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,7 +30,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Density
 import kotlin.math.max
@@ -129,18 +131,32 @@ internal fun coverCloth(title: String): Int =
 private fun paperField(cloth: Int, dark: Boolean): Int =
     if (dark) shade(cloth, -.14f) else blend(0xFFFFFDF6.toInt(), cloth, .04f)
 
+internal data class ShelfCoverFonts(val title: Typeface, val author: Typeface)
+
+@Composable
+internal fun rememberShelfCoverFonts(): ShelfCoverFonts {
+    val title = AppFonts.canvasTypeface(AppFonts.Serif, FontWeight.Bold)
+    val author = AppFonts.canvasTypeface(AppFonts.Default, FontWeight.Normal)
+    return remember(title, author) { ShelfCoverFonts(title, author) }
+}
+
 /** Shared fallback for Hero, grid, search and the original 3-D rasterizer. */
 @Composable
-internal fun EditorialCover(title: String, author: String, tag: String) {
+internal fun EditorialCover(
+    title: String, author: String, tag: String, onImage: ((ImageBitmap?) -> Unit)? = null,
+) {
     val dark = wenkuColors().isDark
     val density = LocalDensity.current
+    val fonts = rememberShelfCoverFonts()
     // key resets the old image synchronously when a retained slot changes title.
-    key(title, author, tag, dark) {
+    key(title, author, tag, dark, fonts) {
         val art by produceState<ImageBitmap?>(null) {
             value = withContext(Dispatchers.Default) {
-                generateShelfCover(title, author, tag, dark, 360, 504, density)
+                generateShelfCover(title, author, tag, dark, 360, 504, density, fonts)
             }
         }
+        // Hand off the exact existing raster, never decode a second bitmap for a flight.
+        if (onImage != null) androidx.compose.runtime.SideEffect { onImage(art) }
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(paperField(coverCloth(title), dark)))) {
             art?.let { Image(it, contentDescription = title, modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.FillBounds) }
@@ -155,7 +171,8 @@ internal fun generateShelfCover(
     dark: Boolean,
     widthPx: Int,
     heightPx: Int,
-    density: Density
+    density: Density,
+    fonts: ShelfCoverFonts = ShelfCoverFonts(Typeface.DEFAULT_BOLD, Typeface.DEFAULT)
 ): ImageBitmap {
     val width = widthPx.coerceAtLeast(32)
     val height = heightPx.coerceAtLeast(48)
@@ -226,7 +243,7 @@ internal fun generateShelfCover(
     // 书名：居中，最多 4 行，放不下缩字号
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink
-        typeface = Typeface.create("serif", Typeface.BOLD)
+        typeface = fonts.title
         textSize = unit * 13.5f
     }
     val titleWidth = (width * .74f).toInt().coerceAtLeast(24)
@@ -254,6 +271,7 @@ internal fun generateShelfCover(
     canvas.drawLine(width * .42f, ruleY - height * .03f, width * .58f, ruleY - height * .03f, rule)
     val authorPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = withAlphaInt(muted, .92f)
+        typeface = fonts.author
         textSize = unit * 8.2f
         letterSpacing = .04f
     }
@@ -295,25 +313,4 @@ private fun withAlphaInt(color: Int, alpha: Float): Int =
     (color and 0x00ffffff) or ((alpha.coerceIn(0f, 1f) * 255).toInt() shl 24)
 
 /** 取封面左侧一条竖带的平均色：书脊纸色/布色的来源，也是书脊包裹色。 */
-internal fun dominantEdgeColor(bitmap: ImageBitmap): Int = runCatching {
-    val source = bitmap.asAndroidBitmap()
-    val sampleWidth = (source.width * .16f).toInt().coerceAtLeast(1)
-    var r = 0L
-    var g = 0L
-    var b = 0L
-    var count = 0
-    val stepY = (source.height / 24).coerceAtLeast(1)
-    val stepX = (sampleWidth / 6).coerceAtLeast(1)
-    var y = 0
-    while (y < source.height) {
-        var x = 0
-        while (x < sampleWidth) {
-            val pixel = source.getPixel(x, y)
-            r += Color.red(pixel); g += Color.green(pixel); b += Color.blue(pixel)
-            count++
-            x += stepX
-        }
-        y += stepY
-    }
-    if (count == 0) Color.DKGRAY else Color.rgb((r / count).toInt(), (g / count).toInt(), (b / count).toInt())
-}.getOrDefault(Color.DKGRAY)
+internal fun dominantEdgeColor(bitmap: ImageBitmap): Int = CoverAtmosphereCache.spine(bitmap)

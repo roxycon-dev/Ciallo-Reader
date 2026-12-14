@@ -2,6 +2,7 @@
 
 package com.example.ui.comic
 
+import com.example.ui.components.paperOverscroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
@@ -50,6 +51,15 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import com.example.ui.reader.LocalSelectionLoupeFactory
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.paneTitle
@@ -168,6 +178,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -251,6 +262,7 @@ internal fun ComicSettingsSheet(
                 .widthIn(max = if (wide) 620.dp else 560.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(if (wide) 0.96f else 0.82f)
+                .then(com.example.ui.wenku.LocalViewportSheetSurface.current)
                 .paperSurface()
                 .clip(sheetShape)
                 .comicPanelGlass(glassBackdrop, sheetShape)
@@ -258,21 +270,23 @@ internal fun ComicSettingsSheet(
                 .overlayTouchShield()
                 .semantics { paneTitle = tr("漫画阅读设置") }
         ) {
-            Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm, top = DesignTokens.SpaceTight, bottom = DesignTokens.SpaceCompact),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Tune, null, tint = MintPrimary,
-                    modifier = Modifier.readingGlass(CircleShape).padding(DesignTokens.SpaceTight).size(DesignTokens.SpaceXl))
-                Spacer(Modifier.width(DesignTokens.SpaceMd))
-                Column(Modifier.weight(1f)) {
-                    Text(tr("阅读设置"), color = TextPrimary, fontSize = DesignTokens.TypeTitle, fontWeight = FontWeight.SemiBold)
-                    Text("${config.mode.label} · ${config.direction.label}", color = TextSecondary, fontSize = DesignTokens.TypeCaption)
+            ComicDragHeader {
+                Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm, top = DesignTokens.SpaceTight, bottom = DesignTokens.SpaceCompact),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Tune, null, tint = MintPrimary,
+                        modifier = Modifier.readingGlass(CircleShape).padding(DesignTokens.SpaceTight).size(DesignTokens.SpaceXl))
+                    Spacer(Modifier.width(DesignTokens.SpaceMd))
+                    Column(Modifier.weight(1f)) {
+                        Text(tr("阅读设置"), color = TextPrimary, fontSize = DesignTokens.TypeTitle, fontWeight = FontWeight.SemiBold)
+                        Text("${config.mode.label} · ${config.direction.label}", color = TextSecondary, fontSize = DesignTokens.TypeCaption)
+                    }
+                    PullOutIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = tr("关闭阅读设置"),
+                        tint = TextSecondary,
+                        onClick = com.example.ui.components.paperDismiss(onDismiss)
+                    )
                 }
-                PullOutIconButton(
-                    icon = Icons.Filled.Close,
-                    contentDescription = tr("关闭阅读设置"),
-                    tint = TextSecondary,
-                    onClick = com.example.ui.components.paperDismiss(onDismiss)
-                )
             }
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 if (rail) PanelTabRail(settingsTabs, tab, { tab = it }, Modifier.padding(start = DesignTokens.SpaceMd, top = DesignTokens.SpaceSm))
@@ -685,8 +699,8 @@ private fun TranslationTab(
         SliderRow(
             title = tr("译文字号"),
             value = config.translationTextScale * 100f,
-            range = 80f..140f,
-            format = { "${it.toInt()}%" },
+            range = 80f..140f, anchorValue = 100f,
+            format = { "${it.roundToInt()}%" },
             onChange = { v -> update { it.copy(translationTextScale = (v / 100f).coerceIn(0.8f, 1.4f)) } },
         )
     }
@@ -890,8 +904,8 @@ private fun PageTab(
                 update { it.copy(customFitBase = FitOptions.filter { option -> option.first != ComicFit.CUSTOM }[i].first) }
             }
             SliderRow(
-                "缩放系数", config.customFitScale, 0.5f..2.5f,
-                format = { "${(it * 100).toInt()}%" },
+                "缩放系数", config.customFitScale, 0.5f..2.5f, anchorValue = 1f,
+                format = { "${(it * 100).roundToInt()}%" },
                 onChange = { v -> update { it.copy(customFitScale = v) } }
             )
             if (store != null) {
@@ -954,12 +968,12 @@ private fun PageTab(
         if (config.mode == ComicMode.CONTINUOUS) PanelHint(tr("无缝模式无间距"))
         SliderRow(
             "页面间距", config.pageSpacingDp, 0f..40f,
-            format = { "${it.toInt()} dp" },
+            format = { "${it.roundToInt()} dp" },
             onChange = { v -> update { it.copy(pageSpacingDp = v) } }
         )
         SliderRow(
             "双页间距", config.doubleGapDp, 0f..40f,
-            format = { "${it.toInt()} dp" },
+            format = { "${it.roundToInt()} dp" },
             onChange = { v -> update { it.copy(doubleGapDp = v) } }
         )
     }
@@ -980,12 +994,12 @@ private fun PageTab(
         ) { i -> update { it.copy(doubleAlign = ComicDoubleAlign.entries[i]) } }
         SliderRow(
             "位置修正 X", config.doubleShiftXDp, -40f..40f,
-            format = { "${it.toInt()} dp" },
+            format = { "${it.roundToInt()} dp" },
             onChange = { v -> update { it.copy(doubleShiftXDp = v) } }
         )
         SliderRow(
             "位置修正 Y", config.doubleShiftYDp, -40f..40f,
-            format = { "${it.toInt()} dp" },
+            format = { "${it.roundToInt()} dp" },
             onChange = { v -> update { it.copy(doubleShiftYDp = v) } }
         )
         PullOutTextButton(onClick = { update { it.copy(doubleGapDp = 8f, doubleAlign = ComicDoubleAlign.CENTER,
@@ -1091,7 +1105,7 @@ private fun ImageTab(
             update { it.copy(splitReverse = v) }
         }
         SliderRow(
-            "拆分位置", config.splitPosition, 0.3f..0.7f,
+            "拆分位置", config.splitPosition, 0.3f..0.7f, anchorValue = .5f,
             format = { "%.0f%%".format(it * 100) },
             onChange = { v -> update { it.copy(splitPosition = v) } }
         )
@@ -1146,8 +1160,8 @@ private fun ImageTab(
             }
             SliderRow(
                 "增强强度", config.enhanceStrength.toFloat(), 0f..100f, steps = 99,
-                format = { "${it.toInt()}" },
-                onChange = { v -> update { it.copy(enhanceStrength = v.toInt()) } }
+                format = { "${it.roundToInt()}" },
+                onChange = { v -> update { it.copy(enhanceStrength = v.roundToInt()) } }
             )
         }
     }
@@ -1173,26 +1187,26 @@ private fun ImageTab(
         }
     }
     PanelSectionCard(tr("滤镜"), Icons.Filled.Tune) {
-        SliderRow(tr("亮度"), config.filterBrightness.toFloat(), -100f..100f, format = { "${it.toInt()}" }) { v ->
-            update { it.copy(filterBrightness = v.toInt()) }
+        SliderRow(tr("亮度"), config.filterBrightness.toFloat(), -100f..100f, steps = 199, format = { "${it.roundToInt()}" }) { v ->
+            update { it.copy(filterBrightness = v.roundToInt()) }
         }
-        SliderRow(tr("对比度"), config.filterContrast.toFloat(), -100f..100f, format = { "${it.toInt()}" }) { v ->
-            update { it.copy(filterContrast = v.toInt()) }
+        SliderRow(tr("对比度"), config.filterContrast.toFloat(), -100f..100f, steps = 199, format = { "${it.roundToInt()}" }) { v ->
+            update { it.copy(filterContrast = v.roundToInt()) }
         }
-        SliderRow(tr("饱和度"), config.filterSaturation.toFloat(), -100f..100f, format = { "${it.toInt()}" }) { v ->
-            update { it.copy(filterSaturation = v.toInt()) }
+        SliderRow(tr("饱和度"), config.filterSaturation.toFloat(), -100f..100f, steps = 199, format = { "${it.roundToInt()}" }) { v ->
+            update { it.copy(filterSaturation = v.roundToInt()) }
         }
-        SliderRow(tr("色调"), config.filterHue.toFloat(), -180f..180f, format = { "${it.toInt()}°" }) { v ->
-            update { it.copy(filterHue = v.toInt()) }
+        SliderRow(tr("色调"), config.filterHue.toFloat(), -180f..180f, steps = 359, format = { "${it.roundToInt()}°" }) { v ->
+            update { it.copy(filterHue = v.roundToInt()) }
         }
-        SliderRow("Gamma", config.filterGamma, 0.5f..2.2f, format = { "%.2f".format(it) }) { v ->
+        SliderRow("Gamma", config.filterGamma, 0.5f..2.2f, anchorValue = 1f, format = { "%.2f".format(it) }) { v ->
             update { it.copy(filterGamma = v) }
         }
-        SliderRow(tr("锐化"), config.filterSharpen.toFloat(), 0f..100f, format = { "${it.toInt()}" }) { v ->
-            update { it.copy(filterSharpen = v.toInt()) }
+        SliderRow(tr("锐化"), config.filterSharpen.toFloat(), 0f..100f, steps = 99, format = { "${it.roundToInt()}" }) { v ->
+            update { it.copy(filterSharpen = v.roundToInt()) }
         }
-        SliderRow(tr("阴影"), config.filterShadow.toFloat(), -100f..100f, format = { "${it.toInt()}" }) { v ->
-            update { it.copy(filterShadow = v.toInt()) }
+        SliderRow(tr("阴影"), config.filterShadow.toFloat(), -100f..100f, steps = 199, format = { "${it.roundToInt()}" }) { v ->
+            update { it.copy(filterShadow = v.roundToInt()) }
         }
         SwitchRow(tr("黑白模式"), null, config.filterBW) { v -> update { it.copy(filterBW = v) } }
         PullOutTextButton(onClick = {
@@ -1515,9 +1529,9 @@ private fun EffectTab(config: ComicReaderConfig, update: ((ComicReaderConfig) ->
         if (config.bgType == ComicBgType.PAPER) {
             Spacer(Modifier.height(DesignTokens.SpaceSm))
             SliderRow(
-                "纸纹强度", config.paperIntensity.toFloat(), 0f..100f,
-                format = { "${it.toInt()}" }
-            ) { v -> update { it.copy(paperIntensity = v.toInt()) } }
+                "纸纹强度", config.paperIntensity.toFloat(), 0f..100f, steps = 99,
+                format = { "${it.roundToInt()}" }
+            ) { v -> update { it.copy(paperIntensity = v.roundToInt()) } }
         }
     }
 
@@ -1528,9 +1542,9 @@ private fun EffectTab(config: ComicReaderConfig, update: ((ComicReaderConfig) ->
             SwitchRow(tr("环境声音"), null, config.sceneSound) { v -> update { it.copy(sceneSound = v) } }
             if (config.sceneSound) {
                 SliderRow(
-                    "音量", config.sceneVolume.toFloat(), 0f..100f,
-                    format = { "${it.toInt()}" }
-                ) { v -> update { it.copy(sceneVolume = v.toInt()) } }
+                    "音量", config.sceneVolume.toFloat(), 0f..100f, steps = 99,
+                    format = { "${it.roundToInt()}" }
+                ) { v -> update { it.copy(sceneVolume = v.roundToInt()) } }
             }
             SwitchRow(tr("阅读特效"), null, config.sceneEffect) { v -> update { it.copy(sceneEffect = v) } }
         }
@@ -1554,14 +1568,14 @@ private fun AutoTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
     PanelSectionCard(tr("自动翻页"), Icons.Filled.Schedule) {
         SliderRow(
             "翻页间隔", config.autoPageIntervalSec, 1f..120f, steps = 118,
-            format = { "${it.toInt()} 秒" }
+            format = { "${it.roundToInt()} 秒" }
         ) { v -> update { it.copy(autoPageIntervalSec = v) } }
     }
 
     PanelSectionCard(tr("自动滚动"), Icons.Filled.SwipeVertical) {
         SliderRow(
             "滚动速度", config.autoScrollSpeedDp, 5f..400f, steps = 394,
-            format = { "${it.toInt()} / 秒" }
+            format = { "${it.roundToInt()} dp / 秒" }
         ) { v -> update { it.copy(autoScrollSpeedDp = v) } }
     }
 }
@@ -1615,7 +1629,7 @@ internal fun ComicTocSheet(
             LaunchedEffect(Unit) {
                 runCatching { listState.scrollToItem(currentChapterIndex.coerceAtLeast(0)) }
             }
-            LazyColumn(state = listState) {
+            LazyColumn(state = listState, modifier = Modifier.paperOverscroll(allowStart = false)) {
                 // 2026-09-21：补 key（章节 id 稳定唯一），并挂重排动画。
                 itemsIndexed(toc, key = { _, entry -> entry.id }) { i, entry ->
                     val active = i == currentChapterIndex
@@ -1653,6 +1667,7 @@ internal fun ComicTocSheet(
             // 本地漫画：页缩略图网格
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(72.dp),
+                modifier = Modifier.paperOverscroll(allowStart = false),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
             ) {
@@ -1992,21 +2007,28 @@ internal fun ComicCropSheet(
     config: ComicReaderConfig,
     onDismiss: () -> Unit,
     onApply: (Float, Float, Float, Float) -> Unit,
+    bookState: ComicBookState = ComicBookState(),
+    displayed: ComicReaderConfig = config,
+    activeSlot: ComicSlot? = null,
 ) {
-    if (page == null) return
-    val bitmap by com.example.ui.components.rememberAsyncState<Bitmap?>(null, page.id) {
-        value = withContext(Dispatchers.Default) {
-            // 预览管线加载小图（不把全尺寸原图塞进主缓存）
-            runCatching { loader.loadPreview(page, ComicImagePipeline.Geometry(), ComicImagePipeline.Toning()) }
-                .getOrNull()
-        }
+    val rotation = ((config.bookRotation + (bookState.pageRotations[page?.id] ?: 0)) % 360 + 360) % 360
+    val original = remember(config.manualCrop, rotation) {
+        comicCropRotate(config.manualCrop?.toFloatArray() ?: floatArrayOf(0f, 0f, 1f, 1f), rotation)
     }
-    var crop by remember(config.manualCrop) {
-        mutableStateOf(
-            config.manualCrop?.let { floatArrayOf(it[0], it[1], it[2], it[3]) }
-                ?: floatArrayOf(0f, 0f, 1f, 1f)
-        )
-    }
+    var crop by remember(page, original) { mutableStateOf(original.copyOf()) }
+    var retry by remember(page) { mutableIntStateOf(0) }
+    val leaves = LocalComicLeaves.current
+    val full = page?.let { ComicSlot(it, activeSlot?.rawIndex ?: 0) }
+    // Read existing post-zoom pixels without a screenshot, network fetch or 540px
+    // miniature. Only a trimmed/split/offline-missing leaf needs the full scan.
+    val live = if (activeSlot != null && activeSlot == full && displayed.cropMode == ComicCropMode.OFF &&
+        displayed.manualCrop == null && displayed.bookRotation == config.bookRotation)
+        leaves?.frame(activeSlot) else null
+    val source = if (live != null) PageBitmapState.Ready(live.bitmap)
+        else if (full == null) PageBitmapState.Failed(null)
+        else rememberPageBitmap(loader, full, config.copy(cropMode = ComicCropMode.OFF,
+            manualCrop = null, enhanceMode = ComicEnhanceMode.OFF), bookState, retry).value
+    val bitmap = (source as? PageBitmapState.Ready)?.bitmap?.takeUnless { it.isRecycled }
     // 第 6 节：裁边框贴边轻触觉（组合期取 view，lambda 内使用）
     val cropHapticView = androidx.compose.ui.platform.LocalView.current
     var lastEdgeHaptic by remember { mutableStateOf(0L) }
@@ -2029,86 +2051,91 @@ internal fun ComicCropSheet(
         crop = raw.copyOf()
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .paperSurface()
-            .background(Color(0xEE000000))
-            .statusBarsPadding()
-            .navigationBarsPadding()
+    val density = LocalDensity.current
+    val bars = WindowInsets.safeDrawing
+    val fold = com.example.ui.wenku.LocalFoldPosture.current
+    var barHeight by remember { mutableIntStateOf(with(density) { 92.dp.roundToPx() }) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .then(com.example.ui.wenku.LocalViewportSheetSurface.current)
+            .overlayTouchShield()
+            .semantics { paneTitle = tr("手动裁边") }
     ) {
-        Column(Modifier.fillMaxSize().padding(DesignTokens.SpaceLg)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("手动裁边"), color = TextPrimary, fontSize = DesignTokens.TypeBody, fontWeight = FontWeight.SemiBold)
-            }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                PullOutTextButton(onClick = {
-                    crop = floatArrayOf(0f, 0f, 1f, 1f)
-                }) { Text(tr("重置"), color = TextSecondary) }
-                PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss)) { Text(tr("取消"), color = TextSecondary) }
-                PullOutTextButton(onClick = { onApply(crop[0], crop[1], crop[2], crop[3]) }) {
-                    Text(tr("保存"), color = MintPrimary, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            Text(tr("拖动角与边调整范围，拖动框内移动选区。"), color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall)
-
-            Spacer(Modifier.height(DesignTokens.SpaceMd))
-            BoxWithImageLayout(
-                bitmap = bitmap,
-                modifier = Modifier.weight(1f),
-            ) { canvasModifier ->
-                CropCanvas(
-                    canvasModifier = canvasModifier,
-                    crop = crop,
-                    onCropChange = onCropChangeWithHaptic(cropHapticView),
-                )
-            }
-            Spacer(Modifier.height(DesignTokens.SpaceSm))
-            Text(
-                "L %.0f%% · T %.0f%% · R %.0f%% · B %.0f%%".format(
-                    crop[0] * 100, crop[1] * 100, (1 - crop[2]) * 100, (1 - crop[3]) * 100
-                ),
-                color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall
-            )
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        val pad = with(density) { 8.dp.toPx() }
+        val l = bars.getLeft(density, androidx.compose.ui.platform.LocalLayoutDirection.current) + pad
+        val r = width - bars.getRight(density, androidx.compose.ui.platform.LocalLayoutDirection.current) - pad
+        val top = bars.getTop(density) + pad
+        val bottom = height - bars.getBottom(density) - barHeight - pad * 2
+        val viewport = leaves?.root?.takeIf { it.isAttached }?.let {
+            Rect(it.localToWindow(Offset.Zero), Size(width, height))
         }
-    }
-}
-
-@Composable
-private fun BoxWithImageLayout(
-    bitmap: Bitmap?,
-    modifier: Modifier = Modifier,
-    content: @Composable (Modifier) -> Unit,
-) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val bmp = bitmap
-        if (bmp != null) {
-            val image = bmp.asImageBitmap()
-            androidx.compose.foundation.layout.BoxWithConstraints(
-                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-            ) {
-                val boxW = maxWidth.value * density.density
-                val boxH = maxHeight.value * density.density
-                val ratio = image.width.toFloat() / image.height.toFloat()
-                val drawW: Float
-                val drawH: Float
-                if (boxW / boxH > ratio) { drawH = boxH; drawW = boxH * ratio }
-                else { drawW = boxW; drawH = boxW / ratio }
-                // 图片 + 裁剪层叠加
-                Box(
-                    Modifier.size(
-                        with(density) { drawW.toDp() },
-                        with(density) { drawH.toDp() }
-                    )
-                ) {
-                    Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    content(Modifier.fillMaxSize())
+        val gap = viewport?.let(fold::bookGutter)
+        val safe = when {
+            gap == null -> Rect(l, top, r, bottom)
+            (live?.bounds?.center?.x ?: 0f) < gap.center.x -> Rect(l, top, gap.left - pad, bottom)
+            else -> Rect(gap.right + pad, top, r, bottom)
+        }
+        val frame = bitmap?.let { comicCropFrame(Size(it.width.toFloat(), it.height.toFloat()), safe, live?.bounds) }
+        if (frame != null && bitmap != null) {
+            // Leave the image itself untouched if it already fits. Otherwise
+            // fit the *same* rotated pixels, in the same pane, above the toolbar.
+            val inPlace = frame == live?.bounds
+            Canvas(Modifier.fillMaxSize()) {
+                clipRect(frame.left, frame.top, frame.right, frame.bottom,
+                    clipOp = androidx.compose.ui.graphics.ClipOp.Difference) {
+                    drawRect(Color.Black.copy(alpha = if (inPlace) .44f else .69f))
                 }
+            }
+            Box(Modifier.comicPageFrame(frame)) {
+                if (!inPlace) Image(remember(bitmap) { bitmap.asImageBitmap() }, null,
+                    Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                CropCanvas(Modifier.fillMaxSize(), crop, onCropChangeWithHaptic(cropHapticView))
             }
         } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                com.example.ui.components.ChasingDots(size = 36.dp, color = MintPrimary)
+            // Preserve the reader as the loading backdrop; never show a blank
+            // black editor and never allow saving a crop against missing pixels.
+            Box(Modifier.align(Alignment.Center).cinemaCapsule(StrokeColor).padding(12.dp)) {
+                if (source is PageBitmapState.Failed) {
+                    PullOutTextButton(onClick = { retry++ }) { Text(tr("点击重试"), color = TextPrimary) }
+                } else com.example.ui.components.ChasingDots(size = 32.dp, color = MintPrimary)
+            }
+        }
+        val compact = maxHeight < 420.dp
+        Column(
+            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(horizontal = 8.dp, vertical = 4.dp)
+                .widthIn(max = 580.dp).fillMaxWidth().onSizeChanged { barHeight = it.height }
+                .clip(RoundedCornerShape(DesignTokens.RadiusOverlay)).background(ReadingPalette.ChromeSurface)
+        ) {
+            ComicDragHeader {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("手动裁边"), color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                        fontSize = DesignTokens.TypeLabel, modifier = Modifier.weight(1f).padding(start = 8.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    PullOutTextButton(onClick = { crop = floatArrayOf(0f, 0f, 1f, 1f) }) {
+                        Text(tr("重置"), color = TextSecondary)
+                    }
+                    PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss)) {
+                        Text(tr("取消"), color = TextSecondary)
+                    }
+                    PullOutTextButton(enabled = frame != null, onClick = {
+                        val raw = comicCropRotate(crop, -rotation)
+                        onApply(raw[0], raw[1], raw[2], raw[3])
+                    }) { Text(tr("保存"), color = MintPrimary, fontWeight = FontWeight.SemiBold) }
+                }
+                if (!compact) {
+                    Text(tr("拖动角与边调整范围，拖动框内移动选区。"), color = TextSecondary,
+                        fontSize = DesignTokens.TypeCaptionSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp))
+                }
+                Text(
+                    "L %.0f%% · T %.0f%% · R %.0f%% · B %.0f%%".format(
+                        crop[0] * 100, crop[1] * 100, (1 - crop[2]) * 100, (1 - crop[3]) * 100
+                    ),
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    color = TextPrimary, fontSize = DesignTokens.TypeCaptionSmall, maxLines = 1,
+                )
             }
         }
     }
@@ -2122,7 +2149,9 @@ private fun CropCanvas(
     onCropChange: (FloatArray) -> Unit,
 ) {
     val handleR = DesignTokens.SpaceComfortable
-    var active by remember { mutableStateOf(-1) } // 0..3 角 4..7 边
+    val view = LocalView.current
+    val lensFactory = LocalSelectionLoupeFactory.current
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // 手势协程以 Unit 为 key 只启动一次——闭包内必须读最新 crop：
     // 直接捕获参数会把初始矩形固化进手势（第 18 条"移动左框再移右框，
     // 左框跳回原位"的根因：每次拖动都从初始矩形重新派生）
@@ -2131,7 +2160,8 @@ private fun CropCanvas(
     Box(
         canvasModifier
             .semantics { contentDescription = tr("裁剪选区") }
-            .pointerInput(Unit) {
+            .onPlaced { coordinates = it }
+            .pointerInput(view, lensFactory) {
                 val hr = handleR.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown()
@@ -2147,43 +2177,59 @@ private fun CropCanvas(
                         Offset((x0 + x1) / 2, y0), Offset((x0 + x1) / 2, y1),
                         Offset(x0, (y0 + y1) / 2), Offset(x1, (y0 + y1) / 2)
                     )
-                    active = -1
-                    corners.forEachIndexed { i, c -> if ((down.position - c).getDistance() < hr * 1.6f) active = i }
-                    if (active == -1) edges.forEachIndexed { i, c ->
-                        if ((down.position - c).getDistance() < hr * 1.6f) active = i + 4
-                    }
+                    if (w <= 0f || h <= 0f) return@awaitEachGesture
+                    val handles = corners + edges
+                    val nearest = handles.indices.minByOrNull { (down.position - handles[it]).getDistanceSquared() }
+                    var active = nearest?.takeIf {
+                        (down.position - handles[it]).getDistance() < maxOf(hr * 1.6f, 22.dp.toPx())
+                    } ?: -1
                     if (active == -1 && down.position.x in x0..x1 && down.position.y in y0..y1) active = 8
                     if (active >= 0) {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!ch.pressed) break
-                            val px = (ch.position.x / w).coerceIn(0f, 1f)
-                            val py = (ch.position.y / h).coerceIn(0f, 1f)
-                            val left = px.coerceAtMost(currentCrop[2] - .05f)
-                            val right = px.coerceAtLeast(currentCrop[0] + .05f)
-                            val top = py.coerceAtMost(currentCrop[3] - .05f)
-                            val bottom = py.coerceAtLeast(currentCrop[1] + .05f)
-                            // 派生基准 = 最新 crop（连续交替拖动四边互不回退）
-                            val n = currentCrop.copyOf()
-                            when (active) {
-                                0 -> { n[0] = left; n[1] = top }
-                                1 -> { n[2] = right; n[1] = top }
-                                2 -> { n[0] = left; n[3] = bottom }
-                                3 -> { n[2] = right; n[3] = bottom }
-                                4 -> n[1] = top
-                                5 -> n[3] = bottom
-                                6 -> n[0] = left
-                                7 -> n[2] = right
-                                8 -> {
-                                    val delta = ch.position - ch.previousPosition
-                                    val dx = (delta.x / w).coerceIn(-n[0], 1f - n[2])
-                                    val dy = (delta.y / h).coerceIn(-n[1], 1f - n[3])
-                                    n[0] += dx; n[2] += dx; n[1] += dy; n[3] += dy
+                        down.consume()
+                        val lens = if (active < 8) lensFactory(view) else null
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
+                                if (!ch.pressed || ch.isConsumed) break
+                                val px = (ch.position.x / w).coerceIn(0f, 1f)
+                                val py = (ch.position.y / h).coerceIn(0f, 1f)
+                                val left = px.coerceAtMost(currentCrop[2] - .05f)
+                                val right = px.coerceAtLeast(currentCrop[0] + .05f)
+                                val top = py.coerceAtMost(currentCrop[3] - .05f)
+                                val bottom = py.coerceAtLeast(currentCrop[1] + .05f)
+                                // 派生基准 = 最新 crop（连续交替拖动四边互不回退）
+                                val n = currentCrop.copyOf()
+                                when (active) {
+                                    0 -> { n[0] = left; n[1] = top }
+                                    1 -> { n[2] = right; n[1] = top }
+                                    2 -> { n[0] = left; n[3] = bottom }
+                                    3 -> { n[2] = right; n[3] = bottom }
+                                    4 -> n[1] = top
+                                    5 -> n[3] = bottom
+                                    6 -> n[0] = left
+                                    7 -> n[2] = right
+                                    8 -> {
+                                        val delta = ch.position - ch.previousPosition
+                                        val dx = (delta.x / w).coerceIn(-n[0], 1f - n[2])
+                                        val dy = (delta.y / h).coerceIn(-n[1], 1f - n[3])
+                                        n[0] += dx; n[2] += dx; n[1] += dy; n[3] += dy
+                                    }
                                 }
+                                currentOnChange(n)
+                                if (lens != null) coordinates?.takeIf { it.isAttached }?.let { layout ->
+                                    val x = when (active) {
+                                        0, 2, 6 -> n[0]; 1, 3, 7 -> n[2]; else -> (n[0] + n[2]) * .5f
+                                    }
+                                    val y = when (active) {
+                                        0, 1, 4 -> n[1]; 2, 3, 5 -> n[3]; else -> (n[1] + n[3]) * .5f
+                                    }
+                                    lens.show(layout.localToRoot(Offset(w * x, h * y)))
+                                }
+                                ch.consume()
                             }
-                            currentOnChange(n)
-                            ch.consume()
+                        } finally {
+                            lens?.dismiss()
                         }
                     }
                 }

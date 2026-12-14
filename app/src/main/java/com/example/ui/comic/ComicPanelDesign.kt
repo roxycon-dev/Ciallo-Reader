@@ -74,6 +74,8 @@ import androidx.compose.ui.semantics.semantics
 import com.example.ui.theme.MintPrimary
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.example.ui.components.CialloCrystalSlider
+import com.example.ui.components.CrystalSliderVariant
 import com.example.ui.reader.readingGlass
 import com.example.ui.feedback.AppMotion
 import com.example.ui.wenku.LocalWenkuIconContact
@@ -81,6 +83,7 @@ import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuIconContact
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuSymbol
+import com.example.ui.wenku.WenkuButtonGlyph
 import com.example.ui.wenku.rememberWenkuAccessibility
 
 /* ══════════════ 漫画面板设计系统（第七轮第 3 条） ══════════════
@@ -126,7 +129,7 @@ internal fun PanelSectionCard(
         if (title != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 icon?.let {
-                    Icon(it, null, tint = MintPrimary.copy(alpha = 0.9f), modifier = Modifier.size(15.dp))
+                    WenkuButtonGlyph(it, size = 15.dp, tint = MintPrimary.copy(alpha = .9f))
                     Spacer(Modifier.width(DesignTokens.SpaceCompact))
                 }
                 Text(title, color = TextPrimary, fontSize = DesignTokens.TypeSection, fontWeight = FontWeight.SemiBold, lineHeight = DesignTokens.TypeSectionLineHeight)
@@ -227,22 +230,23 @@ private fun PanelTab(tab: PanelTabData, active: Boolean, onSelect: () -> Unit, m
         )
     }
 }
-/**
- * 面板统一滑条（自绘）：细玻璃轨道 + 薄荷填充 + 白色圆钮（轻按压光环）。
- * 全面板唯一的滑条样式（纸纹/间距/滤镜/增强强度等共用），与 FluidSlider 的
- * 液态语言同源但为紧凑面板做了收敛——不放大尺寸、不加气泡。
- * 水平位移超过 slop 且水平分量占优才接管（与外层垂直滚动正确仲裁）。
- */
+/** The comic panel always uses dark glass, independently of the app theme. */
 @Composable
 internal fun PanelSlider(
     value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>,
     onValueChangeFinished: () -> Unit = {}, steps: Int = 0, enabled: Boolean = true,
     modifier: Modifier = Modifier, reverse: Boolean = false,
+    anchorValue: Float? = null, contentDescription: String? = null,
     formatLabel: (Float) -> String = { if (valueRange == 0f..1f) "${(it * 100).roundToInt()}%" else "${it.roundToInt()}" },
 ) {
-    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides TextPrimary) {
-    com.example.ui.components.LiquidSlider(value, onValueChange, modifier, valueRange, steps, enabled, reverse,
-        onValueChangeFinished = onValueChangeFinished, compact = true, formatLabel = formatLabel)
+    CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides TextPrimary) {
+        CialloCrystalSlider(
+            value = value, onValueChange = onValueChange, modifier = modifier,
+            valueRange = valueRange, steps = steps, enabled = enabled, reverse = reverse,
+            onValueChangeFinished = onValueChangeFinished, variant = CrystalSliderVariant.Compact,
+            contentDescription = contentDescription, anchorValue = anchorValue, tint = MintPrimary,
+            formatLabel = formatLabel,
+        )
     }
 }
 

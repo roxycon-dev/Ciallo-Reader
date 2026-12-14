@@ -40,8 +40,13 @@ def prepare(baseline_ref=None):
     (generated / "BaselineSwitch.kt").write_text(switch.replace("SquishyToggleSwitch", "BaselineSquishyToggleSwitch"), encoding="utf-8")
     slider = (frozen / "com/example/ui/components/LiquidSlider.kt").read_text(encoding="utf-8")
     imports = slider[:slider.index("/** One physical")]
+    # Freeze the original view's geometry with it. Crystal no longer ships this
+    # config and its own visual/artwork choices are deliberately not pixel-compatible.
+    start = slider.index("object LiquidSliderConfig")
+    config = slider[start:slider.index("\n}", start) + 2]
     body = slider[slider.index("internal class LiquidSliderView"):]
-    (generated / "BaselineSlider.kt").write_text(imports + body.replace("LiquidSliderView", "BaselineLiquidSliderView"), encoding="utf-8")
+    baseline = (config + "\n\n" + body).replace("LiquidSliderConfig", "BaselineLiquidSliderConfig")
+    (generated / "BaselineSlider.kt").write_text(imports + baseline.replace("LiquidSliderView", "BaselineLiquidSliderView"), encoding="utf-8")
     button = (frozen / "com/example/ui/components/AppButton.kt").read_text(encoding="utf-8")
     imports = button[:button.index("/**")]
     body = button[button.index("@Composable\nfun AppActionButton"):]

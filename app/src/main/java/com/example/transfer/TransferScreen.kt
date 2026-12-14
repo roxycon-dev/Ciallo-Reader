@@ -6,7 +6,8 @@ import com.example.i18n.tr
 import com.example.ui.components.PullOutTextButton
 import android.content.ClipData
 import android.content.Intent
-import android.widget.Toast
+import com.example.ui.components.AppNoticeHost
+import com.example.ui.components.rememberAppNoticeQueue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +73,7 @@ import com.example.ui.components.AppSwitch
 import com.example.ui.glasskit.GlassKitHost
 import com.example.ui.components.GlassCard
 import com.example.ui.components.paperDismiss
+import com.example.ui.components.paperOverscroll
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.LocalWenkuMainSurface
 import com.example.ui.wenku.WenkuIcon
@@ -143,6 +146,7 @@ fun TransferHost(backup:BackupManager,onEnablePrivacy:suspend(String)->Boolean={
 fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:suspend(String)->Boolean={false},onBack:()->Unit=manager::hide) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
+    val notices=rememberAppNoticeQueue()
     val state by manager.state.collectAsStateWithLifecycle()
     val peers by manager.peers.collectAsStateWithLifecycle()
     val discoveryMessage by manager.discoveryMessage.collectAsStateWithLifecycle()
@@ -180,7 +184,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         try { localProgress=TransferProgress(TransferPhase.PREPARING); val file=prepare()
             try { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }?:error(tr("无法保存到所选位置")) } }
             finally { file.delete() }
-            Toast.makeText(context,tr("备份已保存"),Toast.LENGTH_SHORT).show()
+            notices.post(tr("备份已保存"))
         }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
     } }
     // 自动备份：目录选在公共位置，卸载重装后书源与下载的书还能靠它回来。
@@ -203,13 +207,16 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
             state.phase == TransferPhase.COMPLETED) listState.scrollToItem(0)
     }
     val closePage: () -> Unit = { if (localProgress == null) onBack() }
-    BackHandler { closePage() }
+    // Outside an active copy, let NavHost seek and retire the page itself.
+    BackHandler(enabled = localProgress != null) { /* keep the export in place */ }
     val scrollBehavior=TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
     val statusTop=WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerTravel = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
     CompositionLocalProvider(LocalWenkuMainSurface provides true) {
     GlassKitHost(topGradientHeight=statusTop+GlassTokens.TopBarHeight+D.SpaceXxl) {
-        Scaffold(containerColor=Color.Transparent,modifier=Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),topBar={
+        Scaffold(containerColor=Color.Transparent,modifier=Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+            snackbarHost = { AppNoticeHost(notices) },
+            topBar={
             Box {
                 GlassTopBarStrip((-scrollBehavior.state.contentOffset / headerTravel).coerceIn(0f, 1f),Modifier.fillMaxWidth().height(statusTop+GlassTokens.TopBarHeight))
                 GlassManagementTopBar(tr("设备互传"), "SYSTEM / DATA TRANSFER", scrollBehavior, closePage,
@@ -220,7 +227,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
         LazyVerticalGrid(columns = GridCells.Fixed(columns), state = listState,
             modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize().padding(padding)
-                .navigationBarsPadding().testTag("device_transfer_screen"),
+                .navigationBarsPadding().paperOverscroll().testTag("device_transfer_screen"),
             horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding=PaddingValues(horizontal=D.SpacePage,vertical=D.SpaceSm),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
             item(key = "hero", span = { GridItemSpan(maxLineSpan) }, contentType = "hero") {
                 Column(Modifier.fillMaxWidth().wenkuPagePart(1),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -234,18 +241,14 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     if(activeState.phase in setOf(TransferPhase.CONNECTING,TransferPhase.FAILED,TransferPhase.WAITING_TO_RESUME,TransferPhase.RECEIVED) && activeState.message.isNotBlank()) {
                         Spacer(Modifier.height(D.SpaceSm));Text(activeState.message,color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
                     }
-                    if(activeState.progress.totalBytes>0) {
-                        Spacer(Modifier.height(D.SpaceMd))
-                        Text(if(activeState.phase==TransferPhase.IMPORTING)tr("%s / %s 项数据").format(activeState.progress.completedBytes, activeState.progress.totalBytes) else "${bytes(activeState.progress.completedBytes)} / ${bytes(activeState.progress.totalBytes)}",style=MaterialTheme.typography.labelLarge)
-                        if(activeState.progress.bytesPerSecond>0)Text(tr("%s/s  ·  约剩 %s 秒").format(bytes(activeState.progress.bytesPerSecond), activeState.progress.remainingSeconds ?: 0),style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
-                    }
+                    TransferProgressReadout(activeState)
                 }
             }
             if(activeState.phase==TransferPhase.AWAITING_CONFIRMATION) item(key = "pair", span = { GridItemSpan(maxLineSpan) }, contentType = "pair") {
                 GlassCard(Modifier.fillMaxWidth()) {Column(Modifier.padding(D.SpaceXl),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
                     if(state.verificationCode!=null) {
                         Text(tr("两台设备显示相同的校验码"),style=MaterialTheme.typography.labelLarge)
-                        Text(state.verificationCode.orEmpty().chunked(3).joinToString("  "),style=MaterialTheme.typography.displaySmall,fontWeight=FontWeight.Bold,color=colors.primary,modifier=Modifier.testTag("transfer_pairing_code"))
+                        Text(state.verificationCode.orEmpty().chunked(3).joinToString("  "),style=MaterialTheme.typography.displaySmall,fontFamily=com.example.ui.theme.AppFonts.Default,fontWeight=FontWeight.Bold,color=colors.primary,modifier=Modifier.testTag("transfer_pairing_code"))
                         Text("${manager.deviceName}  ↔  ${state.peer?.name.orEmpty()}",style=MaterialTheme.typography.bodyMedium)
                     }
                     state.preview?.warnings?.forEach { Text(it,style=MaterialTheme.typography.bodySmall,color=colors.error) }
@@ -357,24 +360,9 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 }
                 if(sending) {
                     item(key = "nearby_title", span = { GridItemSpan(maxLineSpan) }, contentType = "label") {Text(tr("可发送到"),style=MaterialTheme.typography.titleMedium)}
-                    itemsIndexed(peers, key = { _, peer -> peer.id }, span = { _, _ -> GridItemSpan(1) }, contentType = { _, _ -> "peer" }) { order, peer ->
-                        GlassCard(
-                            Modifier.fillMaxWidth().wenkuPagePart(3 + order.coerceAtMost(5)),
-                            onClick = if (selected.categories.isNotEmpty()) {
-                                { manager.startSend(peer, selected) }
-                            } else null
-                        ) {
-                            Row(Modifier.fillMaxWidth().padding(D.SpaceXl), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(D.SpaceLg)) {
-                                WenkuIcon(WenkuSymbol.Phone, size = D.SpaceXl, tint = colors.primary, entrance = false)
-                                Column(Modifier.weight(1f)) {
-                                    Text(peer.name, fontWeight = FontWeight.SemiBold)
-                                    Text(peer.routeLabel, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                                }
-                                WenkuIcon(WenkuSymbol.Forward, size = D.SpaceLg, entrance = false)
-                            }
-                        }
-                    }
+                    transferPeerCards(peers, motion, choose = if (selected.categories.isNotEmpty()) {
+                        { peer -> manager.startSend(peer, selected) }
+                    } else null)
                     if(peers.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {Text(tr("未发现设备。请打开对方的设备互传，或连接同一 Wi-Fi / 热点。"),style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)}
                     item(key = "scan", span = { GridItemSpan(maxLineSpan) }, contentType = "scan") {PullOutTextButton(onClick={manager.scan()}) {Text(tr("重新发现设备"))}}
                 }
@@ -424,7 +412,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                             try { localProgress=TransferProgress(TransferPhase.PREPARING)
                                 val outcome=autoBackup.backupNow()
                                 autoLast=autoStore.lastSuccessAt
-                                if(outcome.ok)Toast.makeText(context,outcome.message,Toast.LENGTH_SHORT).show() else localError=outcome.message
+                                if(outcome.ok)notices.post(outcome.message) else localError=outcome.message
                             }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
                         }}) {Text(tr("立即备份"))}
                     }
@@ -695,11 +683,57 @@ internal fun TransferArtwork(state:TransferSessionState) {
         }
         if (state.progress.totalBytes > 0 && state.phase != TransferPhase.COMPLETED) {
             val percentage by remember { derivedStateOf { (fraction * 100).toInt() } }
-            Text("$percentage%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium,
+            Text("$percentage%", style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Medium,
                 color = colors.onSurface, modifier = Modifier.padding(bottom = D.SpaceSection))
         }
     }
 }
+
+@Composable
+internal fun TransferProgressReadout(activeState: TransferSessionState) {
+    if (activeState.progress.totalBytes > 0) {
+        Spacer(Modifier.height(D.SpaceMd))
+        val progress = activeState.progress
+        Text(
+            if (activeState.phase == TransferPhase.IMPORTING) {
+                tr("%s / %s 项数据").format(progress.completedBytes, progress.totalBytes)
+            } else "${bytes(progress.completedBytes)} / ${bytes(progress.totalBytes)}",
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+        )
+        if (progress.bytesPerSecond > 0) Text(
+            tr("%s/s  ·  约剩 %s 秒").format(bytes(progress.bytesPerSecond), progress.remainingSeconds ?: 0),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+internal fun LazyGridScope.transferPeerCards(
+    peers: List<TransferPeer>,
+    motion: Boolean,
+    choose: ((TransferPeer) -> Unit)?,
+) {
+    itemsIndexed(peers, key = { _, peer -> peer.id }, span = { _, _ -> GridItemSpan(1) }, contentType = { _, _ -> "peer" }) { order, peer ->
+        val colors = MaterialTheme.colorScheme
+        GlassCard(
+            Modifier.fillMaxWidth()
+                .then(if (motion) Modifier.animateItem() else Modifier)
+                .wenkuPagePart(3 + order.coerceAtMost(5)),
+            onClick = choose?.let { onChoose -> { onChoose(peer) } },
+        ) {
+            Row(Modifier.fillMaxWidth().padding(D.SpaceXl), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(D.SpaceLg)) {
+                WenkuIcon(WenkuSymbol.Phone, size = D.SpaceXl, tint = colors.primary, entrance = false)
+                Column(Modifier.weight(1f)) {
+                    Text(peer.name, fontWeight = FontWeight.SemiBold)
+                    Text(peer.routeLabel, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                }
+                WenkuIcon(WenkuSymbol.Forward, size = D.SpaceLg, entrance = false)
+            }
+        }
+    }
+}
+
 private fun bytes(value:Long):String = when {value>=1024L*1024*1024 -> "%.2f GiB".format(value/(1024.0*1024*1024));value>=1024L*1024 -> "%.1f MiB".format(value/(1024.0*1024));value>=1024 -> "%.0f KiB".format(value/1024.0);else -> "$value B"}
 private fun summary(preview:ArchivePreview?):String=preview?.let {tr("%s 本书 · %s 项收藏\n%s 条数据 · 解包约 %s").format(it.counts["books"] ?: 0, it.counts["favorites"] ?: 0, it.counts.values.sum(), bytes(it.expandedBytes))}?:tr("正在检查内容")
 private fun permissionRequests():Array<String> = TransferDiscovery.permissions() + if(android.os.Build.VERSION.SDK_INT>=33)arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)else emptyArray()

@@ -44,13 +44,16 @@ import com.example.ui.components.SourceAvatar
 import com.example.ui.components.paperSheetDragHandle
 import com.example.ui.components.pullOutClickable
 import com.example.ui.design.DesignTokens
-import com.example.ui.theme.MintPrimary
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberWenkuAccessibility
+import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
 import kotlin.math.max
 
 @Composable
 internal fun AggregateSourceHeader(
+    sourceId: String,
     name: String,
     loading: Boolean,
     resultCount: Int,
@@ -61,11 +64,11 @@ internal fun AggregateSourceHeader(
         modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(PaperCrystal.Pill)
             .border(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(20.dp)
+                shape = PaperCrystal.Pill
             )
             .background(MaterialTheme.colorScheme.surface)
             .then(if (onClick != null) Modifier.pullOutClickable(onClick = onClick) else Modifier),
@@ -75,15 +78,15 @@ internal fun AggregateSourceHeader(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 8.dp)
         ) {
-            // 24dp 圆形源头像（哈希取色 + 首字母）
+            // 按真实书源 ID 上色，聚合页、跳转表与管理页保持一致。
             SourceAvatar(
-                sourceId = "agg_$name",
+                sourceId = sourceId,
                 sourceName = name,
                 size = 24.dp
             )
             Spacer(modifier = Modifier.width(8.dp))
             if (loading) {
-                ChasingDots(size = 18.dp, color = MintPrimary)
+                ChasingDots(size = 18.dp, color = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(10.dp))
             }
             Text(
@@ -98,14 +101,14 @@ internal fun AggregateSourceHeader(
             if (!loading && resultCount > 0) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MintPrimary.copy(alpha = 0.12f)
+                    shape = PaperCrystal.Small,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                 ) {
                     Text(
                         text = "$resultCount",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MintPrimary,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -131,28 +134,32 @@ internal fun AggregateSourceHeader(
 @Composable
 internal fun AggregateExpandButton(
     hiddenCount: Int,
-    onExpand: () -> Unit
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val reduced = rememberWenkuAccessibility().reduceMotion
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
+        targetValue = if (pressed && !reduced) 0.97f else 1f,
+        animationSpec = if (reduced) androidx.compose.animation.core.snap() else WenkuMotion.spring(),
         label = "aggExpandPress"
     )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .clip(RoundedCornerShape(20.dp))
+            .clip(PaperCrystal.Pill)
             .border(
                 width = 1.dp,
-                color = MintPrimary.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(20.dp)
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                shape = PaperCrystal.Pill
             )
-            .background(MintPrimary.copy(alpha = 0.08f))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
             .pullOutClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -166,12 +173,12 @@ internal fun AggregateExpandButton(
             text = com.example.i18n.expandAll(hiddenCount),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = MintPrimary
+            color = MaterialTheme.colorScheme.primary
         )
         Spacer(modifier = Modifier.width(4.dp))
         WenkuIcon(
             symbol = WenkuSymbol.Down,
-            tint = MintPrimary,
+            tint = MaterialTheme.colorScheme.primary,
             size = 18.dp,
             contact = if (pressed) 1f else 0f,
             entrance = false
@@ -180,7 +187,7 @@ internal fun AggregateExpandButton(
 }
 
 /**
- * 每个源组在 StaggeredGrid 占用的 item 数：组头 + (shimmer×4 | 书卡[+展开按钮] | 错误卡)，
+ * 每个源组的组头以下在 StaggeredGrid 占用的 item 数： (shimmer×4 | 书卡[+展开按钮] | 错误卡)，
  * 与网格 emit 逻辑一一对应。折叠态只占前 [AGGREGATE_PREVIEW_COUNT] 张书卡 + 1 个展开按钮。
  */
 internal fun aggregateGroupItemCount(
@@ -203,11 +210,29 @@ internal fun groupHeaderIndex(
     expandedGroups: Map<String, Boolean> = emptyMap(),
     leadingItems: Int = 0,
 ): Int {
-    var index = leadingItems
-    for (i in 0 until target.coerceIn(0, groups.lastIndex)) {
-        index += 1 + aggregateGroupItemCount(groups[i], expandedGroups[groups[i].sourceId] == true)
+    if (groups.isEmpty()) return leadingItems.coerceAtLeast(0)
+    return aggregateHeaderOffsets(groups, expandedGroups, leadingItems)[target.coerceIn(groups.indices)]
+}
+
+/** One prefix table for both jumps and viewport tracking, including the optional keyword row. */
+internal fun aggregateHeaderOffsets(
+    groups: List<LibraryUiState.AggregateGroup>,
+    expandedGroups: Map<String, Boolean>,
+    leadingItems: Int,
+): IntArray {
+    var next = leadingItems.coerceAtLeast(0)
+    return IntArray(groups.size) { index ->
+        val group = groups[index]
+        val header = next
+        next += 1 + aggregateGroupItemCount(group, expandedGroups[group.sourceId] == true)
+        header
     }
-    return index
+}
+
+internal fun aggregateViewportGroup(headers: IntArray, firstVisible: Int): Int {
+    if (headers.isEmpty()) return -1
+    val index = headers.binarySearch(firstVisible)
+    return if (index >= 0) index else (-index - 2).coerceIn(headers.indices)
 }
 
 /**
@@ -232,8 +257,8 @@ internal fun AggregateJumpSheet(
         shape = RoundedCornerShape(24.dp)
     ) {
         val close = com.example.ui.components.LocalOverlayClose.current
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize()) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -246,7 +271,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
                     modifier = Modifier.fillMaxSize().padding(horizontal = DesignTokens.SpacePage),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = MintPrimary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         com.example.i18n.AppLocale.t("跳转到源组"),
@@ -275,7 +300,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = MintPrimary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 com.example.i18n.AppLocale.t("回到搜索顶部"),
@@ -299,7 +324,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SourceAvatar(
-                                sourceId = "agg_${group.sourceName}",
+                                sourceId = group.sourceId,
                                 sourceName = group.sourceName,
                                 size = 28.dp
                             )
@@ -314,16 +339,16 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
                                 modifier = Modifier.weight(1f)
                             )
                             when {
-                                group.loading -> ChasingDots(size = 14.dp, color = MintPrimary)
+                                group.loading -> ChasingDots(size = 14.dp, color = MaterialTheme.colorScheme.primary)
                                 group.books.isNotEmpty() -> Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MintPrimary.copy(alpha = 0.12f)
+                                    shape = PaperCrystal.Small,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                                 ) {
                                     Text(
                                         "${group.books.size}",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = MintPrimary,
+                                        color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
                                 }
@@ -336,7 +361,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
                             }
                             Spacer(Modifier.width(10.dp))
                             if (idx == activeGroupIdx) {
-                                Icon(Icons.Filled.CheckCircle, com.example.i18n.AppLocale.t("当前位置"), tint = MintPrimary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.CheckCircle, com.example.i18n.AppLocale.t("当前位置"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             } else {
                                 Spacer(Modifier.width(18.dp))
                             }
@@ -349,23 +374,27 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize
     }
 }
 
+private fun aggregateTimedOut(error: String?) =
+    error?.contains("timeout", ignoreCase = true) == true ||
+        error?.contains("timed out", ignoreCase = true) == true ||
+        error?.contains("超时") == true || error?.contains(com.example.i18n.AppLocale.t("超时")) == true
+
+internal fun aggregateErrorLabel(error: String?): String = when {
+    error.isNullOrBlank() -> com.example.i18n.AppLocale.t("无结果")
+    aggregateTimedOut(error) -> com.example.i18n.AppLocale.t("链接超时")
+    else -> com.example.source.js.friendlyJsSourceError(error)
+}
+
 @Composable
 internal fun AggregateSourceError(
     error: String?,
     modifier: Modifier = Modifier
 ) {
-    val timedOut = error?.contains("timeout", ignoreCase = true) == true ||
-        error?.contains("timed out", ignoreCase = true) == true ||
-        error?.contains(com.example.i18n.AppLocale.t("超时")) == true
-    // 源正常返回空列表（error=null）才是真正的「无结果」；任何真实错误都翻译成可行动的提示
-    val message = when {
-        error.isNullOrBlank() -> com.example.i18n.AppLocale.t("无结果")
-        timedOut -> com.example.i18n.AppLocale.t("链接超时")
-        else -> com.example.source.js.friendlyJsSourceError(error)
-    }
+    val timedOut = aggregateTimedOut(error)
+    val message = aggregateErrorLabel(error)
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = PaperCrystal.Small,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         )

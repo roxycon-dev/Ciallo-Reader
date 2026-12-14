@@ -10,6 +10,8 @@ import com.example.ui.reader.ReaderTouchBinding
 import com.example.ui.reader.allowsNativeSwipe
 import com.example.ui.reader.zoneAt
 import com.example.ui.reader.touchZoneGestures
+import com.example.ui.reader.ReadingScrollClock
+import com.example.ui.reader.ScrollEndDwell
 import androidx.compose.runtime.derivedStateOf
 
 import com.example.ui.design.DesignTokens
@@ -72,6 +74,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.geometry.Rect as PageRect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -125,6 +129,7 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 
 /** 目录条目（在线=章节；本地=页码） */
 data class ComicTocEntry(val id: String, val title: String)
@@ -217,6 +222,10 @@ fun ComicReaderCore(
     remoteImageLoader: ImageLoader? = null,
     /** 工具栏神回入口；未提供时不显示。 */
     onGodMoment: (() -> Unit)? = null,
+    /** Local downloads retain the page thumbnail grid, not a synthetic chapter TOC. */
+    previousChapterTitle: String? = null,
+    nextChapterTitle: String? = null,
+    synchronousChapterSelection: Boolean = false,
     onExit: () -> Unit,
 ) {
     var touchWindowOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -407,15 +416,22 @@ fun ComicReaderCore(
     // 垂直模式忽略临时合页（垂直单项只渲染单槽，合页会导致丢页）
     val layoutBookState = if (verticalMode) bookState.copy(mergeAnchors = emptySet()) else bookState
     val viewport = touchViewport?.let { SizeI(it.width.roundToInt(), it.height.roundToInt()) }
-    val layout = remember(config.mode, config.direction, config.doubleFirstAlone, config.splitWide,
+    val chapterSig = toc.getOrNull(currentChapterIndex)?.id ?: pages.firstOrNull()?.id
+    // Session-only: returning to this chapter restores its correction without
+    // ever applying it to another chapter or changing the user's book settings.
+    val pairingKey = chapterSig to pages.firstOrNull()?.id
+    val pairingAnchors = remember(bookKey, config.doubleFirstAlone, config.mode) {
+        androidx.compose.runtime.mutableStateMapOf<Pair<String?, String?>, Int>()
+    }
+    val pairingAnchor = pairingAnchors[pairingKey]
+    val layout = remember(pairingAnchor, config.mode, config.direction, config.doubleFirstAlone, config.splitWide,
         config.splitReverse, config.splitPosition, pages, sizes, layoutBookState.mergeAnchors,
         config.paginateLongImages, config.fit, config.bookRotation, bookState.pageRotations, viewport) {
-        ComicPageLayout.build(pages, sizes, config, layoutBookState, viewport)
+        ComicPageLayout.build(pages, sizes, config, layoutBookState, viewport, pairingAnchor)
     }
 
     /* ── 当前位置：布局重建时保持原始页（而非 spread 索引） ── */
     // 页级进度恢复：仅当页列表没变（同一章）时才恢复 lastPage；换章回 0
-    val chapterSig = toc.getOrNull(currentChapterIndex)?.id ?: pages.firstOrNull()?.id
     val savedResume = remember(bookKey, chapterSig) {
         if (bookKey != null && chapterSig != null) store.loadChapterResume(bookKey, chapterSig) else null
     }
@@ -425,6 +441,7 @@ fun ComicReaderCore(
         (savedResume ?: ComicChapterResume(page = legacy)).startPage(initialPage, pages.size, verticalMode)
     }
     var lastRawPage by remember(bookKey, chapterSig) { mutableIntStateOf(startRaw) }
+    var lastHalf by remember(bookKey, chapterSig) { mutableStateOf(ComicSplitHalf.FULL) }
     var lastSlice by remember(bookKey, chapterSig) {
         mutableFloatStateOf(when {
             initialPage == Int.MAX_VALUE -> 1f
@@ -434,8 +451,8 @@ fun ComicReaderCore(
     }
     // Size discovery can add screens before the current raw page. Restore both coordinates
     // synchronously, before a pager or the progress collector can observe a stale spread index.
-    var currentSpread by remember(bookKey, chapterSig, layout) {
-        mutableIntStateOf(layout.spreadOfRawPage(lastRawPage, lastSlice))
+    var currentSpread by remember(bookKey, chapterSig, layout, pairingAnchor) {
+        mutableIntStateOf(layout.spreadForAnchor(lastRawPage, lastSlice, lastHalf))
     }
     val resumeLifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(bookKey, chapterSig, resumeLifecycle) {
@@ -462,18 +479,22 @@ fun ComicReaderCore(
         (config.mode == ComicMode.SINGLE || config.mode == ComicMode.MAGNETIC) &&
         (config.fit == ComicFit.FIT_WIDTH || config.fit == ComicFit.FILL))) &&
         currentSpreadData?.slots?.singleOrNull()?.let { it.ref.id !in sizes } == true
-    val hasUnreadPortion = awaitingSize || (verticalMode && currentPageNum == totalPages && !scrollAtEnd) ||
-        (currentSlice != null && currentSlice.index < currentSlice.count - 1)
-    LaunchedEffect(currentSpread, layout, hasUnreadPortion) {
-        val raw = layout.spreads.getOrNull(currentSpread)?.firstRawIndex ?: return@LaunchedEffect
-        val slice = layout.spreads[currentSpread].slots.singleOrNull()?.slice
+    val pendingSplit = config.splitWide && !verticalMode && currentSpread == layout.spreads.lastIndex &&
+        currentSpreadData?.slots?.any { it.ref.id !in sizes } == true
+    val position = layout.readingPosition(currentSpread, lastRawPage, lastHalf, totalPages,
+        awaitingSize || pendingSplit || (verticalMode && currentPageNum == totalPages && !scrollAtEnd))
+    LaunchedEffect(bookKey, chapterSig, currentSpread, layout, position) {
+        if (position == null) return@LaunchedEffect
+        val raw = position.local
+        lastHalf = position.half
+        val slice = currentSlice
         if (raw != lastRawPage) lastSlice = 0f
         if (slice != null) lastSlice = slice.progress
         lastRawPage = raw
         resume = resume.copy(page = raw, sliceProgress = lastSlice)
         if (bookKey != null && chapterSig != null) store.saveChapterResume(bookKey, chapterSig, resume)
-        onPageChanged(raw, raw >= totalPages - 1 && !hasUnreadPortion)
-        onPagePosition(raw, hasUnreadPortion)
+        onPageChanged(raw, position.finished)
+        onPagePosition(position.online, position.unread)
         // debug 探针信标：交互矩阵脚本用 logcat 瞬时读取当前页（比 uiautomator 稳定）
         if (com.example.BuildConfig.DEBUG) {
             android.util.Log.d("ComicProbePage", "raw=${raw + 1}")
@@ -505,7 +526,14 @@ fun ComicReaderCore(
         val action = (if (next) onNextChapter else onPrevChapter) ?: return false
         if (chapterNavigationPending) return false
         chapterNavigationPending = true
-        action()
+        try {
+            action()
+        } finally {
+            // The local route synchronously rejects or replaces selectedBook.
+            // A revoked neighbour won't produce new pages to reset this latch.
+            // Online switches still wait for the next pages to prevent repeats.
+            if (synchronousChapterSelection) chapterNavigationPending = false
+        }
         return true
     }
 
@@ -690,12 +718,23 @@ fun ComicReaderCore(
     // 面板玻璃使用独立的当前页位图采样层，避免纸面快照反向引用活动 RenderNode，
     // 供设置/目录/预设面板 drawBackdrop 高斯模糊采样（与底部 Tab 栏同机制）。
     // remember 无条件调用（Compose 规范），仅按需挂 modifier——阅读期零每帧重录开销
-    val glassOpen = !minimal && panelShown
+    val chapterTravel = androidx.compose.runtime.key(bookKey, chapterSig, config.mode, config.direction) {
+        rememberComicChapterMotion()
+    }
+    val glassOpen = !minimal && panelShown && panel != ComicPanel.CROP
     val panelGlassBackdrop = if (glassOpen) rememberComicGlassBackdrop(
         layout.spreads.getOrNull(currentSpread)?.slots.orEmpty(), displayConfig, loader, bookState, dynamicBg, touchViewport
     ) else null
-    Box(Modifier.fillMaxSize()) {
-    CompositionLocalProvider(LocalComicTranslationEpoch provides translationEpoch) {
+    val leaves = remember(loader, chapterSig) { ComicLeafRegistry() }
+    val animatePair = !com.example.ui.feedback.LocalReduceMotion.current &&
+        com.example.ui.components.LocalRenderQuality.current.decorativeEffects
+    var pairShift by remember(leaves, config.mode, config.direction, animatePair) {
+        mutableStateOf<ComicPairShift?>(null)
+    }
+    Box(Modifier.fillMaxSize().onPlaced { leaves.root = it }) {
+    CompositionLocalProvider(LocalComicTranslationEpoch provides translationEpoch,
+        LocalComicLeaves provides leaves,
+        LocalComicChapterMotion provides chapterTravel) {
     BoxWithConstraints(
         modifier
             .fillMaxSize()
@@ -723,7 +762,10 @@ fun ComicReaderCore(
             // 帧计数上限是双保险：Robolectric 冻结 uptime 时挂钟永不超时，靠上限退出保空闲
             val prev = lastEngineSig
             lastEngineSig = engineSig
-            if (prev == null || engineIsGl || minimal) return@LaunchedEffect
+            if (prev == null || engineIsGl || minimal || pairShift != null) {
+                engineFade = 1f
+                return@LaunchedEffect
+            }
             val start = android.os.SystemClock.uptimeMillis()
             var ticks = 0
             while (ticks < 90) {
@@ -783,8 +825,8 @@ fun ComicReaderCore(
                 onScrollMetrics = { scrollMetrics.value = it },
                 scrollJump = scrollJump,
                 animateScrollJump = scrollJumpAnimated,
-                onPreviousChapter = { navigateChapter(next = false) },
-                onNextChapter = { navigateChapter(next = true) },
+                onPreviousChapter = onPrevChapter?.let { { navigateChapter(next = false); Unit } },
+                onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
                 gestureCallbacks = gestureCallbacks,
             ) }
             config.mode == ComicMode.MAGNETIC -> ComicMagneticPager(
@@ -823,6 +865,19 @@ fun ComicReaderCore(
             ComicSceneEffectOverlay(scene = config.scene, modifier = Modifier.fillMaxSize())
         }
 
+        if (!panelShown && (onPrevChapter != null || onNextChapter != null)) {
+            ComicChapterPill(
+                chapterTravel, if (verticalMode) ComicDirection.TTB else config.direction,
+                previous = onPrevChapter?.let {
+                    toc.getOrNull(currentChapterIndex - 1)?.title?.takeIf { it.isNotBlank() }
+                        ?: previousChapterTitle?.takeIf(String::isNotBlank) ?: "上一$chapterNavLabel"
+                },
+                next = onNextChapter?.let {
+                    toc.getOrNull(currentChapterIndex + 1)?.title?.takeIf { currentChapterIndex >= 0 && it.isNotBlank() }
+                        ?: nextChapterTitle?.takeIf(String::isNotBlank) ?: "下一$chapterNavLabel"
+                },
+            )
+        }
         // Status must clear the measured chrome, including navigation insets, chapter buttons and font scaling.
         val translationStatusBottom = with(LocalDensity.current) {
             if (controlsVisible) maxOf(96.dp, readerBottomBarHeightPx.toDp() + DesignTokens.SpaceMd) else 96.dp
@@ -879,6 +934,12 @@ fun ComicReaderCore(
         }
     }
     }   // CompositionLocalProvider(LocalComicTranslationEpoch)
+    pairShift?.let { shift ->
+        ComicPairReassembly(shift, currentSpreadData, leaves,
+            if (displayConfig.bgType == ComicBgType.DYNAMIC) dynamicBg else Color(pageBgInt(displayConfig))) {
+            if (pairShift === shift) pairShift = null
+        }
+    }
 
     /* ── 场景环境音（第 21 条：真实录音素材循环播放，合成仅兜底） ── */
     val audio = remember { ComicAmbientAudio.create(context) }
@@ -895,13 +956,28 @@ fun ComicReaderCore(
     DisposableEffect(Unit) { onDispose { audio.stop() } }
 
     /* ── 控制层与面板 ── */
+    fun adjustPair(delta: Int): (() -> Unit)? {
+        val target = comicPairTarget(pages, sizes, config, bookState, currentPageNum - 1, delta) ?: return null
+        return {
+            autoRead = false
+            if (animatePair) pairShift = leaves.capture(currentSpreadData, target, config.direction == ComicDirection.RTL)
+            lastRawPage = target
+            lastHalf = ComicSplitHalf.FULL
+            lastSlice = 0f
+            if (pairingAnchor == target) currentSpread = layout.spreadOfRawPage(target)
+            else pairingAnchors[pairingKey] = target
+        }
+    }
+    CompositionLocalProvider(LocalComicLeaves provides leaves) {
     ComicReaderChrome(
+        onPairEarlier = adjustPair(-1), onPairLater = adjustPair(1),
         visible = controlsVisible,
         panel = panel,
-        onPanelChange = { settingsInitialTab = 0; panel = it },
+        onPanelChange = { if (it == ComicPanel.NONE) settingsInitialTab = 0; panel = it },
         settingsInitialTab = settingsInitialTab,
         onBottomBarHeightChanged = { readerBottomBarHeightPx = it },
         panelGlassBackdrop = panelGlassBackdrop,
+        previewLayout = layout, previewConfig = displayConfig, previewBookKey = bookKey,
         title = title,
         chapterTitle = chapterTitle,
         currentPage = currentPageNum,
@@ -945,7 +1021,11 @@ fun ComicReaderCore(
             layout.spreads.getOrNull(spreadIdx)?.firstRawIndex ?: 0
         },
         onJumpToRawPage = { raw ->
-            currentSpread = layout.spreadOfRawPage(raw.coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
+            val target = raw.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+            lastRawPage = target
+            lastHalf = ComicSplitHalf.FULL
+            lastSlice = 0f
+            currentSpread = layout.spreadOfRawPage(target)
         },
         onGoPrev = { turnZonePage(false) },
         onGoNext = { turnZonePage(true) },
@@ -971,6 +1051,7 @@ fun ComicReaderCore(
         onToggleControls = { controlsVisible = !controlsVisible },
         onExit = { latestExit() },
     )
+    }
     if (showTouchEditor) {
         val zoneVertical = verticalMode || config.direction == ComicDirection.TTB && config.mode != ComicMode.DOUBLE
         val reverse = config.direction == ComicDirection.RTL && !zoneVertical
@@ -1284,7 +1365,6 @@ private fun ComicPagedReader(
 
     /* ── 第 5 条：渐变 = 纯交叉淡入淡出（抵消位移），平移 = 真实位移 + 越界回弹 ── */
     val isFade = config.pageAnim == ComicPageAnim.FADE
-    val isSlide = config.pageAnim == ComicPageAnim.SLIDE
     // 第 9 条：单/双页模式页间距——每页两侧各留 spacing/2，翻页拖动时页间露出设定间距
     val spacingHalf = (config.pageSpacingDp / 2f).dp
 
@@ -1342,7 +1422,7 @@ private fun ComicPagedReader(
         atStart = { hasPrevChapter && pagerState.settledPage == 0 && !pagerState.isScrollInProgress },
         atEnd = { hasNextChapter && pagerState.settledPage == layout.spreadCount - 1 && !pagerState.isScrollInProgress },
         zoomed = { childZoomed.value },
-        bounce = isSlide,
+        bounce = true,
         onPrevious = goPrev,
         onNext = goNext,
     )
@@ -1647,8 +1727,8 @@ private fun ComicVerticalList(
     translationModelState: com.example.mangatranslate.TranslateModelManager.DownloadState =
         com.example.mangatranslate.TranslateModelManager.DownloadState.NotDownloaded,
     onScheduleTranslation: (List<ComicPageLoader.WindowEntry>, ComicReaderConfig) -> Unit = { _, _ -> },
-    onPreviousChapter: () -> Unit,
-    onNextChapter: () -> Unit,
+    onPreviousChapter: (() -> Unit)?,
+    onNextChapter: (() -> Unit)?,
     gestureCallbacks: ComicGestureCallbacks,
     animateScrollJump: Boolean = false,
 ) {
@@ -1751,37 +1831,31 @@ private fun ComicVerticalList(
     val zoomState = rememberZoomState()
     var verticalTouchActive by remember { mutableStateOf(false) }
 
-    // 连续自动滚动：逐帧 scrollBy（真实连续滚动）；到底后进入下一章/停止
+    // Use the same monotonic frame clock for motion and end dwell, not a frame count.
     if (autoScrollActive) {
-        LaunchedEffect(autoScrollActive, autoScrollSpeedDp) {
-            val pxPerSec = with(density) { autoScrollSpeedDp.dp.toPx() }
-            var last = 0L
-            var stallFrames = 0
-            var lastReachEndAt = 0L
-            while (true) {
-                val now = withFrameNanos { it }
-                if (last != 0L) {
-                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    // A finger drag/fling owns the list; resume smoothly after release.
-                    if (listState.isScrollInProgress || verticalTouchActive || zoomState.scale > 1.01f) { last = now; continue }
-                    val scrolled = listState.scrollBy(pxPerSec * dt)
-                    if (scrolled < 0.1f && !listState.canScrollForward) {
-                        stallFrames++
-                        // 换章节流：3 秒内不重复触发，避免换章失败时反复跳章
-                        if (stallFrames > 30 && System.currentTimeMillis() - lastReachEndAt > 3000) {
-                            latestReachEnd()
-                            lastReachEndAt = System.currentTimeMillis()
-                            stallFrames = 0
-                        }
-                    } else stallFrames = 0
+        LaunchedEffect(listState, autoScrollSpeedDp, density.density, scrollLifecycle) {
+            val end = ScrollEndDwell()
+            scrollLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val clock = ReadingScrollClock(with(density) { autoScrollSpeedDp.dp.toPx() })
+                while (true) {
+                    val now = withFrameNanos { it }
+                    val paused = restoring || listState.isScrollInProgress || verticalTouchActive ||
+                        zoomState.scale > 1.01f || listState.layoutInfo.visibleItemsInfo.isEmpty()
+                    val delta = clock.delta(now, paused)
+                    val stalled = delta > 0f && listState.scrollBy(delta) < 0.1f && !listState.canScrollForward
+                    if (end.shouldAdvance(now, stalled)) latestReachEnd()
                 }
-                last = now
             }
         }
     }
 
-    val onTap: (Offset) -> Unit = remember(tapZoneAction) {
-        { pos -> tapZoneAction(pos, tapAreaSize()) }
+    val onTap: (Offset) -> Unit = remember(tapZoneAction, config) {
+        { pos ->
+            // A physical turn band is already handled at UP in comicVerticalGestures.
+            val area = tapAreaSize()
+            if (!config.doubleTapZoom || !comicImmediateTurn(pos, area, config, panels = false))
+                tapZoneAction(pos, area)
+        }
     }
 
     // 每次项内像素偏移变化都上报；单张长图也有进度，末图滚到底才到 100%。
@@ -1819,14 +1893,14 @@ private fun ComicVerticalList(
     val snapFling = stripFling ?: androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior()
 
     val chapterEdge = Modifier.fillMaxSize().comicChapterEdgeSwipe(
-        enabled = true,
+        enabled = config.gestureSwipe && (onPreviousChapter != null || onNextChapter != null),
         zones = config.touchZones,
-        direction = ComicDirection.TTB,
-        atStart = { !listState.canScrollBackward && !listState.isScrollInProgress },
-        atEnd = { !listState.canScrollForward && !listState.isScrollInProgress },
+        direction = ComicDirection.TTB, bounce = true,
+        atStart = { onPreviousChapter != null && !listState.canScrollBackward && !listState.isScrollInProgress },
+        atEnd = { onNextChapter != null && !listState.canScrollForward && !listState.isScrollInProgress },
         zoomed = { zoomState.scale > 1.01f },
-        onPrevious = onPreviousChapter,
-        onNext = onNextChapter,
+        onPrevious = { onPreviousChapter?.invoke() },
+        onNext = { onNextChapter?.invoke() },
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1851,7 +1925,10 @@ private fun ComicVerticalList(
                 }
                 .zoomableWithScroll(zoomState = zoomState, onTap = onTap,
                     enableOneFingerZoom = config.doubleTapZoom,
-                    onDoubleTap = if (config.doubleTapZoom) ({ position -> zoomState.toggleScale(2.5f, position) }) else null),
+                    onDoubleTap = if (config.doubleTapZoom) ({ position ->
+                        if (!comicImmediateTurn(position, tapAreaSize(), config, panels = false))
+                            zoomState.toggleScale(2.5f, position)
+                    }) else null),
             verticalArrangement = Arrangement.spacedBy(strategy.spacingDp.dp),
             flingBehavior = snapFling,
         ) {
@@ -1937,7 +2014,7 @@ private fun ComicVerticalItem(
                     androidx.compose.foundation.Image(
                         bitmap = it,
                         contentDescription = com.example.i18n.pageOf("${spread.firstRawIndex + 1}"),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().comicLeaf(slot, s.bitmap, isCurrentPage),
                         contentScale = ContentScale.FillWidth
                     )
                     ComicRefinementFeedback(s.refining, s.error, Modifier.align(Alignment.BottomCenter), config.enhanceMode) { retry++ }
@@ -2105,8 +2182,8 @@ fun visibleIntrinsicRect(z: ComicZoomState): RectF? {
         z.containerSize.width <= 0f || z.containerSize.height <= 0f || z.scale <= 0f
     ) return null
     if (z.intrinsicSize.width <= 0f || z.intrinsicSize.height <= 0f) return null
-    val cx = z.containerSize.width / 2f
-    val cy = z.containerSize.height / 2f
+    val cx = z.contentCenter?.x ?: (z.containerSize.width / 2f)
+    val cy = z.contentCenter?.y ?: (z.containerSize.height / 2f)
     val ccx = z.contentSize.width / 2f
     val ccy = z.contentSize.height / 2f
     fun toContentX(px: Float) = (px - cx - z.offsetX) / z.scale + ccx
@@ -2132,7 +2209,8 @@ internal fun SinglePageContent(
     isCurrentPage: Boolean = true,
 ) {
     var retry by remember(slot.ref.id) { mutableIntStateOf(0) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val fold = rememberComicBookViewport(config.mode == ComicMode.DOUBLE)
+    BoxWithConstraints(Modifier.fillMaxSize().then(fold.observer)) {
         val density = LocalDensity.current
         val container = Size(maxWidth.value * density.density, maxHeight.value * density.density)
         val state by rememberPageBitmap(loader, slot, config, bookState, retry, visible = isCurrentPage)
@@ -2166,10 +2244,22 @@ internal fun SinglePageContent(
         val fittedNow = remember(container, pageFit, config.customFitScale, config.customFitBase, intrinsic) {
             fittedSize(intrinsic, container, pageFit, config.customFitScale, config.customFitBase)
         }
-        androidx.compose.runtime.SideEffect {
-            if (intrinsic != Size.Zero) zoomState.contentSize = fittedNow
+        // A cover, odd tail or manually isolated page gets the first reading
+        // pane only when the physical hinge actually crosses this viewport.
+        val foldedPage = fold.gutter?.let { gap ->
+            val rtl = config.direction == ComicDirection.RTL
+            comicBookRects(intrinsic, null, container, config, density.density, gap)
+                ?.let { if (rtl) it.right else it.left }
         }
-
+        androidx.compose.runtime.SideEffect {
+            if (intrinsic != Size.Zero) zoomState.contentSize = foldedPage?.size ?: fittedNow
+            zoomState.contentCenter = foldedPage?.center
+        }
+        val pageFrame = foldedPage ?: PageRect(
+            (container.width - fittedNow.width) * .5f, (container.height - fittedNow.height) * .5f,
+            (container.width + fittedNow.width) * .5f, (container.height + fittedNow.height) * .5f,
+        )
+        BindComicPanels(zoomState, isCurrentPage, config, finalPageBitmap(state), pageFrame, slot.slice, gutter = fold.gutter)
         // 高倍缩放区域重解码：显示比例超出已解码分辨率时，对可视区按原始像素重解（仅本地文件）。
         // 触发 = 手势结束（gestureEpoch）+ 缩放/偏移分桶变化（避免松手动画期间每帧重启）。
         // 坐标空间：intrinsic 是处理后位图（capEdge 2800），decodeRegion 是原始文件像素——
@@ -2253,7 +2343,7 @@ internal fun SinglePageContent(
                     androidx.compose.foundation.Image(
                         painter = remember(slot, it) { slot.painter(it) },
                         contentDescription = com.example.i18n.pageOf("${slot.rawIndex + 1}"),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().comicLeaf(slot, ready?.bitmap, isCurrentPage),
                         contentScale = ContentScale.FillBounds
                     )
                 } ?: PagePlaceholder(
@@ -2287,6 +2377,7 @@ internal fun SinglePageContent(
                 }
             }
         }
+        if (isCurrentPage) ComicPanelSpotlight(zoomState)
     }
 }
 
@@ -2303,12 +2394,10 @@ internal fun DoubleSpreadContent(
     isCurrentPage: Boolean = true,
 ) {
     var retry by remember(spread.slots.joinToString { it.ref.id }) { mutableIntStateOf(0) }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val (observeHinge, gutter) = rememberComicBookViewport(true)
+    BoxWithConstraints(Modifier.fillMaxSize().then(observeHinge)) {
         val density = LocalDensity.current
-        val container = Size(maxWidth.value * density.density, maxHeight.value * density.density)
-        val gapPx = with(density) { config.doubleGapDp.dp.toPx() }
-        val shiftXPx = with(density) { config.doubleShiftXDp.dp.toPx() }
-        val shiftYPx = with(density) { config.doubleShiftYDp.dp.toPx() }
+        val container = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
 
         val state0 by rememberPageBitmap(loader, spread.slots[0], config, bookState, retry, visible = isCurrentPage)
         val state1 by rememberPageBitmap(loader, spread.slots.getOrNull(1) ?: spread.slots[0], config, bookState, retry, visible = isCurrentPage)
@@ -2317,22 +2406,21 @@ internal fun DoubleSpreadContent(
         val failed0 = state0 as? PageBitmapState.Failed
         val failed1 = state1 as? PageBitmapState.Failed
 
-        fun fitOne(intrinsic: Size): Size {
-            if (intrinsic == Size.Zero) return Size.Zero
-            val availW = (container.width - gapPx) / 2f
-            return fittedSize(intrinsic, Size(availW.coerceAtLeast(1f), container.height), config.fit,
-                config.customFitScale, config.customFitBase)
+        val rects = remember(ready0?.bitmap, ready1?.bitmap, container, config, density, rtl, gutter) {
+            fun intrinsic(bitmap: Bitmap?) = bitmap?.let { Size(it.width.toFloat(), it.height.toFloat()) }
+            val first = intrinsic(ready0?.bitmap)
+            val second = intrinsic(ready1?.bitmap)
+            comicBookRects(if (rtl) second else first, if (rtl) first else second,
+                container, config, density.density, gutter)
         }
-
-        val size0 = fitOne(ready0?.bitmap?.let { Size(it.width.toFloat(), it.height.toFloat()) } ?: Size.Zero)
-        val size1 = fitOne(ready1?.bitmap?.let { Size(it.width.toFloat(), it.height.toFloat()) } ?: Size.Zero)
-
-        LaunchedEffect(container, config.doubleGapDp, config.fit, config.customFitScale, config.customFitBase, state0, state1, isCurrentPage) {
-            val total = Size(
-                size0.width + size1.width + gapPx,
-                max(size0.height, size1.height)
-            )
-            if (total.width > 0f && total.height > 0f) zoomState.contentSize = total
+        val bounds = rects?.bounds
+        androidx.compose.runtime.SideEffect {
+            if (bounds != null) {
+                zoomState.contentSize = bounds.size
+                zoomState.contentCenter = bounds.center
+            }
+        }
+        LaunchedEffect(state0, state1, isCurrentPage, spread) {
             // 双页拼合的"原始像素"基准：优先用 loader.sizes 的原始文件像素（1:1 档语义
             // 与单页一致），缺失时退回位图像素和
             ready0?.bitmap?.let { b0 ->
@@ -2352,44 +2440,39 @@ internal fun DoubleSpreadContent(
             if (isCurrentPage) ready0?.bitmap?.let { onBitmapShown(it) }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
+        val frames = rects?.inReadingOrder(rtl)
+        BindComicPanels(zoomState, isCurrentPage && finalPageBitmap(state1) != null, config,
+            finalPageBitmap(state0), frames?.getOrNull(0), second = finalPageBitmap(state1),
+            secondFrame = frames?.getOrNull(1), gutter = gutter)
+        Box(
+            modifier = Modifier.fillMaxSize()
                 .graphicsLayer {
-                    // 与渲染模型一致：offset 不乘 scale；位移修正只做平移
+                    val origin = bounds?.center ?: Offset(size.width * .5f, size.height * .5f)
                     scaleX = zoomState.scale
                     scaleY = zoomState.scale
-                    translationX = zoomState.offsetX + shiftXPx
-                    translationY = zoomState.offsetY + shiftYPx
-                },
-            horizontalArrangement = Arrangement.spacedBy(config.doubleGapDp.dp, Alignment.CenterHorizontally),
-            verticalAlignment = when (config.doubleAlign) {
-                ComicDoubleAlign.TOP -> Alignment.Top
-                ComicDoubleAlign.CENTER -> Alignment.CenterVertically
-                ComicDoubleAlign.BOTTOM -> Alignment.Bottom
-            },
+                    translationX = (origin.x - size.width * .5f) * (1f - scaleX) + zoomState.offsetX
+                    translationY = (origin.y - size.height * .5f) * (1f - scaleY) + zoomState.offsetY
+                }
+                .comicBookSpine(rects, ready0 != null && ready1 != null && config.doubleGapDp == 0f &&
+                    (gutter == null || gutter.width == 0f)),
         ) {
-        // 展示顺序：阅读顺序排列，RTL 首读页在右
-        val displaySlots = if (rtl) spread.slots.reversed() else spread.slots
-        displaySlots.forEachIndexed { _, slot ->
-            val slotIdx = spread.slots.indexOf(slot)
-            val ready = if (slotIdx == 0) ready0 else ready1
-            val failed = if (slotIdx == 0) failed0 else failed1
-            val sz = if (slotIdx == 0) size0 else size1
-                if (ready != null && sz != Size.Zero) {
+            spread.slots.forEachIndexed { slotIdx, slot ->
+                val ready = if (slotIdx == 0) ready0 else ready1
+                val failed = if (slotIdx == 0) failed0 else failed1
+                val left = (slotIdx == 0) != rtl
+                val frame = frames?.getOrNull(slotIdx) ?: if (left)
+                    PageRect(0f, 0f, gutter?.left ?: container.width / 2f, container.height)
+                else PageRect(gutter?.right ?: container.width / 2f, 0f, container.width, container.height)
+                if (ready != null && frames != null) {
                     androidx.compose.foundation.Image(
                         bitmap = remember(ready.bitmap) { ready.bitmap.asImageBitmap() },
                         contentDescription = com.example.i18n.pageOf("${slot.rawIndex + 1}"),
-                        modifier = Modifier
-                            .requiredWidth(with(density) { sz.width.toDp() })
-                            .requiredHeight(with(density) { sz.height.toDp() }),
+                        modifier = Modifier.comicPageFrame(frame).comicLeaf(slot, ready.bitmap, isCurrentPage),
                         contentScale = ContentScale.FillBounds
                     )
                 } else if (failed != null) {
                     Box(
-                        Modifier
-                            .width(with(density) { ((container.width - gapPx) / 2f).toDp() })
-                            .height(320.dp)
+                        Modifier.comicPageFrame(frame)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(DesignTokens.RadiusInner))
                             .background(ReadingPalette.SubtleFill),
                         contentAlignment = Alignment.Center
@@ -2398,9 +2481,7 @@ internal fun DoubleSpreadContent(
                     }
                 } else {
                     Box(
-                        Modifier
-                            .width(with(density) { ((container.width - gapPx) / 2f).toDp() })
-                            .height(320.dp),
+                        Modifier.comicPageFrame(frame),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2414,6 +2495,7 @@ internal fun DoubleSpreadContent(
                 }
             }
         }
+        if (isCurrentPage) ComicPanelSpotlight(zoomState)
         ComicRefinementFeedback(ready0?.refining == true || ready1?.refining == true,
             ready0?.error ?: ready1?.error, Modifier.align(Alignment.BottomCenter), config.enhanceMode) { retry++ }
     }
@@ -2450,8 +2532,9 @@ internal fun ZoomableImageLayer(
             .graphicsLayer {
                 scaleX = zoomState.scale
                 scaleY = zoomState.scale
-                translationX = zoomState.offsetX
-                translationY = zoomState.offsetY
+                val center = zoomState.contentCenter
+                translationX = zoomState.offsetX + if (center == null) 0f else center.x - size.width * .5f
+                translationY = zoomState.offsetY + if (center == null) 0f else center.y - size.height * .5f
             },
         contentAlignment = Alignment.Center
     ) {
@@ -2459,7 +2542,7 @@ internal fun ZoomableImageLayer(
         val h = zoomState.contentSize.height.takeIf { it > 0f } ?: fallbackSize.height
         Box(
             Modifier.then(
-                if (fit == ComicFit.STRETCH || w <= 0f || h <= 0f) Modifier.fillMaxSize()
+                if ((fit == ComicFit.STRETCH && zoomState.contentCenter == null) || w <= 0f || h <= 0f) Modifier.fillMaxSize()
                 else Modifier
                     // requiredWidth/Height：FIT_HEIGHT/FILL 档内容宽/高可超容器
                     // （居中裁切语义）。普通 width/height 会被父约束钳回容器宽，

@@ -11,15 +11,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.PreferencesManager
 import com.example.i18n.readerStringResource
 import com.example.ui.components.AppSwitch
-import com.example.ui.components.LiquidSlider
+import com.example.ui.components.CialloCrystalSlider
 import com.example.ui.components.PullOutTextButton
 import kotlin.math.roundToInt
 
@@ -69,10 +67,10 @@ internal fun ReaderSelectionControls(
                 Text(label, Modifier.weight(1f), color = contentColor, style = MaterialTheme.typography.bodyMedium)
                 Text(readerStringResource(R.string.reader_select_ms, draft), color = contentColor)
             }
-            LiquidSlider(
+            CialloCrystalSlider(
                 value = draft.coerceIn(250, 2000).toFloat(),
                 onValueChange = { draft = (it / 50).roundToInt().coerceIn(5, 40) * 50 },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                modifier = Modifier.fillMaxWidth(), contentDescription = label,
                 valueRange = 250f..2000f, steps = 34,
                 onValueChangeFinished = { prefs.readerSelectionHoldMs = draft },
                 formatLabel = { it.roundToInt().toString() + " ms" }

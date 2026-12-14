@@ -119,7 +119,7 @@ class MotionResourceProbeActivity : ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
                         }
                         var value by remember { mutableStateOf(.25f) }
-                        LiquidSlider(value, { value = it }, steps = 7,
+                        CialloCrystalSlider(value, { value = it }, steps = 7,
                             modifier = Modifier.onGloballyPositioned { bounds["slider"] = it.boundsInWindow() })
                         }
                         if (scene == "scroll") Spacer(Modifier.height(900.dp))

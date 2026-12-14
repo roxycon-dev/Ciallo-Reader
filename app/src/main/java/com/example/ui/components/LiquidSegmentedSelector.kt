@@ -45,6 +45,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.theme.AppFonts
+import androidx.compose.ui.text.font.FontWeight
 
 internal data class LiquidSegmentOption(val id: Int, val label: String, val badge: Int = 0, val favorite: Boolean = false)
 
@@ -64,6 +66,7 @@ internal fun LiquidSegmentedSelector(
         return
     }
     val colors = MaterialTheme.colorScheme
+    val labelFace = AppFonts.canvasTypeface(AppFonts.Default, FontWeight.Bold)
     val reduceMotion = LocalReduceMotion.current
     val quality = LocalRenderQuality.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -121,7 +124,7 @@ internal fun LiquidSegmentedSelector(
             update = { view ->
                 view.configure(visualOptions, selected, colors.surface.toArgb(), colors.primary.toArgb(),
                     colors.onSurfaceVariant.toArgb(), colors.secondary.toArgb(), colors.surface.luminance() < .5f,
-                    fontSp, reduceMotion, lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), quality.decorativeEffects)
+                    fontSp, reduceMotion, lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), quality.decorativeEffects, labelFace)
             },
         )
         // Transparent text retains the same labels and accessibility without painting them twice.

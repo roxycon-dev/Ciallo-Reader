@@ -14,6 +14,21 @@ import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.example.ui.components.GalleryFlight
+import com.example.ui.components.LocalCatalogFlights
+import com.example.ui.components.fullCoverBounds
+import com.example.ui.components.liveCover
+import com.example.ui.wenku.fitWenkuCover
+import kotlin.math.abs
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -88,11 +103,30 @@ internal fun NavGraphBuilder.coverGalleryDestination(navController: NavControlle
         val request = remember(entry, context) {
             ImageRequest.Builder(context).data(entry.arguments?.getString("cover")).build()
         }
+        val host = LocalCatalogFlights.current
+        val gallery = host?.gallery?.takeIf { it.url == entry.arguments?.getString("cover") }
+        DisposableEffect(host, gallery) {
+            onDispose {
+                if (gallery != null && !gallery.returning) host?.discardGallery(gallery)
+            }
+        }
+        val close: () -> Unit = {
+            if (navController.currentBackStackEntry == entry && navController.previousBackStackEntry != null) {
+                if (gallery != null && host?.gallery === gallery && gallery.beginReturn()) {
+                    navController.popBackStack()
+                } else {
+                    if (gallery != null) host?.discardGallery(gallery)
+                    navController.dismissPaperPage()
+                }
+            }
+        }
+        androidx.activity.compose.BackHandler(onBack = close)
         CoverImageGallery(
             title = entry.arguments?.getString("title").orEmpty(),
             bookTitle = entry.arguments?.getString("bookTitle").orEmpty(),
             request = request,
-            onBack = { navController.dismissPaperPage() },
+            onBack = close,
+            gallery = gallery,
         )
     }
 }
@@ -164,6 +198,7 @@ internal fun CoverImageGallery(
     request: ImageRequest,
     imageLoader: ImageLoader = LocalContext.current.imageLoader,
     onBack: () -> Unit,
+    gallery: GalleryFlight? = null,
 ) {
     val context = LocalContext.current
     var retry by remember(request) { mutableIntStateOf(0) }
@@ -189,6 +224,7 @@ internal fun CoverImageGallery(
             }
         },
         cover = true,
+        gallery = gallery,
     )
 }
 
@@ -220,6 +256,7 @@ private fun ArchiveImageGallery(
     onSave: suspend () -> Boolean,
     onRetry: (() -> Unit)? = null,
     cover: Boolean = false,
+    gallery: GalleryFlight? = null,
 ) {
     val colors = wenkuColors()
     val context = LocalContext.current
@@ -271,14 +308,19 @@ private fun ArchiveImageGallery(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            // Keep the original decoded face under the flight. Replacing it must neither reset
+            // a live pinch nor reveal a second stationary copy beneath a moving cover.
+            val preview = gallery?.source?.image.liveCover()?.asAndroidBitmap()
+            val display = if (preview != null && (loading || gallery?.moving == true)) preview else bitmap
             when {
-                bitmap != null -> ZoomableGalleryImage(
-                    bitmap,
+                display != null -> ZoomableGalleryImage(
+                    display,
                     contentDescription = title,
                     initialScale = if (cover) .9f else 1f,
                     maxScale = if (cover) 5f else 6f,
                     doubleTapScale = if (cover) 2f else 2.5f,
                     onTap = onBack.takeIf { cover },
+                    gallery = gallery,
                 )
                 loading -> CircularProgressIndicator(color = colors.ink)
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -290,6 +332,27 @@ private fun ArchiveImageGallery(
     }
 }
 
+/** Downward distance alone must not defeat a deliberate flick back into the page. */
+internal fun galleryShouldClose(distance: Float, speed: Float, height: Float, density: Float): Boolean {
+    if (!distance.isFinite() || !speed.isFinite() || height <= 0f || density <= 0f) return false
+    return speed > -900f * density && (
+        distance >= min(height * .20f, 132f * density) ||
+            distance >= 24f * density && speed >= 900f * density
+        )
+}
+
+internal fun galleryDragScale(drag: Float, height: Float): Float =
+    1f - .26f * (drag / height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+internal fun galleryImageBounds(
+    viewport: Rect, bitmap: Size, scale: Float, offset: Offset, drag: Float,
+): Rect {
+    val fit = fitWenkuCover(viewport, bitmap)
+    val size = fit.size * (scale * galleryDragScale(drag, viewport.height))
+    val center = viewport.center + offset + Offset(0f, drag)
+    return Rect(center - Offset(size.width / 2f, size.height / 2f), size)
+}
+
 @Composable
 private fun ZoomableGalleryImage(
     bitmap: Bitmap,
@@ -298,13 +361,35 @@ private fun ZoomableGalleryImage(
     maxScale: Float,
     doubleTapScale: Float,
     onTap: (() -> Unit)?,
+    gallery: GalleryFlight?,
 ) {
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val close by rememberUpdatedState(onTap)
-    val scale = remember(bitmap) { mutableFloatStateOf(initialScale) }
-    val translation = remember(bitmap) { mutableStateOf(Offset.Zero) }
+    val scale = remember(gallery ?: bitmap) { mutableFloatStateOf(initialScale) }
+    val translation = remember(gallery ?: bitmap) { mutableStateOf(Offset.Zero) }
+    val drag = remember(gallery) { mutableFloatStateOf(0f) }
+    var springBack by remember(gallery) { mutableStateOf<Job?>(null) }
+    var viewportBounds by remember(gallery) { mutableStateOf<Rect?>(null) }
+    val latestBitmap by rememberUpdatedState(bitmap)
+    fun publishBounds() {
+        val frame = viewportBounds ?: return
+        if (gallery == null || gallery.returning || latestBitmap.isRecycled) return
+        gallery.target = galleryImageBounds(
+            frame, Size(latestBitmap.width.toFloat(), latestBitmap.height.toFloat()),
+            scale.floatValue, translation.value, drag.floatValue
+        )
+        if (!gallery.moving && gallery.image?.asAndroidBitmap() !== latestBitmap) {
+            gallery.image = latestBitmap.asImageBitmap()
+        }
+    }
+    // The toolbar, system Back and a tap must reverse from the *actual* panned/zoomed rectangle.
+    LaunchedEffect(gallery, gallery?.moving, bitmap, viewportBounds) {
+        if (gallery != null) snapshotFlow {
+            Triple(scale.floatValue, translation.value, drag.floatValue)
+        }.collect { publishBounds() }
+    }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var settle by remember { mutableStateOf<Job?>(null) }
     fun bound(offset: Offset, atScale: Float): Offset {
@@ -319,6 +404,55 @@ private fun ZoomableGalleryImage(
                 viewport = it
                 translation.value = bound(translation.value, scale.floatValue)
             }
+            .onGloballyPositioned { if (gallery != null) viewportBounds = it.fullCoverBounds() }
+            .then(if (onTap == null) Modifier else Modifier.pointerInput(gallery, reduceMotion) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (scale.floatValue > initialScale + .01f || gallery?.moving == true) return@awaitEachGesture
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var owning = false
+                    var released = false
+                    var travel = 0f
+                    var velocity = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val point = event.changes.singleOrNull() ?: break // pinch belongs to transform
+                        if (point.id != down.id || point.isConsumed) break
+                        tracker.addPosition(point.uptimeMillis, point.position)
+                        val delta = point.position - down.position
+                        if (!owning) {
+                            if (!point.pressed) break
+                            if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                            if (delta.y <= abs(delta.x) || scale.floatValue > initialScale + .01f) break
+                            springBack?.cancel()
+                            settle?.cancel()
+                            owning = true
+                        }
+                        point.consume()
+                        travel = (delta.y - viewConfiguration.touchSlop).coerceIn(0f, size.height.toFloat())
+                        if (!reduceMotion) drag.floatValue = travel
+                        if (!point.pressed) {
+                            released = true
+                            velocity = tracker.calculateVelocity().y
+                            break
+                        }
+                    }
+                    if (!owning) return@awaitEachGesture
+                    if (released && galleryShouldClose(travel, velocity, size.height.toFloat(), density)) {
+                        publishBounds()
+                        gallery?.velocity = (velocity / size.height.coerceAtLeast(1)).coerceIn(-4f, 12f)
+                        close?.invoke()
+                    } else if (!reduceMotion) {
+                        springBack = scope.launch {
+                            Animatable(drag.floatValue).animateTo(
+                                0f, spring(dampingRatio = .88f, stiffness = 390f), initialVelocity = velocity
+                            ) { drag.floatValue = value.coerceAtLeast(0f) }
+                            drag.floatValue = 0f
+                        }
+                    }
+                }
+            })
             .pointerInput(bitmap) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     settle?.cancel()
@@ -359,10 +493,13 @@ private fun ZoomableGalleryImage(
             bitmap = remember(bitmap) { bitmap.asImageBitmap() },
             contentDescription = contentDescription,
             modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = scale.floatValue
-                scaleY = scale.floatValue
+                val dy = if (reduceMotion) 0f else drag.floatValue
+                val zoom = scale.floatValue * galleryDragScale(dy, size.height)
+                scaleX = zoom
+                scaleY = zoom
                 translationX = translation.value.x
-                translationY = translation.value.y
+                translationY = translation.value.y + dy
+                alpha = if (gallery?.moving == true) 0f else 1f
             },
             contentScale = ContentScale.Fit,
         )

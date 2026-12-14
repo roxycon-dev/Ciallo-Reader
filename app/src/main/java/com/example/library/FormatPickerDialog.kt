@@ -1,5 +1,7 @@
 package com.example.library
 
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.components.acrylicPanel
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutIconButton
@@ -9,11 +11,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -22,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,9 +35,6 @@ import com.example.ui.components.AppButtonVariant
 import com.example.ui.components.ChasingDots
 import com.example.ui.components.DialogLiquidGlass
 import com.example.ui.components.GlassDialogWindowEffect
-import com.example.ui.components.iridescentBorder
-import com.example.ui.components.rememberIridescentColors
-import me.trishiraj.shadowglow.consistentShadow
 import com.example.ui.adaptive.AdaptiveSpec
 
 /**
@@ -72,23 +68,7 @@ fun FormatPickerDialog(
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp)
                     .widthIn(max = AdaptiveSpec.dialogMaxWidth)
-                    // 原：.shadow(28.dp, RoundedCornerShape(24.dp), clip = false)
-                    // consistentShadow 内部 .clip(shape) 与紧接着的 .clip(RoundedCornerShape(24.dp)) 同形，
-                    // 净效果等价（该面板内容本就全在 24dp 圆角内）。
-                    .consistentShadow(28.dp, RoundedCornerShape(24.dp))
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.76f)
-                            )
-                        )
-                    )
-                    .iridescentBorder(
-                        shape = RoundedCornerShape(24.dp),
-                        colors = rememberIridescentColors(),
-                    )
+                    .acrylicPanel()
                     .padding(20.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -107,6 +87,7 @@ fun FormatPickerDialog(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = bookTitle,
+                                fontFamily = com.example.ui.theme.AppFonts.Serif,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -162,11 +143,11 @@ fun FormatPickerDialog(
 private fun FormatRow(format: BookFormat, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = PaperCrystal.Panel,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(PaperCrystal.Panel)
             .pullOutClickable(
                 interactionSource = interaction,
                 indication = null,

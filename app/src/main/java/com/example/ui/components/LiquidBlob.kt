@@ -23,7 +23,8 @@ internal fun DrawScope.drawLiquidBlob(
     to: Offset,
     radius: Float,
     intensity: Float,
-    color: Color
+    color: Color,
+    path: Path = Path(),
 ) {
     if (intensity <= 0.02f) return
     val dx = to.x - from.x
@@ -44,7 +45,7 @@ internal fun DrawScope.drawLiquidBlob(
     val neckScale = ((1f - separation) * 0.9f + 0.18f) * intensity
     val neck = radius * neckScale
 
-    val path = Path()
+    path.rewind()
     // 上轮廓：from 顶 → 贝塞尔鼓包 → to 顶
     path.moveTo(from.x + nx * radius, from.y + ny * radius)
     path.cubicTo(

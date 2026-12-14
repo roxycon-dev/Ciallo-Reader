@@ -5,7 +5,6 @@ import com.example.i18n.tr
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,17 +19,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.ui.mascot.MascotSpriteSheet
-import com.example.ui.wenku.WenkuContentPanel
+import com.example.ui.components.RoxyPaperStage
+import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.WenkuPillButton
 import com.example.ui.wenku.WenkuIconButton
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuPlaneTabSwitcher
+import com.example.ui.wenku.rememberWenkuPlaneDrag
+import com.example.ui.wenku.wenkuPlaneSwipe
 import com.example.ui.wenku.WenkuSectionHeader
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuTextButton
@@ -89,6 +92,8 @@ private val onboardingPages = listOf(
 fun OnboardingScreen(onFinished: () -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var finishing by remember { mutableStateOf(false) }
+    val steps = remember { onboardingPages.indices.toList() }
+    val swipe = rememberWenkuPlaneDrag(steps)
     val context = androidx.compose.ui.platform.LocalContext.current
     val colors = wenkuColors()
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
@@ -103,7 +108,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
     BackHandler(enabled = page > 0 && !finishing) { page-- }
     Box(
         Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.paper)
             .safeDrawingPadding()
             .testTag("onboarding_screen"),
         contentAlignment = Alignment.TopCenter,
@@ -135,8 +140,10 @@ fun OnboardingScreen(onFinished: () -> Unit) {
             WenkuPlaneTabSwitcher(
                 targetState = page,
                 modifier = Modifier.weight(1f).fillMaxWidth()
-                    .testTag("onboarding_content_container").wenkuPagePart(1),
+                    .testTag("onboarding_content_container").wenkuPagePart(1)
+                    .wenkuPlaneSwipe(swipe, page, enabled = !finishing) { if (!finishing) page = it },
                 direction = { from, to -> to - from },
+                drag = swipe,
             ) { index ->
                 OnboardingStory(onboardingPages[index], index)
             }
@@ -163,13 +170,16 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                     }
                 }
                 val last = page == onboardingPages.lastIndex
-                WenkuTextButton(
-                    if (last) tr("立即开启阅读之旅") else tr("下一步"),
+                WenkuPillButton(
+                    text = when {
+                        !last -> tr("下一步")
+                        LocalDensity.current.fontScale > 1.35f -> tr("开始阅读")
+                        else -> tr("立即开启阅读之旅")
+                    },
                     onClick = { if (!finishing) { if (last) finish() else page++ } },
-                    modifier = Modifier.fillMaxWidth().testTag("onboarding_action_button"),
-                    selected = true,
+                    modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().testTag("onboarding_action_button"),
+                    primary = true,
                     enabled = !finishing,
-                    wenkuSymbol = if (last) WenkuSymbol.Book else WenkuSymbol.Forward,
                 )
             }
         }
@@ -183,28 +193,29 @@ private fun OnboardingStory(page: OnboardingPage, index: Int) {
         val imageSize = (viewportHeight * .40f).coerceIn(96.dp, 190.dp)
         val wide = maxWidth >= 760.dp
         val art: @Composable () -> Unit = {
-            WenkuContentPanel(
+            RoxyPaperStage(
+                page.imageRes, imageSize,
                 Modifier.fillMaxWidth().wenkuPagePart(1).testTag("onboarding_illustration_card_$index"),
-            ) {
-                Image(
-                    painterResource(page.imageRes),
-                    contentDescription = null,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).size(imageSize),
-                )
-            }
+            )
         }
         val description: @Composable () -> Unit = {
             Text(
                 page.title,
                 modifier = Modifier.fillMaxWidth().wenkuPagePart(2),
                 style = MaterialTheme.typography.headlineSmall,
+                fontFamily = AppFonts.Serif,
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = if (wide) TextAlign.Start else TextAlign.Center,
             )
             Text(
                 page.description,
-                modifier = Modifier.fillMaxWidth().wenkuPagePart(3),
-                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().wenkuPagePart(3)
+                    .testTag("onboarding_description_$index"),
+                // Balance the translated sentences at the actual width and font scale.
+                // On a 360dp display a greedy break used to strand just “读。”.
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    lineBreak = androidx.compose.ui.text.style.LineBreak.Heading,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = if (wide) TextAlign.Start else TextAlign.Center,
             )

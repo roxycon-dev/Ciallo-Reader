@@ -8,7 +8,6 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -47,13 +46,13 @@ object WenkuTokens {
 
     val Scrim = Color.Black.copy(alpha = 0.16f)
 
-    val PanelRadius: Dp = 4.dp
-    val CoverRadius: Dp = 3.dp
+    val PanelRadius: Dp = 16.dp
+    val CoverRadius: Dp = 6.dp
     val GlassRadius: Dp = 28.dp
     val IconButtonRadius: Dp = 24.dp
     val PillRadius: Dp = 22.dp
     val TextButtonRadius: Dp = 22.dp
-    val MenuRadius: Dp = 4.dp
+    val MenuRadius: Dp = 10.dp
     val SheetRadius: Dp = 28.dp
 
     val Space1: Dp = 4.dp
@@ -89,22 +88,22 @@ object WenkuTokens {
     val shapes = WenkuShapes
     val spacing = WenkuSpacing
 
-    val panelShape = RoundedCornerShape(PanelRadius)
-    val coverShape = RoundedCornerShape(CoverRadius)
-    val glassShape = RoundedCornerShape(GlassRadius)
-    val iconButtonShape = RoundedCornerShape(IconButtonRadius)
-    val pillShape = RoundedCornerShape(PillRadius)
+    val panelShape = PaperCrystal.Panel
+    val coverShape = PaperCrystal.BookShape
+    val glassShape = PaperCrystal.Floating
+    val iconButtonShape = PaperCrystal.Pill
+    val pillShape = PaperCrystal.Pill
 }
 
 object WenkuShapes {
-    val Panel: RoundedCornerShape = RoundedCornerShape(WenkuTokens.PanelRadius)
-    val Cover: RoundedCornerShape = RoundedCornerShape(WenkuTokens.CoverRadius)
-    val Glass: RoundedCornerShape = RoundedCornerShape(WenkuTokens.GlassRadius)
-    val IconButton: RoundedCornerShape = RoundedCornerShape(WenkuTokens.IconButtonRadius)
-    val Pill: RoundedCornerShape = RoundedCornerShape(WenkuTokens.PillRadius)
-    val TextButton: RoundedCornerShape = RoundedCornerShape(WenkuTokens.TextButtonRadius)
-    val Menu: RoundedCornerShape = RoundedCornerShape(WenkuTokens.MenuRadius)
-    val Sheet: RoundedCornerShape = RoundedCornerShape(WenkuTokens.SheetRadius)
+    val Panel = PaperCrystal.Panel
+    val Cover = PaperCrystal.BookShape
+    val Glass = PaperCrystal.Floating
+    val IconButton = PaperCrystal.Pill
+    val Pill = PaperCrystal.Pill
+    val TextButton = PaperCrystal.Pill
+    val Menu = PaperCrystal.Small
+    val Sheet = PaperCrystal.Floating
 }
 
 object WenkuSpacing {

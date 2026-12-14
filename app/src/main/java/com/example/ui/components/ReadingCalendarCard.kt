@@ -12,9 +12,20 @@ import androidx.compose.animation.AnimatedContent
 import com.example.ui.components.AppIconButton
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.Dp
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
+import com.example.ui.wenku.LocalWenkuPaneVisible
+import com.example.ui.wenku.rememberWenkuAccessibility
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -25,22 +36,19 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CalendarMonth
+import com.example.ui.wenku.WenkuSymbol
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,7 +60,7 @@ import com.example.ui.theme.MintPrimary
 import java.util.Calendar
 
 /**
- * 阅读日历：月视图（周一起始，颜色深浅=当天时长）+ 年视图（12 行 x 31 列热力矩阵）。
+ * 阅读日历：可横滑的月视图 + 全年周列热力图。月份标签下钻，日期方格打开明细。
  * 点击任意一天回调 dateStr（yyyy-MM-dd）。
  */
 @Composable
@@ -69,112 +77,171 @@ fun ReadingCalendarCard(
     val period = browsing ?: thisMonth
     val viewYear = period / 12
     val viewMonth = period % 12
-    var showYear by remember { mutableStateOf(false) }
+    var showYear by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var originX by remember { mutableFloatStateOf(.5f) }
+    fun choose(next: Int) {
+        browsing = next.coerceIn(FirstMonth, LastMonth).takeUnless { it == thisMonth }
+    }
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 统计卡统一图标语言：36dp 圆形浅底 + 20dp 图标（与本周趋势卡一致）
-                Surface(
-                    shape = CircleShape,
-                    color = MintPrimary.copy(alpha = 0.12f),
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.CalendarMonth,
-                            contentDescription = null,
-                            tint = MintPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(tr("阅读日历"), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                SegmentedPillSelector(
-                    options = listOf(0 to tr("月"), 1 to tr("年")),
-                    selected = if (showYear) 1 else 0,
-                    onSelect = { showYear = it == 1 },
-                    modifier = Modifier.width(120.dp)
-                )
-            }
+            ReadingPatternHeader(
+                title = tr("阅读日历"), icon = WenkuSymbol.Calendar,
+                options = listOf(0 to tr("月"), 1 to tr("年")), selected = if (showYear) 1 else 0,
+                onSelect = { originX = .5f; showYear = it == 1 }, tag = "reading_calendar_period",
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AppIconButton(
-                    icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = tr("上个月/年"),
-                    onClick = {
-                        browsing = (period - if (showYear) 12 else 1).takeUnless { it == thisMonth }
-                    }
-                )
-                Text(
-                    text = if (showYear) com.example.i18n.yearLabel("$viewYear") else com.example.i18n.yearMonthLabel("$viewYear", viewMonth + 1),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center
-                )
-                AppIconButton(
-                    icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = tr("下个月/年"),
-                    onClick = {
-                        browsing = (period + if (showYear) 12 else 1).takeUnless { it == thisMonth }
-                    }
-                )
-                if (viewYear != today.get(Calendar.YEAR) ||
-                    (!showYear && viewMonth != today.get(Calendar.MONTH))
-                ) {
-                    PullOutTextButton(onClick = {
-                        browsing = null
-                    }) {
+            val historical = viewYear != today.get(Calendar.YEAR) ||
+                (!showYear && viewMonth != today.get(Calendar.MONTH))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stack = maxWidth < 132.dp + with(LocalDensity.current) { 154.sp.toDp() }
+                @Composable fun todayAction() {
+                    PullOutTextButton(onClick = { browsing = null }) {
                         Text(tr("回到今天"), fontSize = 12.sp)
                     }
                 }
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIconButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = tr("上个月/年"),
+                            onClick = {
+                                choose(period - if (showYear) 12 else 1)
+                            }
+                        )
+                        Text(
+                            text = if (showYear) com.example.i18n.yearLabel("$viewYear") else com.example.i18n.yearMonthLabel("$viewYear", viewMonth + 1),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.Center
+                        )
+                        AppIconButton(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = tr("下个月/年"),
+                            onClick = {
+                                choose(period + if (showYear) 12 else 1)
+                            }
+                        )
+                        if (historical && !stack) todayAction()
+                    }
+                    if (historical && stack) todayAction()
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val reduce = com.example.ui.feedback.LocalReduceMotion.current ||
-                LocalRenderQuality.current <= RenderQuality.LOW
+            val reduce = !rememberWenkuAccessibility().decorativeMotion ||
+                !LocalRenderQuality.current.decorativeEffects || !LocalWenkuPaneVisible.current
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            // 0 denotes the persistent pager, not a specific month. Advancing
+            // a page must not create an incoming and an outgoing pager.
             AnimatedContent(
-                targetState = Triple(showYear, viewYear, viewMonth),
+                targetState = if (showYear) viewYear else 0,
                 transitionSpec = {
-                    if (reduce) EnterTransition.None togetherWith ExitTransition.None
-                    else {
-                        val direction = when {
-                            targetState.first != initialState.first -> if (targetState.first) 1 else -1
-                            targetState.second != initialState.second -> if (targetState.second > initialState.second) 1 else -1
-                            else -> if (targetState.third >= initialState.third) 1 else -1
+                    val easing = com.example.ui.wenku.WenkuMotion.plane
+                    when {
+                        reduce -> (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                        targetState == 0 || initialState == 0 -> {
+                            val intoMonth = targetState == 0
+                            val pivot = TransformOrigin(originX, .12f)
+                            (scaleIn(tween(290, easing = easing), if (intoMonth) .52f else 1.22f, pivot) +
+                                fadeIn(tween(185))) togetherWith
+                                (scaleOut(tween(240, easing = easing), if (intoMonth) 1.32f else .66f, pivot) +
+                                    fadeOut(tween(145)))
                         }
-                        val easing = com.example.ui.wenku.WenkuMotion.plane
-                        slideInHorizontally(tween(280, easing = easing)) { it * direction } togetherWith
-                            slideOutHorizontally(tween(280, easing = easing)) { -it * direction }
+                        else -> {
+                            val direction = if ((targetState > initialState) xor rtl) 1 else -1
+                            slideInHorizontally(tween(280, easing = easing)) { it * direction } togetherWith
+                                slideOutHorizontally(tween(280, easing = easing)) { -it * direction }
+                        }
                     }
                 },
-                label = "calendarSwitch"
-            ) { (targetShowYear, targetYear, targetMonth) ->
-                // 2026-09-21 修复：原来这里用 `_` 忽略 target、直接读外部 showYear/viewYear/viewMonth。
-                // AnimatedContent 在过渡期间会让“旧内容 + 新内容”同时存在，读外部变量会导致
-                // 退场中的旧内容瞬间变成新值（动画还没完就跳变）。改用 target 快照才是正确写法。
-                if (targetShowYear) {
-                    YearHeatmap(dailyTotals = dailyTotals, year = targetYear, onDayClick = onDayClick)
+                label = "calendarSwitch",
+            ) { targetYear ->
+                if (targetYear != 0) {
+                    YearHeatmap(
+                        dailyTotals, targetYear, viewMonth,
+                        onDayClick = { if (showYear && targetYear == viewYear) onDayClick(it) },
+                        onMonthClick = { month, pivot ->
+                            if (showYear && targetYear == viewYear) {
+                                originX = pivot
+                                choose(targetYear * 12 + month)
+                                showYear = false
+                            }
+                        },
+                    )
                 } else {
-                    MonthGrid(
-                        dailyTotals = dailyTotals,
-                        year = targetYear,
-                        month = targetMonth,
-                        onDayClick = onDayClick
+                    MonthBrowser(
+                        dailyTotals, period, reduce, rtl,
+                        onMonth = { if (!showYear) choose(it) },
+                        onDayClick = { if (!showYear) onDayClick(it) },
                     )
                 }
             }
+        }
+    }
+}
+
+// Bounded to the 4-digit year accepted by reading-record keys.
+private const val FirstMonth = 12
+private const val LastMonth = 9999 * 12 + 11
+
+internal fun calendarSwipe(distance: Float, width: Int, density: Float, rtl: Boolean): Int {
+    if (!distance.isFinite() || width <= 0 || !density.isFinite() || density <= 0f) return 0
+    val threshold = (width * .16f).coerceIn(36f * density, 72f * density)
+    if (abs(distance) < threshold) return 0
+    return if ((distance < 0f) xor rtl) 1 else -1
+}
+
+@Composable
+private fun MonthBrowser(
+    daily: Map<String, Long>, period: Int, reduce: Boolean, rtl: Boolean,
+    onMonth: (Int) -> Unit, onDayClick: (String) -> Unit,
+) {
+    val select by rememberUpdatedState(onMonth)
+    val surface = Modifier.fillMaxWidth().testTag("reading_month_grid")
+    if (reduce) {
+        // No offscreen grids, inertial animation or delayed snap on low-end hosts.
+        Box(surface.pointerInput(period, rtl) {
+            var distance = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { distance = 0f },
+                onHorizontalDrag = { change, dx -> change.consume(); distance += dx },
+                onDragCancel = { distance = 0f },
+                onDragEnd = {
+                    val delta = calendarSwipe(distance, size.width, density, rtl)
+                    if (delta != 0) select(period + delta)
+                },
+            )
+        }) { MonthGrid(daily, period / 12, period % 12, onDayClick) }
+        return
+    }
+    val page = period - FirstMonth
+    val pager = rememberPagerState(initialPage = page) { LastMonth - FirstMonth + 1 }
+    LaunchedEffect(page, pager) {
+        // A user may take over an in-flight arrow animation. Cancel the child
+        // scroll, not observation of the page that eventually settles.
+        if (page != pager.settledPage) launch {
+            if (abs(page - pager.currentPage) <= 1) pager.animateScrollToPage(page)
+            else pager.scrollToPage(page)
+        }.join()
+        snapshotFlow { if (pager.isScrollInProgress) null else pager.currentPage }.collect { settled ->
+            if (settled != null && settled != page) select(settled + FirstMonth)
+        }
+    }
+    HorizontalPager(
+        state = pager, modifier = surface, verticalAlignment = Alignment.Top,
+        flingBehavior = PagerDefaults.flingBehavior(pager, snapPositionalThreshold = .25f),
+    ) { index ->
+        val month = index + FirstMonth
+        MonthGrid(daily, month / 12, month % 12) { date ->
+            if (!pager.isScrollInProgress && pager.currentPage == index) onDayClick(date)
         }
     }
 }
@@ -322,22 +389,26 @@ private fun DayCell(
 private fun YearHeatmap(
     dailyTotals: Map<String, Long>,
     year: Int,
-    onDayClick: (String) -> Unit
+    focusMonth: Int,
+    onDayClick: (String) -> Unit,
+    onMonthClick: (Int, Float) -> Unit,
 ) {
     // 2026-09-21：改用跨天自动更新的“今天”，否则 App 跨过午夜后
     // 今日高亮仍停在上一次启动的那一天。
     val todayCal = rememberTodayCalendar()
     val todayStr = remember(todayCal) { dateStrOf(todayCal) }
     val heatColor = MintPrimary
+    val todayGold = MintGold
     val cellGap = 3.dp
     val minCell = 16.dp          // 手机上保证可点、视觉舒坦的最小边长
     val weekdayLabelWidth = 20.dp
 
     // 该年全部日期预计算成 (列 x 行) 网格，避免组合期反复创建 Calendar
-    val grid = remember(year, todayStr) { buildYearGrid(year, todayCal) }
+    val grid = remember(year, todayCal.timeZone) { buildYearGrid(year, todayCal) }
 
-    // 入场：按星期行错峰淡入。每行共用一个动画状态（7 个），
-    // 不给 370+ 个格子各起一个 animateFloatAsState。
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val weekdayWidthPx = with(LocalDensity.current) { weekdayLabelWidth.roundToPx() }
+    val monthLabelHeight = maxOf(48.dp, with(LocalDensity.current) { 18.sp.toDp() + 8.dp })
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val avail = maxWidth - weekdayLabelWidth
@@ -347,16 +418,17 @@ private fun YearHeatmap(
         val step = if (minStep * grid.columns <= avail) avail / grid.columns else minStep
         val cell = step - cellGap
 
-        val initialWeek = if (grid.todayColumn >= 0) (grid.todayColumn - 3).coerceAtLeast(0) else grid.columns - 1
-        val weeks = androidx.compose.foundation.lazy.rememberLazyListState(initialWeek)
-        LaunchedEffect(year, initialWeek) { weeks.scrollToItem(initialWeek) }
+        // Keep the source month stationary while the incoming grid zooms from its label.
+        val initialMonth = remember(year) { (focusMonth - 1).coerceAtLeast(0) }
+        val months = androidx.compose.foundation.lazy.rememberLazyListState(initialMonth)
+        LaunchedEffect(year, initialMonth) { months.scrollToItem(initialMonth) }
         val emptyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f)
 
         Column {
             Row {
                 // 左侧星期标签：只标 一/三/五/日，避免小屏挤成一团
                 Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                    Spacer(Modifier.height(16.dp)) // 与顶部月份标签行对齐
+                    Spacer(Modifier.height(monthLabelHeight))
                     for (r in 0..6) {
                         Box(
                             modifier = Modifier.height(cell),
@@ -376,56 +448,72 @@ private fun YearHeatmap(
                     }
                 }
 
-                // Only visible weeks are composed. One cached drawing per week retains
-                // separate focus / accessibility actions for its seven calendar days.
+                // Group consecutive week columns under one real 48dp header.
+                // Only visible months are composed, with day actions kept separate.
                 androidx.compose.foundation.lazy.LazyRow(
-                    modifier = Modifier.weight(1f),
-                    state = weeks,
-                    horizontalArrangement = Arrangement.spacedBy(cellGap)
+                    modifier = Modifier.weight(1f).testTag("reading_year_heatmap"),
+                    state = months,
+                    horizontalArrangement = Arrangement.spacedBy(cellGap),
                 ) {
-                    items(grid.columns, key = { it }) { col ->
-                        val month = grid.monthStartColumn.indexOf(col)
-                        Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                            Box(Modifier.size(cell, 16.dp)) {
-                                if (month >= 0) Text(
-                                    text = com.example.i18n.monthName(month + 1),
-                                    modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
-                                    fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                    items(12, key = { it }) { month ->
+                        val start = grid.monthStartColumn[month]
+                        val end = grid.monthStartColumn.getOrNull(month + 1) ?: grid.columns
+                        val caption = com.example.i18n.yearMonthLabel("$year", month + 1)
+                        Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(cellGap)) {
+                            Box(Modifier.fillMaxWidth().height(monthLabelHeight)
+                                .testTag("year_month_${month + 1}")
+                                .clip(RoundedCornerShape(10.dp))
+                                .semantics { contentDescription = caption }
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                    val info = months.layoutInfo
+                                    val item = info.visibleItemsInfo.firstOrNull { it.index == month }
+                                    val pivot = if (item == null) .5f else calendarDrillOrigin(
+                                        item.offset, item.size, info.viewportEndOffset, weekdayWidthPx, rtl,
+                                    )
+                                    onMonthClick(month, pivot)
+                                },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(com.example.i18n.monthName(month + 1),
+                                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, color = MaterialTheme.colorScheme.primary)
                             }
-                            val days = remember(grid, col) { List(7) { grid.cellDate(col, it) } }
-                            Column(
-                                Modifier.drawWithCache {
-                                    val side = cell.roundToPx().toFloat()
-                                    val stride = side + cellGap.roundToPx()
-                                    val radius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
-                                    val square = androidx.compose.ui.geometry.Size(side, side)
-                                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx())
-                                    val colors = days.map { date ->
-                                        val seconds = dailyTotals[date] ?: 0L
-                                        if (seconds > 0) heatColor.copy(alpha = heatAlpha(seconds)) else emptyColor
-                                    }
-                                    onDrawBehind {
-                                        days.forEachIndexed { row, date ->
-                                            if (date != null) {
-                                                val origin = androidx.compose.ui.geometry.Offset(0f, row * stride)
-                                                drawRoundRect(colors[row], origin, square, radius)
-                                                if (date == todayStr) drawRoundRect(MintGold, origin, square, radius, style = stroke)
+                            Row(horizontalArrangement = Arrangement.spacedBy(cellGap)) {
+                                for (col in start until end) {
+                                    val days = remember(grid, col) { List(7) { grid.cellDate(col, it) } }
+                                    Column(
+                                        Modifier.drawWithCache {
+                                            val side = cell.roundToPx().toFloat()
+                                            val stride = side + cellGap.roundToPx()
+                                            val radius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
+                                            val square = androidx.compose.ui.geometry.Size(side, side)
+                                            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx())
+                                            val colors = days.map { date ->
+                                                val seconds = dailyTotals[date] ?: 0L
+                                                if (seconds > 0) heatColor.copy(alpha = heatAlpha(seconds)) else emptyColor
+                                            }
+                                            onDrawBehind {
+                                                days.forEachIndexed { row, date ->
+                                                    if (date != null) {
+                                                        val origin = androidx.compose.ui.geometry.Offset(0f, row * stride)
+                                                        drawRoundRect(colors[row], origin, square, radius)
+                                                        if (date == todayStr) drawRoundRect(todayGold, origin, square, radius, style = stroke)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        verticalArrangement = Arrangement.spacedBy(cellGap)
+                                    ) {
+                                        days.forEach { date ->
+                                            if (date == null) Spacer(Modifier.requiredSize(cell))
+                                            else {
+                                                val duration = formatShortDuration(dailyTotals[date] ?: 0L)
+                                                Box(Modifier.requiredSize(cell).testTag("year_heat_cell")
+                                                    .semantics { contentDescription = "$date $duration" }
+                                                    .clickable(interactionSource = null, indication = null,
+                                                        role = androidx.compose.ui.semantics.Role.Button) { onDayClick(date) })
                                             }
                                         }
-                                    }
-                                },
-                                verticalArrangement = Arrangement.spacedBy(cellGap)
-                            ) {
-                                days.forEach { date ->
-                                    if (date == null) Spacer(Modifier.requiredSize(cell))
-                                    else {
-                                        val duration = formatShortDuration(dailyTotals[date] ?: 0L)
-                                        Box(Modifier.requiredSize(cell).testTag("year_heat_cell")
-                                            .semantics { contentDescription = "$date $duration" }
-                                            .clickable(interactionSource = null, indication = null,
-                                    role = androidx.compose.ui.semantics.Role.Button) { onDayClick(date) })
                                     }
                                 }
                             }
@@ -455,13 +543,19 @@ private fun YearHeatmap(
     }
 }
 
+internal fun calendarDrillOrigin(offset: Int, width: Int, viewport: Int, leading: Int, rtl: Boolean): Float {
+    if (width <= 0 || viewport <= 0 || leading < 0) return .5f
+    val a = offset.coerceIn(0, viewport)
+    val b = (offset.toFloat() + width).coerceIn(0f, viewport.toFloat())
+    val center = (leading + (a + b) / 2f) / (leading.toFloat() + viewport)
+    return if (rtl) 1f - center else center
+}
+
 private val WEEKDAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
 
 /** 年视图网格：列 = 周，行 = 星期（周一起始）。 */
 private class YearGrid(
     val columns: Int,
-    val daysInYear: Int,
-    val todayColumn: Int,
     val monthStartColumn: IntArray
 ) {
     private val cells: Array<String?> = arrayOfNulls(columns * 7)
@@ -498,13 +592,7 @@ private fun buildYearGrid(year: Int, today: Calendar): YearGrid {
         monthStartColumn[m] = (jan1Dow + c.get(Calendar.DAY_OF_YEAR) - 1) / 7
     }
 
-    val todayColumn = if (today.get(Calendar.YEAR) == year) {
-        (jan1Dow + today.get(Calendar.DAY_OF_YEAR) - 1) / 7
-    } else {
-        -1
-    }
-
-    val grid = YearGrid(columns, daysInYear, todayColumn, monthStartColumn)
+    val grid = YearGrid(columns, monthStartColumn)
     val c = Calendar.getInstance(today.timeZone).apply {
         clear()
         set(Calendar.YEAR, year)

@@ -1,187 +1,276 @@
 package com.example.ui.components
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.test.core.app.ApplicationProvider
-import java.io.File
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import com.example.ui.feedback.LocalHapticsEnabled
+import com.example.ui.wenku.WenkuReaderProgressSlider
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w411dp-h891dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
 class PaperAndSliderTest {
-    private fun slider(a: Float = .25f, b: Float? = null, gap: Float = 0f, steps: Int = 0): LiquidSliderView {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        return LiquidSliderView(context).apply {
-            configure(0f..1f, steps, true, false, gap, 0xff417c67.toInt(), false, false, false)
-            layout(0, 0, 411, 110); setValues(a, b)
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private var value by mutableFloatStateOf(.25f)
+    private var end by mutableFloatStateOf(.7f)
+    private var changes = 0
+    private var finishes = 0
+    private val dragging = mutableListOf<Boolean>()
+    private lateinit var parentScroll: androidx.compose.foundation.ScrollState
+    private val slider get() = compose.onNodeWithTag("crystal")
+
+    private fun mount(range: Boolean = false, gap: Float = 0f, steps: Int = 0, anchor: Float? = null) {
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalHapticsEnabled provides false) {
+                    val scroll = rememberScrollState()
+                    SideEffect { parentScroll = scroll }
+                    Column(Modifier.width(360.dp).verticalScroll(scroll)) {
+                        Spacer(Modifier.height(96.dp))
+                        CialloCrystalSlider(
+                            value = value,
+                            onValueChange = { value = it; changes++ },
+                            modifier = Modifier.testTag("crystal"),
+                            steps = steps,
+                            variant = if (range) CrystalSliderVariant.Range else CrystalSliderVariant.Standard,
+                            rangeEnd = if (range) end else null, minGap = gap,
+                            onRangeChange = { a, b -> value = a; end = b; changes++ },
+                            anchorValue = anchor, contentDescription = "章节",
+                            onDraggingChange = { dragging += it }, onValueChangeFinished = { finishes++ },
+                        )
+                        Spacer(Modifier.height(1200.dp))
+                    }
+                }
+            }
         }
     }
-    private fun LiquidSliderView.event(action: Int, x: Float, y: Float = 68f, time: Long = 100L) {
-        val e = MotionEvent.obtain(100L, time, action, x, y, 0)
-        onTouchEvent(e); e.recycle()
-    }
+
     @Test fun verticalScrollingDoesNotChangeTheValue() {
-        val view = slider(); var changes = 0
-        view.change = { _, _ -> changes++ }
-        view.event(MotionEvent.ACTION_DOWN, 100f)
-        view.event(MotionEvent.ACTION_MOVE, 103f, 130f, 200L)
-        view.event(MotionEvent.ACTION_CANCEL, 103f, 130f, 220L)
-        assertEquals(0, changes)
-    }
-    @Test fun nearbyThumbPressRetainsRelativeOffset() {
-        val view = slider(); var result = .25f
-        view.change = { a, _ -> result = a }
-        val x = 26f + (411 - 52) * .25f
-        view.event(MotionEvent.ACTION_DOWN, x + 15)
-        view.event(MotionEvent.ACTION_UP, x + 15, time = 120L)
-        assertEquals(.25f, result, .0001f)
-    }
-    @Test fun emptyTrackTapSelectsTheRequestedPosition() {
-        val view = slider(); var result = 0f
-        view.change = { a, _ -> result = a }
-        view.event(MotionEvent.ACTION_DOWN, 350f); view.event(MotionEvent.ACTION_UP, 350f, time = 150L)
-        assertEquals((350f - 26f) / 359f, result, .001f)
-    }
-    @Test fun trackDownDoesNotMoveTheLensBeforeScrollIntentIsKnown() {
-        val view = slider()
-        fun image() = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
-        val before = image()
-        view.event(MotionEvent.ACTION_DOWN, 350f)
-        val during = image()
-        assertTrue("DOWN must not pre-seek while a parent scroll is still possible", before.sameAs(during))
-        view.event(MotionEvent.ACTION_MOVE, 350f, 145f, 150L)
-        view.event(MotionEvent.ACTION_CANCEL, 350f, 145f, 160L)
-        repeat(1000) { view.advancePhysics(1f / 120) }
-        val after = image()
-        assertTrue("Vertical scroll must leave the original lens position intact", before.sameAs(after))
-        before.recycle(); during.recycle(); after.recycle()
-    }
-    @Test fun touchingASettlingLensDoesNotPublishItsLaggingVisualPosition() {
-        val view = slider(.25f); var changes = 0; var dragging = 0
-        view.change = { _, _ -> changes++ }; view.draggingChanged = { dragging++ }
-        view.setValues(.8f, null)
-        view.advancePhysics(1f / 120)
-        view.event(MotionEvent.ACTION_DOWN, 120f)
-        view.event(MotionEvent.ACTION_UP, 120f, time = 140L)
-        assertEquals(0, changes); assertEquals(0, dragging)
-    }
-    @Test fun bubbleSpaceIsNotAHiddenSeekTarget() {
-        val view = slider(); var changes = 0
-        view.change = { _, _ -> changes++ }
-        val e = MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, 350f, 15f, 0)
-        assertFalse(view.onTouchEvent(e)); e.recycle()
-        assertEquals(0, changes)
-    }
-    @Test fun aSecondFingerCannotTakeOverTheSlider() {
-        val view = slider(); var changes = 0
-        view.change = { _, _ -> changes++ }
-        view.event(MotionEvent.ACTION_DOWN, 115f)
-        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0 }, MotionEvent.PointerProperties().apply { id = 9 })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = 115f; y = 68f }, MotionEvent.PointerCoords().apply { x = 380f; y = 68f })
-        val e = MotionEvent.obtain(100L, 120L, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2,
-            props, coords, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
-        view.onTouchEvent(e); e.recycle()
-        view.event(MotionEvent.ACTION_MOVE, 380f, time = 140L)
-        view.event(MotionEvent.ACTION_UP, 380f, time = 150L)
-        assertEquals(0, changes)
-    }
-    @Test fun horizontalIntentAndCompletionNotifyExactlyOneDragLifecycle() {
-        val view = slider(); val dragging = mutableListOf<Boolean>(); var finishes = 0
-        view.draggingChanged = { dragging += it }; view.finished = { finishes++ }
-        view.event(MotionEvent.ACTION_DOWN, 115f)
-        assertTrue(dragging.isEmpty())
-        view.event(MotionEvent.ACTION_MOVE, 200f, time = 140L)
-        view.event(MotionEvent.ACTION_UP, 220f, time = 160L)
-        view.event(MotionEvent.ACTION_CANCEL, 220f, time = 170L)
-        assertEquals(listOf(true, false), dragging); assertEquals(1, finishes)
-    }
-    @Test fun rangeLensesCannotCrossOrViolateTheMinimumGap() {
-        val view = slider(.2f, .7f, .15f); var result = 0f to 0f
-        view.change = { a, b -> result = a to b }
-        view.event(MotionEvent.ACTION_DOWN, 98f)
-        view.event(MotionEvent.ACTION_MOVE, 400f, time = 200L)
-        view.event(MotionEvent.ACTION_UP, 400f, time = 220L)
-        assertTrue(result.second - result.first >= .1499f)
-        assertEquals(.7f, result.second, .001f)
-        repeat(500) { view.advancePhysics(1f / 120) }
-    }
-    @Test fun discreteSliderOnlyPublishesStopsAndEventuallySleeps() {
-        val view = slider(0f, steps = 3); var result = -1f
-        view.change = { a, _ -> result = a }
-        view.event(MotionEvent.ACTION_DOWN, 235f); view.event(MotionEvent.ACTION_UP, 235f, time = 200L)
-        assertTrue(result in setOf(0f, .25f, .5f, .75f, 1f))
-        var moving = true
-        repeat(2000) { moving = view.advancePhysics(1f / 120) }
-        assertFalse("No idle redraw loop", moving)
-    }
-    @Test fun aCollapsedRangeCanBeExpandedAgain() {
-        val view = slider(.5f, .5f); var end = .5f
-        view.change = { _, b -> end = b }
-        view.event(MotionEvent.ACTION_DOWN, 340f); view.event(MotionEvent.ACTION_UP, 340f, time = 200L)
-        assertTrue(end > .5f)
-    }
-    @Test fun dropletFollowsFingerVerticalDirectionAndReboundsOnRelease() {
-        val view = slider(.5f)
-        val bendField = LiquidSliderView::class.java.getDeclaredField("bend").apply { isAccessible = true }
-        fun bend0() = (bendField.get(view) as FloatArray)[0]
-
-        view.event(MotionEvent.ACTION_DOWN, 205f, 68f, 100L)
-        view.event(MotionEvent.ACTION_MOVE, 240f, 68f, 120L)
-        repeat(60) { view.advancePhysics(1f / 120) }
-        assertTrue("Level drag must not force downward bend", abs(bend0()) < .5f)
-
-        // Pulling upward bows the droplet and track upward (negative bend).
-        view.event(MotionEvent.ACTION_MOVE, 250f, 32f, 140L)
-        repeat(60) { view.advancePhysics(1f / 120) }
-        assertTrue("Upward drag should bow upward, got ${bend0()}", bend0() < -4f)
-
-        // Render during upward pull to verify clamped bubble & rotated droplet draw cleanly.
-        val image = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(image))
-        image.recycle()
-
-        // Pulling downward bows downward (positive bend).
-        view.event(MotionEvent.ACTION_MOVE, 260f, 102f, 160L)
-        repeat(60) { view.advancePhysics(1f / 120) }
-        assertTrue("Downward drag should bow downward, got ${bend0()}", bend0() > 4f)
-
-        // Returning finger to centerline returns bend to level.
-        view.event(MotionEvent.ACTION_MOVE, 270f, 68f, 180L)
-        repeat(120) { view.advancePhysics(1f / 120) }
-        assertTrue("Level drag should stay level, got ${bend0()}", abs(bend0()) < .5f)
-
-        // Release rebounds cleanly and physics sleeps.
-        view.event(MotionEvent.ACTION_MOVE, 270f, 32f, 200L)
-        repeat(60) { view.advancePhysics(1f / 120) }
-        view.event(MotionEvent.ACTION_UP, 270f, 32f, 220L)
-        var moving = true
-        repeat(1000) { moving = view.advancePhysics(1f / 120) }
-        assertTrue("Released droplet must rebound to 0, got ${bend0()}", abs(bend0()) < .05f)
-        assertFalse("No idle redraw loop after release", moving)
-    }
-
-    @Test fun nativeSliderRendersBothThemesAndTheMagnifyingLens() {
-        val view = slider(.55f)
-        val folder = File("build/outputs/touch-zones-1.4.11").apply { mkdirs() }
-        for (dark in listOf(false, true)) {
-            view.configure(0f..1f, 4, true, false, 0f, 0xff417c67.toInt(), dark, false, false)
-            val image = Bitmap.createBitmap(411, 110, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(image); canvas.drawColor(if (dark) 0xff202522.toInt() else 0xfff8faf8.toInt()); view.draw(canvas)
-            File(folder, "slider-${if (dark) "dark" else "light"}.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            assertNotEquals(image.getPixel(200, 68), image.getPixel(200, 20))
-            image.recycle()
+        mount()
+        slider.performTouchInput {
+            swipe(center, center + Offset(3f, -85f), 180)
         }
+        compose.runOnIdle {
+            assertTrue("The parent must receive vertical scroll", parentScroll.value > 0)
+            assertEquals(0, changes)
+            assertEquals(0, finishes)
+            assertTrue(dragging.isEmpty())
+        }
+    }
+
+    @Test fun nearbyThumbPressRetainsRelativeOffset() {
+        value = .5f
+        mount()
+        slider.performTouchInput { click(center + Offset(15f, 0f)) }
+        compose.runOnIdle {
+            assertEquals(.5f, value, 0f)
+            assertEquals(0, changes)
+            assertEquals(0, finishes)
+        }
+    }
+
+    @Test fun emptyTrackTapSelectsTheRequestedPosition() {
+        mount()
+        slider.performTouchInput { click(center) }
+        compose.runOnIdle {
+            assertEquals(.5f, value, .002f)
+            assertEquals(1, finishes)
+        }
+    }
+
+    @Test fun trackDownDoesNotMoveTheLensBeforeScrollIntentIsKnown() {
+        mount()
+        slider.performTouchInput { down(percentOffset(.85f, .5f)) }
+        compose.runOnIdle {
+            assertEquals(.25f, value, 0f)
+            assertEquals(0, changes)
+            assertTrue(dragging.isEmpty())
+        }
+        slider.performTouchInput { moveBy(Offset(0f, -65f)); cancel() }
+        compose.runOnIdle { assertEquals(0, changes); assertEquals(0, finishes) }
+    }
+
+    @Test fun touchingASettlingLensDoesNotPublishItsLaggingVisualPosition() {
+        value = .5f
+        mount()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { value = .8f }
+            compose.mainClock.advanceTimeByFrame()
+            slider.performTouchInput { click(center) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.runOnIdle {
+            assertEquals(.8f, value, 0f)
+            assertEquals(0, changes)
+            assertTrue(dragging.isEmpty())
+        }
+    }
+
+    @Test fun bubbleSpaceIsNotAHiddenSeekTarget() {
+        mount()
+        slider.assertHeightIsEqualTo(48.dp)
+        slider.performTouchInput { click(center + Offset(90f, -44f)) }
+        compose.runOnIdle { assertEquals(0, changes) }
+    }
+
+    @Test fun aSecondFingerCannotTakeOverTheSlider() {
+        mount()
+        slider.performTouchInput {
+            down(0, percentOffset(.25f, .5f))
+            down(1, percentOffset(.9f, .5f))
+            up(0)
+            moveTo(1, percentOffset(.6f, .5f))
+            up(1)
+        }
+        compose.runOnIdle {
+            assertEquals(0, changes)
+            assertEquals(0, finishes)
+            assertTrue(dragging.isEmpty())
+        }
+    }
+
+    @Test fun horizontalIntentAndCompletionNotifyExactlyOneDragLifecycle() {
+        mount()
+        slider.performTouchInput { down(percentOffset(.25f, .5f)) }
+        compose.runOnIdle { assertTrue(dragging.isEmpty()) }
+        slider.performTouchInput { moveTo(center); moveTo(percentOffset(.8f, .5f)); up() }
+        compose.runOnIdle {
+            assertTrue(value > .6f)
+            assertEquals(listOf(true, false), dragging)
+            assertEquals(1, finishes)
+        }
+    }
+
+    @Test fun cancellationAfterPublishingCommitsOnlyOnce() {
+        mount()
+        slider.performTouchInput { down(percentOffset(.25f, .5f)); moveTo(percentOffset(.75f, .5f)); cancel() }
+        compose.runOnIdle {
+            assertTrue(changes > 0)
+            assertEquals(listOf(true, false), dragging)
+            assertEquals(1, finishes)
+        }
+    }
+
+    @Test fun rangeLensesCannotCrossOrViolateTheMinimumGap() {
+        value = .2f
+        mount(range = true, gap = .15f)
+        slider.performTouchInput { swipe(percentOffset(.23f, .5f), percentOffset(.95f, .5f), 200) }
+        compose.runOnIdle {
+            assertEquals(.55f, value, .001f)
+            assertEquals(.7f, end, .001f)
+            assertTrue(end - value >= .1499f)
+            assertEquals(1, finishes)
+        }
+        compose.onNodeWithContentDescription("章节 起点").performSemanticsAction(SemanticsActions.SetProgress) { it(.1f) }
+        compose.onNodeWithContentDescription("章节 终点").performSemanticsAction(SemanticsActions.SetProgress) { it(.12f) }
+        compose.runOnIdle {
+            assertEquals(.1f, value, .001f)
+            assertEquals(.25f, end, .001f)
+            assertEquals(3, finishes)
+        }
+    }
+
+    @Test fun discreteSliderOnlyPublishesStopsAndEventuallySleeps() {
+        value = 0f
+        mount(steps = 3)
+        slider.performTouchInput { click(percentOffset(.58f, .5f)) }
+        compose.runOnIdle {
+            assertEquals(.5f, value, .001f)
+            assertEquals(1, changes)
+            assertEquals(1, finishes)
+        }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.runOnIdle { assertEquals(1, changes); assertEquals(1, finishes) }
+    }
+
+    @Test fun aCollapsedRangeCanBeExpandedAgain() {
+        value = .5f
+        end = .5f
+        mount(range = true)
+        slider.performTouchInput { click(percentOffset(.9f, .5f)) }
+        compose.runOnIdle { assertEquals(.5f, value, 0f); assertTrue(end > .8f) }
+    }
+
+    @Test fun verticalMotionAfterHorizontalCaptureDoesNotChangeTheRequestedValue() {
+        // The old droplet bent in Y. Crystal is a straight ruler; Y may never alter the readout.
+        value = .5f
+        mount()
+        slider.performTouchInput { down(center); moveBy(Offset(75f, 0f)) }
+        val held = compose.runOnIdle { value }
+        slider.performTouchInput { moveBy(Offset(0f, -18f)); moveBy(Offset(0f, 36f)); up() }
+        compose.runOnIdle { assertTrue(held > .65f); assertEquals(held, value, .001f); assertEquals(1, finishes) }
+    }
+
+    @Test fun doubleTapResetsTheThumbToItsAnchor() {
+        value = .5f
+        mount(anchor = .25f)
+        slider.performTouchInput { doubleClick(center) }
+        compose.runOnIdle { assertEquals(.25f, value, .001f); assertEquals(1, finishes) }
+    }
+
+    @Test fun reverseScrubberPreviewsThenCommitsAndSupportsDirectionalKeys() {
+        value = 2f
+        var committed = -1f
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            inputMode = LocalInputModeManager.current
+            MaterialTheme {
+                WenkuReaderProgressSlider(
+                    value = value, label = "阅读进度", format = { "页 ${it.toInt() + 1}" },
+                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("crystal"),
+                    reverse = true, valueRange = 0f..9f, steps = 8,
+                    onValueChange = { value = it }, onCommit = { committed = value; finishes++ },
+                )
+            }
+        }
+        slider.performTouchInput { down(center); moveTo(percentOffset(.03f, .5f)) }
+        compose.runOnIdle { assertEquals(9f, value, 0f); assertEquals(-1f, committed, 0f) }
+        slider.performTouchInput { up() }
+        compose.runOnIdle {
+            assertEquals(9f, committed, 0f)
+            assertEquals(1, finishes)
+            inputMode.requestInputMode(InputMode.Keyboard)
+        }
+        slider.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        slider.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        compose.runOnIdle { assertEquals(8f, committed, .001f) }
+        slider.performKeyInput { pressKey(Key.MoveHome) }
+        compose.runOnIdle { assertEquals(0f, committed, 0f) }
+        slider.performKeyInput { pressKey(Key.MoveEnd) }
+        compose.runOnIdle { assertEquals(9f, committed, 0f) }
+        assertEquals("页 10", slider.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
     }
 
     @Test fun openingNeverRewarpsAWindowAfterItHasLandedFlat() {

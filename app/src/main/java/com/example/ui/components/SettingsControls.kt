@@ -3,13 +3,12 @@ package com.example.ui.components
 import com.example.i18n.tr
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -19,13 +18,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -33,20 +27,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,23 +46,24 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import com.example.ui.pageturn.PageTurnType
-import kotlin.math.max
-import kotlin.math.roundToInt
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.WenkuIcon
+import com.example.ui.wenku.WenkuSymbol
+import com.example.ui.wenku.rememberWenkuAccessibility
 
 /**
- * 设置页统一控件：弹簧分段选择器、翻页动画选择列表、自定义分钟弹窗、
- * JunoSlider 护眼强度滑块（展开交互 + 内外阴影 + 主题色渐变 + 拖动气泡）。
+ * 设置页统一控件：弹簧分段选择器、翻页动画选择列表、自定义分钟弹窗。
  */
 
 /** 通用水滴分段选择器；调用方的布局、选项 id 与回调保持不变。 */
@@ -103,8 +93,14 @@ fun PageTurnSelectorRow(
     val secondary = MaterialTheme.colorScheme.secondary
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val still = !rememberWenkuAccessibility().decorativeMotion
+    val highlight by animateFloatAsState(
+        if (selected) 1f else 0f,
+        animationSpec = if (still) snap() else spring(dampingRatio = .92f, stiffness = 410f),
+        label = "pageTurnSelection",
+    )
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
+        targetValue = if (pressed && !still) 0.97f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -113,36 +109,33 @@ fun PageTurnSelectorRow(
     )
     val checkScale by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(
+        animationSpec = if (still) snap() else spring(
             dampingRatio = Spring.DampingRatioHighBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "rowCheck"
     )
-    // 选中瞬间触发一次迷你试翻；初始选中的行进入页面即演示一遍
-    var playTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(selected) {
-        if (selected) playTick++
-    }
-    val shape = RoundedCornerShape(14.dp)
-
+    // Replaying the current choice is local feedback, not another preference write.
+    var playTick by remember(type) { mutableIntStateOf(0) }
+    val shape = PaperCrystal.Panel
+    val amount = highlight.coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .semantics { this.selected = selected }
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .background(
-                if (selected) Brush.horizontalGradient(listOf(primary.copy(alpha = 0.16f), secondary.copy(alpha = 0.10f)))
-                else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-            )
-            .then(
-                if (selected) {
-                    Modifier.border(1.5.dp, primary.copy(alpha = 0.55f), shape)
-                } else {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), shape)
-                }
-            )
-            .pullOutClickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .background(Brush.horizontalGradient(listOf(
+                primary.copy(alpha = .16f * amount), secondary.copy(alpha = .10f * amount)
+            )))
+            .border((1f + amount * .5f).dp, lerp(
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f),
+                primary.copy(alpha = .55f),
+                amount
+            ), shape)
+            .pullOutClickable(interactionSource = interaction, indication = null) {
+                if (!selected) onClick() else if (!still) playTick++
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Row(
@@ -153,7 +146,7 @@ fun PageTurnSelectorRow(
                 type = type,
                 playTick = playTick,
                 dimmed = !selected,
-                modifier = Modifier.padding(end = 14.dp)
+                modifier = Modifier.padding(end = 14.dp).testTag("page_turn_demo_${type.id}")
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -174,26 +167,16 @@ fun PageTurnSelectorRow(
             Box(
                 modifier = Modifier
                     .size(26.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) {
-                            Brush.horizontalGradient(listOf(primary, secondary))
-                        } else {
-                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                        }
-                    )
                     .graphicsLayer {
-                        scaleX = checkScale
-                        scaleY = checkScale
-                    },
+                        scaleX = checkScale.coerceAtLeast(0f)
+                        scaleY = scaleX
+                    }
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(primary, secondary))),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
+                WenkuIcon(WenkuSymbol.Check, tint = MaterialTheme.colorScheme.onPrimary,
+                    size = 16.dp, entrance = false)
             }
         }
     }
@@ -206,10 +189,14 @@ fun CustomMinutesDialog(
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var value by remember(current) { mutableStateOf(current.coerceIn(1, 180)) }
-    var text by remember(current) { mutableStateOf(current.coerceIn(1, 180).toString()) }
+    var value by rememberSaveable(current) { mutableIntStateOf(current.coerceIn(1, 180)) }
+    var text by rememberSaveable(current) { mutableStateOf(value.toString()) }
+    fun step(delta: Int) {
+        value = (value + delta).coerceIn(1, 180)
+        text = value.toString()
+    }
     val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
+    val still = !rememberWenkuAccessibility().decorativeMotion
 
     AcrylicDialog(
         onDismissRequest = onDismiss,
@@ -224,17 +211,15 @@ fun CustomMinutesDialog(
                     onValueChange = { input ->
                         val digits = input.filter { it.isDigit() }.take(3)
                         text = digits
-                        digits.toIntOrNull()?.let {
-                            if (it in 1..180) value = it
-                        }
+                        digits.toIntOrNull()?.let { value = it.coerceIn(1, 180) }
                     },
                     label = { Text(tr("输入分钟数")) },
                     singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                     ),
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("minutes_input"),
+                    shape = PaperCrystal.Small,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = primary,
                         unfocusedBorderColor = primary.copy(alpha = 0.35f),
@@ -244,36 +229,51 @@ fun CustomMinutesDialog(
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     AppActionButton(
                         text = "",
-                        onClick = { value = (value - 1).coerceAtLeast(1) },
+                        onClick = { step(-1) },
+                        modifier = Modifier.testTag("minutes_minus").semantics {
+                            contentDescription = tr("减少1分钟")
+                        },
                         variant = AppButtonVariant.Secondary,
                         buttonSize = AppButtonSize.Small,
                         icon = Icons.Filled.Remove
                     )
                     AnimatedContent(
                         targetState = value,
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center,
                         transitionSpec = {
-                            (scaleIn(initialScale = 0.7f) + fadeIn()).togetherWith(scaleOut(targetScale = 0.7f) + fadeOut())
+                            if (still) androidx.compose.animation.EnterTransition.None.togetherWith(
+                                androidx.compose.animation.ExitTransition.None
+                            ) else (scaleIn(initialScale = .7f) + fadeIn()).togetherWith(
+                                scaleOut(targetScale = .7f) + fadeOut()
+                            )
                         },
                         label = "minutesValue"
                     ) { v ->
                         Text(
                             text = com.example.i18n.minutesValue("$v"),
-                            fontSize = 24.sp,
+                            fontSize = if (LocalDensity.current.fontScale > 1.2f) 17.sp else 20.sp,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "'tnum', 'lnum'"),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             fontWeight = FontWeight.Bold,
                             color = primary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(primary.copy(alpha = 0.08f))
-                                .padding(horizontal = 18.dp, vertical = 8.dp)
+                                .padding(horizontal = 5.dp, vertical = 8.dp)
                         )
                     }
                     AppActionButton(
                         text = "",
-                        onClick = { value = (value + 1).coerceAtMost(180) },
+                        onClick = { step(1) },
+                        modifier = Modifier.testTag("minutes_plus").semantics {
+                            contentDescription = tr("增加1分钟")
+                        },
                         variant = AppButtonVariant.Secondary,
                         buttonSize = AppButtonSize.Small,
                         icon = Icons.Filled.Add
@@ -282,13 +282,12 @@ fun CustomMinutesDialog(
             }
         },
         confirmButton = {
-            val closeOverlay = com.example.ui.components.LocalOverlayClose.current
+            // AcrylicDialog already defers AppActionButton until the exit is complete.
+            val confirmed = value
             AppActionButton(
                 text = tr("确定"),
-                onClick = { closeOverlay {
-                    val finalValue = text.toIntOrNull()?.coerceIn(1, 180) ?: value.coerceIn(1, 180)
-                    onConfirm(finalValue)
-                } },
+                modifier = Modifier.testTag("minutes_confirm"),
+                onClick = { onConfirm(confirmed) },
                 variant = AppButtonVariant.Primary,
                 buttonSize = AppButtonSize.Small
             )
@@ -300,25 +299,6 @@ fun CustomMinutesDialog(
             }
         }
     )
-}
-
-/**
- * JunoSlider 交互移植（护眼滤镜强度）：
- * 静止 10dp 细胶囊，按下展开到 22dp，内外阴影用主题色，拖动时显示百分比气泡。
- */
-/**
- * JunoSlider 交互移植（christianselig/JunoSlider 严格照搬）：
- * 静止 10dp / 展开 22dp（tween 对称展开/收回）、深色半透明轨道、
- * 内阴影（primary 0.3, r3, y2 上沿暗带）+ 外阴影（primary 0.2, r1, y1 顶部亮线）、
- * 进度条 primary→accent 渐变、thumb 仅拖动时出现、点按跳转、拖动基于起始值计算。
- */
-@Composable
-fun JunoSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LiquidSlider(value, onValueChange, modifier, formatLabel = { "${(it * 100).roundToInt()}%" })
 }
 
 /**
@@ -346,21 +326,21 @@ private fun PageTurnPreview(
         PageTurnType.SCROLL -> LinearEasing
     }
 
-    val progress = remember { Animatable(0f) }
-    // 未选中的行定格在该效果最具辨识度的中间相位，扫视即可区分五种效果
-    LaunchedEffect(Unit) {
-        if (dimmed) progress.snapTo(0.55f)
-    }
-    LaunchedEffect(playTick) {
-        if (playTick == 0 && dimmed) return@LaunchedEffect
-        progress.snapTo(0f)
-        progress.animateTo(1f, tween(520, easing = easing))
+    val still = !rememberWenkuAccessibility().decorativeMotion
+    // A static page has no animation state or asynchronous first frame. Removing
+    // the effect also cancels any replay when motion is disabled mid-turn.
+    val progress = if (dimmed || still) null else remember(type) { Animatable(0f) }
+    if (progress != null) {
+        LaunchedEffect(progress, playTick) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(520, easing = easing))
+        }
     }
 
     Canvas(modifier = modifier.size(width = 40.dp, height = 54.dp)) {
         val w = size.width
         val h = size.height
-        val p = progress.value
+        val p = progress?.value ?: .55f
 
         // 纸面：实色圆角矩形 + 细描边（暗色主题下也能与卡片底分离）
         drawRoundRect(color = pageBg, cornerRadius = CornerRadius(6f, 6f))

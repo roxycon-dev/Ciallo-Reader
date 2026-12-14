@@ -1,5 +1,9 @@
 package com.example.god
 
+import com.example.ui.wenku.editorImeViewport
+import com.example.ui.wenku.editorImeActions
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.rememberCrystalSurface
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.SolidColor
@@ -14,7 +18,9 @@ import com.example.ui.components.PullOutIconButton
 import com.example.ui.components.PullOutAlertDialog
 import com.example.ui.components.pullOutClickable
 import android.graphics.Bitmap
-import android.widget.Toast
+import com.example.ui.components.AppNoticeHost
+import com.example.ui.components.AppSnackKind
+import com.example.ui.components.rememberAppNoticeQueue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,8 +55,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,11 +68,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Crop
-import androidx.compose.material.icons.filled.PhotoLibrary
+import com.example.ui.wenku.WenkuIcon
+import com.example.ui.wenku.WenkuSymbol
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -114,10 +119,7 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import com.example.ui.components.BottomSheetEntrance
 import com.example.ui.components.ScrimEntrance
-import com.example.ui.components.filmGrain
-import com.example.ui.components.iridescentBorder
 import com.example.ui.components.radialGlassScrim
-import me.trishiraj.shadowglow.consistentShadow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,87 +131,20 @@ import kotlin.math.sin
 
 /* ══════════════ 亚克力面板（与全 App 弹层同一套视觉词汇） ══════════════ */
 
-/**
- * 神回的虹彩棱镜描边配色：由金调三色 + 珍珠白高光组成。
- *
- * 用 `rememberCrystalPrismColors` 那套「主色调相 ±32°」的算法会算出绿/紫，
- * 与神回的金色身份冲突；这里改为在金调内部做色散（浅金→金→深金→珍珠白），
- * 既保留亚克力折光质感，又不引入无关色相。
- */
-@Composable
-fun rememberGodPrismColors(darkTheme: Boolean): List<Color> {
-    val gold = GodGold.goldGradient(darkTheme)
-    return remember(gold) {
-        listOf(gold[0], gold[1], Color(0xFFEAF5F8), gold[2], gold[1], gold[0])
-    }
-}
-
-/**
- * 神回亚克力面板。
- *
- * **为什么不继续用 Haze 真毛玻璃**：
- * 1. 默认预设是 CURL，阅读页主体是 GLSurfaceView —— Haze 的 `haze()` 会把这层
- *    内容录进 Compose GraphicsLayer 采样，正是项目明令禁止的「Surface 合成异常」
- *    （神回窗口一弹出就开始采样 → 闪退，2026-09-29 已修过一次）；
- * 2. 视觉上也不搭：全 App 的弹层/面板是 `acrylicPanel` 那套亚克力词汇，
- *    单独一块 Haze 玻璃像是另一个 App 里搬来的。
- *
- * 这里逐层复刻 `acrylicPanel`：双层 consistentShadow（金调环境光 + 黑色接触影）
- * → 裁剪 → 半透明基底 → 顶棱抛光聚光带 → 金调对角光束 → 噪点 → 虹彩描边
- * → 水晶倒角。金调用作环境光/光束的着色，保留神回身份。
- */
+/** Never sample the underlying CURL GLSurfaceView. Keep gold on the seal and actions. */
 @Composable
 fun Modifier.godAcrylicPanel(
     shape: Shape,
     darkTheme: Boolean,
     surfaceAlpha: Float = 0.74f,
 ): Modifier {
-    val gold = GodGold.goldGradient(darkTheme)
-    val prism = rememberGodPrismColors(darkTheme)
     val surface = MaterialTheme.colorScheme.surface
-    // 不用"一块平铺半透明面"：上实下虚的微渐变 + 底部一丝金调，
-    // 面板才有从光源方向被照到的层次，否则在浅背景上是一块发灰的板
-    val opacity = surfaceAlpha.coerceIn(.94f, 1f)
-    val bodyGradient = Brush.verticalGradient(
-        listOf(
-            surface.copy(alpha = (opacity + 0.03f).coerceAtMost(1f)),
-            surface.copy(alpha = opacity),
-            surface.copy(alpha = opacity - 0.02f),
-        ),
-    )
-    return this
-        .consistentShadow(
-            elevation = 34.dp,
-            shape = shape,
-            ambientColor = gold[1].copy(alpha = 0.16f),
-            spotColor = gold[2].copy(alpha = 0.20f),
-        )
-        .consistentShadow(
-            elevation = 10.dp,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.16f),
-            spotColor = Color.Black.copy(alpha = 0.22f),
-        )
-        .clip(shape)
-        .background(bodyGradient)
-        .drawBehind {
-            // 125° 对角镜面光束 + 底部金调微晕染
-            drawRect(
-                brush = Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = 0.04f),
-                        Color.Transparent,
-                        gold[0].copy(alpha = 0.05f),
-                        gold[1].copy(alpha = 0.07f),
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height),
-                )
-            )
-        }
-        .filmGrain(alpha = 0.03f)
-        .iridescentBorder(shape = shape, colors = prism, width = 0.8.dp, alpha = 0.30f)
+    val tint = androidx.compose.ui.graphics.lerp(surface, GodGold.goldGradient(darkTheme)[1], .025f)
+        .copy(alpha = surfaceAlpha.coerceIn(.94f, 1f))
+    return then(rememberCrystalSurface(
+        shape = shape, source = null, tint = tint, fallback = tint,
+        blur = 0.dp, elevation = 10.dp
+    ))
 }
 
 /* ══════════════ 神回窗口 ══════════════ */
@@ -256,6 +191,7 @@ private fun GodEditor(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val notices = rememberAppNoticeQueue()
     val density = LocalDensity.current
     val reduce = rememberReduceMotion()
     val dark = godIsDark()
@@ -348,7 +284,7 @@ private fun GodEditor(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null) {
-            Toast.makeText(context, tr("未选择图片"), Toast.LENGTH_SHORT).show()
+            notices.post(tr("未选择图片"))
         } else {
             setCoverSource(CoverSource.Album(uri.toString()))
             setCrop(CropParams.DEFAULT)
@@ -367,8 +303,14 @@ private fun GodEditor(
         }
     }
 
-    androidx.activity.compose.BackHandler(enabled = dirty || saving) {
-        if (!saving) confirmClose = true
+    // god_editor lives in its own window. Shrinking the route underneath
+    // would leave the actual editor immobile and could skip its dirty guard.
+    val backCard = com.example.ui.wenku.rememberPredictiveReturn(
+        motion = remember { com.example.ui.wenku.ReaderReturnMotion() },
+        animate = !reduce && !dirty && !saving && !showCrop && !confirmClose,
+        closing = saving || showCrop || confirmClose,
+    ) {
+        if (dirty) confirmClose = true else dismissPaper()
     }
     fun doSave() {
         val source = sourceBitmap ?: return
@@ -402,7 +344,7 @@ private fun GodEditor(
                 throw cancelled
             } catch (_: Exception) {
                 saving = false
-                Toast.makeText(context, tr("保存失败，请重试"), Toast.LENGTH_SHORT).show()
+                notices.post(tr("保存失败，请重试"), AppSnackKind.ERROR)
                 return@launch
             }
             burst = true
@@ -437,18 +379,15 @@ private fun GodEditor(
         }
 
         // Sheet 表面：底部面板入场（淡入 + iOS 弹簧上推），面板走亚克力词汇
-        val shape = RoundedCornerShape(
-            topStart = GodMotion.SHEET_CORNER.dp,
-            topEnd = GodMotion.SHEET_CORNER.dp,
-        )
+        val shape = PaperCrystal.Sheet
         BottomSheetEntrance(modifier = Modifier.align(Alignment.BottomCenter)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(SHEET_HEIGHT_FRACTION)
-                // 键盘弹出：整张 Sheet 平滑上移，输入框与吸底栏都不被遮挡
-                .imePadding()
-                .godAcrylicPanel(shape = shape, darkTheme = dark),
+                .then(backCard)
+                .godAcrylicPanel(shape = shape, darkTheme = dark)
+                .editorImeViewport(),
         ) {
             // 下拉把手：与底部弹层同规格（44×5 胶囊），拖拽时轻微变金
             Box(
@@ -507,12 +446,12 @@ private fun GodEditor(
                             runCatching {
                                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }.onFailure {
-                                Toast.makeText(context, tr("无法打开相册"), Toast.LENGTH_SHORT).show()
+                                notices.post(tr("无法打开相册"), AppSnackKind.ERROR)
                             }
                         },
                         onCrop = {
                             if (!saving && sourceBitmap != null) showCrop = true
-                            else Toast.makeText(context, tr("封面尚未就绪"), Toast.LENGTH_SHORT).show()
+                            else notices.post(tr("封面尚未就绪"))
                         },
                     )
                 }
@@ -585,11 +524,16 @@ private fun GodEditor(
                 onConfirm = ::doSave,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .editorImeActions()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
         }
+
+        // This editor sits above the Home scaffold. Give the IME its bottom edge
+        // and let crop, discard confirmation and the save animation keep priority.
+        AppNoticeHost(notices, Modifier.align(Alignment.TopCenter).statusBarsPadding())
 
         // 保存成功：星光/礼花 + 封面上浮
         if (burst) {
@@ -689,6 +633,7 @@ private fun GodSheetTitle(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "$bookTitle  /  $chapterTitle",
+                fontFamily = com.example.ui.theme.AppFonts.Serif,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -763,10 +708,10 @@ internal fun GodCoverSection(
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GodChipButton(text = tr("裁剪"), icon = {
-                Icon(Icons.Filled.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+                WenkuIcon(WenkuSymbol.Crop, size = 16.dp, entrance = false)
             }, onClick = onCrop)
             GodChipButton(text = tr("从相册选择"), icon = {
-                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                WenkuIcon(WenkuSymbol.Album, size = 16.dp, entrance = false)
             }, onClick = onPickAlbum)
         }
 
