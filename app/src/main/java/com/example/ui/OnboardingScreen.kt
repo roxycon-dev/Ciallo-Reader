@@ -190,8 +190,8 @@ fun OnboardingScreen(onFinished: () -> Unit) {
 private fun OnboardingStory(page: OnboardingPage, index: Int) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportHeight = maxHeight
-        val imageSize = (viewportHeight * .40f).coerceIn(96.dp, 190.dp)
-        val wide = maxWidth >= 760.dp
+        val imageSize = (viewportHeight * .40f).coerceIn(96.dp, if (maxWidth >= 600.dp && maxHeight >= 500.dp) 260.dp else 190.dp)
+        val wide = maxWidth >= 760.dp && maxWidth > maxHeight
         val art: @Composable () -> Unit = {
             RoxyPaperStage(
                 page.imageRes, imageSize,

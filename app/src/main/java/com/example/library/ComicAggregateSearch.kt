@@ -102,8 +102,16 @@ internal class ComicAggregateSearch(
                 }
 
                 accept(originals[index].await())
-                // Aliases stay sequential WITHIN a source, respecting its runtime/session.
-                for (variant in queues[index]) accept(request(source, variant))
+                // A missing session blocks every query only on explicitly login-gated sites.
+                // An otherwise public source may return different access rules for aliases.
+                fun loginBlocked() = source.capabilities.searchRequiresLogin &&
+                    lastFailure === SourceException.LoginRequired
+                if (!loginBlocked()) {
+                    for (variant in queues[index]) {
+                        accept(request(source, variant))
+                        if (loginBlocked()) break
+                    }
+                }
                 publish(loading = false)
             }
         }

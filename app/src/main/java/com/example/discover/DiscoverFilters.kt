@@ -37,12 +37,14 @@ import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuTextButton
 
 /** Only presentation: callers own every query and selection. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> Unit,
     source: String, onSource: () -> Unit, selected: Set<String>, onCategory: () -> Unit,
     onRemove: (String) -> Unit, onClear: () -> Unit, refreshing: Boolean, onRefresh: () -> Unit,
     sorts: List<Pair<String, Boolean>>, onSort: (Int) -> Unit, statuses: List<SerialStatus>,
     status: SerialStatus, statusHint: String? = null, dimensionPhase: State<Float>? = null,
+    sidebar: Boolean = false,
     onStatus: (SerialStatus) -> Unit) {
     val colors = MaterialTheme.colorScheme
     GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel, contentPadding = PaddingValues(start = 10.dp, top = 4.dp, end = 10.dp, bottom = 6.dp)) {
@@ -52,6 +54,7 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
             val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
             val stacked = maxWidth < 288.dp || (scale > 1.4f && maxWidth < 360.dp) ||
                 (tabs.sumOf { it.first.length } > 12 && maxWidth < 454.dp)
+            val sourceCap = if (maxWidth >= 600.dp) 220.dp else 128.dp
             val filterCount = selected.size + if (statuses.isNotEmpty() && status != SerialStatus.ALL) 1 else 0
             val categoryButton: @Composable (Modifier) -> Unit = { modifier ->
                 WenkuTextButton(tr("分类") + if (selected.isNotEmpty()) " " + selected.size else "",
@@ -61,7 +64,27 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                 PullOutIconButton(icon = Icons.Outlined.Refresh, contentDescription = tr("刷新发现"),
                     onClick = onRefresh, enabled = !refreshing, glyphSize = 18.dp, tint = colors.onSurfaceVariant)
             }
-            Column(Modifier.fillMaxWidth()) {
+            if (sidebar) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WenkuTextButton(source, onSource, Modifier.fillMaxWidth().heightIn(min = 48.dp), wenkuSymbol = WenkuSymbol.Folder)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    categoryButton(Modifier.weight(1f).heightIn(min = 48.dp))
+                    refreshButton()
+                }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tabs.forEachIndexed { index, tab -> DiscoverChip(tab.first, tab.second, { onTab(index) }, modifier = Modifier.heightIn(min = 48.dp)) }
+                }
+                if (sorts.size != 1 || sorts.single() != (source to true)) androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    sorts.forEachIndexed { index, sort -> DiscoverChip(sort.first, sort.second, { onSort(index) }, modifier = Modifier.heightIn(min = 48.dp)) }
+                }
+                if (statuses.isNotEmpty()) androidx.compose.foundation.layout.FlowRow(
+                    Modifier.testTag("discover_status_filters"), horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    statuses.forEach { choice -> DiscoverChip(if (choice == SerialStatus.UNKNOWN) tr("未标注") else choice.label,
+                        choice == status, { onStatus(choice) }, modifier = Modifier.heightIn(min = 48.dp)) }
+                }
+            } else Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DiscoverMotionRail(
@@ -69,7 +92,7 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                         Modifier.weight(1f).testTag("discover_dimension_tabs"), dimensionPhase, onTab,
                     )
                     if (stacked) refreshButton()
-                    else WenkuTextButton(source, onSource, Modifier.widthIn(max = 128.dp),
+                    else WenkuTextButton(source, onSource, Modifier.widthIn(max = sourceCap),
                         compact = true, wenkuSymbol = WenkuSymbol.Folder)
                 }
                 HorizontalDivider(thickness = .5.dp, color = colors.outline.copy(alpha = .24f))
@@ -80,7 +103,12 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    // Keep a long source chart scrolled while a choice loads, but don't
+                    // carry its offset to another source or another list of choices.
+                    val sortScroll = key(source, tabs.indexOfFirst { it.second }, sorts.map { it.first }) {
+                        rememberScrollState()
+                    }
+                    Row(Modifier.weight(1f).horizontalScroll(sortScroll),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         // A sole feed named after the source is not a second choice.
                         if (sorts.size != 1 || sorts.single() != (source to true)) {

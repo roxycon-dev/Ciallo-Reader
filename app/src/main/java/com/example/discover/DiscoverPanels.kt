@@ -1,5 +1,7 @@
 package com.example.discover
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutTextButton
@@ -145,7 +147,7 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
     }
     fun toggle(id: String) { draft = if (id in draft) draft - id else draft + id }
     fun switch(next: String) { facet = next; search = "" }
-    WenkuSheetDialog(onDismissRequest = onDismiss, dismissOnScrimTap = false, fitKeyboard = true) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, dismissOnScrimTap = false, fitKeyboard = true, centerTabletKeyboard = false, wideMaxWidth = 840.dp, portraitMaxWidth = 620.dp) {
         val close = LocalOverlayClose.current
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -160,10 +162,13 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                 val header: @Composable () -> Unit = {
                     CategoryFacetStrip(facets.indexOf(facet), phase, { switch(facets[it]) }, draft, ::toggle)
                 }
-                Column(Modifier.fillMaxSize()) {
+                val wide = maxWidth >= 720.dp
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else 0.dp)) {
+                if (wide) Column(Modifier.width(254.dp).verticalScroll(rememberScrollState())) { header() }
+                Column(Modifier.weight(1f).fillMaxHeight()) {
                     WenkuSearchField(search, { search = it }, tr("搜索分类"),
                         Modifier.fillMaxWidth().testTag("discover_category_search"))
-                    if (!compact) header()
+                    if (!compact && !wide) header()
                     WenkuPlaneTabSwitcher(
                         targetState = facet, drag = drag,
                         direction = { from, to -> facets.indexOf(to) - facets.indexOf(from) },
@@ -180,7 +185,7 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                                 val categories = catalog?.categories.orEmpty().filter { (activeGroup.isBlank() || it.group == activeGroup) &&
                                     (search.isBlank() || it.label.contains(search, true) || it.standardIds.any { id -> DiscoverTaxonomy.all.any { it.id == id && it.label.contains(search) } }) }
                                 LazyColumn(Modifier.fillMaxSize().paperOverscroll(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                                    if (compact) item { header() }
+                                    if (compact && !wide) item { header() }
                                     item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         items(catalogs, key = { it.first.id }) { (source, _) -> DiscoverChip(source.name, nativeSource == source.id,
                                             onClick = { nativeSource = source.id; nativeGroup = "" }) }
@@ -216,7 +221,7 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                                     (openTaxonomy || b.id in supportedIds || b.children.any { it.id in supportedIds || it.id in draft || it.id in setOf("native_other", "year", "franchise") }) &&
                                     (search.isBlank() || b.label.contains(search, true) || b.children.any { c -> c.label.contains(search, true) || c.aliases.any { it.contains(search, true) } }) }
                                 LazyColumn(Modifier.fillMaxSize().paperOverscroll(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                                    if (compact) item { header() }
+                                    if (compact && !wide) item { header() }
                                     items(branches, key = { it.id }) { branch ->
                                         Text(com.example.i18n.tr(branch.label), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -239,6 +244,7 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                         }
                     }
                 }
+            }
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PullOutTextButton(onClick = { draft = emptySet() }) { Text(tr("清除")) }

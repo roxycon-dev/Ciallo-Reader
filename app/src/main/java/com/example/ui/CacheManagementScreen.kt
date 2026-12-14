@@ -5,6 +5,14 @@
 
 package com.example.ui
 
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.ui.adaptive.AdaptiveWorkspace
+import androidx.compose.foundation.layout.consumeWindowInsets
+
 import com.example.i18n.tr
 
 import com.example.ui.components.pullOutClickable
@@ -446,15 +454,7 @@ fun CacheManagementScreen(
 
     GlassManagementPage(tr("缓存管理"), "ARCHIVE / LOCAL STORAGE", onBack) { insets ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
-            val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                modifier = Modifier.widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize().paperOverscroll(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 24.dp)
-            ) {
-                item(key = "overview", span = { GridItemSpan(maxLineSpan) }) {
+            val overviewPanel: @Composable () -> Unit = {
                     GlassCard(Modifier.fillMaxWidth().wenkuPagePart(1)) {
                         Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             // 骨架 → 内容交接（loading_handoff.dart）：内容从顶部擦除揭示，
@@ -487,9 +487,8 @@ fun CacheManagementScreen(
                             }
                         }
                     }
-                }
-
-                item(key = "clear_all", span = { GridItemSpan(maxLineSpan) }) {
+            }
+            val clear_allPanel: @Composable () -> Unit = {
                     Column(Modifier.fillMaxWidth().wenkuPagePart(2)) {
                         val clearLabel = when {
                             isClearing -> tr("正在清理…")
@@ -510,8 +509,27 @@ fun CacheManagementScreen(
                             }
                         }
                     }
-                }
-
+            }
+            AdaptiveWorkspace(
+                modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize(),
+                splitAt = if (rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE) 900.dp else 2000.dp, sidebarWidth = 340.dp, landscapeOnly = true,
+                controls = { split ->
+                    if (split) Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) { overviewPanel(); clear_allPanel() }
+                },
+            ) { split ->
+            val columns = if (maxWidth >= 720.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(if (split && maxWidth < 1024.dp) 1 else columns),
+                modifier = Modifier.widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize().paperOverscroll(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 24.dp)
+            ) {
+                if (!split) item("overview", span = { GridItemSpan(maxLineSpan) }) { overviewPanel() }
+                if (!split) item("clear_all", span = { GridItemSpan(maxLineSpan) }) { clear_allPanel() }
                 // 三个分区：可再生缓存 → 按需管理与离线内容 → 核心数据；空区整段隐藏
                 val zoneMeta = listOf(0 to tr("可清理缓存"), 1 to tr("离线内容与个人文件"), 2 to tr("应用与设置"))
                 var revealIndex = 3
@@ -591,6 +609,7 @@ fun CacheManagementScreen(
                         }
                     }
                 }
+            }
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 PullOutVisibility(visible = successFreed != null) {

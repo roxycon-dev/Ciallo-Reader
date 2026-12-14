@@ -107,6 +107,8 @@ fun ReadingTrendCard(
     sessions: List<ReadingSession>,
     modifier: Modifier = Modifier
 ) {
+    val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
+    val chartHeight = if (tablet) 180.dp else 150.dp
     var tab by remember { mutableIntStateOf(0) } // 0=周 1=月 2=年
     // Keep the cursor's relative position across unequal period lengths.
     var position by remember { mutableFloatStateOf(-1f) }
@@ -171,7 +173,7 @@ fun ReadingTrendCard(
             Row(Modifier.fillMaxWidth()) {
                 // Stable x origin while the peak changes between seconds and hours.
                 Column(Modifier.width(with(LocalDensity.current) { 51.sp.toDp() + 8.dp })
-                    .height(150.dp).onSizeChanged { axisWidth.intValue = it.width }.padding(end = 8.dp),
+                    .height(chartHeight).onSizeChanged { axisWidth.intValue = it.width }.padding(end = 8.dp),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.SpaceBetween) {
                     if (maxSeconds > 0L) {
@@ -181,7 +183,7 @@ fun ReadingTrendCard(
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    Box(Modifier.fillMaxWidth().height(150.dp)) {
+                    Box(Modifier.fillMaxWidth().height(chartHeight)) {
                         TrendLineChart(series, selectedPoint,
                             { position = it.toFloat() / series.lastIndex.coerceAtLeast(1) },
                             Modifier.fillMaxSize().testTag("reading_trend_scrub"), cursor)
@@ -228,7 +230,7 @@ fun ReadingTrendCard(
                     peak = peak,
                     selectedHour = selectedHour,
                     onSelectHour = { selectedHour = it },
-                    modifier = Modifier.fillMaxWidth().height(72.dp).testTag("reading_hour_scrub")
+                    modifier = Modifier.fillMaxWidth().height(if (tablet) 96.dp else 72.dp).testTag("reading_hour_scrub")
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     listOf("0", "6", "12", "18", "24 h").forEach { AxisLabel(it) }

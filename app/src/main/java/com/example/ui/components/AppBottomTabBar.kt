@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -182,16 +184,20 @@ fun AppBottomTabBar(
 ) {
     val a11y = rememberWenkuAccessibility()
     val colors = wenkuColors()
+    val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
+    val dockCap = if (tablet) 460.dp else 560.dp
     if (LocalRenderQuality.current.minimal || a11y.highContrast) {
         Row(
             modifier.fillMaxWidth().navigationBarsPadding()
+                .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = dockCap).fillMaxWidth()
+                .then(if (tablet) Modifier.padding(vertical = 6.dp).clip(PaperCrystal.Pill) else Modifier)
                 .background(colors.panel)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { index, item ->
                 Column(
-                    Modifier.weight(1f).clip(PaperCrystal.Small)
+                    Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).clip(PaperCrystal.Small)
                         .background(if (index == selectedIndex) colors.raised else Color.Transparent)
                         .pullOutClickable { onTabSelected(index) }
                         .padding(vertical = 8.dp),
@@ -201,9 +207,9 @@ fun AppBottomTabBar(
                         if (index == selectedIndex) item.selectedIcon else item.icon,
                         item.label,
                         modifier = Modifier.size(22.dp),
-                        tint = colors.ink
+                        tint = if (index == selectedIndex) MaterialTheme.colorScheme.primary else colors.ink
                     )
-                    Text(item.label, fontSize = 10.sp, color = colors.ink)
+                    Text(item.label, fontSize = 10.sp, color = if (index == selectedIndex) MaterialTheme.colorScheme.primary else colors.ink)
                 }
             }
         }
@@ -259,10 +265,12 @@ fun AppBottomTabBar(
                 onDrawBehind { if (backdrop != null) drawRect(fade) }
             }
             .padding(horizontal = 12.dp, vertical = DockVerticalPadding)
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
+                .widthIn(max = dockCap)
                 .fillMaxWidth()
                 .height(DockSurfaceHeight)
                 .testTag("app_tab_bar_surface")
@@ -435,7 +443,7 @@ fun AppBottomTabBar(
     }
 }
 
-internal val AppRailWidth = 96.dp
+internal val AppRailWidth = 84.dp
 
 /** Wide windows use the same animated tab glyphs and actions as the compact dock. */
 @Composable
@@ -461,11 +469,12 @@ internal fun AppNavigationRail(
             Box(
                 Modifier.fillMaxWidth().offset { androidx.compose.ui.unit.IntOffset(0, position.value.roundToPx()) }
                     .height(56.dp).clip(PaperCrystal.Panel)
-                    .background(colors.ink.copy(alpha = .09f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .14f)),
             )
             Column(Modifier.fillMaxWidth()) {
                 items.forEachIndexed { index, item ->
-                    DockTab(item, index == selectedIndex, labelFraction = { 1f }, ink = colors.ink) {
+                    DockTab(item, index == selectedIndex, labelFraction = { 1f },
+                        ink = if (index == selectedIndex) MaterialTheme.colorScheme.primary else colors.ink) {
                         onTabSelected(index)
                     }
                 }

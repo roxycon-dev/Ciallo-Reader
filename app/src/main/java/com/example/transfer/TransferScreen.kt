@@ -1,5 +1,11 @@
 package com.example.transfer
 
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+
+import com.example.ui.adaptive.AdaptiveWorkspace
+import androidx.compose.foundation.layout.consumeWindowInsets
+
 import com.example.i18n.tr
 
 
@@ -224,12 +230,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
             }
         }) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
-        LazyVerticalGrid(columns = GridCells.Fixed(columns), state = listState,
-            modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize().padding(padding)
-                .navigationBarsPadding().paperOverscroll().testTag("device_transfer_screen"),
-            horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding=PaddingValues(horizontal=D.SpacePage,vertical=D.SpaceSm),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
-            item(key = "hero", span = { GridItemSpan(maxLineSpan) }, contentType = "hero") {
+            val heroPanel: @Composable () -> Unit = {
                 Column(Modifier.fillMaxWidth().wenkuPagePart(1),horizontalAlignment=Alignment.CenterHorizontally) {
                     TransferArtwork(activeState)
                     WenkuMorphText(
@@ -244,6 +245,26 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     TransferProgressReadout(activeState)
                 }
             }
+            AdaptiveWorkspace(
+                modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize().padding(padding).consumeWindowInsets(padding).navigationBarsPadding(),
+                splitAt = if (rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE) 900.dp else 2000.dp, sidebarWidth = 340.dp, landscapeOnly = true,
+                controls = { split ->
+                    if (split) Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        heroPanel()
+                        if (!state.busy && peers.isEmpty()) WenkuTextButton(
+                            tr("重新发现设备"), onClick = { manager.scan() }, modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+            ) { split ->
+        val columns = if (maxWidth >= 720.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+        LazyVerticalGrid(columns = GridCells.Fixed(if (split && maxWidth < 1024.dp) 1 else columns), state = listState,
+            modifier = Modifier.fillMaxSize().paperOverscroll().testTag("device_transfer_screen"),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding=PaddingValues(horizontal=D.SpacePage,vertical=D.SpaceSm),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
+                if (!split) item("hero", span = { GridItemSpan(maxLineSpan) }) { heroPanel() }
             if(activeState.phase==TransferPhase.AWAITING_CONFIRMATION) item(key = "pair", span = { GridItemSpan(maxLineSpan) }, contentType = "pair") {
                 GlassCard(Modifier.fillMaxWidth()) {Column(Modifier.padding(D.SpaceXl),verticalArrangement=Arrangement.spacedBy(D.SpaceMd)) {
                     if(state.verificationCode!=null) {
@@ -426,6 +447,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 }
             }
         }
+            }
         }
     }
     }
@@ -576,7 +598,7 @@ private fun TransferSheet(
     dismissGesturesEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    WenkuSheetDialog(onDismissRequest = onDismiss, dismissGesturesEnabled = dismissGesturesEnabled) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, dismissGesturesEnabled = dismissGesturesEnabled, fitKeyboard = true) {
         val motion = rememberWenkuAccessibility().decorativeMotion && LocalWenkuDecorativeMotion.current
         WenkuLoadedContentSequence {
             Column(

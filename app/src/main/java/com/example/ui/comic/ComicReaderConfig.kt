@@ -110,6 +110,9 @@ data class ComicReaderConfig(
     val translationTextScale: Float = 1.0f,
     /** 翻译引擎（第十八轮二级导航显式选择）：ai=自定义接口 / online=在线翻译 */
     val translationEngine: String = "online",
+    val automaticFit: Boolean = false,
+    val webtoonLandscapeWidth: Int = 100,
+    val tabletGrip: Boolean = true,
 ) {
     /** Repair imported/old settings before they reach layout or native rendering. */
     val touchProfileKey: String get() = when (mode) {
@@ -135,6 +138,7 @@ data class ComicReaderConfig(
         }
         return copy(
             imagePreloadCount = imagePreloadCount.coerceIn(-1, 12),
+            webtoonLandscapeWidth = webtoonLandscapeWidth.coerceIn(60, 140),
             touchZones = touchZones?.take(64)?.map { it.normalized() }?.distinctBy { it.id },
             touchZoneProfiles = touchZoneProfiles.entries.take(64).associate { (profile, zones) ->
                 profile to zones.take(64).map { it.normalized() }.distinctBy { it.id }
@@ -170,6 +174,9 @@ data class ComicReaderConfig(
         put("paginateLongImages", paginateLongImages)
         put("imagePreloadCount", imagePreloadCount)
         put("fit", fit.name)
+        put("automaticFit", automaticFit)
+        put("webtoonLandscapeWidth", webtoonLandscapeWidth)
+        put("tabletGrip", tabletGrip)
         put("customFitBase", customFitBase.name)
         put("customFitScale", customFitScale)
         put("pageSpacingDp", pageSpacingDp)
@@ -253,6 +260,9 @@ data class ComicReaderConfig(
                 paginateLongImages = json.optBoolean("paginateLongImages", true),
                 imagePreloadCount = json.optInt("imagePreloadCount", -1),
                 fit = safe("fit", ComicFit.FIT_WIDTH, ComicFit.entries.toTypedArray()),
+                automaticFit = json.optBoolean("automaticFit", !json.has("fit")),
+                webtoonLandscapeWidth = json.optInt("webtoonLandscapeWidth", 100),
+                tabletGrip = json.optBoolean("tabletGrip", true),
                 customFitBase = safe("customFitBase", ComicFit.FIT_PAGE, ComicFit.entries.toTypedArray()),
                 customFitScale = json.optDouble("customFitScale", 1.0).toFloat().coerceIn(0.5f, 2.5f),
                 pageSpacingDp = json.optDouble("pageSpacingDp", 8.0).toFloat(),
@@ -319,7 +329,7 @@ data class ComicReaderConfig(
 
 /** 阅读模式：单页/双页/条漫/无缝滚动/磁吸 */
 enum class ComicMode(private val raw: String) {
-    SINGLE("单页"), DOUBLE("双页"), WEBTOON("条漫"), CONTINUOUS("无缝滚动"), MAGNETIC("磁吸");
+    SINGLE("单页"), DOUBLE("双页"), WEBTOON("条漫"), CONTINUOUS("无缝滚动"), MAGNETIC("磁吸"), SMART("智能双页");
     /**
      * 显示文案在**读取时**翻译，不能在枚举构造器里翻译：
      * 枚举在类加载期就初始化，那时语言可能还是默认值，翻出来会被永久冻住。

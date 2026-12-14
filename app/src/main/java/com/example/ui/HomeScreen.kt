@@ -1,5 +1,10 @@
 package com.example.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.absolutePadding
+import com.example.ui.shelf.adaptiveShelfColumns
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.adaptive.WindowPosture
 import com.example.ui.wenku.awaitPaneSelection
 import com.example.ui.components.paperOverscroll
 import com.example.ui.wenku.BookCoverFrame
@@ -93,6 +98,7 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.res.painterResource
@@ -288,10 +294,12 @@ fun HomeScreen(
     /* ── 「我喜欢的」板块的分类：新建 / 重命名 / 删除（只动收藏分类，碰不到书架） ── */
     var showAddFavoriteCategoryDialog by remember { mutableStateOf(false) }
     var newFavoriteCategoryText by remember { mutableStateOf("") }
+    var favCategoryAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var favCategorySheetFor by remember { mutableStateOf<String?>(null) }
     var favCategoryRenameFor by remember { mutableStateOf<String?>(null) }
     var favCategoryDeleteFor by remember { mutableStateOf<String?>(null) }
     // 隐私交互状态（第七轮第 6.3 条）：长按分类 → 分类操作面板；受保护分类进入 → PIN 验证
+    var categorySheetAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var categorySheetFor by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
     var pinVerifyFor by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
     var protectionRemovalId by remember { mutableStateOf<Int?>(null) }
@@ -731,16 +739,23 @@ fun HomeScreen(
     }
 
     favCategorySheetFor?.let { name ->
-        com.example.ui.shelf.MoreActionSheet(
-            actions = listOf(str.t("重命名分类") to WenkuSymbol.Edit, str.t("删除分类") to WenkuSymbol.Delete),
-            onPick = { action ->
-                when (action) {
-                    str.t("重命名分类") -> favCategoryRenameFor = name
-                    str.t("删除分类") -> favCategoryDeleteFor = name
-                }
-            },
-            onDismiss = { favCategorySheetFor = null },
-        )
+        val anchor = favCategoryAnchor
+        val renameLabel = str.t("重命名分类")
+        val deleteLabel = str.t("删除分类")
+        if (anchor == null) {
+            com.example.ui.shelf.MoreActionSheet(
+                actions = listOf(renameLabel to WenkuSymbol.Edit, deleteLabel to WenkuSymbol.Delete),
+                onPick = { if (it == renameLabel) favCategoryRenameFor = name else favCategoryDeleteFor = name },
+                onDismiss = { favCategorySheetFor = null },
+            )
+        } else com.example.ui.components.PullOutDropdownMenu(
+            expanded = true, onDismissRequest = { favCategorySheetFor = null }, anchorInWindow = anchor
+        ) {
+            WenkuTextButton(renameLabel, onClick = paperDismiss { favCategoryRenameFor = name },
+                modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Edit)
+            WenkuTextButton(deleteLabel, onClick = paperDismiss { favCategoryDeleteFor = name },
+                modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
+        }
     }
 
     favCategoryRenameFor?.let { original ->
@@ -958,7 +973,8 @@ fun HomeScreen(
                 showAddCategoryDialog = true
             },
             aliveKeys = shelfAliveKeys,
-            favoriteCategories = favCustomCategories,
+            favoriteCategories = favCustomCategories.takeUnless { favoritesLocked }.orEmpty(),
+            currentFavoriteCategory = favoriteCategory,
             fallbackHit = booksFallbackHit,
             onTapItem = onTapItem@ { key ->
                 // 多选名单**按板块独立**：一旦进入多选，另一板块的卡片一律直接 return
@@ -1015,6 +1031,9 @@ fun HomeScreen(
                     }
                     val allSelected = selectableKeys.isNotEmpty() &&
                         selectableKeys.all { it in shelfSelection.selected }
+                    val shelfPosture = rememberWindowPosture()
+                    val wideShelf = shelfPosture != WindowPosture.PHONE_PORTRAIT && shelfPosture != WindowPosture.PHONE_LANDSCAPE
+                    val landscapeShelf = shelfPosture == WindowPosture.TABLET_LANDSCAPE
                     val selectionVisible = shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE
                     var outgoingCount by remember { mutableIntStateOf(0) }
                     var outgoingAllSelected by remember { mutableStateOf(false) }
@@ -1032,6 +1051,7 @@ fun HomeScreen(
                         CollapsingTabScreenHeader(
                             fractionSource = { if (!search.mounted && homeHeaderCollapsedSource()) 1f else 0f },
                             focusDriven = true,
+                            maxWidth = if (search.mounted && wideShelf) (if (landscapeShelf) 720.dp else 640.dp) else 1280.dp,
                             title = tr("书架"),
                             subtitle = "BOOKSHELF & READING",
                             titleColor = glassTitleColor(),
@@ -1070,12 +1090,31 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                         Box(Modifier.fillMaxSize()) {
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                        var viewportBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                        BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { viewportBounds = it.boundsInWindow() }) {
                         val shelfWidth = maxWidth
                         // 书架/收藏统一限宽 1280dp 并居中（两侧留白按实宽算），
                         // 窄屏仍是 16dp 边距；只改视口内边距，不动网格坐标与拖拽命中。
                         val shelfSidePadding =
                             ((shelfWidth - 1280.dp) / 2f).coerceAtLeast(0.dp) + 16.dp
+                        val densityForHinge = androidx.compose.ui.platform.LocalDensity.current
+                        val fold = com.example.ui.wenku.LocalFoldPosture.current
+                        val hinge = if (fold.isBook) fold.hinge else null
+                        val safeGrid = viewportBounds?.let { bounds ->
+                            hinge?.takeIf { it.left > bounds.left && it.right < bounds.right }?.let {
+                                with(densityForHinge) {
+                                    com.example.ui.shelf.hingeShelfGrid(
+                                        bounds.width.toDp().value,
+                                        (it.left - bounds.left).toDp().value,
+                                        (it.right - bounds.left).toDp().value,
+                                        shelfSidePadding.value
+                                    )
+                                }
+                            }
+                        }
+                        val absoluteLeft = safeGrid?.left?.dp ?: shelfSidePadding
+                        val absoluteRight = safeGrid?.right?.dp ?: shelfSidePadding
+                        val shelfGap = safeGrid?.gap?.dp ?: 12.dp
                         Column(Modifier.fillMaxSize()) {
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1135,10 +1174,11 @@ fun HomeScreen(
                             val screenWidthDp = shelfWidth.value.toInt()
                             // 多设备一致：按宽度自适应列数（手机3列 / 折叠展开与小平板4列 / 宽平板最多6列），
                             // 不再只有 3/4 两档——宽屏拉伸大卡片的问题源头
-                            val cols = ((screenWidthDp + 24) / 150).coerceIn(3, 6)
+                            val cols = if (wideShelf) adaptiveShelfColumns((shelfWidth - absoluteLeft - absoluteRight).value, landscapeShelf, shelfPosture == WindowPosture.FOLDABLE_HINGE, shelfGap.value)
+                                else ((screenWidthDp + 24) / 150).coerceIn(3, 6)
                             val coverDensity = androidx.compose.ui.platform.LocalDensity.current
                             val cardWidth = with(coverDensity) {
-                                (shelfWidth - shelfSidePadding * 2 - 12.dp * (cols - 1)).toPx() / cols
+                                (shelfWidth - absoluteLeft - absoluteRight - shelfGap * (cols - 1)).coerceAtLeast(1.dp).toPx() / cols
                             }
                             val cardPixels = ShelfCoverPixels.forDisplay(cardWidth, cardWidth / .72f)
                             val heroPixels = with(coverDensity) { ShelfCoverPixels.forDisplay(110.dp.toPx(), 155.dp.toPx()) }
@@ -1178,13 +1218,14 @@ fun HomeScreen(
                                 // 而卡片会复用槽位，坐标回调可能整帧不触发。
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = shelfSidePadding)
+                                    .absolutePadding(left = absoluteLeft, right = absoluteRight)
                                     .paperOverscroll(enabled = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE)
                                     .onGloballyPositioned { booksGridRoot = it.positionInRoot() },
                                 // 3D 书架自带标题条：不给底部留白的话，它会正好压在悬浮 Tab 栏下面。
-                                contentPadding = PaddingValues(bottom = LocalAppBottomInset.current + 8.dp),
+                                contentPadding = PaddingValues(bottom = LocalAppBottomInset.current +
+                                     if (selectionVisible) 84.dp else 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(shelfGap)
                             ) {
                                 if (!heroCategoryLocked && books.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "hero_section") {
                                     // 2. HERO: RECENTLY READ BIG BOOK CARD (pre-calculated and remembered at top)
@@ -1213,7 +1254,9 @@ fun HomeScreen(
                                     val openHero: () -> Unit = {
                                         launchFlatBook(currentlyReading, heroFace.fullBounds(), heroFace.image)
                                     }
-                                    Column {
+                                    val heroContent: @Composable (Modifier) -> Unit = { heroModifier ->
+                                    Column(heroModifier) {
+                                        if (!wideShelf) {
                                         Text(
                                             "00 / NOW READING", fontFamily = AppFonts.Default,
                                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "'tnum','lnum'"),
@@ -1229,6 +1272,7 @@ fun HomeScreen(
                                             modifier = Modifier.padding(bottom = 8.dp)
                                         )
 
+                                        }
                                         GlassCard(
                                             modifier = Modifier
                                                 .fillMaxWidth().testTag("shelf_hero_card")
@@ -1243,11 +1287,11 @@ fun HomeScreen(
                                             contentPadding = PaddingValues(0.dp)
                                         ) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth().coverWash(heroArt.color).padding(16.dp),
+                                                modifier = Modifier.fillMaxWidth().coverWash(heroArt.color).padding(if (wideShelf) 12.dp else 16.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 BookCoverFrame(
-                                                    Modifier.size(width = 110.dp, height = 155.dp).testTag("shelf_hero_face")
+                                                    Modifier.size(width = if (wideShelf) 94.dp else 110.dp, height = if (wideShelf) 132.dp else 155.dp).testTag("shelf_hero_face")
                                                         .onGloballyPositioned { heroFace.coordinates = it },
                                                     reflected = heroArt.color, elevation = 6.dp
                                                 ) {
@@ -1307,7 +1351,7 @@ fun HomeScreen(
                                                         )
                                                     }
 
-                                                    Spacer(modifier = Modifier.height(16.dp))
+                                                    Spacer(modifier = Modifier.height(if (wideShelf) 6.dp else 16.dp))
 
                                                     com.example.ui.wenku.WenkuPillButton(
                                                         text = str.t("继续阅读"),
@@ -1320,6 +1364,28 @@ fun HomeScreen(
                                             }
                                         }
                                     }
+                                    }
+                                    if (wideShelf) {
+                                        Row(Modifier.fillMaxWidth().testTag("shelf_dashboard"),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            heroContent(Modifier.weight(if (landscapeShelf) .62f else .7f))
+                                            GlassCard(
+                                                modifier = Modifier.weight(if (landscapeShelf) .38f else .3f),
+                                                shape = RoundedCornerShape(20.dp),
+                                                onClick = onNavigateToStats,
+                                                contentPadding = PaddingValues(16.dp)
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(readerStringResource(R.string.reading_stats),
+                                                        style = MaterialTheme.typography.titleSmall)
+                                                    TodayReadTimeText(todayReadSecondsFlow)
+                                                    Text(str.streak(streakDays), color = MaterialTheme.colorScheme.primary,
+                                                        style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                    } else heroContent(Modifier)
                                 }
 
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "bookshelf_header") {
@@ -1418,6 +1484,7 @@ fun HomeScreen(
                                                 // 不注册就是落在非放置区：保持选中 + 优雅回弹，正合预期。
                                                 val isCurrentCategory = cat.name == selectedCategory
                                                 val dropId = com.example.ui.shelf.dropTargetOfCategory(cat.name)
+                                                var anchor by remember(cat.id) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                                                 com.example.ui.shelf.CategoryPill(
                                                     name = cat.name,
                                                     selected = isSelected,
@@ -1431,9 +1498,9 @@ fun HomeScreen(
                                                             else -> onShelfCategoryChange(cat.name)
                                                         }
                                                     },
-                                                    onLongClick = { categorySheetFor = cat },
-                                                    modifier = if (isCurrentCategory) Modifier
-                                                    else shelfSelection.dropTargetModifier(dropId),
+                                                    onLongClick = { categorySheetAnchor = anchor.takeIf { wideShelf }; categorySheetFor = cat },
+                                                     modifier = Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }
+                                                         .then(if (isCurrentCategory) Modifier else shelfSelection.dropTargetModifier(dropId)),
                                                     dropPulse = shelfSelection.pulseFor(dropId),
                                                     dropHighlight = !isCurrentCategory &&
                                                         shelfSelection.hoverTarget == dropId,
@@ -1515,7 +1582,7 @@ fun HomeScreen(
                                                     ) {
                                                         Text(
                                                             str.t("验证密码查看"),
-                                                            fontSize = 12.sp,
+                                                            fontSize = if (wideShelf) 13.5.sp else 12.sp,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = MintPrimary
                                                         )
@@ -1733,7 +1800,7 @@ fun HomeScreen(
                                             Text(
                                                 text = book.title,
                                                 fontFamily = AppFonts.Serif,
-                                                fontSize = 12.sp,
+                                                fontSize = if (wideShelf) 13.5.sp else 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
@@ -1759,7 +1826,7 @@ fun HomeScreen(
                                                     Spacer(modifier = Modifier.width(3.dp))
                                                     Text(
                                                         str.t("已读完"),
-                                                        fontSize = 9.sp,
+                                                        fontSize = if (wideShelf) 11.sp else 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = MintGold
                                                     )
@@ -1784,7 +1851,7 @@ fun HomeScreen(
                                             if (chapterLabel != null) {
                                                 Text(
                                                     text = chapterLabel,
-                                                    fontSize = 9.sp,
+                                                    fontSize = if (wideShelf) 11.sp else 9.sp,
                                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                                                     textAlign = TextAlign.Center,
                                                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
@@ -1833,6 +1900,17 @@ fun HomeScreen(
                                                 emphasized = true,
                                             ) { favoritesPinFor = true }
                                         } else {
+                                            if (wideShelf && favSorted.isNotEmpty()) {
+                                                HomeActionChip(Icons.Filled.Sort, str.t(favoriteSort.label), false, WenkuSymbol.Filter) {
+                                                    com.example.ui.shelf.keepShelfViewportForSort(homeGridState)
+                                                    val modes = com.example.ui.favorite.FavoriteSort.entries
+                                                    favoriteSort = modes[(favoriteSort.ordinal + 1) % modes.size]
+                                                }
+                                                if (!selectionVisible) HomeActionChip(Icons.Filled.MoreVert,
+                                                    readerStringResource(R.string.shelf_manage), false, WenkuSymbol.More) {
+                                                    shelfSelection.beginManaging(com.example.ui.shelf.favShelfKey(favSorted.first().key))
+                                                }
+                                            }
                                             HomeActionChip(
                                                 icon = Icons.Filled.Refresh,
                                                 label = if (favoriteRefreshing) str.t("检查中…") else str.t("检查更新"),
@@ -1881,13 +1959,15 @@ fun HomeScreen(
                                                 // 「我喜欢的」同理：拖到这一排收藏分类胶囊上就放进去。
                                                 // 注意「全部」不是真分类，不能当落点，所以只给自建分类注册。
                                                 val favDropId = com.example.ui.shelf.dropTargetOfFavoriteCategory(name)
+                                                var anchor by remember(name) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                                                 com.example.ui.shelf.CategoryPill(
                                                     name = name,
                                                     selected = favoriteCategory == name,
                                                     count = favoriteItems.count { it.favorite.categoryName == name },
                                                     onClick = { favoriteCategory = name },
-                                                    onLongClick = { favCategorySheetFor = name },
-                                                    modifier = shelfSelection.dropTargetModifier(favDropId),
+                                                    onLongClick = { favCategoryAnchor = anchor.takeIf { wideShelf }; favCategorySheetFor = name },
+                                                    modifier = Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }
+                                                        .then(shelfSelection.dropTargetModifier(favDropId)),
                                                     dropPulse = shelfSelection.pulseFor(favDropId),
                                                     dropHighlight = shelfSelection.hoverTarget == favDropId,
                                                 )
@@ -2009,11 +2089,11 @@ fun HomeScreen(
                                 }
                             }
 
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "bottom_stats", contentType = "fullspan") {
+                                if (!wideShelf || heroCategoryLocked || books.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "bottom_stats", contentType = "fullspan") {
                                     // 4. BOTTOM INFO CARD: READING STATISTICS PREVIEW
                                     // A2：原 24.dp 完全不足以躲开悬浮 Tab 栏 + 系统导航栏，
                                     // 改用全 App 统一的下发值
-                                    Column(modifier = Modifier.padding(bottom = LocalAppBottomInset.current)) {
+                                    Column {
                                         Text(
                                             text = readerStringResource(R.string.reading_stats),
                                             fontSize = 20.sp,
@@ -2075,6 +2155,17 @@ fun HomeScreen(
                             }
                             }
 
+                                // 这个 24dp 是浏览态下给内容留的收尾呼吸位。
+                                // 多选态必须去掉：它排在悬浮操作栏**之后**，会把操作栏整体顶高
+                                // 24dp（实测栏底离导航栏 40dp，像悬在半空）。
+
+                            }
+                            }
+                            }
+                        }
+                        }
+                        }
+
                             // 多选态底部悬浮操作栏（我的书架：移动 / 喜欢 / 分享 / 删除下载 / 更多）
                             run {
                                 // 名单现在只可能属于一个板块（ShelfSelectionScope 在进入多选时定死），
@@ -2133,6 +2224,8 @@ fun HomeScreen(
                                     ),
                                 )
                                 com.example.ui.shelf.MultiSelectActionBar(
+                                     modifier = Modifier.align(Alignment.BottomCenter)
+                                         .then(if (wideShelf) Modifier.widthIn(max = if (landscapeShelf) 520.dp else 560.dp) else Modifier),
                                     visible = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.SELECTING,
                                     // 操作栏上方那行提示小字已按用户要求整段删除（不传 hint）。
                                     // 严格按板块给动作，**不允许跨板块回退**：
@@ -2180,19 +2273,6 @@ fun HomeScreen(
                                 )
                             }
 
-                                // 这个 24dp 是浏览态下给内容留的收尾呼吸位。
-                                // 多选态必须去掉：它排在悬浮操作栏**之后**，会把操作栏整体顶高
-                                // 24dp（实测栏底离导航栏 40dp，像悬在半空）。
-                                if (shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE) {
-                                    Spacer(modifier = Modifier.height(24.dp))
-                                }
-                            }
-                            }
-                            }
-                        }
-                        }
-                        }
-
                         /* ── 多选态顶部栏（浮层，不占布局高度） ──
                            盖在页头上方从顶部滑入/淡出。因为它只是 Box 的 overlay，
                            下方网格一像素都不会动 —— 长按进入多选时不会再"跳一下"，
@@ -2202,7 +2282,7 @@ fun HomeScreen(
                            长按都凭空拉起一张纸面。 */
                         AnimatedVisibility(
                             visible = selectionVisible,
-                            modifier = Modifier.align(Alignment.TopCenter),
+                            modifier = Modifier.align(Alignment.TopCenter).then(if (wideShelf) Modifier.widthIn(max = 560.dp) else Modifier),
                             enter = if (reduceMotion) androidx.compose.animation.EnterTransition.None else slideInVertically(
                                 animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
                                 initialOffsetY = { -it },
@@ -2252,6 +2332,7 @@ fun HomeScreen(
             val latestSheetCat = categories.find { it.id == sheetCat.id } ?: sheetCat
             CategoryActionSheet(
                 category = latestSheetCat,
+                anchor = categorySheetAnchor,
                 privacyModeEnabled = privacyModeEnabled,
                 onToggleProtected = { protected ->
                     if (protected) onProtectCategory(latestSheetCat.id)
@@ -2551,6 +2632,7 @@ private fun HomeCategoryChip(
 @Composable
 private fun CategoryActionSheet(
     category: com.example.data.CategoryEntity,
+    anchor: androidx.compose.ui.geometry.Rect?,
     privacyModeEnabled: Boolean,
     onToggleProtected: (Boolean) -> Unit,
     onDeleteRequest: () -> Unit,
@@ -2560,7 +2642,7 @@ private fun CategoryActionSheet(
     val str = com.example.i18n.LocalStrings.current
     val isDefault = category.name == com.example.data.DEFAULT_CATEGORY
     val colors = MaterialTheme.colorScheme
-    WenkuActionSheet(category.name, onDismiss) {
+    val controls: @Composable () -> Unit = {
         if (privacyModeEnabled) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -2588,4 +2670,14 @@ private fun CategoryActionSheet(
             color = colors.error, wenkuSymbol = WenkuSymbol.Delete,
         )
     }
+    if (anchor == null) WenkuActionSheet(category.name, onDismiss) { controls() }
+    else com.example.ui.components.PullOutDropdownMenu(
+        expanded = true, onDismissRequest = onDismiss, anchorInWindow = anchor
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(category.name, style = MaterialTheme.typography.titleSmall)
+            controls()
+        }
+    }
+
 }

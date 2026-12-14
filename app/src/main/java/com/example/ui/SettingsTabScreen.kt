@@ -16,7 +16,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.background
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -114,6 +120,8 @@ fun SettingsTabScreen(
     favoritesProtected: Boolean = false,
     onSetFavoritesProtected: (Boolean) -> Unit = {},
 ) {
+    val posture = rememberWindowPosture()
+    var group by rememberSaveable { mutableStateOf(SettingsWorkspaceGroup.Appearance) }
     val str = com.example.i18n.LocalStrings.current
     var showDiscoverSettings by remember { mutableStateOf(false) }
     if (showDiscoverSettings) com.example.discover.DiscoverSettings { showDiscoverSettings = false }
@@ -249,26 +257,18 @@ fun SettingsTabScreen(
                     title = str.t("设置"),
                     subtitle = "SETTINGS & PREFERENCES",
                     titleColor = glassTitleColor(),
+                    maxWidth = 1120.dp,
+                    keepVisible = onBack != null || posture == WindowPosture.TABLET_LANDSCAPE,
                     leading = settingsLeading
                 )
             }
         ) { padding ->
-                        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            val columns = if (maxWidth >= 720.dp && LocalDensity.current.fontScale < 1.3f) 2 else 1
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                state = settingsListState,
-                modifier = Modifier
-                .widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth)
-                    .fillMaxSize()
-                    .padding(padding)
-                    .testTag("settings_content").paperOverscroll(),
-                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp + bottomClearance),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-
-
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                val (observeSpine, spine) = com.example.ui.adaptive.rememberWorkspaceSpine()
+                val workspace = spine != null || settingsUsesWorkspace(posture, maxWidth)
+                val twoCards = maxWidth >= 720.dp && LocalDensity.current.fontScale < 1.3f
+                val sections: LazyGridScope.() -> Unit = {
+                 if (!workspace || group == SettingsWorkspaceGroup.Appearance) {
                 item(key = "appearance_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("01", "APPEARANCE", str.t("外观与主题"))
                 }
@@ -297,6 +297,7 @@ fun SettingsTabScreen(
                     }
                 }
 
+                if (!(twoCards && !workspace)) {
                 item(key = "discover_settings") {
                     SettingsGroup {
                         SettingsNavigationCard(
@@ -306,6 +307,7 @@ fun SettingsTabScreen(
                             onClick = { showDiscoverSettings = true }
                         )
                     }
+                }
                 }
 
                 // Section 1: Splash Poster
@@ -522,10 +524,13 @@ fun SettingsTabScreen(
                     }
                 }
 
+
+                 }
+                 if (!workspace || group == SettingsWorkspaceGroup.Reading) {
                 item(key = "reading_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("02", "READING", str.t("阅读与交互"))
                 }
-                item(key = "settings-屏幕方向", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-屏幕方向", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f).testTag("settings_rotation_card"),
@@ -557,7 +562,7 @@ fun SettingsTabScreen(
                 }
 
                 // Section 2.5: 画面与性能（渲染画质四档）
-                item(key = "settings-画面与性能", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-画面与性能", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
@@ -595,7 +600,7 @@ fun SettingsTabScreen(
                 // Section 2.55: 触控反馈（触觉）总开关
                 // 此前 LocalHapticsEnabled 在 MainActivity 里恒为 true，设置页根本没有这个入口：
                 // 马达坏了 / 开会不想震动 / 省电的用户只能去系统层关触感，或者改代码。
-                item(key = "shelf-appearance", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "shelf-appearance", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     GlassCard(
                         modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
                         shape = PaperCrystal.Panel
@@ -625,7 +630,20 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // Section 3: Page Turn Effect
+                if (twoCards && !workspace) {
+                item(key = "discover_settings") {
+                    SettingsGroup {
+                        SettingsNavigationCard(
+                            title = str.t("发现设置"),
+                            symbol = WenkuSymbol.Discover,
+                            subtitle = str.t("浏览布局、推荐偏好与屏蔽管理"),
+                            onClick = { showDiscoverSettings = true }
+                        )
+                    }
+                }
+                 }
+
+                 // Section 3: Page Turn Effect
                 item(key = "settings-翻页效果", span = { GridItemSpan(maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
@@ -637,7 +655,7 @@ fun SettingsTabScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SettingsSectionHeader(str.t("翻页效果"))
-                                PageTurnType.entries.forEach { turnType ->
+                                val renderChoice: @Composable (PageTurnType) -> Unit = { turnType ->
                                     PageTurnSelectorRow(
                                         title = turnType.title,
                                         description = "",
@@ -649,6 +667,14 @@ fun SettingsTabScreen(
                                         }
                                     )
                                 }
+                                 if (twoCards) {
+                                     PageTurnType.entries.chunked(2).forEach { pair ->
+                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                             pair.forEach { turnType -> Box(Modifier.weight(1f)) { renderChoice(turnType) } }
+                                             if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                         }
+                                     }
+                                 } else PageTurnType.entries.forEach { renderChoice(it) }
                             }
                         }
                     }
@@ -664,10 +690,13 @@ fun SettingsTabScreen(
                     }
                 }
 
+
+                 }
+                 if (!workspace || group == SettingsWorkspaceGroup.Privacy) {
                 item(key = "care_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("03", "CARE", str.t("护眼与隐私"))
                 }
-                item(key = "settings-护眼与提醒", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-护眼与提醒", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
@@ -805,7 +834,7 @@ fun SettingsTabScreen(
                 }
 
                 // Section 5.5: 隐私与安全（第七轮第 6.4 条）
-                item(key = "settings-隐私与安全", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-隐私与安全", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
@@ -867,6 +896,9 @@ fun SettingsTabScreen(
                 }
 
                 // Network toolbox: proxy, DoH and DNS ordering for every source.
+
+                 }
+                 if (!workspace || group == SettingsWorkspaceGroup.Network) {
                 item(key = "network_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("04", "NETWORK", str.t("网络与数据"))
                 }
@@ -922,6 +954,7 @@ fun SettingsTabScreen(
                         )
                     }
                 }
+                 if (!twoCards && !workspace) {
                 item(key = "user_backup", span = {
                     val unpaired = (onOpenNetworkToolbox == null) != (onOpenCacheManager == null)
                     GridItemSpan(if (unpaired) maxLineSpan else 1)
@@ -940,10 +973,39 @@ fun SettingsTabScreen(
                     }
                 }
 
+                 } else {
+                     item(key = "device_transfer_entry") {
+                         SettingsNavigationCard(
+                             str.t("设备互传与备份"), WenkuSymbol.Sync,
+                             modifier = Modifier.testTag("device_transfer_entry"),
+                             onClick = { com.example.transfer.TransferManager.get(context).show() }
+                         )
+                     }
+                 }
+
+                 }
+                 if (!workspace || group == SettingsWorkspaceGroup.Accounts) {
+                 if (twoCards || workspace) {
+                     item(key = "credential_vault_entry") {
+                         SettingsNavigationCard(
+                             str.t("密码箱"), WenkuSymbol.Shield,
+                             modifier = Modifier.testTag("credential_vault_entry"),
+                             onClick = { onOpenCredentialVault?.invoke() }
+                         )
+                     }
+                 }
+                 if (workspace && onOpenSourceManager != null) {
+                     item(key = "source_manager") {
+                         SettingsNavigationCard(str.t("书源管理"), WenkuSymbol.Layers, onClick = onOpenSourceManager)
+                     }
+                 }
+
+                 }
+                 if (!workspace || group == SettingsWorkspaceGroup.About) {
                 item(key = "help_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("05", "ABOUT", str.t("帮助与关于"))
                 }
-                item(key = "settings-帮助手册", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-帮助手册", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         SettingsNavigationCard(
                             str.t("书库使用手册"), WenkuSymbol.Help,
@@ -954,6 +1016,7 @@ fun SettingsTabScreen(
                 }
 
                 // Section 8: About
+                 val softwareInfo: LazyGridScope.() -> Unit = {
                 item(key = "settings-关于", span = { GridItemSpan(maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
@@ -1034,8 +1097,10 @@ fun SettingsTabScreen(
                         }
                     }
                 }
+                 }
+                 if (!twoCards || workspace) softwareInfo()
 
-                item(key = "language_card", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "language_card", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     GlassCard(
                         modifier = Modifier.fillMaxWidth().testTag("settings_language_card"),
                         shape = PaperCrystal.Panel
@@ -1072,11 +1137,44 @@ fun SettingsTabScreen(
                         }
                     }
                 }
+                 if (twoCards && !workspace) softwareInfo()
 
 
-            }
+                 }
+
+                }
+                Row(Modifier.widthIn(max = if (workspace || twoCards || posture.isTablet) 1120.dp else AdaptiveSpec.pageContentMaxWidth)
+                    .fillMaxSize().then(observeSpine)) {
+                    if (workspace) {
+                        SettingsWorkspaceDirectory(
+                            selected = group,
+                            onSelect = { next ->
+                                if (group != next) {
+                                    scope.launch { settingsListState.scrollToItem(0) }
+                                    group = next
+                                }
+                            },
+                            modifier = Modifier.width(spine?.startWidth ?: 288.dp).fillMaxHeight()
+                                .padding(start = 16.dp, top = 16.dp, bottom = bottomClearance),
+                        )
+                        Spacer(Modifier.width(spine?.gap ?: 16.dp))
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(if (twoCards && !workspace) 2 else 1),
+                            state = settingsListState,
+                            modifier = Modifier.widthIn(max = if (workspace) 760.dp else 1120.dp)
+                                .fillMaxSize().testTag("settings_content").paperOverscroll(),
+                            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp + bottomClearance),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            content = sections,
+                        )
+                    }
+                }
             }
         }
+
 
     if (showHelpBottomSheet) {
             LibraryHelpBottomSheet(
@@ -1230,4 +1328,36 @@ private fun SettingsSectionHeader(text: String) {
         letterSpacing = 0.1.sp,
         color = adaptiveTitleColor().copy(alpha = 0.62f)
     )
+}
+
+internal enum class SettingsWorkspaceGroup(val title: String, val englishTitle: String) {
+    Appearance("外观与主题", "Appearance & theme"), Reading("阅读体验", "Reading"),
+    Privacy("护眼与隐私", "Comfort & privacy"), Network("网络与存储", "Network & storage"),
+    Accounts("书源与账号", "Sources & accounts"), About("关于与语言", "About & language"),
+}
+
+internal fun settingsUsesWorkspace(posture: WindowPosture, contentWidth: Dp): Boolean =
+    posture == WindowPosture.TABLET_LANDSCAPE && contentWidth >= 896.dp
+
+@Composable
+private fun SettingsWorkspaceDirectory(
+    selected: SettingsWorkspaceGroup,
+    onSelect: (SettingsWorkspaceGroup) -> Unit,
+    modifier: Modifier,
+) {
+    val strings = com.example.i18n.LocalStrings.current
+    Column(
+        modifier.testTag("settings_workspace_directory").verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsWorkspaceGroup.entries.forEach { section ->
+            FilterChip(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .testTag("settings_group_" + section.name),
+                selected = section == selected,
+                onClick = { onSelect(section) },
+                label = { Text(if (strings.isEnglish) section.englishTitle else section.title, style = MaterialTheme.typography.titleSmall) },
+            )
+        }
+    }
 }

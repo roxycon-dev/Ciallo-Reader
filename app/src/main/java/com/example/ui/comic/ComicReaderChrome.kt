@@ -1,5 +1,27 @@
 package com.example.ui.comic
 
+import androidx.compose.ui.layout.positionInWindow
+
+import androidx.compose.ui.platform.LocalLayoutDirection
+
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+
+import androidx.compose.ui.geometry.Offset
+
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Crop
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.wenku.SheetEdge
+import com.example.ui.wenku.rememberReaderPanelEdge
+
 import com.example.R
 import com.example.i18n.readerStringResource
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -221,7 +243,10 @@ fun ComicReaderChrome(
     previewBookKey: String? = null,
     onPairEarlier: (() -> Unit)? = null,
     onPairLater: (() -> Unit)? = null,
+    onImageSettings: (() -> Unit)? = null,
 ) {
+    val landscape = rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE ||
+        com.example.ui.wenku.LocalFoldPosture.current.isBook
     val reduceMotion = LocalReduceMotion.current
     val hudVisible = visible && panel == ComicPanel.NONE
     val chrome = rememberWenkuReaderChrome(hudVisible)
@@ -274,7 +299,9 @@ fun ComicReaderChrome(
         ComicTopBar(
             title = title, chapterTitle = chapterTitle, rim = rim,
             config = config,
-            onExit = onExit,
+            onExit = onExit, landscape = landscape,
+            onTranslate = { onConfigChange(config.copy(translationEnabled = !config.translationEnabled)) },
+            onImageSettings = onImageSettings ?: { onPanelChange(ComicPanel.SETTINGS) },
             onGodMoment = onGodMoment,
             onOpenPanel = { onPanelChange(it) },
             // 新反馈条目6：三点菜单"旋转本页 90°"入口已移除（按用户要求）；
@@ -304,7 +331,7 @@ fun ComicReaderChrome(
                     store = store, onConfigChange = onConfigChange, onOpenPanel = onPanelChange,
                     currentPage = currentPage, currentSlice = currentSlice, totalPages = totalPages,
                     spreadCount = spreadCount, currentSpread = currentSpread,
-                    config = config,
+                    config = config, effectiveMode = previewConfig.mode, landscape = landscape,
                     filmTravel = filmTravel,
                     onThumbPreview = { index, fraction ->
                         filmActive = index >= 0 && filmTravel != null
@@ -327,11 +354,11 @@ fun ComicReaderChrome(
             }
         }
         if (hudVisible && config.showThumbPreview && previewSpread in 0 until spreadCount && spreadCount > 1) {
-            val reverse = config.reversesScrubber()
-            val film = comicFilmWindow(previewSpread, spreadCount, reverse, ::spreadAt)
+            val reverse = previewConfig.reversesScrubber()
+            val film = comicFilmWindow(previewSpread, spreadCount, reverse, expanded = landscape, spreadAt = ::spreadAt)
             if (film != null) ComicFilmStrip(
                 film, loader, previewConfig, bookState, rim, bottomBarHeightPx, reverse,
-                fraction = { previewFraction.floatValue }, travel = filmTravel, active = filmActive,
+                fraction = { previewFraction.floatValue }, travel = filmTravel, active = filmActive, expanded = landscape,
             )
         }
     }
@@ -343,10 +370,12 @@ fun ComicReaderChrome(
         anchorBounds = null,
         onDismiss = onDismissPanel,
         viewportContent = true,
+        panelEdge = if (displayedPanel == ComicPanel.CROP) SheetEdge.Fade
+            else rememberReaderPanelEdge(start = displayedPanel == ComicPanel.TOC),
         viewportPageKey = displayedPanel,
         scrimAlpha = if (displayedPanel == ComicPanel.CROP) 0f else com.example.ui.wenku.WenkuTokens.Scrim.alpha,
         // Tapping the exposed page is a preview, not a request to discard this panel.
-        dismissOnScrimTap = displayedPanel != ComicPanel.SETTINGS
+        dismissOnScrimTap = landscape || displayedPanel != ComicPanel.SETTINGS
     ) {
         // Only the panel boundary samples the comic. Its controls tint the panel already underneath them.
         CompositionLocalProvider(LocalReadingGlass provides ReadingGlassStyle(ink = TextPrimary)) {
@@ -442,6 +471,9 @@ private fun ComicTopBar(
     canToggleMerge: Boolean,
     onToggleMerge: () -> Unit,
     onGodMoment: (() -> Unit)?,
+    landscape: Boolean,
+    onTranslate: () -> Unit,
+    onImageSettings: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // 收藏预设快捷应用（第 27 条）：长按"阅读设置"按钮直接弹出收藏列表一键应用
@@ -454,6 +486,7 @@ private fun ComicTopBar(
             .background(ReadingPalette.ChromeSurface)
             .border(.7.dp, rim, RoundedCornerShape(bottomStart = DesignTokens.SpaceXl, bottomEnd = DesignTokens.SpaceXl))
             .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = DesignTokens.SpaceCompact, vertical = DesignTokens.SpaceSm)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -471,6 +504,12 @@ private fun ComicTopBar(
             }
             if (onGodMoment != null) {
                 ChromeIconButton(Icons.Filled.StarOutline, "标记神回", tint = GodGold.DarkStart, onClick = onGodMoment)
+            }
+            if (landscape) {
+                ChromeIconButton(Icons.Filled.Translate, tr("翻译"), tint = if (config.translationEnabled) MintPrimary else TextPrimary, onClick = onTranslate)
+                ChromeIconButton(Icons.Filled.AutoAwesome, tr("画质增强"), onClick = onImageSettings)
+                if (canToggleMerge) ChromeIconButton(Icons.Filled.AutoStories, tr("临时合页 / 取消"), onClick = onToggleMerge)
+                ChromeIconButton(Icons.Filled.Crop, tr("手动裁边")) { onOpenPanel(ComicPanel.CROP) }
             }
             // 长按 = 收藏预设快捷应用（第 27 条）；点击 = 打开设置面板
             Box {
@@ -528,6 +567,8 @@ private fun ComicBottomBar(
     onOpenPanel: (ComicPanel) -> Unit,
     onThumbPreview: (Int, Float) -> Unit,
     filmTravel: ComicFilmTravel?,
+    effectiveMode: ComicMode,
+    landscape: Boolean,
     onPairEarlier: (() -> Unit)?,
     onPairLater: (() -> Unit)?,
     spreadAt: (Int) -> ComicSpread?,
@@ -545,12 +586,13 @@ private fun ComicBottomBar(
     onJumpToScrollFraction: ((Float) -> Unit)? = null,
     spreadAtScrollFraction: (Float) -> Int = { 0 },
 ) {
-    val reverse = config.reversesScrubber()
+    val reverse = config.copy(mode = effectiveMode).reversesScrubber()
     Column(
-        Modifier.widthIn(max = 480.dp).fillMaxWidth()
+        Modifier.widthIn(max = if (landscape) 820.dp else 480.dp).fillMaxWidth()
+            .testTag("comic_bottom_dock")
             .navigationBarsPadding()
             .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 10.dp)
     ) {
         WenkuReaderChromeLayer(chrome, visible, part = WenkuReaderChromePart.Progress) {
             val onstage by remember(chrome) {
@@ -574,7 +616,7 @@ private fun ComicBottomBar(
             val page = if (!dragging || spreadCount <= 0) currentPage
                 else (spread?.slots?.firstOrNull()?.rawIndex ?: spreadFirstRaw(selected)) + 1
             val slice = if (dragging) spread?.slots?.singleOrNull()?.slice else currentSlice
-            val bookMode = config.mode == ComicMode.DOUBLE && !scrolling
+            val bookMode = effectiveMode == ComicMode.DOUBLE && !scrolling
             val trailing = if (bookMode) spread?.slots?.lastOrNull() else null
             val endPage = trailing?.let { it.rawIndex + 1 } ?: page
             val leaves = if (endPage > page) "$page–$endPage" else page.toString()
@@ -593,7 +635,7 @@ private fun ComicBottomBar(
             val digits = totalPages.toString().length
             val pageWeight = if (bookMode) (.17f + .055f * digits).coerceAtMost(.43f)
                 else (.11f + .05f * digits).coerceAtMost(.34f)
-            val percentWeight = .18f
+            val percentWeight = if (landscape) .09f else .18f
 
             Row(
                 Modifier.fillMaxWidth().cinemaCapsule(rim)
@@ -601,9 +643,14 @@ private fun ComicBottomBar(
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (landscape) ChromeIconButton(
+                    if (reverse) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft,
+                    if (onPrevChapter != null) tr("上一章") else readerStringResource(R.string.reader_prev),
+                    onClick = onPrevChapter ?: onGoPrev,
+                )
                 val pageText = if (slice == null) "$leaves / $totalPages"
                     else "$page / $totalPages\n${slice.index + 1}/${slice.count}"
-                Text(pageText, Modifier.weight(pageWeight), color = TextPrimary,
+                Text(pageText, Modifier.weight(if (landscape) .13f else pageWeight), color = TextPrimary,
                     fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Bold,
                     lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 WenkuReaderProgressSlider(
@@ -631,13 +678,18 @@ private fun ComicBottomBar(
                     showThumbCallout = filmTravel == null,
                     valueRange = sliderRange,
                     steps = if (scrolling) 0 else (spreadCount - 2).coerceAtLeast(0),
-                    modifier = Modifier.weight(1f - pageWeight - percentWeight)
+                    modifier = Modifier.weight(if (landscape) .78f else 1f - pageWeight - percentWeight)
                         .filmTrack(filmTravel, sliderValue / sliderRange.endInclusive, reverse).semantics {
                         stateDescription = if (totalPages > 0) "$spoken，共 $totalPages 页，$percent%" else "0 / 0"
                     }
                 )
                 Text("· $percent%", Modifier.weight(percentWeight), color = TextSecondary,
                     fontSize = DesignTokens.TypeCaption, textAlign = TextAlign.End, maxLines = 1)
+                if (landscape) ChromeIconButton(
+                    if (reverse) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight,
+                    if (onNextChapter != null) tr("下一章") else readerStringResource(R.string.reader_next),
+                    onClick = onNextChapter ?: onGoNext,
+                )
             }
         }
         WenkuReaderChromeLayer(chrome, visible, part = WenkuReaderChromePart.Dock) {
@@ -645,14 +697,16 @@ private fun ComicBottomBar(
                 Modifier.fillMaxWidth().cinemaCapsule(rim)
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceXs)
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                if (!landscape) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceXs)) {
                     ChromeIconButton(if (reverse) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft, readerStringResource(R.string.reader_prev), onClick = onGoPrev)
                     if (onPrevChapter != null || onNextChapter != null) {
                         ChapterNavButton("上一$chapterNavLabel", onPrevChapter != null, Modifier.weight(1f)) { onPrevChapter?.invoke() }
                         ChapterNavButton("下一$chapterNavLabel", onNextChapter != null, Modifier.weight(1f)) { onNextChapter?.invoke() }
-                    } else if (config.mode == ComicMode.DOUBLE && !autoRead) {
-                        PairControls(onPairEarlier, onPairLater, Modifier.weight(1f))
+                    } else if (effectiveMode == ComicMode.DOUBLE && !autoRead) {
+                        PairControls(onPairEarlier, onPairLater, Modifier.weight(1f), config.doubleFirstAlone) {
+                             onConfigChange(config.copy(doubleFirstAlone = !config.doubleFirstAlone))
+                         }
                     } else {
                         Text(if (autoRead) tr("自动阅读中") else "${config.mode.label} · ${config.direction.label}",
                             color = if (autoRead) MintPrimary else TextSecondary,
@@ -661,12 +715,20 @@ private fun ComicBottomBar(
                     }
                     ChromeIconButton(if (reverse) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, readerStringResource(R.string.reader_next), onClick = onGoNext)
                 }
-                if (config.mode == ComicMode.DOUBLE && (autoRead || onPrevChapter != null || onNextChapter != null)) {
-                    PairControls(onPairEarlier, onPairLater, Modifier.fillMaxWidth())
+                if (!landscape && effectiveMode == ComicMode.DOUBLE && (autoRead || onPrevChapter != null || onNextChapter != null)) {
+                    PairControls(onPairEarlier, onPairLater, Modifier.fillMaxWidth(), config.doubleFirstAlone) {
+                         onConfigChange(config.copy(doubleFirstAlone = !config.doubleFirstAlone))
+                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     ChromeIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents)) { onOpenPanel(ComicPanel.TOC) }
+                    if (landscape) {
+                        if (effectiveMode == ComicMode.DOUBLE) PairControls(onPairEarlier, onPairLater,
+                            Modifier, cover = config.doubleFirstAlone,
+                            onCover = { onConfigChange(config.copy(doubleFirstAlone = !config.doubleFirstAlone)) })
+                        Spacer(Modifier.weight(1f))
+                    }
                     ChromeIconButton(
                         if (autoRead) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         if (autoRead) readerStringResource(R.string.reader_auto_pause) else readerStringResource(R.string.reader_auto_start),
@@ -681,10 +743,15 @@ private fun ComicBottomBar(
 }
 
 @Composable
-private fun PairControls(earlier: (() -> Unit)?, later: (() -> Unit)?, modifier: Modifier) {
+private fun PairControls(
+    earlier: (() -> Unit)?, later: (() -> Unit)?, modifier: Modifier,
+    cover: Boolean = false, onCover: (() -> Unit)? = null,
+) {
     Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         PairButton("−1", earlier)
-        Text(tr("错页微调"), color = TextSecondary, fontSize = DesignTokens.TypeCaption,
+        if (onCover != null) ChromeIconButton(Icons.Filled.AutoStories, tr("首页单独显示"),
+            tint = if (cover) MintPrimary else TextSecondary, onClick = onCover)
+        else Text(tr("错页微调"), color = TextSecondary, fontSize = DesignTokens.TypeCaption,
             modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
         PairButton("+1", later)
     }
@@ -695,7 +762,7 @@ private fun PairButton(delta: String, action: (() -> Unit)?) {
     val hint = tr("错页微调") + " " + delta
     PullOutTextButton(
         enabled = action != null, onClick = { action?.invoke() },
-        modifier = Modifier.semantics { contentDescription = hint },
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = hint },
     ) {
         Text(delta, color = if (action != null) TextPrimary else TextSecondary.copy(alpha = .4f))
     }
@@ -715,7 +782,7 @@ private fun QuickReadingMode(config: ComicReaderConfig, onChange: (ComicReaderCo
         PullOutDropdownMenu(open, { open = false }, containerColor = ReadingPalette.DialogSurface, anchorInWindow = anchor) {
             Column(Modifier.width(296.dp).padding(horizontal = 12.dp)) {
                 Text(tr("阅读模式"), color = TextSecondary, fontSize = DesignTokens.TypeCaption)
-                ModeGrid(config.mode) { onChange(config.copy(mode = it)) }
+                ModeGrid(config.mode) { onChange(config.selectMode(it)) }
                 Text(tr("阅读方向"), color = TextSecondary, fontSize = DesignTokens.TypeCaption)
                 DirectionGrid(config.direction) { onChange(config.copy(direction = it)) }
             }
@@ -953,26 +1020,46 @@ internal fun ComicSheetContainer(
     heightFraction: Float = 0.66f,
     scrollable: Boolean = true,
     glassBackdrop: Backdrop? = null,
+    start: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-    val wide = maxWidth >= 600.dp || maxWidth > maxHeight
+    val edge = rememberReaderPanelEdge(start = start)
+    val tabletPortrait = rememberWindowPosture() == WindowPosture.TABLET_PORTRAIT
+    val hinge = com.example.ui.wenku.LocalFoldPosture.current.takeIf { it.isBook }?.hinge
+    var screenOrigin by remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().onGloballyPositioned {
+        screenOrigin = it.positionInWindow()
+    }) {
+    val pane = with(density) { hinge?.let { gap ->
+        if ((edge == SheetEdge.Start) xor rtl) (gap.left - screenOrigin.x).toDp()
+        else maxWidth - (gap.right - screenOrigin.x).toDp()
+    }?.minus(DesignTokens.SpaceLg * 2) }
+    val wide = edge == SheetEdge.Start || edge == SheetEdge.End
     val sheetShape = RoundedCornerShape(DesignTokens.RadiusOverlay)
     Column(
         Modifier
             // adaptiveSheetWidth = widthIn 必须在 fillMaxWidth 之前：先钳制最大宽度再填充——
             // 反序会让 fillMaxWidth 先撑满屏宽，560dp 背景钉在左侧留出无背景空区。
             // 横屏放宽到 840dp，与阅读设置面板（第 11 条）同一套自适应规范
-            .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
+            .align(when (edge) {
+                SheetEdge.Start -> Alignment.CenterStart
+                SheetEdge.End -> Alignment.CenterEnd
+                else -> Alignment.BottomCenter
+            })
             .padding(horizontal = if (wide) DesignTokens.SpaceLg else DesignTokens.SpaceSm, vertical = DesignTokens.SpaceSm)
-            .widthIn(max = 620.dp).fillMaxWidth()
+            .widthIn(max = if (wide) comicPanelRailWidth(maxWidth, 440.dp, pane) else if (tabletPortrait) 580.dp else 560.dp).fillMaxWidth()
             .fillMaxHeight(if (wide) 0.94f else heightFraction)
             .then(LocalViewportSheetSurface.current)
+            .testTag(if (start) "comic_toc_inspector" else "comic_aux_inspector")
             .paperSurface()
             .clip(sheetShape)
             .comicPanelGlass(glassBackdrop, sheetShape)
             .border(0.5.dp, StrokeColor, sheetShape)
-            .overlayTouchShield()
+            // A side rail already shields the scrim with its pointer owner. An
+            // inner shield would consume the UP before that owner can commit.
+            .then(if (wide) Modifier else Modifier.overlayTouchShield())
     ) {
         ComicDragHeader {
             Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm), verticalAlignment = Alignment.CenterVertically) {
@@ -989,7 +1076,6 @@ internal fun ComicSheetContainer(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .navigationBarsPadding()
                 .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = DesignTokens.SpaceXl)
         ) {

@@ -17,7 +17,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalDragOrCancellation
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitVerticalDragOrCancellation
+import androidx.compose.ui.unit.isSpecified
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberAdaptiveSizing
+import com.example.ui.adaptive.rememberWindowPosture
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -335,7 +341,7 @@ fun WenkuMenuHost(
                     target = { geometry.target },
                     sourceRadiusPx = sourceRadiusPx,
                     borderlessSurface = borderlessSurface,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
                         .then(if (open) Modifier else Modifier.clearAndSetSemantics { }.wenkuBlockPointer())
                 ) {
                     // app_ui.dart:2434-2442：SingleChildScrollView(padding: EdgeInsets.all(8))。
@@ -357,10 +363,12 @@ fun WenkuMenuHost(
             val anchor = anchorBounds
             val edgePx = 24.dp.toPx()
             val area = if (anchor == null) safe else wenkuMenuArea(anchor, safe, 12.dp.toPx(), edgePx)
-            val widthPx = min(WenkuTokens.MenuWidth.toPx(), max(0f, area.width))
+            // Measure the caller's natural width (e.g. the 296dp comic mode grid)
+            // once, keeping both 8dp inner gutters and the window margin.
+            val widthPx = min(340.dp.toPx(), max(0f, area.width))
             val placeable = measurables.first().measure(
                 Constraints(
-                    minWidth = widthPx.roundToInt(),
+                    minWidth = min(200.dp.toPx(), widthPx).roundToInt(),
                     maxWidth = widthPx.roundToInt(),
                     minHeight = 0,
                     maxHeight = max(0f, area.height).roundToInt()
@@ -417,6 +425,9 @@ fun WenkuSheetHost(
     additionalBottomInsetPx: Int = 0,
     alignCenter: Boolean = false,
     wideMaxWidth: Dp = 560.dp,
+    portraitMaxWidth: Dp = Dp.Unspecified,
+    panelEdge: SheetEdge = SheetEdge.Bottom,
+    railWidth: Dp = 420.dp,
     scrimAlpha: Float = WenkuSheetBarrier.alpha,
     viewportPageKey: Any? = null,
     onDismissStarted: () -> Unit = {},
@@ -429,7 +440,13 @@ fun WenkuSheetHost(
     val clock = remember { Animatable(0f) }
     // The child may pop to another still-visible page. Do not leave the new
     // page in the old page's 'dismissing' state, or let its old drag reset it.
-    val drag = remember(viewportPageKey) { SheetDragState() }
+    val posture = rememberWindowPosture()
+    val sizing = rememberAdaptiveSizing()
+    val railSign = panelEdge.outwardSign(androidx.compose.ui.platform.LocalLayoutDirection.current)
+    val sideRail = railSign != 0f
+    val fadeOnly = panelEdge == SheetEdge.Fade
+    val centered = alignCenter && anchorBounds == null && !sideRail
+    val drag = remember(viewportPageKey, panelEdge, railSign) { SheetDragState() }
     var viewportHeight by remember { mutableFloatStateOf(0f) }
     var mounted by remember { mutableStateOf(visible) }
     // 拖拽过阈值 = Navigator.pop：宿主自己播完反向转场再移除（不依赖调用方回写 visible）。
@@ -499,7 +516,8 @@ fun WenkuSheetHost(
                     // Hold the entrance plane still; the released sheet continues straight down.
                     val start = drag.distance
                     val startDeparture = drag.departure
-                    val exit = if (viewportContent) viewportHeight else
+                    val exit = if (sideRail) currentPanelHeight + with(density) { 32.dp.toPx() }
+                        else if (viewportContent) viewportHeight else
                         currentPanelHeight + bottomClearancePx + (imeMotion?.offsetPx ?: 0f)
                     val end = maxOf(start + 1f, exit)
                     animate(start, end, initialVelocity = speed.coerceIn(0f, (end - start) * 12f),
@@ -553,29 +571,35 @@ fun WenkuSheetHost(
                 .pointerInput(Unit) { detectTapGestures { if (gesturesAllowed && allowScrimTap) currentClose {} } }
         )
         if (viewportContent) {
-            val surface = remember(drag) { Modifier.onSizeChanged { panelHeight = it.height.toFloat() } }
-            val handle = remember(drag, dismissGesturesEnabled, density.density, animated) {
-                if (!dismissGesturesEnabled) Modifier else sheetDragModifier(
+            val tracker = remember(drag) {
+                Modifier.onSizeChanged { panelHeight = (if (sideRail) it.width else it.height).toFloat() }
+            }
+            val gesture = remember(drag, dismissGesturesEnabled, density.density, animated) {
+                if (!dismissGesturesEnabled || fadeOnly) Modifier else sheetDragModifier(
                     drag = drag,
                     onDismiss = { currentClose {} },
                     animateReturn = animated,
                     velocityThresholdPx = WenkuTokens.SheetDismissVelocity * density.density,
                     panelHeight = { currentPanelHeight.takeIf { it > 0f } ?: viewportHeight },
+                    horizontalSign = railSign,
                 )
             }
-            val railSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+            // A rail owns horizontal dismissal only. Its sliders keep their first
+            // chance to consume a drag; the full-screen crop editor never moves.
+            val surface = if (sideRail) tracker.then(gesture) else tracker
+            val handle = if (sideRail) Modifier else gesture
             Box(
                 Modifier.fillMaxSize()
                     .onSizeChanged { viewportHeight = it.height.toFloat() }
                     .graphicsLayer {
                         val remaining = if (animated)
                             1f - WenkuPlaneCurve.transform(clock.value.coerceIn(0f, 1f)) else 0f
-                        val sideRail = size.width >= 600.dp.toPx() || size.width > size.height
-                        translationX = if (sideRail) railSign * size.width * remaining else 0f
-                        // The handle always pulls vertically, including on an end rail.
                         val d = drag.distance
                         val stretch = if (d < 0f) d / (1f - d / WenkuTokens.SheetUpwardStretch.toPx()) else d
-                        translationY = stretch + if (sideRail) 0f else size.height * remaining
+                        val travel = currentPanelHeight.takeIf { it > 0f } ?: railWidth.toPx()
+                        translationX = if (sideRail) railSign * ((travel + 32.dp.toPx()) * remaining + stretch) else 0f
+                        translationY = if (!sideRail && !fadeOnly) stretch + size.height * remaining else 0f
+                        alpha = if (fadeOnly) (1f - remaining) * (1f - drag.departure) else 1f
                     }
                     .then(if (open) Modifier else Modifier.clearAndSetSemantics { }.wenkuBlockPointer())
             ) {
@@ -588,6 +612,7 @@ fun WenkuSheetHost(
             }
             return@Box
         }
+        val sheetFrame = remember { SheetFrame() }
         Layout(
             content = {
                 Box(
@@ -610,9 +635,14 @@ fun WenkuSheetHost(
                             val stretch = if (distance < 0f) {
                                 distance / (1f - distance / WenkuTokens.SheetUpwardStretch.toPx())
                             } else distance
-                            val lift = (imeMotion?.offsetPx ?: 0f) *
-                                (if (alignCenter && anchorBounds == null) .5f else 1f)
-                            translationY = stretch + planeOffset - lift
+                            if (sideRail) {
+                                translationX = railSign * (stretch + (size.width + 32.dp.toPx()) * (1f - planeProgress))
+                                translationY = 0f
+                            } else {
+                                val lift = sheetImeTranslation(imeMotion?.offsetPx ?: 0f,
+                                    sheetFrame.headroom, centered)
+                                translationY = stretch + planeOffset - lift
+                            }
                         }
                         // motion_ui.dart:1171-1176：SizeTransition(sizeFactor = ease, axisAlignment = 1)。
                         .drawWithContent {
@@ -629,14 +659,14 @@ fun WenkuSheetHost(
                             }
                         }
                         .then(if (open) Modifier else Modifier.clearAndSetSemantics { }.wenkuBlockPointer())
-                        .onSizeChanged { panelHeight = it.height.toFloat() }
+                        .onSizeChanged { panelHeight = (if (sideRail) it.width else it.height).toFloat() }
                         .then(
                             if (dismissGesturesEnabled) sheetDragModifier(
                                 drag = drag,
                                 onDismiss = { currentClose {} },
                                 animateReturn = animated,
                                 velocityThresholdPx = WenkuTokens.SheetDismissVelocity * density.density,
-                                panelHeight = { currentPanelHeight }
+                                panelHeight = { currentPanelHeight }, horizontalSign = railSign
                             ) else Modifier
                         )
                 ) {
@@ -646,7 +676,8 @@ fun WenkuSheetHost(
                         LocalCatalogDialogOverlay provides null,
                         LocalCatalogDialogFace provides coverMotion
                     ) {
-                        WenkuSheetSurface(grabber = grabber) { if (animated) WenkuContentClock(clock.asState(), content) else content() }
+                        WenkuSheetSurface(grabber = grabber && !sideRail && !centered,
+                            modifier = if (sideRail) Modifier.fillMaxSize() else Modifier) { if (animated) WenkuContentClock(clock.asState(), content) else content() }
                     }
                 }
             },
@@ -655,8 +686,11 @@ fun WenkuSheetHost(
             // app_ui.dart:2465-2494：宽度 min(440, safe.width - 24)，下沿贴锚点底边。
             val safe = wenkuSafeRect(constraints, insets, this, layoutDirection)
             val cap = when {
-                safe.width >= 840.dp.toPx() -> wideMaxWidth
-                safe.width >= 600.dp.toPx() -> 560.dp
+                sideRail -> railWidth
+                centered && posture.isTablet -> if (posture == WindowPosture.TABLET_LANDSCAPE) 560.dp else 520.dp
+                posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.PHONE_LANDSCAPE ->
+                    minOf(wideMaxWidth, sizing.sheetMaxWidthLandscape)
+                posture.isTablet -> if (portraitMaxWidth.isSpecified) portraitMaxWidth else sizing.sheetMaxWidth
                 else -> 440.dp
             }
             val widthPx = min(cap.toPx(), max(0f, safe.width - 24.dp.toPx()))
@@ -666,14 +700,21 @@ fun WenkuSheetHost(
                 Constraints(
                     minWidth = widthPx.roundToInt(),
                     maxWidth = widthPx.roundToInt(),
-                    minHeight = 0,
+                    minHeight = if (sideRail) maxHeightPx.roundToInt() else 0,
                     maxHeight = maxHeightPx.roundToInt()
                 )
             )
-            val left = safe.center.x - widthPx / 2f
-            // 登录类弹窗要求垂直居中（键盘弹起时随 safe 区上移）；默认仍贴底。
-            val centeredTop = safe.top + max(0f, (bottomEdge - safe.top - placeable.height) / 2f)
-            val top = if (alignCenter && anchorBounds == null) centeredTop else bottomEdge - placeable.height
+            val left = when {
+                railSign < 0f -> safe.left + 12.dp.toPx()
+                railSign > 0f -> safe.right - 12.dp.toPx() - placeable.width
+                else -> safe.center.x - placeable.width / 2f
+            }
+            val top = when {
+                sideRail -> safe.top + 12.dp.toPx()
+                centered -> safe.top + max(0f, (bottomEdge - safe.top - placeable.height) / 2f)
+                else -> bottomEdge - placeable.height
+            }
+            sheetFrame.headroom = (top - safe.top).coerceAtLeast(0f)
             layout(constraints.maxWidth, constraints.maxHeight) {
                 placeable.place(left.roundToInt(), top.roundToInt())
             }
@@ -917,7 +958,7 @@ private fun wenkuMenuCurrentRect(raw: Float, anchor: Rect, target: Rect): Rect {
     val width = wenkuLerp(anchor.width, target.width, widthProgress)     // :765-770
     val height = wenkuLerp(anchor.height, target.height, heightProgress) // :766-770
     val growsDown = target.center.y >= anchor.center.y             // motion_ui.dart:771
-    val left = lerped.right - width                                // motion_ui.dart:773
+    val left = if (target.center.x >= anchor.center.x) lerped.left else lerped.right - width
     val top = if (growsDown) lerped.top else lerped.bottom - height // motion_ui.dart:774
     return Rect(left, top, left + width, top + height)
 }
@@ -956,7 +997,7 @@ private fun wenkuSafeRect(
 /** `_GlassMenuPlacement.available`（app_ui.dart:2541-2546）。 */
 private fun wenkuMenuArea(anchor: Rect, safe: Rect, insetPx: Float, edgePx: Float): Rect {
     val left = safe.left + min(insetPx, safe.width / 2f)
-    val top = min(safe.top + min(insetPx, safe.height / 2f), max(0f, anchor.top))
+    val top = safe.top + min(insetPx, safe.height / 2f)
     return Rect(left, top, left + max(0f, safe.width - edgePx), top + max(0f, safe.height - edgePx))
 }
 
@@ -965,9 +1006,10 @@ private fun wenkuMenuArea(anchor: Rect, safe: Rect, insetPx: Float, edgePx: Floa
  * `preferBelow = false`（showGlassMenu 默认值，app_ui.dart:2050-2051、2411）：
  * 横向贴锚点右边，纵向优先从 anchor.top 向下，放不下再翻到 anchor.bottom 上方。
  */
-private fun wenkuMenuTargetRect(anchor: Rect, child: Size, area: Rect): Rect {
+internal fun wenkuMenuTargetRect(anchor: Rect, child: Size, area: Rect): Rect {
     val maxLeft = max(area.left, area.right - child.width)
-    val x = (anchor.right - child.width).coerceIn(area.left, maxLeft)
+    val edge = if (anchor.center.x < area.center.x) anchor.left else anchor.right - child.width
+    val x = edge.coerceIn(area.left, maxLeft)
     val below = anchor.top
     val rawY = if (below + child.height <= area.bottom) below else anchor.bottom - child.height
     val y = rawY.coerceIn(area.top, max(area.top, area.bottom - child.height))
@@ -1000,6 +1042,13 @@ private fun Modifier.wenkuPointerGate(
         }
     }
 }
+
+private class SheetFrame { var headroom = 0f }
+
+/** The IME endpoint already constrains the measured child; clamp the *animated*
+ * paint offset as well, notably when the keyboard closes or rotates mid-frame. */
+internal fun sheetImeTranslation(liveIme: Float, headroom: Float, centered: Boolean): Float =
+    (liveIme.coerceAtLeast(0f) * if (centered) .5f else 1f).coerceAtMost(headroom.coerceAtLeast(0f))
 
 private class SheetDragState {
     var distance by mutableFloatStateOf(0f)
@@ -1111,8 +1160,9 @@ private fun sheetDragModifier(
     onDismiss: () -> Unit,
     animateReturn: Boolean,
     velocityThresholdPx: Float,
-    panelHeight: () -> Float
-): Modifier = Modifier.pointerInput(drag, velocityThresholdPx, animateReturn) {
+    panelHeight: () -> Float,
+    horizontalSign: Float = 0f
+): Modifier = Modifier.pointerInput(drag, velocityThresholdPx, animateReturn, horizontalSign) {
     coroutineScope {
         val tracker = VelocityTracker()
         try {
@@ -1120,12 +1170,23 @@ private fun sheetDragModifier(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 if (drag.predicting || drag.dismissVelocity != null) return@awaitEachGesture
                 var distance = 0f
-                val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                    // 算上触摸阈值内的位移，让折返时仍以按下的位置为起点。
-                    if (drag.predicting) return@awaitVerticalTouchSlopOrCancellation
-                    distance = overSlop + viewConfiguration.touchSlop.withSign(change.positionChange().y)
-                    change.consume()
-                } ?: return@awaitEachGesture
+                val horizontal = horizontalSign != 0f
+                val start = if (horizontal) {
+                    awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                        if (!drag.predicting) {
+                            distance = (overSlop + viewConfiguration.touchSlop.withSign(change.positionChange().x)) * horizontalSign
+                            change.consume()
+                        }
+                    }
+                } else {
+                    awaitVerticalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                        if (!drag.predicting) {
+                            distance = overSlop + viewConfiguration.touchSlop.withSign(change.positionChange().y)
+                            change.consume()
+                        }
+                    }
+                }
+                if (start == null) return@awaitEachGesture
                 if (drag.predicting) return@awaitEachGesture
                 drag.pointerDragging = true
                 drag.generation++
@@ -1140,9 +1201,10 @@ private fun sheetDragModifier(
                 var pointer = start.id
                 var released = false
                 while (true) {
-                    val change = awaitVerticalDragOrCancellation(pointer) ?: break
+                    val change = (if (horizontal) awaitHorizontalDragOrCancellation(pointer)
+                        else awaitVerticalDragOrCancellation(pointer)) ?: break
                     // 局部坐标会随面板一起移动，用同一事件内的差值计算位移和抬手速度。
-                    distance += change.positionChange().y
+                    distance += if (horizontal) change.positionChange().x * horizontalSign else change.positionChange().y
                     tracker.addPosition(change.uptimeMillis, Offset(0f, distance))
                     if (!change.pressed) {
                         released = true
@@ -1229,9 +1291,13 @@ fun WenkuSheetDialog(
     grabber: Boolean = true,
     dismissGesturesEnabled: Boolean = true,
     fitKeyboard: Boolean = false,
+    centerTabletKeyboard: Boolean = true,
     alignCenter: Boolean = false,
     requestDismiss: Boolean = false,
     wideMaxWidth: Dp = 560.dp,
+    portraitMaxWidth: Dp = Dp.Unspecified,
+    panelEdge: SheetEdge = SheetEdge.Bottom,
+    railWidth: Dp = 420.dp,
     dismissOnScrimTap: Boolean = true,
     onDismissStarted: () -> Unit = {},
     content: @Composable () -> Unit
@@ -1307,7 +1373,8 @@ fun WenkuSheetDialog(
                 onDismissStarted = ::beginDismiss,
                 dismissGesturesEnabled = dismissGesturesEnabled,
                 additionalBottomInsetPx = bottomInset,
-                alignCenter = alignCenter,
+                alignCenter = alignCenter || (fitKeyboard && centerTabletKeyboard && rememberWindowPosture().isTablet && panelEdge == SheetEdge.Bottom),
+                panelEdge = panelEdge, railWidth = railWidth, portraitMaxWidth = portraitMaxWidth,
                 wideMaxWidth = wideMaxWidth,
                 modifier = Modifier.fillMaxSize()
             ) {

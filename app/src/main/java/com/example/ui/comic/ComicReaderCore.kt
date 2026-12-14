@@ -1,5 +1,17 @@
 package com.example.ui.comic
 
+import androidx.compose.foundation.gestures.detectTapGestures
+
+import androidx.compose.foundation.layout.fillMaxHeight
+
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.wenku.LocalFoldPosture
+
 import kotlinx.coroutines.flow.map
 import com.example.i18n.tr
 
@@ -251,7 +263,12 @@ fun ComicReaderCore(
         return
     }
     val minimal = com.example.ui.components.LocalRenderQuality.current.minimal
-    var config by remember(bookKey) { mutableStateOf(effective.config) }
+    val posture = rememberWindowPosture()
+    val tablet = posture == WindowPosture.TABLET_PORTRAIT ||
+        posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.FOLDABLE_HINGE
+    val wideSpread = posture == WindowPosture.TABLET_LANDSCAPE || LocalFoldPosture.current.isBook
+    var userConfig by remember(bookKey) { mutableStateOf(effective.config) }
+    val config = remember(userConfig, wideSpread, tablet) { userConfig.forViewport(wideSpread, tablet) }
     var bookState by remember(bookKey, pages.firstOrNull()?.id) {
         val saved = store.loadBookState(bookKey ?: "")
         mutableStateOf(if (saved.lastChapterSig != null && saved.lastChapterSig != pages.firstOrNull()?.id)
@@ -267,14 +284,14 @@ fun ComicReaderCore(
             persistJob?.cancel()
             if (!needsFlush) return@onDispose
             if (bookKey != null) {
-                if (perBookConfig) store.saveBookConfig(bookKey, config)
-                else store.saveGlobalConfig(config)
-            } else store.saveGlobalConfig(config)
+                if (perBookConfig) store.saveBookConfig(bookKey, userConfig)
+                else store.saveGlobalConfig(userConfig)
+            } else store.saveGlobalConfig(userConfig)
         }
     }
     fun persistConfig(requestedConfig: ComicReaderConfig, immediate: Boolean = false) {
         val newConfig = requestedConfig.normalized()
-        config = newConfig
+        userConfig = newConfig
         persistJob?.cancel()
         if (immediate) {
             if (perBookConfig && bookKey != null) store.saveBookConfig(bookKey, newConfig)
@@ -285,9 +302,9 @@ fun ComicReaderCore(
         } else {
             persistJob = scope.launch {
                 delay(250)
-                if (perBookConfig && bookKey != null) store.saveBookConfig(bookKey, config)
+                if (perBookConfig && bookKey != null) store.saveBookConfig(bookKey, userConfig)
                 else {
-                    store.saveGlobalConfig(config)
+                    store.saveGlobalConfig(userConfig)
                     if (bookKey != null) store.clearBookConfig(bookKey)
                 }
             }
@@ -295,19 +312,21 @@ fun ComicReaderCore(
     }
 
     fun updateConfig(transform: (ComicReaderConfig) -> ComicReaderConfig, immediate: Boolean = false) {
-        persistConfig(transform(config), immediate)
+        persistConfig(transform(userConfig), immediate)
     }
 
     // 滤镜滑条节流：拖动中每个 tick 都改 config 会让阅读页按新指纹逐次重解码+全管线
     // 重算（2800px×数十次）。displayConfig 落后 config 250ms——滑条拖动期间只有
     // 设置面板里的小图预览（loadPreview 540px）实时，松手静止后阅读页才重算一次
-    var requestedDisplayConfig by remember(bookKey) { mutableStateOf(config) }
+    var requestedDisplayConfig by remember(bookKey) { mutableStateOf(userConfig) }
     val activeTouchZones = if (previewTouchActive) previewTouchZones else config.zonesForCurrentMode()
     val gestureConfig = config.copy(touchZones = activeTouchZones, touchZoneProfiles = emptyMap())
-    val currentDisplayConfig = requestedDisplayConfig.copy(
+    val currentDisplayConfig = requestedDisplayConfig.forViewport(wideSpread, tablet).copy(
         mode = config.mode, direction = config.direction, pageAnim = config.pageAnim,
         webtoonSnap = config.webtoonSnap, touchZones = activeTouchZones,
         gestureSwipe = config.gestureSwipe, gestureEdgeSwipe = config.gestureEdgeSwipe,
+        gesturePinchClose = config.gesturePinchClose, webtoonLandscapeWidth = config.webtoonLandscapeWidth,
+        fit = config.fit, doubleFirstAlone = config.doubleFirstAlone, doubleGapDp = config.doubleGapDp,
     )
     val displayConfig = (if (minimal) currentDisplayConfig.copy(
         pageAnim = ComicPageAnim.NONE, enhanceMode = ComicEnhanceMode.OFF, filterSharpen = 0,
@@ -316,7 +335,7 @@ fun ComicReaderCore(
         sceneEffect = false, bgType = if (requestedDisplayConfig.bgType == ComicBgType.PAPER || requestedDisplayConfig.bgType == ComicBgType.DYNAMIC) ComicBgType.BLACK else requestedDisplayConfig.bgType,
     ) else currentDisplayConfig)
     LaunchedEffect(bookKey) {
-        snapshotFlow { config }
+        snapshotFlow { userConfig }
             .debounce(250)
             .collect { requestedDisplayConfig = it }
     }
@@ -417,13 +436,15 @@ fun ComicReaderCore(
     val layoutBookState = if (verticalMode) bookState.copy(mergeAnchors = emptySet()) else bookState
     val viewport = touchViewport?.let { SizeI(it.width.roundToInt(), it.height.roundToInt()) }
     val chapterSig = toc.getOrNull(currentChapterIndex)?.id ?: pages.firstOrNull()?.id
-    // Session-only: returning to this chapter restores its correction without
-    // ever applying it to another chapter or changing the user's book settings.
-    val pairingKey = chapterSig to pages.firstOrNull()?.id
-    val pairingAnchors = remember(bookKey, config.doubleFirstAlone, config.mode) {
-        androidx.compose.runtime.mutableStateMapOf<Pair<String?, String?>, Int>()
+    // Keep corrections per chapter identity, first image and the chosen cover convention.
+    val firstPage = pages.firstOrNull()?.id
+    var pairingAnchor by remember(bookKey, chapterSig, firstPage, config.doubleFirstAlone) {
+        mutableStateOf(
+            if (bookKey != null && chapterSig != null && firstPage != null)
+                store.loadPairingAnchor(bookKey, chapterSig, firstPage, config.doubleFirstAlone)
+            else null
+        )
     }
-    val pairingAnchor = pairingAnchors[pairingKey]
     val layout = remember(pairingAnchor, config.mode, config.direction, config.doubleFirstAlone, config.splitWide,
         config.splitReverse, config.splitPosition, pages, sizes, layoutBookState.mergeAnchors,
         config.paginateLongImages, config.fit, config.bookRotation, bookState.pageRotations, viewport) {
@@ -735,12 +756,19 @@ fun ComicReaderCore(
     CompositionLocalProvider(LocalComicTranslationEpoch provides translationEpoch,
         LocalComicLeaves provides leaves,
         LocalComicChapterMotion provides chapterTravel) {
+    val readerFold = LocalFoldPosture.current
+    var stageViewport by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     BoxWithConstraints(
-        modifier
-            .fillMaxSize()
+        modifier.fillMaxSize().onGloballyPositioned {
+            stageViewport = androidx.compose.ui.geometry.Rect(it.positionInWindow(),
+                Size(it.size.width.toFloat(), it.size.height.toFloat()))
+        }
     ) {
         val containerW = constraints.maxWidth.toFloat()
-        val containerH = constraints.maxHeight.toFloat()
+        val tabletop = stageViewport?.let(readerFold::tabletopGutter)
+            ?.takeIf { it.top > 0f && it.bottom < constraints.maxHeight }
+        val containerH = tabletop?.top ?: constraints.maxHeight.toFloat()
+        val paneFraction = containerH / constraints.maxHeight.coerceAtLeast(1)
 
         ComicReaderBackground(
             bgType = displayConfig.bgType,
@@ -781,7 +809,7 @@ fun ComicReaderCore(
         }
         // GL 引擎完全不挂 graphicsLayer（连 alpha=1 的合成层也不给，规避 Surface 异常）
         Box(
-            Modifier.fillMaxSize().onGloballyPositioned {
+            Modifier.fillMaxWidth().fillMaxHeight(paneFraction).onGloballyPositioned {
                 if (!verticalMode) {
                     touchWindowOrigin = it.positionInWindow()
                     touchViewport = androidx.compose.ui.geometry.Rect(touchWindowOrigin, Size(it.size.width.toFloat(), it.size.height.toFloat()))
@@ -860,6 +888,17 @@ fun ComicReaderCore(
         }
         }
 
+        // In tabletop posture the upper physical pane displays the page. The lower pane
+        // is a blank thumb-accessible console (edges turn, centre/corners open the dock).
+        if (tabletop != null && !panelShown) {
+            val console = (1f - tabletop.bottom / constraints.maxHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
+            val latestTap by rememberUpdatedState(gestureCallbacks.onTapZone)
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(console)
+                .testTag("comic_tabletop_console").pointerInput(Unit) {
+                    detectTapGestures { point -> latestTap(point, Size(size.width.toFloat(), size.height.toFloat())) }
+                })
+        }
+
         // 场景特效层（与声音独立）
         if (!minimal && readerResumed && config.sceneEffect && config.scene != ComicScene.NONE) {
             ComicSceneEffectOverlay(scene = config.scene, modifier = Modifier.fillMaxSize())
@@ -882,6 +921,9 @@ fun ComicReaderCore(
         val translationStatusBottom = with(LocalDensity.current) {
             if (controlsVisible) maxOf(96.dp, readerBottomBarHeightPx.toDp() + DesignTokens.SpaceMd) else 96.dp
         }
+        val statusModifier = if (wideSpread) Modifier.align(Alignment.TopCenter)
+            .statusBarsPadding().padding(top = if (controlsVisible) 78.dp else 12.dp)
+        else Modifier.align(Alignment.BottomCenter).padding(bottom = translationStatusBottom)
         // Translation progress only follows the visible page, not background prefetch.
         val modelStatus = when (val status = translationModelState) {
             com.example.mangatranslate.TranslateModelManager.DownloadState.Ready -> null
@@ -891,7 +933,7 @@ fun ComicReaderCore(
         }
         if (config.translationEnabled && modelStatus != null && !panelShown) {
             Text(modelStatus, color = Color.White, fontSize = DesignTokens.TypeCaption,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = translationStatusBottom, start = DesignTokens.SpaceXl, end = DesignTokens.SpaceXl)
+                modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
                     .clickableNoRipple { settingsInitialTab = 3; panel = ComicPanel.SETTINGS }.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceMd))
         }
@@ -902,9 +944,7 @@ fun ComicReaderCore(
         val currentTranslationBusy = currentTranslationKeys.firstOrNull { it in translatingPages }
         if (config.translationEnabled && currentTranslationBusy != null && !panelShown) {
             Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = translationStatusBottom)
+                statusModifier
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
                     .background(Color(0xB3141416))
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = 7.dp)
@@ -916,7 +956,7 @@ fun ComicReaderCore(
         if (config.translationEnabled && currentFailure != null && currentTranslationBusy == null && !panelShown) {
             val action = if (currentFailure.retryable) tr("点按重试") else tr("点按检查设置")
             Text("${currentFailure.description} · $action", color = Color.White, fontSize = DesignTokens.TypeCaption,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = translationStatusBottom, start = DesignTokens.SpaceXl, end = DesignTokens.SpaceXl)
+                modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
                     .clickableNoRipple {
                         if (currentFailure.retryable) {
@@ -928,7 +968,7 @@ fun ComicReaderCore(
         val currentNotice = currentTranslationKeys.firstNotNullOfOrNull { translationNotices[it] }
         if (config.translationEnabled && currentNotice != null && currentFailure == null && currentTranslationBusy == null && !panelShown) {
             Text(currentNotice, color = Color.White, fontSize = DesignTokens.TypeCaption,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = translationStatusBottom, start = DesignTokens.SpaceXl, end = DesignTokens.SpaceXl)
+                modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
                     .clickableNoRipple { settingsInitialTab = 3; panel = ComicPanel.SETTINGS }.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceMd))
         }
@@ -965,12 +1005,17 @@ fun ComicReaderCore(
             lastHalf = ComicSplitHalf.FULL
             lastSlice = 0f
             if (pairingAnchor == target) currentSpread = layout.spreadOfRawPage(target)
-            else pairingAnchors[pairingKey] = target
+            else {
+                pairingAnchor = target
+                if (bookKey != null && chapterSig != null && firstPage != null)
+                    store.savePairingAnchor(bookKey, chapterSig, firstPage, config.doubleFirstAlone, target)
+            }
         }
     }
     CompositionLocalProvider(LocalComicLeaves provides leaves) {
     ComicReaderChrome(
         onPairEarlier = adjustPair(-1), onPairLater = adjustPair(1),
+        onImageSettings = { settingsInitialTab = 2; panel = ComicPanel.SETTINGS },
         visible = controlsVisible,
         panel = panel,
         onPanelChange = { if (it == ComicPanel.NONE) settingsInitialTab = 0; panel = it },
@@ -985,16 +1030,16 @@ fun ComicReaderCore(
         totalPages = totalPages,
         spreadCount = spreadCount,
         currentSpread = currentSpread,
-        config = config,
+        config = userConfig,
         store = store,
         perBookConfig = perBookConfig,
         onPerBookConfigChange = { enabled ->
             persistJob?.cancel()
             perBookConfig = enabled
-            if (enabled && bookKey != null) store.saveBookConfig(bookKey, config)
+            if (enabled && bookKey != null) store.saveBookConfig(bookKey, userConfig)
             else if (bookKey != null) {
                 store.clearBookConfig(bookKey)
-                config = store.loadGlobalConfig()
+                userConfig = store.loadGlobalConfig()
             }
         },
         onDownloadTranslationModels = {
@@ -1070,14 +1115,15 @@ fun ComicReaderCore(
             else TouchZone(id = "default$index", left = index / 3f, top = 0f, right = (index + 1) / 3f, bottom = 1f, tap = tap)
         }
         val axis = (if (zoneVertical) touchViewport?.height else touchViewport?.width)?.div(context.resources.displayMetrics.density) ?: 400f
-        androidx.compose.runtime.key(config.touchProfileKey) {
-        com.example.ui.reader.TouchZoneEditor(config.zonesForCurrentMode(), defaults(config), comicTurnTravel(axis, 1f),
+        androidx.compose.runtime.key(userConfig.touchProfileKey) {
+        val defaultZones = if (tablet && userConfig.tabletGrip) comicTabletTouchZones(config.direction == ComicDirection.RTL) else defaults(config)
+        com.example.ui.reader.TouchZoneEditor(userConfig.zonesForCurrentMode(), defaultZones, comicTurnTravel(axis, 1f),
             comic = true, vertical = zoneVertical, reverse = reverse,
             modeLabel = if (verticalMode) config.mode.label else "${config.mode.label} · ${config.direction.label} · ${config.pageAnim.label}",
             allowCalibration = !verticalMode,
             viewportInWindow = touchViewport,
             onPreview = { draft, active -> previewTouchZones = draft; previewTouchActive = active; controlsVisible = false; panel = ComicPanel.NONE },
-            onSave = { zones -> persistConfig(config.withTouchZones(zones), immediate = true) },
+            onSave = { zones -> persistConfig(userConfig.withTouchZones(zones), immediate = true) },
             onDismiss = { previewTouchActive = false; showTouchEditor = false; controlsVisible = false; panel = ComicPanel.NONE })
         }
     }
@@ -1903,15 +1949,30 @@ private fun ComicVerticalList(
         onNext = { onNextChapter?.invoke() },
     )
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val viewportConfig = LocalConfiguration.current
+    val fold = LocalFoldPosture.current
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    var artworkViewport by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val artWidth = comicStripWidth(maxWidth, maxHeight,
+            viewportConfig.screenWidthDp >= 600 && viewportConfig.screenWidthDp > viewportConfig.screenHeightDp,
+            config.webtoonLandscapeWidth)
+        val foldGutter = artworkViewport?.let(fold::bookGutter)
+        val physicalPadding = comicStripPadding(maxWidth, artWidth, foldGutter?.let { with(density) { it.left.toDp() to it.right.toDp() } }, rtl)
         LazyColumn(
             state = listState,
+            contentPadding = PaddingValues(
+                start = if (rtl) physicalPadding.second else physicalPadding.first,
+                end = if (rtl) physicalPadding.first else physicalPadding.second,
+            ),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 820.dp)
                 .fillMaxSize()
+                .testTag("comic_vertical_canvas")
                 .onGloballyPositioned {
-                    onTouchViewport(androidx.compose.ui.geometry.Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat())))
+                    val bounds = androidx.compose.ui.geometry.Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
+                    artworkViewport = bounds
+                    onTouchViewport(bounds)
                 }
                 .then(chapterEdge.comicEdgeSwipe(config.gestureEdgeSwipe,
                     zoomed = { zoomState.scale > 1.01f }, zones = config.touchZones, onTrigger = gestureCallbacks.onEdgeBack))
@@ -1984,6 +2045,7 @@ private fun ComicVerticalItem(
     Box(
         Modifier
             .fillMaxWidth()
+            .testTag("comic_vertical_art_${spread.firstRawIndex}")
             .padding(horizontal = if (config.mode == ComicMode.WEBTOON) 0.dp else DesignTokens.SpaceXs),
         contentAlignment = Alignment.Center
     ) {

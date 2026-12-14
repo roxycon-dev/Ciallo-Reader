@@ -1,5 +1,9 @@
 package com.example.ui.wenku
 
+import androidx.compose.foundation.layout.widthIn
+import com.example.ui.adaptive.rememberWindowPosture
+import androidx.compose.foundation.layout.Spacer
+import com.example.ui.adaptive.WindowPosture
 import com.example.R
 import com.example.i18n.readerStringResource
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -268,10 +272,17 @@ fun ArchiveShelf(
         shelfBooks.getOrNull(activeIndex)?.let { ArchiveShelfMemory.remember(scopeKey, it.id) }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val viewportWidth = minOf(maxWidth, METRICS_MAX_VIEWPORT)
-        val metrics = remember(viewportWidth, density.density) {
-            ShelfMetrics.of(viewportWidth.value, density.density)
+    val shelfPosture = rememberWindowPosture()
+    BoxWithConstraints(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val split = showChrome && shelfPosture == WindowPosture.TABLET_LANDSCAPE && maxWidth >= 760.dp
+        val wide = shelfPosture == WindowPosture.TABLET_PORTRAIT || shelfPosture == WindowPosture.FOLDABLE_HINGE
+        val viewportWidth = when {
+            split -> (maxWidth - 24.dp) * .62f
+            wide -> minOf(maxWidth * .92f, 960.dp)
+            else -> minOf(maxWidth, METRICS_MAX_VIEWPORT)
+        }
+        val metrics = remember(viewportWidth, density.density, split) {
+            ShelfMetrics.of(viewportWidth.value, density.density, compact = split)
         }
     // Reference rowHeight keeps a 60dp ink band below the shelf; inside this app that band
     // pushes the caption under the dock, so the drawing box keeps the 10px shadow tail plus 12dp.
@@ -489,10 +500,7 @@ fun ArchiveShelf(
             else centre(bookIndex)
         }
 
-        Column(
-            modifier = Modifier.align(Alignment.Center).width(viewportWidth),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+        val scene: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -671,6 +679,9 @@ fun ArchiveShelf(
                 )
             }
 
+        }
+        val caption: @Composable (Modifier) -> Unit = { captionModifier ->
+            Column(captionModifier) {
             if (showChrome) {
                 ArchiveShelfCaption(
                     book = shelfBooks[activeIndex],
@@ -684,6 +695,8 @@ fun ArchiveShelf(
                         { centre((activeIndex + 1) % shelfBooks.size) }
                     } else null,
                     onOpen = { openBook(shelfBooks[activeIndex]) },
+                    tabletop = split,
+                    edgeSteps = split || wide,
                     onManage = onManage?.let { manage -> {
                         if (fold?.acceptsInput != false && !openingLocked) manage(shelfBooks[activeIndex])
                     } }
@@ -695,6 +708,24 @@ fun ArchiveShelf(
                 }
             }
         }
+        }
+        if (split) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(viewportWidth)) { scene() }
+                Spacer(Modifier.width(24.dp))
+                WenkuGlassSurface(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    tint = colors.panel.copy(alpha = .96f),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                ) { caption(Modifier.fillMaxWidth()) }
+            }
+        } else {
+            Column(Modifier.width(viewportWidth), horizontalAlignment = Alignment.CenterHorizontally) {
+                scene()
+                caption(Modifier.fillMaxWidth())
+            }
+        }
+
     }
 }
 
@@ -712,7 +743,9 @@ private fun ArchiveShelfCaption(
     onPrevious: (() -> Unit)?,
     onNext: (() -> Unit)?,
     onOpen: () -> Unit,
-    onManage: (() -> Unit)?
+    onManage: (() -> Unit)?,
+    tabletop: Boolean = false,
+    edgeSteps: Boolean = false,
 ) {
     val colors = wenkuColors()
     val str = com.example.i18n.LocalStrings.current
@@ -770,10 +803,15 @@ private fun ArchiveShelfCaption(
                 modifier = Modifier.size(20.dp)
             )
         }
+        if (tabletop) {
+            WenkuPillButton(str.t("继续阅读"), onClick = onOpen, primary = true,
+                modifier = Modifier.fillMaxWidth())
+        }
         if (count > 1) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                horizontalArrangement = if (edgeSteps) androidx.compose.foundation.layout.Arrangement.SpaceBetween
+                    else androidx.compose.foundation.layout.Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ShelfStepButton(
@@ -817,7 +855,7 @@ private fun ShelfStepButton(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier
-            .size(36.dp)
+            .size(48.dp)
             .background(colors.ink.copy(alpha = if (enabled) .06f else .025f), CircleShape),
         tint = colors.ink.copy(alpha = .82f),
         glyphSize = 17.dp,
@@ -882,10 +920,12 @@ private class ShelfMetrics(
     val edgeSlots: Int
 ) {
     companion object {
-        fun of(widthDp: Float, density: Float): ShelfMetrics {
+        fun of(widthDp: Float, density: Float, compact: Boolean = false): ShelfMetrics {
             val spine = (widthDp * .043f).coerceIn(14f, 18f)
-            val pitch = spine + 11f
-            val cover = (widthDp * .32f).coerceIn(100f, 128f)
+            // A desktop display bay should show individual books, not repeated rows
+            // of indistinguishable spines. Touch, drawing and return use this same pitch.
+            val pitch = if (compact) com.example.ui.shelf.shelfDisplayPitch(widthDp) else spine + 11f
+            val cover = (widthDp * .32f).coerceIn(100f, if (compact) 109f else 128f)
             val body = (cover - 20f) * 166f / 118f + 54f
             val baseY = -cover * METRICS_DEPTH_Y + body * .60f + 12f
             val rowHeight = baseY + body + 60f

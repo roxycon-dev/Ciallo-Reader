@@ -55,12 +55,7 @@ fun LibraryWelcomeScreen(
     val colors = MaterialTheme.colorScheme
     // The host owns the wallpaper. Only controls have a glass substrate.
     WenkuLoadedContentSequence(modifier = Modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxSize().paperOverscroll().verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
+        @Composable fun intro() {
             Image(
                 painterResource(MascotSpriteSheet.idleDrawable), contentDescription = "Roxy",
                 modifier = Modifier.wenkuReveal(0).size(120.dp)
@@ -74,11 +69,15 @@ fun LibraryWelcomeScreen(
                 modifier = Modifier.wenkuReveal(1).widthIn(max = 420.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+        }
+        @Composable fun localImport() {
             Spacer(Modifier.height(28.dp))
             WelcomeAction(
                 "welcome_import_local_card", 2, WenkuSymbol.Folder, colors.primaryContainer, colors.onPrimaryContainer,
                 tr("本地阅读"), tr("直接导入手机中的 EPUB / TXT 电子书开始阅读"), onImportLocal
             )
+        }
+        @Composable fun onlineTools() {
             Spacer(Modifier.height(14.dp))
             WelcomeAction(
                 "welcome_online_search_card", 3, WenkuSymbol.Search, colors.secondaryContainer, colors.onSecondaryContainer,
@@ -90,6 +89,24 @@ fun LibraryWelcomeScreen(
                 "welcome_source_manage_card", 4, WenkuSymbol.Sliders, colors.tertiaryContainer, colors.onTertiaryContainer,
                 tr("高级设置"), tr("管理书源或导入自定义 JSON 配置"), onSourceManage
             )
+        }
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (maxWidth >= 900.dp && maxWidth > maxHeight) {
+                Row(Modifier.widthIn(max = 1040.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { intro(); localImport() }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { onlineTools() }
+                }
+            } else {
+        Column(
+            Modifier.fillMaxSize().paperOverscroll().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+               intro(); localImport(); onlineTools()
+            }
+            }
         }
     }
 }

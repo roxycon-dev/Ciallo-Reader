@@ -117,10 +117,9 @@ internal fun ReadingPlatePreview(
         }
         val choices = if (eligibleIds == null) candidates else candidates.filter { it.bookId in allowed }
         val selected = choices.filter { it.bookId in chosen }
-        WenkuSheetDialog(onDismissRequest = onClose, onDismissStarted = ::stopSharing) {
+        WenkuSheetDialog(onDismissRequest = onClose, onDismissStarted = ::stopSharing, wideMaxWidth = 840.dp) {
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp).testTag("plate_preview"),
+                Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp).testTag("plate_preview"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -133,53 +132,60 @@ internal fun ReadingPlatePreview(
                     WenkuTextButton(if (en) "Close" else "关闭", paperDismiss {},
                         Modifier.testTag("plate_close"), compact = true)
                 }
-                key(selected) {
-                    PlateArtwork(report, selected, launchChooser, uriForFile, eligibleIds, ready, session)
-                }
-                if (ready || selected.isEmpty()) Text(
-                    when {
-                        selected.isEmpty() && en -> "Only anonymous statistics. No book names or covers."
-                        selected.isEmpty() -> "当前仅含匿名统计，不显示书名或真实封面。"
-                        en -> "Includes ${selected.size} selected covers or titles. Check the image before sharing."
-                        else -> "已加入 ${selected.size} 本书的封面或书名，请确认预览后再分享。"
+                com.example.ui.wenku.SheetColumns(
+                    modifier = Modifier.weight(1f),
+                    primary = {
+                        key(selected) {
+                            PlateArtwork(report, selected, launchChooser, uriForFile, eligibleIds, ready, session)
+                        }
                     },
-                    color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                if (ready && choices.isNotEmpty()) {
-                    WenkuTextButton(
-                        if (expanded) {
-                            if (en) "Hide choices" else "收起封面选择"
-                        } else {
-                            if (en) "Choose covers" else "选择书架封面"
-                        },
-                        { expanded = !expanded },
-                        Modifier.fillMaxWidth().testTag("plate_choices"), selected = expanded,
-                    )
-                    if (expanded) {
-                        choices.forEachIndexed { index, cover ->
-                            val checked = cover.bookId in chosen
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plate_choice_$index")
-                                    .toggleable(checked, role = Role.Checkbox) { include ->
-                                        if (ready && (eligibleIds == null || cover.bookId in allowed)) {
-                                            session.cancel()
-                                            chosen = if (include) chosen + cover.bookId else chosen - cover.bookId
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                WenkuIcon(
-                                    if (checked) WenkuSymbol.CheckCircle else WenkuSymbol.Circle,
-                                    size = 23.dp, tint = colors.ink, entrance = false,
-                                )
-                                Text(cover.title, color = colors.ink, style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    secondary = {
+                        if (ready || selected.isEmpty()) Text(
+                            when {
+                                selected.isEmpty() && en -> "Only anonymous statistics. No book names or covers."
+                                selected.isEmpty() -> "当前仅含匿名统计，不显示书名或真实封面。"
+                                en -> "Includes ${selected.size} selected covers or titles. Check the image before sharing."
+                                else -> "已加入 ${selected.size} 本书的封面或书名，请确认预览后再分享。"
+                            },
+                            color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        if (ready && choices.isNotEmpty()) {
+                            WenkuTextButton(
+                                if (expanded) {
+                                    if (en) "Hide choices" else "收起封面选择"
+                                } else {
+                                    if (en) "Choose covers" else "选择书架封面"
+                                },
+                                { expanded = !expanded },
+                                Modifier.fillMaxWidth().testTag("plate_choices"), selected = expanded,
+                            )
+                            if (expanded) {
+                                choices.forEachIndexed { index, cover ->
+                                    val checked = cover.bookId in chosen
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plate_choice_$index")
+                                            .toggleable(checked, role = Role.Checkbox) { include ->
+                                                if (ready && (eligibleIds == null || cover.bookId in allowed)) {
+                                                    session.cancel()
+                                                    chosen = if (include) chosen + cover.bookId else chosen - cover.bookId
+                                                }
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        WenkuIcon(
+                                            if (checked) WenkuSymbol.CheckCircle else WenkuSymbol.Circle,
+                                            size = 23.dp, tint = colors.ink, entrance = false,
+                                        )
+                                        Text(cover.title, color = colors.ink, style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
-                    }
-                }
+                    },
+                )
             }
         }
     }

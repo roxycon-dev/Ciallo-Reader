@@ -195,10 +195,15 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val haptics = LocalHapticFeedback.current
     val hapticsEnabled = LocalHapticsEnabled.current
     fun light() { if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-    val statusScope = discoverStatusScope(dimension, range, nativeFeed, nativeCategory, state.catalogs[sourceId])
+    val currentCatalog = state.catalogs[sourceId]
+    val disabled = partition == DiscoverPartition.COMIC && sourceId != "aggregate" && enabled[sourceId] == false
+    val comicMenu = if (partition == DiscoverPartition.COMIC && sourceId != "aggregate" && !disabled)
+        comicDiscoverMenu(currentCatalog, dimension, range, nativeFeed, nativeCategory) else null
+    val displayDimension = if (comicMenu == null) dimension else comicMenu.active.dimension ?: DiscoverDimension.UPDATES
+    val statusScope = discoverStatusScope(dimension, range, nativeFeed, nativeCategory, currentCatalog)
     val effectiveStatus = statusScope.effectiveStatus(statusFilter)
     val rows = remember(state.entries, sourceId, dimension, range, state.catalogs, selected, blocked, statusFilter, favorites, readingTitles, revision, nativeFeed, nativeCategory) {
-        val merged = filterWorkStatus(DiscoverEngine.merge(state.entries, dimension, sourceId == "aggregate"), effectiveStatus).filter { work ->
+        val merged = filterWorkStatus(DiscoverEngine.merge(state.entries, displayDimension, sourceId == "aggregate"), effectiveStatus).filter { work ->
             work.key !in blocked && work.variants.none { DiscoverEngine.identity(it) in blocked } && DiscoverTaxonomy.matches(work.tags, selected)
         }
         val favoriteAuthors = favorites.map { it.favorite.author }.filter { it.isKnownComicAuthor() }.toSet()
@@ -216,7 +221,10 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     }
     LaunchedEffect(sources, enabled, sourceId, dimension, range, nativeFeed, nativeCategory, selected, effectiveStatus) {
         lifecycle.awaitPaneSelection()
-        if (sourceId != "aggregate" && sources.none { it.id == sourceId }) { sourceId = "aggregate"; return@LaunchedEffect }
+        if (sourceId != "aggregate" && sources.isNotEmpty() && !disabled && sources.none { it.id == sourceId }) {
+            sourceId = "aggregate"
+            return@LaunchedEffect
+        }
         model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected)
         store.put("last_source", sourceId); store.put("last_dimension", dimension.name)
         store.put("range_${dimension.name}", range)
@@ -246,6 +254,14 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     }
     fun switch(next: DiscoverDimension) { light(); nativeFeed = null; nativeCategory = null
         dimension = next; statusFilter = SerialStatus.ALL; range = store.string("range_${next.name}", next.ranges.first()).takeIf { it in next.ranges } ?: next.ranges.first() }
+    fun chooseComic(tab: ComicDiscoverTab, option: ComicDiscoverChoice) {
+        val next = tab.dimension ?: DiscoverDimension.UPDATES
+        nativeFeed = option.feedId
+        nativeCategory = null
+        dimension = next
+        range = option.range?.takeIf { it in next.ranges } ?: next.ranges.first()
+        statusFilter = SerialStatus.ALL
+    }
     val favoriteHaptics = com.example.ui.feedback.rememberAppHaptics()
     fun follow(work: DiscoverWork, next: Boolean) {
         // A direct tap and the menu share a single confirmation, not a tick plus a second pulse.
@@ -265,26 +281,45 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val currentCatalogs = activeSources.mapNotNull { state.catalogs[it.id] }
     val availableDimensions = listOf(DiscoverDimension.UPDATES, DiscoverDimension.RANKING).filter { d -> sourceId == "aggregate" || currentCatalogs.isEmpty() || currentCatalogs.any { it.ranges(d).isNotEmpty() || it.feeds.any { f -> f.kind == null } } }
     val availableRanges = dimension.ranges.filter { r -> sourceId == "aggregate" || currentCatalogs.isEmpty() || currentCatalogs.any { r in it.ranges(dimension) || it.feeds.any { f -> f.kind == null } } }
-    LaunchedEffect(sourceId, state.loading, availableDimensions, availableRanges, nativeFeed, nativeCategory) {
-        if (sourceId != "aggregate" && !state.loading && nativeFeed == null && nativeCategory == null && (dimension !in availableDimensions || range !in availableRanges)) {
+    LaunchedEffect(sourceId, state.loading, availableDimensions, availableRanges, nativeFeed, nativeCategory, comicMenu) {
+        if (sourceId == "aggregate" || state.loading || disabled) return@LaunchedEffect
+        if (comicMenu != null) {
+            // A saved part may be announced only after its homepage responds. Wait
+            // for this request, not a cached/partial directory from another source.
+            if (nativeCategory == null && comicMenu.choiceIndex < 0 && sourceId !in state.errors &&
+                (nativeFeed == null || state.notices[sourceId]?.contains("已变化") == true)) {
+                lifecycle.awaitPaneSelection()
+                if (model.state.value.loading) return@LaunchedEffect
+                val tab = comicMenu.active
+                val option = tab.choices.firstOrNull { it.range == range } ?: tab.choices.firstOrNull()
+                if (option != null) chooseComic(tab, option)
+            }
+        } else if (nativeFeed == null && nativeCategory == null && (dimension !in availableDimensions || range !in availableRanges)) {
             if (availableRanges.isNotEmpty()) range = availableRanges.first() else nativeFeed = "native"
         }
     }
     val native = nativeFeed != null || nativeCategory != null
-    val ranking = dimension == DiscoverDimension.RANKING && !native
-    val podiumCount = discoverPodiumCount(dimension, native, rows.size)
+    val ranking = if (comicMenu != null) comicMenu.active.dimension == DiscoverDimension.RANKING && comicMenu.choiceIndex >= 0
+        else dimension == DiscoverDimension.RANKING && !native
+    val podiumCount = discoverPodiumCount(displayDimension, !ranking, rows.size)
     val gridLayout = layout == DiscoverLayout.GRID && !ranking
-    val currentDimension = if (native) 0 else (availableDimensions.indexOf(dimension) + 1).coerceAtLeast(0)
-    val dimensionDrag = rememberWenkuPlaneDrag((0..availableDimensions.size).toList())
+    val currentDimension = comicMenu?.index ?: if (native) 0 else (availableDimensions.indexOf(dimension) + 1).coerceAtLeast(0)
+    val dimensionDrag = rememberWenkuPlaneDrag((0 until (comicMenu?.tabs?.size ?: (availableDimensions.size + 1))).toList())
     val dimensionPhase = rememberDiscoverRailPhase(dimensionDrag, currentDimension, ownsRelease = true)
     fun selectDimension(index: Int) {
-        if (index == 0) {
+        if (comicMenu != null) {
+            val tab = comicMenu.tabs.getOrNull(index) ?: return
+            if (index == comicMenu.index && comicMenu.choiceIndex >= 0) return
+            val option = tab.choices.firstOrNull() ?: return
+            light()
+            chooseComic(tab, option)
+        } else if (index == 0) {
             light()
             nativeFeed = store.string("native_feed_$sourceId", "native")
             nativeCategory = null
         } else availableDimensions.getOrNull(index - 1)?.let { switch(it) }
     }
-    val browseControls: @Composable () -> Unit = {
+    val browseControls: @Composable (Boolean) -> Unit = { sidebar ->
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val feeds = if (nativeFeed != null && sourceId != "aggregate") currentCatalogs.flatMap { it.feeds }.distinctBy { it.id } else emptyList()
                         val ranges = if (!native && availableRanges.size > 1) availableRanges else emptyList()
@@ -293,14 +328,26 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         val unknownStatus = state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN }
                         Box(Modifier.wenkuTabTitle(2, strength = .55f)) {
                         DiscoverFilters(
-                            tabs = listOf(com.example.i18n.AppLocale.t("推荐") to native) + availableDimensions.map { com.example.i18n.tr(it.label) to (!native && dimension == it) },
+                            tabs = comicMenu?.tabs?.mapIndexed { i, tab -> tab.label to (i == comicMenu.index) }
+                                ?: (listOf(com.example.i18n.AppLocale.t("推荐") to native) +
+                                    availableDimensions.map { tr(it.label) to (!native && dimension == it) }),
                             onTab = ::selectDimension, dimensionPhase = dimensionPhase,
                             source = if (sourceId == "aggregate") com.example.i18n.AppLocale.t("聚合书源") else sources.firstOrNull { it.id == sourceId }?.name ?: com.example.i18n.AppLocale.t("选择书源"),
                             onSource = { showSources = true }, selected = selected, onCategory = { expanded = true },
                             onRemove = { store.put("categories", selected - it) }, onClear = { store.put("categories", emptySet()) },
                             refreshing = state.loading, onRefresh = { light(); model.refresh() },
-                            sorts = if (feeds.isNotEmpty()) feeds.map { com.example.i18n.tr(it.label) to (nativeFeed == it.id || (nativeFeed == "native" && it == feeds.first())) } else ranges.map { com.example.discover.discoverRangeLabel(it) to (range == it) },
-                            onSort = { index -> light(); if (feeds.isNotEmpty()) { nativeFeed = feeds[index].id; nativeCategory = null; statusFilter = SerialStatus.ALL } else { range = ranges[index]; statusFilter = SerialStatus.ALL } },
+                            sorts = comicMenu?.active?.choices?.mapIndexed { i, option ->
+                                tr(option.label) to (i == comicMenu.choiceIndex)
+                            } ?: if (feeds.isNotEmpty()) feeds.map { tr(it.label) to (nativeFeed == it.id ||
+                                (nativeFeed == "native" && it == feeds.first())) } else ranges.map { discoverRangeLabel(it) to (range == it) },
+                            onSort = { index ->
+                                light()
+                                if (comicMenu != null) {
+                                    comicMenu.active.choices.getOrNull(index)?.let { chooseComic(comicMenu.active, it) }
+                                } else if (feeds.isNotEmpty()) {
+                                    feeds.getOrNull(index)?.let { nativeFeed = it.id; nativeCategory = null; statusFilter = SerialStatus.ALL }
+                                } else ranges.getOrNull(index)?.let { range = it; statusFilter = SerialStatus.ALL }
+                            },
                             statuses = if (statusKnown && statusScope.showStatusChoices) buildList {
                                 add(SerialStatus.ALL)
                                 add(SerialStatus.ONGOING)
@@ -308,7 +355,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                 if (state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.HIATUS }) add(SerialStatus.HIATUS)
                                 if (unknownStatus) add(SerialStatus.UNKNOWN)
                             } else emptyList(),
-                            status = effectiveStatus, statusHint = statusScope.hint, onStatus = { light(); statusFilter = it })
+                            sidebar = sidebar, status = effectiveStatus, statusHint = statusScope.hint, onStatus = { light(); statusFilter = it })
                         }
         }
     }
@@ -323,14 +370,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             else (grid.firstVisibleItemScrollOffset / headerDistance).coerceIn(0f, compactLimit)
         }
     }
-    Box(Modifier.fillMaxSize().testTag("discover_screen")
-        .onGloballyPositioned { screenOffset = it.positionInWindow() }
-        .discoverSpotlight(menuWork != null, menuBounds, screenOffset)) {
-        Column(Modifier.align(Alignment.TopCenter).widthIn(max = if (windowWidth >= 840) 1360.dp else 1040.dp).fillMaxSize()) {
-            CollapsingTabScreenHeader(fractionSource = headerFraction, modifier = Modifier.statusBarsPadding(), title = com.example.i18n.AppLocale.t("发现"), subtitle = "DISCOVER",
-                onTitleClick = { scope.launch { if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0) } },
-                titleColor = glassTitleColor(), trailing = {
-                    DiscoverHeaderActions {
+    val partitionPicker: @Composable () -> Unit = {
                         DiscoverMotionRail(
                             DiscoverRail.Partition, DiscoverPartition.entries.map { it.label },
                             selectedPartition.ordinal,
@@ -338,6 +378,18 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                 .wenkuPlaneSwipe(partitionDrag, selectedPartition, onCommit = onPartition),
                             partitionPhase,
                         ) { onPartition(DiscoverPartition.entries[it]) }
+    }
+    Box(Modifier.fillMaxSize().testTag("discover_screen")
+        .onGloballyPositioned { screenOffset = it.positionInWindow() }
+        .discoverSpotlight(menuWork != null, menuBounds, screenOffset)) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val tabletControls = com.example.ui.adaptive.rememberWindowPosture().isTablet
+        Column(Modifier.align(Alignment.TopCenter).widthIn(max = 1280.dp).fillMaxSize()) {
+            CollapsingTabScreenHeader(fractionSource = headerFraction, modifier = Modifier.statusBarsPadding(), title = com.example.i18n.AppLocale.t("发现"), subtitle = "DISCOVER",
+                onTitleClick = { scope.launch { if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0) } },
+                titleColor = glassTitleColor(), trailing = {
+                    DiscoverHeaderActions {
+                        if (!tabletControls) partitionPicker()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             downloadEntry()
                             PullOutIconButton(
@@ -349,28 +401,33 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     }
                 })
             com.example.ui.adaptive.AdaptiveWorkspace(
-                // 只有内容实宽 >=960dp 才分栏：840dp 平板减去导航栏后不再被侧栏挤压，
-                // 分栏后结果区仍 >=600dp；侧栏固定 300dp 给筛选控件留位。
-                splitAt = 960.dp,
-                sidebarWidth = 300.dp,
+                // Use net width after navigation. The workspace handles a real vertical hinge separately.
+                splitAt = if (com.example.ui.adaptive.rememberWindowPosture().isCompactHeight) 2000.dp else 840.dp,
+                sidebarWidth = 284.dp,
                 landscapeOnly = true,
                 modifier = Modifier.fillMaxSize(),
                 controls = { split ->
+                    if (!split && tabletControls) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) { partitionPicker() }
+                        browseControls(false)
+                    }
                     if (split) Column(
                         Modifier.fillMaxWidth().paperOverscroll().verticalScroll(filtersScroll)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = LocalAppBottomInset.current + 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        WenkuSectionHeader("01", "DISCOVER / FILTERS", com.example.i18n.AppLocale.t("浏览筛选"))
-                        browseControls()
+                        partitionPicker()
+                        browseControls(true)
                     }
                 },
             ) { split ->
                 // 列数只看结果区实宽：Adaptive 让封面保持稳定尺寸，
                 // 不再用整屏 Configuration 宽算 Fixed 列（840dp 减导航后会把封面放大）。
+                val compactHeight = com.example.ui.adaptive.rememberWindowPosture().isCompactHeight
                 val cells = when {
+                    !gridLayout && windowWidth >= 600 && !compactHeight -> GridCells.Adaptive(if (!ranking && layout == DiscoverLayout.LARGE) 230.dp else if (split) 264.dp else 340.dp)
                     !gridLayout -> GridCells.Fixed(1)
-                    split || windowWidth >= 600 -> GridCells.Adaptive(156.dp)
+                    split || (windowWidth >= 600 && !compactHeight) -> GridCells.Adaptive(156.dp)
                     else -> GridCells.Fixed(2)
                 }
             PullToRefreshBox(isRefreshing = state.loading && state.entries.isNotEmpty(), onRefresh = { light(); model.refresh() }, modifier = Modifier.fillMaxSize(),
@@ -389,8 +446,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         .paperOverscroll(allowStart = false),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = LocalAppBottomInset.current + 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!split) item(key = "partition", span = { GridItemSpan(maxLineSpan) }) {
-                        browseControls()
+                    if (!split && !tabletControls) item(key = "partition", span = { GridItemSpan(maxLineSpan) }) {
+                        browseControls(false)
                     }
                     if (sourceId == "aggregate" || rows.isNotEmpty()) {
                         item(key = "discover_results_heading", span = { GridItemSpan(maxLineSpan) }) {
@@ -428,24 +485,66 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     }
                     if (rows.isEmpty() && !state.loading) item(span = { GridItemSpan(maxLineSpan) }) {
                         DiscoverGlass(Modifier.fillMaxWidth()) {
-                            DiscoverEmptyState(if (selected.isNotEmpty()) MascotSpriteSheet.sadDrawable else MascotSpriteSheet.idleDrawable,
-                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("已加载作品暂无匹配") else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) com.example.i18n.AppLocale.t("换个分类，遇见新故事") else com.example.i18n.AppLocale.t("这个书源暂时没有数据"),
-                                if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("还有更多原站内容，可以继续查找") else if (selected.isNotEmpty()) com.example.i18n.AppLocale.t("试试其他分类，或清除筛选继续浏览") else com.example.i18n.AppLocale.t("下拉刷新，或换个书源继续发现"), actionLabel = if (state.more.isNotEmpty()) com.example.i18n.AppLocale.t("继续查找") else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) com.example.i18n.AppLocale.t("清除筛选") else com.example.i18n.AppLocale.t("原站推荐"),
-                                onActionClick = { if (state.more.isNotEmpty()) model.more() else if (selected.isNotEmpty() || statusFilter != SerialStatus.ALL) { store.put("categories", emptySet()); statusFilter = SerialStatus.ALL }
-                                    else { nativeFeed = "native"; nativeCategory = null } })
+                            val notice = state.notices[sourceId]
+                            val comics = partition == DiscoverPartition.COMIC
+                            val login = comics && (notice == "该源需要登录：请在书源管理中登录" ||
+                                state.errors[sourceId] == tr("该源需要登录：请在书源管理中登录"))
+                            val noPicks = comics && sourceId == "aggregate" && nativeFeed == "native" &&
+                                activeSources.isNotEmpty() && activeSources.all { state.notices[it.id] == tr("该站未提供独立推荐") }
+                            val alternative = if (currentCatalogs.any { it.ranges(DiscoverDimension.UPDATES).isNotEmpty() })
+                                DiscoverDimension.UPDATES else DiscoverDimension.RANKING
+                            val filtered = selected.isNotEmpty() || statusFilter != SerialStatus.ALL
+                            val canSearch = state.more.isNotEmpty()
+                            val manage = disabled || login
+                            DiscoverEmptyState(if (filtered) MascotSpriteSheet.sadDrawable else MascotSpriteSheet.idleDrawable,
+                                when {
+                                    disabled -> tr("已停用")
+                                    login -> tr("登录")
+                                    canSearch -> tr("已加载作品暂无匹配")
+                                    filtered -> tr("换个分类，遇见新故事")
+                                    else -> tr("这个书源暂时没有数据")
+                                },
+                                when {
+                                    disabled -> tr("该漫画的书源已停用")
+                                    login -> tr("该源需要登录：请在书源管理中登录")
+                                    canSearch -> tr("还有更多原站内容，可以继续查找")
+                                    filtered -> tr("试试其他分类，或清除筛选继续浏览")
+                                    noPicks -> tr("该站未提供独立推荐")
+                                    comics && !notice.isNullOrBlank() -> tr(notice)
+                                    else -> tr("下拉刷新，或换个书源继续发现")
+                                },
+                                actionLabel = when {
+                                    manage -> tr("管理书源")
+                                    canSearch -> tr("继续查找")
+                                    filtered -> tr("清除筛选")
+                                    !comics -> tr("原站推荐")
+                                    noPicks -> alternative.label
+                                    nativeFeed == "native" -> tr("选择书源")
+                                    else -> tr("默认")
+                                },
+                                onActionClick = {
+                                    when {
+                                        manage -> onSourceManagement()
+                                        canSearch -> model.more()
+                                        filtered -> { store.put("categories", emptySet()); statusFilter = SerialStatus.ALL }
+                                        noPicks -> switch(alternative)
+                                        comics && nativeFeed == "native" -> showSources = true
+                                        else -> { nativeFeed = "native"; nativeCategory = null }
+                                    }
+                                })
                         }
                     }
                     if (podiumCount > 0) item(key = "discover_podium", span = { GridItemSpan(maxLineSpan) }) {
                         DiscoverRankingPodium(rows, favoriteKeys, menuWork?.key, { manager.getSource(it) },
                             model.coverRequests, coverResumeCount, ::open, ::follow,
-                            onMenu = { work, bounds -> menuWork = work; menuBounds = bounds })
+                            onMenu = { work, bounds -> menuWork = work; menuBounds = bounds }, wide = split)
                     }
                     items(count = rows.size - podiumCount, key = { rows[it + podiumCount].key }) { localIndex ->
                         val index = localIndex + podiumCount
                         val work = rows[index]
                         com.example.ui.wenku.WenkuReflowItem(key = work.key, state = discoverReflow, order = index) {
                             val face = remember(work.book.sourceId, work.book.id, work.book.cover) { CatalogAnchor() }
-                            DiscoverCard(work, dimension, if (ranking) DiscoverLayout.LIST else layout,
+                            DiscoverCard(work, displayDimension, if (ranking) DiscoverLayout.LIST else layout,
                                 rank = if (ranking) index + 1 else null,
                                 grid = grid,
                                 followed = work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys },
@@ -472,6 +571,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             }
             }
         }
+        }
         choice?.let { work ->
             val origin = choiceAnchor
             val generation = flights?.generation
@@ -493,7 +593,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             }
                         }) {
                             Text(sources.firstOrNull { it.id == entry.book.sourceId }?.name ?: entry.book.sourceId, fontWeight = FontWeight.SemiBold)
-                            Text(metric(DiscoverWork(work.key, listOf(entry), 0.0), dimension), fontSize = 12.sp)
+                            Text(metric(DiscoverWork(work.key, listOf(entry), 0.0), displayDimension), fontSize = 12.sp)
                             entry.book.discoverStatus?.let { Text(serialLabel(it), fontSize = 11.sp) }
                         }
                     }

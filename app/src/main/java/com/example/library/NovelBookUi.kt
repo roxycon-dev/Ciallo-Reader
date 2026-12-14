@@ -196,11 +196,13 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
 @Composable
 fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageLoader,
     loading: Boolean = false, error: String? = null, modifier: Modifier = Modifier,
-    flightKey: String? = null, onOpenCover: (() -> Unit)? = null) {
+    flightKey: String? = null, onOpenCover: (() -> Unit)? = null,
+    actions: (@Composable () -> Unit)? = null) {
     val info = book.novelInfo
     BoxWithConstraints(modifier.padding(horizontal = 22.dp)) {
         val fontScale = LocalDensity.current.fontScale
         val split = maxWidth >= 720.dp && fontScale < 1.45f
+        val actionHeight = maxHeight * .60f
         val identityPanel: @Composable () -> Unit = {
             val wide = split
             val coverWidth = if (wide) 150.dp else 118.dp
@@ -312,13 +314,23 @@ fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageL
         }
         if (split) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Box(Modifier.width(270.dp)) { identityPanel() }
-                Box(Modifier.weight(1f)) { information() }
+                if (actions != null) {
+                    Column(Modifier.width(290.dp).fillMaxHeight()) {
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) { identityPanel() }
+                        Column(Modifier.fillMaxWidth().heightIn(max = actionHeight)
+                            .verticalScroll(rememberScrollState())) { actions() }
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { information() }
+                } else {
+                    Box(Modifier.width(270.dp)) { identityPanel() }
+                    Box(Modifier.weight(1f)) { information() }
+                }
             }
         } else {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 identityPanel()
                 information()
+                actions?.invoke()
             }
         }
     }
@@ -347,7 +359,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
             onDismiss()
         }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            wideMaxWidth = 900.dp) {
+            wideMaxWidth = 840.dp, portraitMaxWidth = 660.dp) {
             val close = com.example.ui.components.LocalOverlayClose.current
             val forward: (() -> Unit) -> Unit = { action ->
                 // Opening catalog/reader/downloads is not a return to the original card.
@@ -366,31 +378,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                     onRead()
                 }
             }
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.94f)) {
-                Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp)) {
-                    WenkuIconButton(
-                        Icons.Default.Close,
-                        com.example.i18n.tr("关闭小说详情"),
-                        onClick = { close {} },
-                        modifier = Modifier.align(Alignment.CenterStart),
-                    )
-                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(tr("小说详情"), style = MaterialTheme.typography.titleSmall)
-                        Text("ARCHIVE / DETAIL", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                WenkuLoadedContentSequence(
-                    contentKey = book.sourceId to book.id,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    NovelDetailContent(
-                        book, sourceName, imageLoader, loading, error,
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
-                        flightKey,
-                        onOpenCover = { previewBook = book },
-                    )
-                }
+            val actions: @Composable () -> Unit = {
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp),
@@ -447,6 +435,38 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                         }
                     }
                 }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().fillMaxHeight(.94f)) {
+            val split = maxWidth >= 764.dp && LocalDensity.current.fontScale < 1.45f
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp)) {
+                    WenkuIconButton(
+                        Icons.Default.Close,
+                        com.example.i18n.tr("关闭小说详情"),
+                        onClick = { close {} },
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("小说详情"), style = MaterialTheme.typography.titleSmall)
+                        Text("ARCHIVE / DETAIL", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                WenkuLoadedContentSequence(
+                    contentKey = book.sourceId to book.id,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    NovelDetailContent(
+                        book, sourceName, imageLoader, loading, error,
+                        Modifier.fillMaxSize().then(if (split) Modifier else Modifier.verticalScroll(rememberScrollState())).padding(top = 12.dp),
+                        flightKey,
+                        onOpenCover = { previewBook = book },
+                        actions = if (split) actions else null,
+                    )
+                }
+
+                if (!split) actions()
+            }
             }
         }
     }

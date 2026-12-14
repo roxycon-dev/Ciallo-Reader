@@ -103,17 +103,28 @@ internal fun rememberCinemaRim(
 /** Slots in physical left-to-right order, keeping the original reading-order anchor for fallback. */
 internal data class ComicFilmWindow(
     val left: ComicSlot?, val center: List<ComicSlot>, val right: ComicSlot?, val spread: ComicSpread,
+    val leading: List<ComicSlot> = emptyList(), val trailing: List<ComicSlot> = emptyList(),
 )
 
 internal fun comicFilmWindow(
     index: Int, count: Int, reverse: Boolean, spreadAt: (Int) -> ComicSpread?,
+): ComicFilmWindow? = comicFilmWindow(index, count, reverse, false, spreadAt)
+
+internal fun comicFilmWindow(
+    index: Int, count: Int, reverse: Boolean, expanded: Boolean, spreadAt: (Int) -> ComicSpread?,
 ): ComicFilmWindow? {
     if (index !in 0 until count) return null
     val selected = spreadAt(index)?.takeIf { it.slots.isNotEmpty() } ?: return null
     val previous = if (index > 0) spreadAt(index - 1)?.slots?.lastOrNull() else null
     val next = if (index < count - 1) spreadAt(index + 1)?.slots?.firstOrNull() else null
-    return if (reverse) ComicFilmWindow(next, selected.slots.asReversed(), previous, selected)
-        else ComicFilmWindow(previous, selected.slots, next, selected)
+    val (before, after) = if (expanded) {
+        val start = (index - 2).coerceIn(0, (count - 5).coerceAtLeast(0))
+        ((start until index).mapNotNull { spreadAt(it)?.slots?.lastOrNull() }) to
+            ((index + 1 until minOf(start + 5, count)).mapNotNull { spreadAt(it)?.slots?.firstOrNull() })
+    } else emptyList<ComicSlot>() to emptyList()
+    return if (reverse) ComicFilmWindow(next, selected.slots.asReversed(), previous, selected,
+        after.asReversed(), before.asReversed())
+        else ComicFilmWindow(previous, selected.slots, next, selected, before, after)
 }
 
 internal fun ComicSpread.filmLabel(): String {
@@ -296,7 +307,7 @@ private fun Modifier.filmPerforations(phase: () -> Float): Modifier = drawWithCa
 internal fun ComicFilmStrip(
     film: ComicFilmWindow, loader: ComicPageLoader, config: ComicReaderConfig, state: ComicBookState,
     rim: Color, bottomBarPx: Int, reverse: Boolean, fraction: () -> Float, modifier: Modifier = Modifier,
-    travel: ComicFilmTravel? = null, active: Boolean = true,
+    travel: ComicFilmTravel? = null, active: Boolean = true, expanded: Boolean = false,
 ) {
     val enhanced = LocalRenderQuality.current.enhancedMotion
     val animate = enhanced && !LocalReduceMotion.current
@@ -312,7 +323,7 @@ internal fun ComicFilmStrip(
     val bottom = with(density) { bottomBarPx.toDp() + 9.dp }
     val caption = with(density) { 18.sp.toDp() }
     BoxWithConstraints(
-        modifier.widthIn(max = 480.dp).fillMaxSize().padding(horizontal = 8.dp),
+        modifier.widthIn(max = if (expanded) 820.dp else 480.dp).fillMaxSize().padding(horizontal = 8.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         val height = minOf(128.dp, maxHeight - bottom - caption - 26.dp)
@@ -323,7 +334,12 @@ internal fun ComicFilmStrip(
         val centerWidth = if (animate) animateDpAsState(target,
             spring(dampingRatio = .94f, stiffness = 510f), label = "filmGate").value
             .coerceIn(1.dp, maxWidth - side * 2 - 24.dp) else target
-        val width = centerWidth + side * 2 + 24.dp
+        val neighborCount = film.leading.size + film.trailing.size
+        val neighborWidth = if (expanded && neighborCount > 0)
+            minOf(88.dp, ((maxWidth - centerWidth - 24.dp) / neighborCount - 4.dp).coerceAtLeast(1.dp))
+            else side
+        val width = if (expanded) centerWidth + (neighborWidth + 4.dp) * neighborCount + 16.dp
+            else centerWidth + side * 2 + 24.dp
         val runway = maxWidth - width
         fun roll() = if (animate) travel?.delta ?: 0f else 0f
         val epoch = if (enhanced) loader.previewEpoch.collectAsStateWithLifecycle().value else 0L
@@ -386,16 +402,18 @@ internal fun ComicFilmStrip(
                                 fontSize = DesignTokens.TypeCaptionSmall, maxLines = 1)
                         }
                     }
-                    if (enhanced) print(film.left, -1, Modifier.size(side, height * .88f))
+                    if (expanded) film.leading.forEach { print(it, 0, Modifier.size(neighborWidth, height * .88f)) }
+                    else if (enhanced) print(film.left, -1, Modifier.size(side, height * .88f))
                     Row(
-                        Modifier.size(if (enhanced) centerWidth else centerWidth + 8.dp, height)
+                        Modifier.size(if (enhanced || expanded) centerWidth else centerWidth + 8.dp, height)
                             .clip(PaperCrystal.Small).border(.7.dp, rim, PaperCrystal.Small),
                     ) {
                         if (wide) {
                             for (slot in film.center) print(slot, 0, Modifier.weight(1f).height(height))
                         } else print(primary, 0, Modifier.fillMaxSize())
                     }
-                    if (enhanced) print(film.right, 1, Modifier.size(side, height * .88f))
+                    if (expanded) film.trailing.forEach { print(it, 0, Modifier.size(neighborWidth, height * .88f)) }
+                    else if (enhanced) print(film.right, 1, Modifier.size(side, height * .88f))
                 }
                 Text(film.spread.filmLabel(), Modifier.height(caption), color = TextPrimary,
                     fontSize = DesignTokens.TypeCaptionSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

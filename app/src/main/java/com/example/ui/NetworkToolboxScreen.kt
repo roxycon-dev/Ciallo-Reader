@@ -1,5 +1,10 @@
 package com.example.ui
 
+import com.example.ui.adaptive.AdaptiveWorkspace
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.adaptive.WindowPosture
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -168,13 +173,18 @@ internal fun NetworkToolboxPage(
             Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = AdaptiveSpec.pageContentMaxWidth)
-                    .fillMaxSize().paperOverscroll().testTag("network_toolbox"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                item("network_proxy") {
+            val link: @Composable () -> Unit = {
+                            NetworkLinkChart(
+                                via = when {
+                                    custom && settings.dohEnabled -> readerStringResource(R.string.service_proxy) + " / DoH"
+                                    custom -> readerStringResource(R.string.service_proxy)
+                                    settings.dohEnabled -> "DoH"
+                                    else -> proxyLabel(str, settings.proxyMode)
+                                },
+                                testing = testing, reading = reading.takeIf { submitted == settings },
+                            )
+            }
+            val proxy: @Composable (Boolean) -> Unit = { split ->
                     GlassCard(Modifier.fillMaxWidth().wenkuPagePart(1), shape = PaperCrystal.Panel) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(str.t("代理模式"), style = MaterialTheme.typography.titleMedium)
@@ -189,12 +199,15 @@ internal fun NetworkToolboxPage(
                                 update { it.copy(proxyMode = ProxyMode.entries[index]) }
                             }
                             NetworkFold(custom) {
+                                val hostField: @Composable () -> Unit = {
                                 OutlinedTextField(
                                     host, { invalidate(); host = it }, label = { Text(str.t("代理地址")) },
                                     modifier = Modifier.fillMaxWidth().testTag("network_host"),
                                     singleLine = true, shape = PaperCrystal.Small,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                 )
+                                }
+                                val portField: @Composable () -> Unit = {
                                 OutlinedTextField(
                                     port, { invalidate(); port = it.filter(Char::isDigit).take(5) },
                                     label = { Text(str.t("端口")) },
@@ -202,6 +215,11 @@ internal fun NetworkToolboxPage(
                                     singleLine = true, shape = PaperCrystal.Small,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 )
+                                }
+                                if (split) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.weight(2f)) { hostField() }
+                                    Box(Modifier.weight(1f)) { portField() }
+                                } else { hostField(); portField() }
                                 OutlinedTextField(
                                     username, { invalidate(); username = it }, label = { Text(str.t("用户名（可选）")) },
                                     modifier = Modifier.fillMaxWidth(), singleLine = true, shape = PaperCrystal.Small,
@@ -213,15 +231,7 @@ internal fun NetworkToolboxPage(
                                     visualTransformation = PasswordVisualTransformation(),
                                 )
                             }
-                            NetworkLinkChart(
-                                via = when {
-                                    custom && settings.dohEnabled -> readerStringResource(R.string.service_proxy) + " / DoH"
-                                    custom -> readerStringResource(R.string.service_proxy)
-                                    settings.dohEnabled -> "DoH"
-                                    else -> proxyLabel(str, settings.proxyMode)
-                                },
-                                testing = testing, reading = reading.takeIf { submitted == settings },
-                            )
+                            if (!split) link()
                             NetworkFold(custom) {
                                 error?.let {
                                     Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall,
@@ -235,6 +245,24 @@ internal fun NetworkToolboxPage(
                                 NetworkProxyActions(testing, ::saveProxy)
                             }
                         }
+                    }
+            }
+            AdaptiveWorkspace(
+                modifier = Modifier.widthIn(max = if (rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize(),
+                splitAt = 900.dp, sidebarWidth = 440.dp, landscapeOnly = true,
+                controls = { split ->
+                    if (split) Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { proxy(true) }
+                },
+            ) { split ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().paperOverscroll().testTag("network_toolbox"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (!split) item("network_proxy") { proxy(false) }
+                if (split) item("network_link_chart") {
+                    GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
+                        Box(Modifier.padding(16.dp)) { link() }
                     }
                 }
                 item("network_doh") {
@@ -286,6 +314,7 @@ internal fun NetworkToolboxPage(
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                     )
                 }
+            }
             }
         }
     }

@@ -120,9 +120,8 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 return@withLock SourceResult.Success(previous)
             val result = withTimeout(50_000) { source.discoverCatalog(resolveDynamic) }
             if (result is SourceResult.Success) {
-                catalogs[source.id] = result.data.copy(dated = result.data.dated || previous?.dated == true,
-                    capabilities = (previous?.capabilities.orEmpty().keys + result.data.capabilities.keys).associateWith { kind ->
-                        (previous?.capabilities?.get(kind).orEmpty() + result.data.capabilities[kind].orEmpty()).distinct() })
+                val sameOwner = catalogOwners[source.id]?.let { it === source } != false
+                catalogs[source.id] = result.data.withDirectory(previous.takeIf { sameOwner }, resolveDynamic)
                 catalogOwners[source.id] = source
                 if (resolveDynamic) dynamicResolved.add(source.id) else dynamicResolved.remove(source.id)
             }
@@ -152,7 +151,8 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         query = DiscoverQuery(dimension, range, feedId = feedId, categoryId = categoryId, includeAdult = true,
             standardCategories = standardCategories, status = status)
         cacheKey = nextKey
-        diskCacheKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:${com.example.BuildConfig.VERSION_CODE}:$status:$window:v5"
+        val schema = if (partition == DiscoverPartition.COMIC) "v6" else "v5"
+        diskCacheKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:${com.example.BuildConfig.VERSION_CODE}:$status:$window:$schema"
         pages.clear(); cursors.clear(); cursorHistory.clear(); noProgress.clear()
         val session = sessions[nextKey]
         if (!force && session != null) {
@@ -213,16 +213,30 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         targets.forEach { source -> launch {
             val page = (pages[source.id] ?: 0) + 1
             val result = try {
-                val dynamic = requested.standardCategories.isNotEmpty() || requested.categoryId?.startsWith("dynamic:") == true
+                val picks = partition == DiscoverPartition.COMIC && selectedSource == "aggregate" &&
+                    requested.feedId == "native" && requested.categoryId == null
+                // A named chart or recommendation stays the selected list. Standard genre
+                // chips filter that list locally instead of swapping in a category page.
+                // MangaDex natively combines tag IDs with its own ranking/updates API.
+                val keepList = partition == DiscoverPartition.COMIC && source.id != "mangadex" && (picks ||
+                    (requested.feedId != null && requested.feedId != "native") ||
+                    (requested.feedId == null && requested.dimension == DiscoverDimension.RANKING))
+                val dynamic = (!keepList && requested.standardCategories.isNotEmpty()) ||
+                    requested.categoryId?.startsWith("dynamic:") == true
                 if (catalogOwners[source.id] !== source || (dynamic && source.id !in dynamicResolved && catalogs[source.id]?.dynamicCategories == true)) {
                     directorySlots.withPermit { catalogFor(source, dynamic) }
                 }
                 val catalog = catalogs[source.id]
-                val routes = if (requested.categoryId == null) catalog?.routes(requested.standardCategories).orEmpty() else emptyList()
-                if (requested.feedId == null && requested.categoryId == null && catalog?.supports(requested.dimension, requested.range) == false &&
+                val routes = if (!keepList && requested.categoryId == null)
+                    catalog?.routes(requested.standardCategories).orEmpty() else emptyList()
+                val feed = if (picks && source is com.example.source.js.JsComicSource) "recommend" else requested.feedId
+                if (picks && catalog?.declared == true && catalog.feeds.isNotEmpty() &&
+                    catalog.feeds.none { it.kind == "recommend" || it.kind == null })
+                    SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("该站未提供独立推荐")))
+                else if (requested.feedId == null && requested.categoryId == null && catalog?.supports(requested.dimension, requested.range) == false &&
                     (catalog.explicit || (catalog.feeds.isEmpty() && catalog.categories.isEmpty() && catalog.capabilities.isNotEmpty())))
                     SourceResult.Success(DiscoverPage(supported = false, catalog = catalog))
-                else slots.withPermit { withTimeout(50_000) { source.discover(requested.copy(page = page, cursor = cursors[source.id], categoryIds = routes,
+                else slots.withPermit { withTimeout(50_000) { source.discover(requested.copy(page = page, feedId = feed, cursor = cursors[source.id], categoryIds = routes,
                     offset = if (append) _state.value.entries.count { it.book.sourceId == source.id } else 0)) } }
             }
                 catch (_: TimeoutCancellationException) { SourceResult.Error(SourceException.NetworkError(tr("连接较慢，请稍后重试"))) }
@@ -250,13 +264,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                     if (!append) rows = rows.filterNot { it.book.sourceId == id }
                     rows = ((if (data.supported) data.entries else emptyList()) + rows).distinctBy { it.book.sourceId to it.book.id }
                         .sortedWith(compareBy<DiscoverEntry> { it.book.sourceId }.thenBy { it.nativeOrder ?: Int.MAX_VALUE })
-                    data.catalog?.let { next ->
-                        val previous = catalogs[id]
-                        catalogs[id] = next.copy(dated = next.dated || previous?.dated == true,
-                            categories = next.categories.ifEmpty { previous?.categories.orEmpty() },
-                            capabilities = (previous?.capabilities.orEmpty().keys + next.capabilities.keys).associateWith { kind ->
-                                (previous?.capabilities?.get(kind).orEmpty() + next.capabilities[kind].orEmpty()).distinct() })
-                    }
+                    data.catalog?.let { next -> catalogs[id] = next.withDirectory(catalogs[id]) }
                     errors.remove(id)
                     if (!data.supported) notices[id] = data.notice ?: com.example.i18n.tr("该站未提供当前榜单或时间范围")
                     else if (!data.notice.isNullOrBlank()) notices[id] = data.notice
@@ -297,7 +305,8 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         .put("history", JSONObject().apply { cursorHistory.forEach { (id, values) -> put(id, JSONArray(values.toList())) } })
         .put("progress", JSONObject(noProgress.toMap()))
         .put("catalogs", JSONObject().apply { catalogs.forEach { (id, catalog) -> put(id, JSONObject()
-            .put("feeds", JSONArray(catalog.feeds.map { JSONObject().put("id", it.id).put("label", it.label).put("kind", it.kind) }))
+            .put("feeds", JSONArray(catalog.feeds.map { JSONObject().put("id", it.id).put("label", it.label)
+                .put("kind", it.kind).put("range", it.range).put("legacyId", it.legacyId) }))
             .put("categories", JSONArray(catalog.categories.map { JSONObject().put("id", it.id).put("label", it.label).put("group", it.group) }))
             .put("capabilities", JSONObject().apply { catalog.capabilities.forEach { (kind, ranges) -> put(kind, JSONArray(ranges)) } })
             .put("dynamic", catalog.dynamicCategories).put("explicit", catalog.explicit).put("declared", catalog.declared).put("dated", catalog.dated).put("statuses", JSONArray(catalog.statuses))) } })
@@ -310,12 +319,18 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         sources.forEach { source ->
             val c = savedCatalogs.getJSONObject(source.id)
             val feeds = c.getJSONArray("feeds"); val categories = c.getJSONArray("categories"); val capabilities = c.getJSONObject("capabilities")
-            catalogs[source.id] = DiscoverCatalog(
-                feeds = (0 until feeds.length()).map { i -> feeds.getJSONObject(i).let { DiscoverFeed(it.getString("id"), it.getString("label"), it.optString("kind").takeUnless { kind -> kind.isBlank() || kind == "null" }) } },
+            val saved = DiscoverCatalog(
+                feeds = (0 until feeds.length()).map { i ->
+                    val feed = feeds.getJSONObject(i)
+                    fun field(key: String) = feed.optString(key).takeUnless { it.isBlank() || it == "null" }
+                    DiscoverFeed(feed.getString("id"), feed.getString("label"), field("kind"), field("range"), field("legacyId"))
+                },
                 categories = (0 until categories.length()).map { i -> categories.getJSONObject(i).let { DiscoverNativeCategory(it.getString("id"), it.getString("label"), it.optString("group")) } },
                 dynamicCategories = c.optBoolean("dynamic"), explicit = c.optBoolean("explicit"), declared = c.optBoolean("declared"), dated = c.optBoolean("dated"),
                 statuses = c.optJSONArray("statuses")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
                 capabilities = capabilities.keys().asSequence().associateWith { kind -> capabilities.getJSONArray(kind).let { a -> (0 until a.length()).map { a.getString(it) } } })
+            // A cached list's older directory must not replace a newer live discovery.
+            catalogs[source.id] = catalogs[source.id] ?: saved
             pages[source.id] = savedPages.getInt(source.id)
             noProgress[source.id] = json.optJSONObject("progress")?.optInt(source.id) ?: 0
             json.optJSONObject("history")?.optJSONArray(source.id)?.let { a -> cursorHistory[source.id] = (0 until a.length()).map { a.getString(it) }.toMutableSet() }

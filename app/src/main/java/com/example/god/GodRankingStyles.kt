@@ -38,6 +38,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import com.example.ui.components.PullOutDropdownMenu
+import com.example.ui.components.PullOutDropdownMenuItem
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -94,6 +98,7 @@ import kotlin.math.sin
 /** 排行榜交互状态：长按菜单 / 删除确认 / 随笔原文。三种风格共用同一份实现。 */
 class GodRankingInteractions {
     var menuFor: GodMomentEntity? by mutableStateOf(null)
+    var menuAnchor by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var deleteFor: GodMomentEntity? by mutableStateOf(null)
 
     /** 非空的随笔 → 弹纯展示弹窗看原文（各风格里显示的随笔小字都可点） */
@@ -138,25 +143,21 @@ fun GodRankingBody(
             )
         }
 
-        // 长按浮层菜单（编辑 / 删除）
-        // ⚠️ 不加黑色遮罩：全屏排行榜里 GodRankingBody 在 LazyColumn item 内，
-        // fillMaxSize 只是 item 的 bounds —— 遮罩会变成一块灰色矩形（用户实测难看）。
-        // 保留透明点击层用于点外部关闭菜单。
+        // Keep this window out of the LazyColumn item: the item may be hundreds of
+        // dp away from the viewport centre or partially visible after a resize.
         interactions.menuFor?.let { target ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pullOutClickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                    ) { interactions.menuFor = null },
-                contentAlignment = Alignment.Center,
+            PullOutDropdownMenu(
+                expanded = true,
+                anchorInWindow = interactions.menuAnchor,
+                onDismissRequest = { interactions.menuFor = null; interactions.menuAnchor = null },
             ) {
-                GodItemMenu(
-                    onEdit = { interactions.menuFor = null; onEdit(target) },
-                    onDelete = { interactions.menuFor = null; interactions.deleteFor = target },
-                    onDismiss = { interactions.menuFor = null },
+                val close = com.example.ui.components.LocalOverlayClose.current
+                PullOutDropdownMenuItem(text = { Text(tr("编辑")) }, onClick = { close { onEdit(target) } })
+                PullOutDropdownMenuItem(
+                    text = { Text(tr("删除"), color = MaterialTheme.colorScheme.error) },
+                    onClick = { close { interactions.deleteFor = target } },
                 )
+                PullOutDropdownMenuItem(text = { Text(tr("取消")) }, onClick = { close {} })
             }
         }
 
@@ -192,11 +193,7 @@ fun GodRankingBody(
                     )
                 },
                 text = {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 400.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
+                    Column {
                         Text(
                             text = target.note,
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
@@ -227,6 +224,7 @@ fun GodItemCard(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val density = LocalDensity.current
+    val coordinates = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val rotX = remember { Animatable(0f) }
     val rotY = remember { Animatable(0f) }
     val press = remember { Animatable(1f) }
@@ -259,6 +257,10 @@ fun GodItemCard(
 
     Box(
         modifier = modifier
+            .onGloballyPositioned {
+                coordinates[0] = it
+                if (interactions.menuFor?.id == moment.id) interactions.menuAnchor = it.boundsInWindow()
+            }
             .then(gesture)
             .graphicsLayer {
                 rotationX = rotX.value
@@ -273,6 +275,7 @@ fun GodItemCard(
                     if (HapticsGate.enabled) {
                         view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                     }
+                    interactions.menuAnchor = coordinates[0]?.takeIf { it.isAttached }?.boundsInWindow()
                     interactions.menuFor = moment
                 },
                 onClickLabel = tr("打开书籍详情"),

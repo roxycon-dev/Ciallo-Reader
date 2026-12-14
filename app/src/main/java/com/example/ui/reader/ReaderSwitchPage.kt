@@ -55,6 +55,7 @@ internal fun RetainedReaderPage(frame: ReaderPaintFrame, scroll: ContinuousScrol
                     spoken = null, spokenColor = Color.Transparent, searchBlock = -1, query = null,
                     searchStyle = SpanStyle(), onChapter = null, onImage = null, onSelect = null,
                     modifier = Modifier.fillMaxSize(),
+                     textLane = spread,
                 )
             } else {
                 RenderSinglePage(

@@ -16,6 +16,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +78,7 @@ fun GodCoverCropScreen(
     onCancel: () -> Unit,
     onConfirm: (CropParams) -> Unit,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onCancel)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -206,6 +211,7 @@ fun GodCoverCropScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .background(Color(0xFF0B0C0E).copy(alpha = 0.88f))
+                .statusBarsPadding().displayCutoutPadding()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -240,9 +246,10 @@ fun GodCoverCropScreen(
         /* ── 底栏 ── */
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .widthIn(max = 420.dp).fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .background(Color(0xFF0B0C0E).copy(alpha = 0.92f))
+                .navigationBarsPadding().displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,

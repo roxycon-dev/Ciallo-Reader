@@ -438,9 +438,9 @@ class MainActivity : ComponentActivity() {
                             CompositionLocalProvider(
                                 LocalAppBackgroundActive provides bgActive,
                                 com.example.ui.components.LocalPaperPageWallpaper provides pageWallpaper,
-                                LocalAppBottomInset provides (navBarBottom + 92.dp + 8.dp),
+                                LocalAppBottomInset provides (navBarBottom + AppDockHeight + 8.dp),
                                 // 底栏被隐藏时（书架多选 / 拖拽）只让开系统导航栏：
-                                // 否则操作栏与放置坞会在底部凭空空出 92dp。
+                                // 否则操作栏与放置坞会在底部凭空空出一整条 Dock。
                                 com.example.ui.theme.LocalAppBottomInsetNoTabBar provides (navBarBottom + 8.dp),
                                 LocalBackgroundTone provides bgTone,
                                 LocalGlassBackdrop provides (bgBackdrop.takeIf { wallpaperGlass }),
@@ -456,6 +456,15 @@ class MainActivity : ComponentActivity() {
                                     else com.example.ui.feedback.MutingHapticFeedback),
                             ) {
                         val navController = rememberNavController()
+                        // Keep the graph stable when the preference changes or Android restores a task.
+                        // A clean start in pure mode must never enqueue an empty splash destination.
+                        val initialRoute = rememberSaveable(navController) {
+                            when {
+                                !viewModel.prefs.splashPureMode -> "splash"
+                                viewModel.prefs.hasSeenOnboarding -> "home"
+                                else -> "onboarding"
+                            }
+                        }
                     // 每个 Tab 自己的 saveable 状态（滚动位置 / 筛选…）
                     val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                         val transferManager = remember { com.example.transfer.TransferManager.get(this@MainActivity) }
@@ -490,8 +499,8 @@ class MainActivity : ComponentActivity() {
 
                     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
                     importProgress?.let { progress ->
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = {},
+                        com.example.ui.components.PullOutAlertDialog(
+                            onDismissRequest = {}, dismissEnabled = false,
                             title = { androidx.compose.material3.Text("正在导入书籍 ${progress.completed}/${progress.total}") },
                             text = {
                                 androidx.compose.foundation.layout.Column {
@@ -506,7 +515,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val importReport by viewModel.importReport.collectAsStateWithLifecycle()
                     importReport?.let { report ->
-                        androidx.compose.material3.AlertDialog(
+                        com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = viewModel::clearImportReport,
                             title = { androidx.compose.material3.Text("导入结果") },
                             text = { androidx.compose.material3.Text(report.message()) },
@@ -535,8 +544,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     restoreOffer?.let { snapshot ->
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { viewModel.dismissRestoreOffer() },
+                        com.example.ui.components.PullOutAlertDialog(
+                            onDismissRequest = { viewModel.dismissRestoreOffer() }, dismissEnabled = !restoreBusy,
                             title = { androidx.compose.material3.Text("发现可恢复的备份") },
                             text = {
                                 androidx.compose.material3.Text(
@@ -598,7 +607,7 @@ class MainActivity : ComponentActivity() {
                         com.example.ui.wenku.WenkuFlightBridge.request != null
                     NavHost(
                         navController = navController,
-                        startDestination = "splash",
+                        startDestination = initialRoute,
                         modifier = Modifier.padding(bottom = miniPlacement?.pageRoom ?: 0.dp),
                         enterTransition = {
                             // 3D 书架的书已经在飞：封面此刻盖住整屏，页面横向滑入只会在边缘露馅，
@@ -647,6 +656,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         paperComposable("onboarding", navController, revealContent = true) {
+                            if (initialRoute == "onboarding") androidx.activity.compose.ReportDrawn()
                             com.example.ui.OnboardingScreen(
                                 onFinished = {
                                     viewModel.prefs.hasSeenOnboarding = true
@@ -658,6 +668,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         composable("home") { CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
+                            if (initialRoute == "home") androidx.activity.compose.ReportDrawn()
                             // Arm before composing the page, so composition/layout failures are covered too.
                             val homeEntryToken = remember {
                                 com.example.data.StartupDiagnostics.breadcrumb(applicationContext, "home:compose:start")
@@ -774,15 +785,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            val widthClass = com.example.ui.adaptive.rememberWindowWidthClass()
-                            val rail = widthClass == com.example.ui.adaptive.WindowWidthClass.EXPANDED
+                            val posture = com.example.ui.adaptive.rememberWindowPosture()
+                            val rail = com.example.ui.adaptive.usesNavigationRail(
+                                posture, com.example.ui.wenku.LocalFoldPosture.current.isBook
+                            )
                             val tabBarVisible by com.example.ui.shelf.ShelfChrome.tabBarVisible.collectAsStateWithLifecycle()
                             val sheetOpen = com.example.ui.wenku.WenkuSheetRegistry.anyOpen
                             val canPlaceMini = tabBarVisible && !sheetOpen && !shelfSearch.mounted &&
                                 discoveredNovel == null && miniPlacement?.home == true
                             val miniRoom = if (canPlaceMini) miniPlacement?.room ?: 0.dp else 0.dp
-                            val homeBottomInset = (if (rail) com.example.ui.theme.LocalAppBottomInsetNoTabBar.current
-                                else LocalAppBottomInset.current) + miniRoom
+                            val showNavigation = tabBarVisible && !sheetOpen
+                            val railSpace by androidx.compose.animation.core.animateDpAsState(
+                                if (rail && showNavigation) com.example.ui.components.AppRailWidth else 0.dp,
+                                animationSpec = androidx.compose.animation.core.tween(
+                                    if (com.example.ui.wenku.rememberWenkuAccessibility().reduceMotion) 0 else 190
+                                ), label = "homeRailSpace"
+                            )
                             val dockPlaneDrag = com.example.ui.wenku.rememberWenkuPlaneDrag(tabItems.indices.toList())
                             val dockPrivacy = com.example.ui.components.rememberDockPrivacy(
                                 categories, viewModel.privacyModeEnabled, viewModel.protectedCategoryNames,
@@ -797,10 +815,11 @@ class MainActivity : ComponentActivity() {
                                 navigationBottom = navBarBottom,
                                 wallpaper = bgBackdrop.takeIf { wallpaperGlass }
                             )
-                            val measuredDockBottom = if (rail) navBarBottom
+                            val measuredDockBottom = if (rail || !showNavigation) navBarBottom
                                 else if (dockHeightPx > 0) with(dockDensity) { dockHeightPx.toDp() }
                                 else navBarBottom + AppDockHeight
                             val settingsBottomInset = measuredDockBottom + miniRoom
+                            val homeBottomInset = settingsBottomInset + 8.dp
                             SideEffect {
                                 listeningDock.value = if (canPlaceMini)
                                     com.example.ui.reader.ListeningDock(measuredDockBottom, rail) else null
@@ -808,7 +827,7 @@ class MainActivity : ComponentActivity() {
                             DisposableEffect(listeningDock) { onDispose { listeningDock.value = null } }
                             CompositionLocalProvider(LocalAppBottomInset provides homeBottomInset) {
                             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                            Box(Modifier.fillMaxSize().padding(start = if (rail) com.example.ui.components.AppRailWidth else 0.dp)) {
+                            Box(Modifier.fillMaxSize().padding(start = railSpace)) {
                             Scaffold(
                                 // Each tab owns its status-bar inset; applying it here too
                                 // leaves a second status-bar-sized gap above every header.
@@ -1218,7 +1237,7 @@ class MainActivity : ComponentActivity() {
                                 selectedTab = tab
                             }
                             PullOutVisibility(
-                                visible = tabBarVisible && !sheetOpen,
+                                visible = showNavigation,
                                 modifier = Modifier.align(if (rail) Alignment.CenterStart else Alignment.BottomCenter)
                                     .then(if (rail) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
                                     .then(if (searchCoversDock) Modifier
@@ -1234,8 +1253,7 @@ class MainActivity : ComponentActivity() {
                                         items = tabItems,
                                         selectedIndex = selectedTab,
                                         onTabSelected = selectTab,
-                                        modifier = Modifier.widthIn(max = 560.dp)
-                                            .onSizeChanged { dockHeightPx = it.height },
+                                        modifier = Modifier.onSizeChanged { dockHeightPx = it.height },
                                         collapseState = tabBarCollapseState,
                                         planeDrag = dockPlaneDrag,
                                         backdrop = dockBackdrop?.sample,

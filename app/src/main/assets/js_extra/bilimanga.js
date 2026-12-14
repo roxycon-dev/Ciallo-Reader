@@ -1,16 +1,12 @@
 /** @type {import('../venera/_vener_.js')} */
 class BiliManga extends ComicSource {
-    // 依据 keiyoushi/extensions-source 的 BiliManga.kt 契约移植（2026-08 #18140/#18556 后版本）：
-    // - 搜索需图形验证码（search_challenge）：命中验证页时引导用户走「验证」WebView，通过后 30 分钟免验证；
-    // - 章节目录存在 javascript:cid(1) 占位链接：真实地址 = 相邻章节页里的
-    //   url_previous/url_next JS 变量指向的 ..._2.html（配 night=1 cookie 可读）；
-    // - 详情 author 取 .illname（画师名），.authorname 是漫画家，两者别写反。
-
+    // Adapted from Keiyoushi BiliManga.kt. A verification page is not an
+    // empty search. Only the publisher's own links identify readable chapters.
     name = "嗶哩漫畫"
 
     key = "bilimanga"
 
-    version = "1.2.0"
+    version = "1.2.1"
 
     minAppVersion = "1.6.0"
 
@@ -29,13 +25,32 @@ class BiliManga extends ComicSource {
         return Object.assign({}, this.headers);
     }
 
-    verificationError() { return new Error("哔哩漫画搜索需要验证码：请在书源管理中打开该源的「验证」，输入验证码后重试（通过后 30 分钟内搜索免验证）"); }
+    verificationError(status) {
+        return new Error("哔哩漫画需要源站验证" + (status ? "（HTTP " + status + "）" : "") +
+            "：请在书源管理中打开该源的「验证」，完成后重试");
+    }
+
+    workId(value) {
+        const text = String(value || "");
+        if (/^\d+$/.test(text)) return text;
+        const match = text.match(/^(?:https:\/\/www\.bilimanga\.net)?\/detail\/(\d+)\.html(?:[?#].*)?$/);
+        if (!match) throw new Error("哔哩漫画作品链接无效");
+        return match[1];
+    }
+
+    episode(raw, work) {
+        const url = this.absUrl(raw);
+        const match = url.match(/^https:\/\/www\.bilimanga\.net\/read\/(\d+)\/\d+(?:_\d+)?\.html(?:\?[^#\s]*)?$/);
+        return match && match[1] === work ? url : "";
+    }
 
     async page(url, headers) {
+        if (!String(url).startsWith(this.baseUrl + "/")) throw new Error("哔哩漫画请求地址无效");
         const res = await Network.get(url, headers || this.headers);
-        if (res.status === 403) throw this.verificationError();
+        if (res.status === 403 || res.status === 401) throw this.verificationError(res.status);
         if (res.status !== 200) throw new Error("哔哩页面返回 " + res.status);
         if (typeof res.body !== "string" || !res.body.trim()) throw new Error("哔哩页面返回空响应，请重试");
+        if (this.isCaptchaPage(res.body)) throw this.verificationError();
         return res;
     }
 
@@ -54,14 +69,10 @@ class BiliManga extends ComicSource {
         load: async (keyword, options, page) => {
             page = Math.max(1, Number(page) || 1);
             const cookie = await this.cookieHeader();
-            const res = await Network.get(
+            const res = await this.page(
                 `${this.baseUrl}/search/${encodeURIComponent(keyword)}_${page}.html`,
                 Object.assign({}, this.headers, cookie ? { Cookie: cookie } : {})
             );
-            if (res.status === 403) throw this.verificationError();
-            if (res.status !== 200) throw `搜索失败: ${res.status}`;
-            if (typeof res.body !== "string" || !res.body.length) throw "搜索响应为空，请稍后重试";
-            if (this.isCaptchaPage(res.body)) throw this.verificationError();
             return this.parseSearch(res, page);
         }
     }
@@ -89,12 +100,14 @@ class BiliManga extends ComicSource {
                 const href = card.attributes.href || "";
                 const title = image && image.attributes.alt;
                 if (!title || !href) continue;
+                let id;
+                try { id = this.workId(href); } catch (_) { continue; }
                 const tags = card.querySelectorAll('.tag-small.yellow').flatMap(tag => tag.text.trim().split(/[\s,，/、]+/)).filter(Boolean);
                 const status = card.querySelector('.tag-small.red');
                 const author = card.querySelector('.book-author');
                 const count = card.querySelector('.tag-small.blue')?.text.trim().match(/^([\d.]+)(萬|万|億|亿)?$/);
                 const clicks = count ? Number(count[1]) * (count[2] === '萬' || count[2] === '万' ? 10000 : count[2] ? 100000000 : 1) : null;
-                comics.push({ id: this.absUrl(href), title, cover: this.absUrl(image.attributes["data-src"] || image.attributes.src || ""),
+                comics.push({ id: this.baseUrl + "/detail/" + id + ".html", title, cover: this.absUrl(image.attributes["data-src"] || image.attributes.src || ""),
                     author: author?.text.replace(/^作者\s*/, '').trim() || '', status: status?.text.trim() || null,
                     clicks, tags: [...new Set([...tags,...categoryTags])] });
             }
@@ -116,37 +129,40 @@ class BiliManga extends ComicSource {
                 const title = doc.querySelector("#bookDetailWrapper .book-title, .book-detail-info .book-title");
                 const cover = doc.querySelector(".book-cover");
                 const target = (res.url || "").match(/\/detail\/(\d+)\.html(?:[?#]|$)/);
-                const coverId = ((cover && cover.attributes.src) || "").match(/\/(\d+)\/\1s\./);
+                const coverId = ((cover && (cover.attributes["data-src"] || cover.attributes.src)) || "").match(/\/(\d+)\/\1s\./);
                 const id = target ? target[1] : (coverId ? coverId[1] : "");
                 if (!id || !title) throw "搜索详情未返回有效漫画标识，请重试";
                 return { comics: [new Comic({ id: this.baseUrl + "/detail/" + id + ".html",
-                    title: title.text.trim(), cover: cover ? this.absUrl(cover.attributes.src || "") : "", tags: [] })], maxPage: 1 };
+                    title: title.text.trim(), cover: cover ? this.absUrl(cover.attributes["data-src"] || cover.attributes.src || "") : "", tags: [] })], maxPage: 1 };
             }
             if (res.url && !/\/search(?:\/|\.html)/.test(res.url)) throw "站点未返回搜索结果，请稍后重试";
-            const comics = [];
+            if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
+            const comics = [], seen = new Set();
             for (const el of doc.querySelectorAll('a.book-layout[href*="/detail/"]')) {
                 const img = el.querySelector("img");
-                const href = el.attributes["href"] || "";
-                if (!href) continue;
+                let id;
+                try { id = this.workId(el.attributes.href); } catch (_) { continue; }
+                const title = String(img?.attributes.alt || el.attributes.title || el.querySelector(".book-title")?.text || "").trim();
+                if (!title || seen.has(id)) continue;
+                seen.add(id);
                 comics.push(new Comic({
-                    id: this.absUrl(href),
-                    title: img ? (img.attributes["alt"] || "") : "",
-                    cover: this.absUrl(img ? (img.attributes["data-src"] || img.attributes["src"] || "") : ""),
-                    tags: []
+                    id: this.baseUrl + "/detail/" + id + ".html", title,
+                    cover: this.absUrl(img?.attributes["data-src"] || img?.attributes.src || ""), tags: []
                 }));
             }
             let maxPage = page;
             const pageEl = doc.querySelector("#pagelink > span");
             if (pageEl) {
-                const m = pageEl.text.match(/第(\d+)\/(\d+)页/);
-                if (m) maxPage = parseInt(m[2]);
+                const m = pageEl.text.match(/第\s*(\d+)\s*\/\s*(\d+)\s*[页頁]/);
+                if (m) maxPage = parseInt(m[2], 10);
             }
             return { comics, maxPage };
             } finally { doc.dispose(); }
     }
 
     absUrl(href) {
-        if (!href || href.startsWith("javascript")) return "";
+        href = String(href || "").trim();
+        if (!href || /^(?:javascript|data|blob):/i.test(href)) return "";
         if (href.startsWith("http")) return href;
         if (href.startsWith("//")) return "https:" + href;
         if (href.startsWith("/")) return this.baseUrl + href;
@@ -162,123 +178,69 @@ class BiliManga extends ComicSource {
         return out;
     }
 
-    // 目录条目解析：javascript:cid(1) 占位链接按相邻条目补 fragment，
-    // loadEp 会在请求时用相邻页的 url_previous/url_next 变量解析真实地址。
-    catalogLinks(doc) {
-        const els = doc.querySelectorAll(".chapter-li-a");
+    catalogLinks(doc, work) {
         const out = [];
-        for (let i = 0; i < els.length; i++) {
-            const raw = els[i].attributes["href"] || "";
-            const title = this.toHalfWidthDigits(els[i].text.trim());
-            if (raw && !raw.startsWith("javascript")) {
-                const href = this.absUrl(raw);
-                if (href) out.push({ href, title });
-                continue;
-            }
-            // javascript:cid(1) 占位：首条借用下一条的 href + #prev，其余借上一条 + #next
-            let fallback = "";
-            if (i === 0 && els.length > 1) {
-                const nextRaw = els[1].attributes["href"] || "";
-                if (nextRaw && !nextRaw.startsWith("javascript")) fallback = this.absUrl(nextRaw) + "#prev";
-            } else if (i > 0) {
-                const prevRaw = els[i - 1].attributes["href"] || "";
-                if (prevRaw && !prevRaw.startsWith("javascript")) fallback = this.absUrl(prevRaw) + "#next";
-            }
-            if (fallback) out.push({ href: fallback, title });
+        for (const item of doc.querySelectorAll(".chapter-li-a")) {
+            const href = this.episode(item.attributes.href, work);
+            const title = this.toHalfWidthDigits(item.text.trim());
+            if (!href || !title) continue;
+            out.push({href, title});
         }
         return out;
     }
 
     comic = {
-        loadInfo: async (id) => {
-            const url = id.startsWith("http") ? id : this.absUrl(id);
+        loadInfo: async id => {
+            const mangaId = this.workId(id);
+            const url = this.baseUrl + "/detail/" + mangaId + ".html";
             const cookie = await this.cookieHeader();
-            const res = await this.page(url, Object.assign({}, this.headers, cookie ? { Cookie: cookie } : {}));
-            if (res.status !== 200) throw `加载详情失败: ${res.status}`;
+            const res = await this.page(url, Object.assign({}, this.headers, cookie ? {Cookie: cookie} : {}));
             const doc = new HtmlDocument(res.body);
-            const verifyForm = doc.querySelector(".aui-ver-form");
-            if (verifyForm) throw verifyForm.text.trim() || "该作品需要年龄验证";
-            const titleEl = doc.querySelector(".book-title");
-            const coverEl = doc.querySelector(".book-cover");
-            // 上游契约：author = .illname（画师），artist = .authorname；为空时互为回退
-            const illEl = doc.querySelector(".illname");
-            const authEl = doc.querySelector(".authorname");
-            const author = (illEl && illEl.text.trim()) || (authEl && authEl.text.trim()) || "";
-            const descEl = doc.querySelector("#bookSummary > content");
-            const metaStatus = [];
-            for (const em of doc.querySelectorAll(".book-meta em")) {
-                const t = em.text.trim();
-                if (t === "連載中" || t === "已完結") metaStatus.push(t);
-            }
-            const genres = [];
-            for (const g of doc.querySelectorAll(".tag-small")) genres.push(g.text.trim());
-            const m = url.match(/\/detail\/(\d+)\.html/);
-            const mangaId = m ? m[1] : "";
-            const chapters = {};
-            if (mangaId) {
-                const cres = await this.page(`${this.baseUrl}/read/${mangaId}/catalog`, this.headers);
-                if (cres.status !== 200) throw `加载目录失败: ${cres.status}`;
-                if (cres.status === 200) {
-                    const cdoc = new HtmlDocument(cres.body);
-                    const list = this.catalogLinks(cdoc).slice().reverse();
-                    for (const item of list) {
-                        chapters[item.href] = item.title;
-                    }
-                }
-            }
-            if (!Object.keys(chapters).length) throw "源站未提供可读取的章节目录";
-            return new ComicDetails({
-                title: titleEl ? titleEl.text.trim() : "",
-                cover: coverEl ? this.absUrl(coverEl.attributes["src"] || "") : "",
-                description: descEl ? descEl.text.trim() : "",
-                author: author,
-                status: metaStatus.length ? metaStatus[metaStatus.length - 1] : null,
-                chapters: chapters,
-                tags: {
-                    "作者": author ? [author] : [],
-                    "分類": genres
-                }
-            });
+            let metadata;
+            try {
+                if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
+                const title = doc.querySelector(".book-title")?.text.trim();
+                if (!title) throw new Error("哔哩漫画未返回作品详情");
+                const cover = doc.querySelector(".book-cover")?.attributes;
+                const author = doc.querySelector(".illname")?.text.trim() || doc.querySelector(".authorname")?.text.trim() || "";
+                const status = doc.querySelectorAll(".book-meta em").map(item => item.text.trim())
+                    .find(value => ["連載中", "已完結"].includes(value));
+                const genres = doc.querySelectorAll(".tag-small").map(item => item.text.trim()).filter(Boolean);
+                metadata = {title, url, cover: this.absUrl(cover?.["data-src"] || cover?.src || ""),
+                    description: doc.querySelector("#bookSummary > content")?.text.trim() || "",
+                    tags: {"作者": author ? [author] : [], "分類": genres, "状态": status ? [status] : []}};
+            } finally { doc.dispose(); }
+            const catalogue = await this.page(this.baseUrl + "/read/" + mangaId + "/catalog", this.headers);
+            const cdoc = new HtmlDocument(catalogue.body);
+            try {
+                if (cdoc.querySelector(".aui-ver-form")) throw this.verificationError();
+                const chapters = {};
+                for (const item of this.catalogLinks(cdoc, mangaId).reverse()) chapters[item.href] = item.title;
+                if (!Object.keys(chapters).length) throw new Error("源站未提供可读取的章节目录");
+                return new ComicDetails({...metadata, chapters});
+            } finally { cdoc.dispose(); }
         },
 
         loadEp: async (comicId, epId) => {
-            await Network.setCookies(this.baseUrl, [{name:"night", value:"1", domain:"www.bilimanga.net"}]);
-            // 占位章节的 epId 带 #prev/#next fragment：
-            // 先取相邻章节页，从其 url_previous/url_next JS 变量解析真实 ..._2.html 地址
-            let url = epId.startsWith("http") ? epId : this.absUrl(epId);
-            const fragMatch = url.match(/#(prev|next)$/);
-            if (fragMatch) {
-                const base = url.slice(0, url.length - fragMatch[0].length);
-                const neighbor = await this.page(base, this.readerHeaders());
-                if (neighbor.status !== 200) throw `加载章节失败: ${neighbor.status}`;
-                const re = fragMatch[1] === "prev" ? /url_previous:'(.*?)'/ : /url_next:'(.*?)'/;
-                const m = neighbor.body.match(re);
-                let path = m ? m[1] : "";
-                if (!path) {
-                    // 变量缺失时按章节 id ±1 预测（上游 predictUrlByContext 同款）
-                    const cm = base.match(/\/read\/(\d+)\/(\d+)\.html/);
-                    if (!cm) throw "章节鏈接错误";
-                    const step = fragMatch[1] === "prev" ? -1 : 1;
-                    path = `/read/${cm[1]}/${parseInt(cm[2]) + step}.html`;
-                }
-                url = this.absUrl(path.replace(".", "_2."));
-            }
+            const mangaId = this.workId(comicId);
+            const url = this.episode(epId, mangaId);
+            // Old saved #prev/#next placeholders have no stable chapter identity.
+            // Never guess IDs or serve an adjacent chapter in their place.
+            if (!url) throw new Error("哔哩漫画章节地址不匹配，请刷新目录");
             const cookie = await this.cookieHeader();
-            const nightCookie = cookie || "night=1";
-            const res = await this.page(url, Object.assign({}, this.readerHeaders(), { Cookie: nightCookie }));
-            if (res.status !== 200) throw `加载章节失败: ${res.status}`;
+            const res = await this.page(url, Object.assign({}, this.readerHeaders(), cookie ? {Cookie:cookie} : {}));
+            if (res.url && this.episode(res.url, mangaId).split("?")[0] !== url.split("?")[0])
+                throw new Error("哔哩漫画返回了其他章节");
             const doc = new HtmlDocument(res.body);
-            const images = [];
-            for (const img of doc.querySelectorAll(".imagecontent")) {
-                const u = img.attributes["data-src"] || img.attributes["src"] || "";
-                if (u) images.push(this.absUrl(u));
-            }
-            if (!images.length) {
-                const tip = doc.querySelector("#acontentz");
-                if (tip && tip.text.indexOf("電腦端") >= 0) throw "该站点不支持电脑端 UA 阅读";
-                throw "未取到章节图片（可能已下架或需要权限）";
-            }
-            return { images };
+            try {
+                if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
+                const images = doc.querySelectorAll(".imagecontent").map(img =>
+                    this.absUrl(img.attributes["data-src"] || img.attributes["data-original"] || img.attributes.src));
+                if (!images.length) throw new Error("未取到章节图片（可能已下架或需要权限）");
+                if (new Set(images).size !== images.length || images.some(value => !/^https?:\/\/[^/?#\s]+\/[^?#\s]/i.test(value)))
+                    throw new Error("哔哩漫画章节存在缺页或无效图片");
+                return {images};
+            } finally { doc.dispose(); }
         },
 
         onImageLoad: (url, comicId, epId) => {

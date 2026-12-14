@@ -10,7 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -81,11 +86,18 @@ internal fun VoicePickerDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.Center) {
+        val wide = maxWidth >= 600.dp
+        if (wide) androidx.compose.foundation.layout.Box(
+            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .24f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .clearAndSetSemantics { }
+        )
+        Surface(if (wide) Modifier.padding(horizontal = 24.dp).widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(.90f) else Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            shape = if (wide) com.example.ui.wenku.PaperCrystal.Floating else androidx.compose.ui.graphics.RectangleShape) {
             Column(
-                Modifier.fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .imePadding(),
+                Modifier.fillMaxSize(),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
@@ -166,6 +178,7 @@ internal fun VoicePickerDialog(
                     }
                 }
             }
+        }
         }
     }
 }

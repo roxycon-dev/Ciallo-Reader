@@ -19,8 +19,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -95,15 +98,24 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
     }
 
     // The shared top bar owns the status bar inset. Consume its padding exactly once.
-    GlassManagementPage(tr("密码箱"), "SYSTEM / VAULT", onBack) { insets ->
+    val viewport = androidx.compose.ui.platform.LocalConfiguration.current
+    val wide = viewport.screenWidthDp >= 720 && viewport.screenHeightDp >= 500
+    GlassManagementPage(tr("密码箱"), "SYSTEM / VAULT", onBack, actions = {
+        if (wide) AppIconButton(
+            icon = Icons.Filled.Add, contentDescription = tr("添加账号"), onClick = { adding = true },
+            enabled = available.isNotEmpty() && ready, wenkuSymbol = WenkuSymbol.Add,
+        )
+    }) { insets ->
         Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                Modifier.widthIn(max = AdaptiveSpec.pageContentMaxWidth)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(if (wide && LocalDensity.current.fontScale < 1.3f) 2 else 1),
+                modifier = Modifier.widthIn(max = if (wide) 1120.dp else AdaptiveSpec.pageContentMaxWidth)
                     .fillMaxSize().paperOverscroll().testTag("credential_vault"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item("vault_notice") {
+                item("vault_notice", span = { GridItemSpan(maxLineSpan) }) {
                     Row(
                         Modifier.fillMaxWidth().wenkuPagePart(1).padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +128,7 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                     }
                 }
                 if (!ready) {
-                    item("vault_unavailable") {
+                    item("vault_unavailable", span = { GridItemSpan(maxLineSpan) }) {
                         GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
                             Text(
                                 tr("系统安全存储不可用，密码箱暂时无法读写。请在设备解锁后重试，或检查系统安全设置。"),
@@ -125,7 +137,7 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                         }
                     }
                 } else if (entries.isEmpty()) {
-                    item("vault_empty") {
+                    item("vault_empty", span = { GridItemSpan(maxLineSpan) }) {
                         GlassCard(Modifier.fillMaxWidth().wenkuPagePart(2), shape = PaperCrystal.Panel) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(tr("还没有保存的账号"), fontWeight = FontWeight.SemiBold)
@@ -145,7 +157,7 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                         onCopy = { copyToClipboard(context, it) },
                     )
                 }
-                item("vault_add") {
+                if (!wide) item("vault_add", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuTextButton(
                         tr("添加账号"), { adding = true }, Modifier.fillMaxWidth(),
                         selected = true, enabled = available.isNotEmpty() && ready, wenkuSymbol = WenkuSymbol.Add,

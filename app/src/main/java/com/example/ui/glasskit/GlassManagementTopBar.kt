@@ -14,6 +14,13 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -41,6 +48,7 @@ internal fun GlassManagementPage(
     code: String,
     onBack: () -> Unit,
     titleFontFamily: FontFamily? = null,
+    contentMaxWidth: Dp = 1120.dp,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -59,7 +67,7 @@ internal fun GlassManagementPage(
                     )
                     GlassManagementTopBar(
                         title, code, scroll, onBack,
-                        titleFontFamily = titleFontFamily, actions = actions
+                        titleFontFamily = titleFontFamily, contentMaxWidth = contentMaxWidth, actions = actions
                     )
                 }
             },
@@ -78,6 +86,7 @@ internal fun GlassManagementTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     titleFontFamily: FontFamily? = null,
+    contentMaxWidth: Dp = 1120.dp,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
@@ -113,6 +122,9 @@ internal fun GlassManagementTopBar(
         scrollBehavior = scrollBehavior,
         expandedHeight = ManagementBarHeight,
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
-        modifier = modifier
+        modifier = modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = contentMaxWidth).fillMaxWidth()
     )
 }

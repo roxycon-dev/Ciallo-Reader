@@ -290,6 +290,7 @@ internal fun NovelReaderScreen(
 
         WenkuReaderChromeLayer(chrome, showBars, Modifier.align(Alignment.TopCenter)) {
             TopAppBar(
+                modifier = Modifier.displayCutoutPadding(),
                 title = {
                     Column {
                         Text(bookTitle ?: "阅读", fontFamily = AppFonts.Serif, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
@@ -391,6 +392,7 @@ internal fun NovelReaderScreen(
             var close by remember { mutableStateOf(false) }
             var target by remember { mutableStateOf<Int?>(null) }
             WenkuSheetDialog(
+                panelEdge = com.example.ui.wenku.rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false,
                 onDismissRequest = {
                     showMarks = false
                     val offset = target
@@ -493,11 +495,13 @@ private fun OnlineNovelBody(
     )
     WenkuLoadedContentSequence(contentKey = page.chapter.id, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().then(input)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val textMargin = com.example.ui.reader.readerColumnPadding(maxWidth, 20.dp)
         LazyColumn(
             state = listState,
-            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = com.example.ui.reader.ReaderColumnWidth).fillMaxSize()
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxSize()
                 .paperOverscroll(enabled = active),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 80.dp, bottom = 132.dp),
+            contentPadding = PaddingValues(start = textMargin, end = textMargin, top = 80.dp, bottom = 132.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(key = "title") {
@@ -549,6 +553,7 @@ private fun OnlineNovelBody(
                         icon = Icons.Filled.SkipNext)
                 }
             }
+        }
         }
         }
     }
@@ -611,7 +616,7 @@ private fun OnlineNovelControls(
     val colors = MaterialTheme.colorScheme
     var preview by remember(scroll, visible) { mutableStateOf<Float?>(null) }
     Column(
-        modifier.widthIn(max = 480.dp).fillMaxWidth().navigationBarsPadding()
+        modifier.widthIn(max = com.example.ui.reader.readerDockWidth()).fillMaxWidth().navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.layout.layout
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -67,7 +68,9 @@ import java.util.Calendar
 fun ReadingCalendarCard(
     dailyTotals: Map<String, Long>,
     onDayClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    yearState: androidx.compose.runtime.MutableState<Boolean> =
+        androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 ) {
     val today = rememberTodayCalendar()
     val thisMonth = today.get(Calendar.YEAR) * 12 + today.get(Calendar.MONTH)
@@ -77,7 +80,7 @@ fun ReadingCalendarCard(
     val period = browsing ?: thisMonth
     val viewYear = period / 12
     val viewMonth = period % 12
-    var showYear by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showYear by yearState
     var originX by remember { mutableFloatStateOf(.5f) }
     fun choose(next: Int) {
         browsing = next.coerceIn(FirstMonth, LastMonth).takeUnless { it == thisMonth }
@@ -329,8 +332,16 @@ private fun DayCell(
     val ink = calendarHeatInk(MintPrimary, MaterialTheme.colorScheme.surface, seconds)
     Box(
         modifier = modifier
+            .clickableWithFeedback(onClick = onClick)
             .padding(2.dp)
-            .aspectRatio(1f)
+            // A weighted column has a tight width; aspectRatio can otherwise
+            // measure outside a shorter heightIn on wide tablet cells.
+            .layout { child, constraints ->
+                val height = minOf(constraints.maxWidth, 44.dp.roundToPx())
+                    .coerceIn(constraints.minHeight, constraints.maxHeight)
+                val slot = child.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(slot.width, slot.height) { slot.placeRelative(0, 0) }
+            }
             .clip(shape)
             .background(
                 if (seconds > 0) {
@@ -350,8 +361,7 @@ private fun DayCell(
                 role = androidx.compose.ui.semantics.Role.Button
                 contentDescription = date
                 stateDescription = formatShortDuration(seconds)
-            }
-            .clickableWithFeedback(onClick = onClick),
+            },
         contentAlignment = Alignment.Center
     ) {
         // 当月峰值日：右上角金色圆点
@@ -415,13 +425,18 @@ private fun YearHeatmap(
         val minStep = minCell + cellGap
         // 宽屏（平板 / 横屏 / 折叠屏展开）：整年铺满，格子自动变大；
         // 窄屏：保持最小边长，横向滚动查看全年。
-        val step = if (minStep * grid.columns <= avail) avail / grid.columns else minStep
-        val cell = step - cellGap
+        // Compute the cell in integer pixels. Rounding every week independently
+        // could otherwise push the last week off screen by up to half a column.
+        val fitYear = avail >= 620.dp
+        val cell = if (fitYear) with(LocalDensity.current) {
+            ((avail.roundToPx() + cellGap.roundToPx()) / grid.columns - cellGap.roundToPx())
+                .coerceAtLeast(1).toDp()
+        } else minStep - cellGap
 
         // Keep the source month stationary while the incoming grid zooms from its label.
         val initialMonth = remember(year) { (focusMonth - 1).coerceAtLeast(0) }
         val months = androidx.compose.foundation.lazy.rememberLazyListState(initialMonth)
-        LaunchedEffect(year, initialMonth) { months.scrollToItem(initialMonth) }
+        LaunchedEffect(year, initialMonth, fitYear) { months.scrollToItem(if (fitYear) 0 else initialMonth) }
         val emptyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .10f)
 
         Column {
@@ -459,7 +474,9 @@ private fun YearHeatmap(
                         val start = grid.monthStartColumn[month]
                         val end = grid.monthStartColumn.getOrNull(month + 1) ?: grid.columns
                         val caption = com.example.i18n.yearMonthLabel("$year", month + 1)
-                        Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(cellGap)) {
+                        val monthWidth = cell * (end - start) + cellGap * (end - start - 1)
+                        Column(if (fitYear) Modifier.width(monthWidth) else Modifier.width(IntrinsicSize.Max),
+                            verticalArrangement = Arrangement.spacedBy(cellGap)) {
                             Box(Modifier.fillMaxWidth().height(monthLabelHeight)
                                 .testTag("year_month_${month + 1}")
                                 .clip(RoundedCornerShape(10.dp))

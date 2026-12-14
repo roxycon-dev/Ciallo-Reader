@@ -1,6 +1,7 @@
 package com.example.source
 
 import com.example.source.impl.JsonBookSource
+import com.example.source.js.JsComicSource
 import com.example.source.importer.SourceImporter
 import com.example.source.storage.SourceStorage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,9 @@ class SourceManager(private val storage: SourceStorage? = null) {
 
     private val initialized = AtomicBoolean(false)
     private val mutex = Mutex()
+    // Startup repair and a manual refresh may overlap. Serialize their snapshots, not searches.
+    private val comicRepositoryMutex = Mutex()
+    private var pendingActiveId: String? = null
 
     suspend fun initialize() {
         if (!initialized.compareAndSet(false, true)) return
@@ -70,13 +74,9 @@ class SourceManager(private val storage: SourceStorage? = null) {
             }
 
             val savedActiveId = store.getActiveSourceId()
+            // Native and JS sources are registered after preferences have been read.
+            pendingActiveId = savedActiveId?.takeIf { it.isNotBlank() && isSourceEnabledInternal(it) }
             updateFlowsInternal()
-
-            if (!savedActiveId.isNullOrEmpty() && sourcesMap.containsKey(savedActiveId) && isSourceEnabledInternal(savedActiveId)) {
-                _activeSource.value = sourcesMap[savedActiveId]
-            } else if (_activeSource.value == null) {
-                _activeSource.value = _availableSources.value.firstOrNull()
-            }
         }
     }
 
@@ -99,6 +99,42 @@ class SourceManager(private val storage: SourceStorage? = null) {
         }
     }
 
+    /**
+     * Publish working cached and bundled sources before waiting on the remote repository.
+     * Only a committed, non-empty install represents the complete replacement catalog.
+     */
+    internal suspend fun syncComicRepository(
+        loadCached: suspend () -> List<JsComicSource> = { emptyList() },
+        refresh: suspend (List<JsComicSource>) -> List<JsComicSource>
+    ): Int = comicRepositoryMutex.withLock {
+        val cached = loadCached()
+        if (cached.isNotEmpty()) publishComicSources(cached, replace = false)
+        val installed = refresh(cached)
+        if (installed.isEmpty()) 0 else publishComicSources(installed, replace = true)
+    }
+
+    private suspend fun publishComicSources(sources: List<JsComicSource>, replace: Boolean) = mutex.withLock {
+        val incoming = sources.filterNot { it.isUserImported }.associateBy { it.id }
+        if (incoming.isEmpty()) return@withLock 0
+        if (replace) {
+            val removed = sourcesMap.values.filterIsInstance<JsComicSource>()
+                .filter { !it.isUserImported && it.id !in incoming }
+            // A removed key can return in a later catalog. Keep the user's enabled state.
+            removed.forEach { sourcesMap.remove(it.id) }
+        }
+        var published = 0
+        for ((id, source) in incoming) {
+            val previous = sourcesMap[id]
+            if (previous != null && (previous !is JsComicSource || previous.isUserImported)) continue
+            sourcesMap[id] = source
+            enabledStatesMap.getOrPut(id) { true }
+            published++
+        }
+        _enabledStates.value = enabledStatesMap.toMap()
+        updateFlowsInternal()
+        published
+    }
+
     suspend fun addSource(source: BookSource) {
         registerSource(source, defaultEnabled = true)
     }
@@ -113,6 +149,7 @@ class SourceManager(private val storage: SourceStorage? = null) {
 
     suspend fun unregisterSource(sourceId: String) {
         mutex.withLock {
+            if (pendingActiveId == sourceId) pendingActiveId = null
             sourcesMap.remove(sourceId)
             enabledStatesMap.remove(sourceId)
             _enabledStates.value = enabledStatesMap.toMap()
@@ -138,6 +175,7 @@ class SourceManager(private val storage: SourceStorage? = null) {
     private suspend fun setActiveSourceInternal(sourceId: String) {
         val source = sourcesMap[sourceId]
         if (source != null && isSourceEnabledInternal(sourceId)) {
+            pendingActiveId = null
             _activeSource.value = source
             storage?.saveActiveSourceId(sourceId)
         }
@@ -145,6 +183,7 @@ class SourceManager(private val storage: SourceStorage? = null) {
 
     suspend fun setSourceEnabled(sourceId: String, enabled: Boolean) {
         mutex.withLock {
+            if (!enabled && pendingActiveId == sourceId) pendingActiveId = null
             enabledStatesMap[sourceId] = enabled
             _enabledStates.value = enabledStatesMap.toMap()
             storage?.saveSourceState(sourceId, enabled)
@@ -157,11 +196,11 @@ class SourceManager(private val storage: SourceStorage? = null) {
     }
 
     fun getSource(id: String): BookSource? {
-        return sourcesMap[id]
+        return _allSources.value.firstOrNull { it.id == id }
     }
 
     fun isSourceEnabled(id: String): Boolean {
-        return enabledStatesMap[id] ?: true
+        return _enabledStates.value[id] ?: true
     }
 
     private fun isSourceEnabledInternal(id: String): Boolean {
@@ -203,10 +242,10 @@ class SourceManager(private val storage: SourceStorage? = null) {
         _allSources.update { allList }
         val availableList = allList.filter { isSourceEnabledInternal(it.id) }
         _availableSources.update { availableList }
-        if (_activeSource.value != null && !availableList.contains(_activeSource.value)) {
-            _activeSource.value = availableList.firstOrNull()
-        } else if (_activeSource.value == null && availableList.isNotEmpty()) {
-            _activeSource.value = availableList.first()
-        }
+        val restored = pendingActiveId?.let { id -> availableList.firstOrNull { it.id == id } }
+        if (restored != null) pendingActiveId = null
+        val activeId = _activeSource.value?.id
+        _activeSource.value = restored ?: availableList.firstOrNull { it.id == activeId }
+            ?: availableList.firstOrNull()
     }
 }

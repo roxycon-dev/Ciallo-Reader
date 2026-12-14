@@ -152,6 +152,9 @@ class ShelfSelectionState {
      * 手指不是刚好在分类之上也触发了」）。
      */
     private fun pickTarget(root: Offset, hostTop: Float, hostBottom: Float): String? {
+        if (dockActive) return dockRects.entries.firstOrNull { (_, rect) ->
+            rect.contains(root) && rect.top >= hostTop && rect.bottom <= hostBottom
+        }?.key
         val hitRect = targetRects.values.firstOrNull {
             it.contains(root) && it.top >= hostTop && it.bottom <= hostBottom
         } ?: return null
@@ -181,6 +184,14 @@ class ShelfSelectionState {
     private val coverRects = HashMap<String, Rect>()
     /** 放置目标几何（分类 Chip / ♡） */
     private val targetRects = HashMap<String, Rect>()
+    private val dockRects = LinkedHashMap<String, Rect>()
+    private var dockActive = false
+    internal fun beginDockTargets() { dockActive = true; dockRects.clear() }
+    internal fun endDockTargets() { dockActive = false; dockRects.clear() }
+    internal fun dockTargetModifier(id: String): Modifier = Modifier.onGloballyPositioned { c ->
+        val p = c.positionInRoot()
+        dockRects[id] = Rect(p.x, p.y, p.x + c.size.width, p.y + c.size.height)
+    }
 
     /** 滑动连选已"划过"的条目（滑回可取消） */
     private val slideVisited = LinkedHashSet<String>()
@@ -299,7 +310,7 @@ class ShelfSelectionState {
     /** 命中兜底：由页面按列表的真实布局信息给出（见 HomeScreen.booksFallbackHit） */
     var fallbackHit: ((Offset) -> String?)? by mutableStateOf(null)
 
-    fun targetRect(id: String): Rect? = targetRects[id]
+    fun targetRect(id: String): Rect? = dockRects[id] ?: targetRects[id]
     fun itemRect(key: String): Rect? = itemRects[key]
     /** 封面矩形（root 坐标）；没有登记过就退回整卡矩形 */
     fun coverRect(key: String): Rect? = coverRects[key] ?: itemRects[key]

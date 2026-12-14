@@ -21,8 +21,8 @@ internal fun discoverStatusScope(dimension: DiscoverDimension, range: String, fe
     categoryId: String?, catalog: DiscoverCatalog? = null): DiscoverStatusScope {
     val label = when {
         categoryId != null -> catalog?.categories?.firstOrNull { it.id == categoryId }?.label
-        feedId == "native" -> catalog?.feeds?.firstOrNull()?.label
-        feedId != null -> catalog?.feeds?.firstOrNull { it.id == feedId }?.label
+        feedId == "native" -> catalog?.feeds?.firstOrNull { it.kind != "personal" }?.label
+        feedId != null -> catalog?.feeds?.firstOrNull { it.id == feedId || it.legacyId == feedId }?.label
         dimension == DiscoverDimension.RANKING -> range
         else -> null
     }.orEmpty()

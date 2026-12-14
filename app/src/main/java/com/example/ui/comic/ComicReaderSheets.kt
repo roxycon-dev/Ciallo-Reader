@@ -2,6 +2,10 @@
 
 package com.example.ui.comic
 
+import androidx.compose.ui.layout.positionInWindow
+
+import androidx.compose.ui.layout.onGloballyPositioned
+
 import com.example.ui.components.paperOverscroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.layout.onPlaced
@@ -58,6 +62,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
 import com.example.ui.reader.LocalSelectionLoupeFactory
 import androidx.compose.ui.semantics.contentDescription
@@ -246,28 +251,40 @@ internal fun ComicSettingsSheet(
     val update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit = { onConfigChange(it(config)) }
 
     val scrollStates = settingsTabs.map { rememberScrollState() }
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-        val wide = maxWidth >= 600.dp || maxWidth > maxHeight
+    val settingsFold = com.example.ui.wenku.LocalFoldPosture.current.takeIf { it.isBook }?.hinge
+    val settingsDensity = androidx.compose.ui.platform.LocalDensity.current
+    val settingsRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    var settingsOrigin by remember { mutableStateOf(Offset.Zero) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()
+        .onGloballyPositioned { settingsOrigin = it.positionInWindow() }) {
+        val settingsPane = with(settingsDensity) { settingsFold?.let { gap ->
+            if (settingsRtl) (gap.left - settingsOrigin.x).toDp()
+            else maxWidth - (gap.right - settingsOrigin.x).toDp()
+        }?.minus(DesignTokens.SpaceLg * 2) }
+        val wide = com.example.ui.wenku.rememberReaderPanelEdge() == com.example.ui.wenku.SheetEdge.End
+        val tabletPortrait = com.example.ui.adaptive.rememberWindowPosture() ==
+            com.example.ui.adaptive.WindowPosture.TABLET_PORTRAIT
         val compact = maxHeight < 480.dp
         // At large font sizes the fixed header and footer can consume the entire
         // rail. Let the footer scroll with the settings instead of hiding content.
         val reflow = compact && maxHeight / androidx.compose.ui.platform.LocalDensity.current.fontScale < 260.dp
-        val rail = wide && !reflow
+        val rail = wide && !reflow && maxWidth < 800.dp
         val reduceMotion = LocalReduceMotion.current
         val sheetShape = RoundedCornerShape(DesignTokens.RadiusOverlay)
         Column(
             Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .padding(horizontal = if (wide) DesignTokens.SpaceLg else DesignTokens.SpaceSm, vertical = DesignTokens.SpaceSm)
-                .widthIn(max = if (wide) 620.dp else 560.dp)
+                .widthIn(max = if (wide) comicPanelRailWidth(maxWidth, 460.dp, settingsPane) else if (tabletPortrait) 580.dp else 560.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(if (wide) 0.96f else 0.82f)
+                .fillMaxHeight(if (wide) 0.96f else if (tabletPortrait) .68f else .82f)
                 .then(com.example.ui.wenku.LocalViewportSheetSurface.current)
+                .testTag("comic_settings_inspector")
                 .paperSurface()
                 .clip(sheetShape)
                 .comicPanelGlass(glassBackdrop, sheetShape)
                 .border(1.dp, StrokeColor, sheetShape)
-                .overlayTouchShield()
+                .then(if (wide) Modifier else Modifier.overlayTouchShield())
                 .semantics { paneTitle = tr("漫画阅读设置") }
         ) {
             ComicDragHeader {
@@ -732,8 +749,9 @@ private fun TranslationTab(
 @Composable
 private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit) {
     PanelSectionCard(tr("阅读模式"), Icons.Filled.AutoStories) {
-        ModeGrid(config.mode) { m -> update { c -> c.copy(mode = m) } }
+        ModeGrid(config.mode) { m -> update { c -> c.selectMode(m) } }
         PanelHint(when (config.mode) {
+            ComicMode.SMART -> tr("竖屏单页，横屏自动双页。")
             ComicMode.SINGLE -> tr("每次显示一页，轻触或滑动翻页。")
             ComicMode.DOUBLE -> tr("横向配对显示；跨页扫描图保持独占，封面可单独显示。")
             ComicMode.WEBTOON -> tr("纵向阅读长图，可保留页间距并选择磁吸。")
@@ -876,11 +894,14 @@ private fun PageTab(
     store: ComicSettingsStore? = null,
 ) {
     PanelSectionCard(tr("缩放方式"), Icons.Filled.AspectRatio) {
+        SwitchRow(tr("自动适配"), tr("横屏平板或双页优先完整显示"), config.automaticFit) { auto ->
+            update { it.copy(automaticFit = auto) }
+        }
         SegmentRow(
             "适配",
             FitOptions.mapIndexed { i, (_, label) -> i to label },
             FitOptions.indexOfFirst { it.first == config.fit }.coerceAtLeast(0),
-        ) { i -> update { it.copy(fit = FitOptions[i].first) } }
+        ) { i -> update { it.copy(fit = FitOptions[i].first, automaticFit = false) } }
         PanelHint(when (config.fit) {
             ComicFit.FIT_PAGE -> tr("完整显示页面，保留比例与留白。")
             ComicFit.FIT_WIDTH -> tr("填满宽度，超出高度的内容可拖动查看。")
@@ -892,6 +913,11 @@ private fun PageTab(
         })
         if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS)
             PanelHint(tr("滚动模式固定适应宽度"))
+        if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) SliderRow(
+            tr("条漫横屏宽度"), config.webtoonLandscapeWidth.toFloat(), 60f..140f,
+            format = { "${it.roundToInt()}%" },
+            onChange = { value -> update { it.copy(webtoonLandscapeWidth = value.roundToInt()) } }
+        )
     }
 
     if (config.fit == ComicFit.CUSTOM) {
@@ -933,7 +959,7 @@ private fun PageTab(
                                 .clickableNoRipple {
                                     update {
                                         it.copy(
-                                            fit = ComicFit.CUSTOM,
+                                            fit = ComicFit.CUSTOM, automaticFit = false,
                                             customFitBase = p.base,
                                             customFitScale = p.scalePct / 100f,
                                         )
@@ -979,7 +1005,7 @@ private fun PageTab(
     }
 
     PanelSectionCard(tr("双页排列"), Icons.Filled.Bookmark) {
-        if (config.mode != ComicMode.DOUBLE) PanelHint(tr("双页模式生效"))
+        if (config.mode != ComicMode.DOUBLE && config.mode != ComicMode.SMART) PanelHint(tr("双页模式生效"))
         SwitchRow(tr("首页单独显示"), null, config.doubleFirstAlone) { v ->
             update { it.copy(doubleFirstAlone = v) }
         }
@@ -1002,8 +1028,8 @@ private fun PageTab(
             format = { "${it.roundToInt()} dp" },
             onChange = { v -> update { it.copy(doubleShiftYDp = v) } }
         )
-        PullOutTextButton(onClick = { update { it.copy(doubleGapDp = 8f, doubleAlign = ComicDoubleAlign.CENTER,
-            doubleShiftXDp = 0f, doubleShiftYDp = 0f, doubleFirstAlone = false) } }) {
+        PullOutTextButton(onClick = { update { it.copy(doubleGapDp = 0f, doubleAlign = ComicDoubleAlign.CENTER,
+            doubleShiftXDp = 0f, doubleShiftYDp = 0f, doubleFirstAlone = true) } }) {
             Text(tr("恢复双页排版默认值"), color = TextSecondary)
         }
     }
@@ -1276,6 +1302,9 @@ internal fun FilterPreview(page: ComicPageRef?, loader: ComicPageLoader, config:
             value = PageBitmapState.Failed(error)
         }
     } }
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val previewHeight = if (configuration.screenWidthDp >= 600 && configuration.screenWidthDp > configuration.screenHeightDp)
+        (configuration.screenHeightDp * .16f).dp.coerceIn(56.dp, 112.dp) else 144.dp
     Row(
         Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceCompact),
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceTight)
@@ -1284,7 +1313,7 @@ internal fun FilterPreview(page: ComicPageRef?, loader: ComicPageLoader, config:
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
-                .fillMaxWidth().height(144.dp)
+                .fillMaxWidth().height(previewHeight)
                 .clip(RoundedCornerShape(DesignTokens.RadiusXs))
                 .background(ReadingPalette.InputStroke),
             contentAlignment = Alignment.Center
@@ -1589,6 +1618,9 @@ private fun GestureTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -
         PullOutFilledTonalButton(onClick = com.example.ui.components.paperDismiss(onEditTouchZones), modifier = Modifier.fillMaxWidth()) { Text(tr("可视化编辑功能分区")) }
     }
     PanelSectionCard(tr("手势开关"), Icons.Filled.TouchApp) {
+        SwitchRow(tr("平板双手握持"), tr("侧边翻页，底部两角打开控制栏，避免手势误退出"), config.tabletGrip) { v ->
+            update { it.copy(tabletGrip = v) }
+        }
         SwitchRow(tr("单指滑动翻页"), null, config.gestureSwipe) { v -> update { it.copy(gestureSwipe = v) } }
         SwitchRow(tr("双指合拢退出"), null, config.gesturePinchClose) { v ->
             update { it.copy(gesturePinchClose = v) }
@@ -1621,7 +1653,7 @@ internal fun ComicTocSheet(
     glassBackdrop: Backdrop? = null,
 ) {
     ComicSheetContainer(
-        title = tr("目录"), onDismiss = onDismiss, heightFraction = 0.7f, scrollable = false,
+        title = tr("目录"), onDismiss = onDismiss, heightFraction = 0.7f, scrollable = false, start = true,
         glassBackdrop = glassBackdrop,
     ) {
         if (toc.isNotEmpty()) {
@@ -1666,7 +1698,8 @@ internal fun ComicTocSheet(
         } else {
             // 本地漫画：页缩略图网格
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(72.dp),
+                columns = GridCells.Adaptive(if (com.example.ui.adaptive.rememberWindowPosture() ==
+                    com.example.ui.adaptive.WindowPosture.PHONE_PORTRAIT) 72.dp else 104.dp),
                 modifier = Modifier.paperOverscroll(allowStart = false),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),

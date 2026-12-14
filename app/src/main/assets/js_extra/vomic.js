@@ -7,7 +7,7 @@ class VomicSource extends ComicSource {
 
     key = "vomic"
 
-    version = "1.0.1"
+    version = "1.0.2"
 
     minAppVersion = "1.6.0"
 
@@ -152,39 +152,77 @@ class VomicSource extends ComicSource {
         return out.sort(function (a, b) { return (b.subtitle || "").localeCompare(a.subtitle || ""); });
     }
 
-    structuredCards(text) {
-        // Parse Flight records as JSON, including the escaped records in server HTML.
-        // This preserves quoted titles, long signed cover URLs and source metadata.
-        const records = [], cards = [], seen = new Set();
-        const flights = /self\.__next_f\.push\((\[1,"(?:\\.|[^"\\])*"\])\)/g;
+    // Flight chunks can end in the middle of a quoted title, URL or chapter.
+    // Reassemble them before splitting into records, then only inspect JSON.
+    visitRecords(text, visitObject) {
+        const records = [];
+        const flights = /self\.__next_f\.push\(\s*(\[1,\s*"(?:\\.|[^"\\])*"\])\s*\)/g;
         let match;
         while ((match = flights.exec(text)) !== null) {
             try { records.push(JSON.parse(match[1])[1]); } catch (_) {}
         }
-        if (!records.length) records.push(text);
         function visit(value, depth) {
             if (!value || typeof value !== "object" || depth > 32) return;
-            if (value.id != null && /^\d+$/.test(String(value.id)) && typeof value.name === "string" &&
-                typeof value.cover === "string" && value.cover && !seen.has(String(value.id))) {
-                seen.add(String(value.id));
-                cards.push({id: String(value.id), name: value.name, cover: value.cover, intro: value.intro || "",
-                    subtitle: value.updated_at || "", author: typeof value.author === "string" ? value.author : "",
-                    status: value.process || null, tags: typeof value.tags === "string" ? value.tags.split(/[,，]/).filter(Boolean) : [],
-                    clicks: Number.isSafeInteger(value.view_num) && value.view_num >= 0 ? value.view_num : null,
-                    discussions: Number.isSafeInteger(value.comment_num) && value.comment_num >= 0 ? value.comment_num : null});
-            }
+            if (!Array.isArray(value)) visitObject(value);
             for (const child of Object.values(value)) visit(child, depth + 1);
         }
-        for (const record of records) {
-            for (const line of record.split(/\r?\n/)) {
-                const colon = line.indexOf(":");
-                if (colon < 0) continue;
-                const json = line.slice(colon + 1);
-                if (json[0] !== "[" && json[0] !== "{") continue;
-                try { visit(JSON.parse(json), 0); } catch (_) {}
-            }
+        const payload = records.length ? records.join("") : text;
+        for (const line of payload.split(/\r?\n/)) {
+            const json = line.replace(/^[a-f0-9]+:\s*/i, "").trim();
+            if (json[0] !== "[" && json[0] !== "{") continue;
+            let value;
+            try { value = JSON.parse(json); } catch (_) { continue; }
+            visit(value, 0);
         }
+    }
+
+    structuredCards(text) {
+        const cards = [], seen = new Set();
+        this.visitRecords(text, value => {
+            if (value.id == null || !/^\d+$/.test(String(value.id)) || typeof value.name !== "string" ||
+                !value.name.trim() || typeof value.cover !== "string" || !value.cover || seen.has(String(value.id))) return;
+            seen.add(String(value.id));
+            cards.push({id:String(value.id), name:value.name, cover:value.cover, intro:value.intro || "",
+                subtitle:value.updated_at || "", author:typeof value.author === "string" ? value.author : "",
+                status:value.process || null, tags:typeof value.tags === "string" ? value.tags.split(/[,，]/).filter(Boolean) : [],
+                clicks:Number.isSafeInteger(value.view_num) && value.view_num >= 0 ? value.view_num : null,
+                discussions:Number.isSafeInteger(value.comment_num) && value.comment_num >= 0 ? value.comment_num : null});
+        });
         return cards;
+    }
+
+    parseDetail(text, work, url) {
+        const body = this.unesc(text);
+        if (body.includes("在线阅读，只收录")) throw new Error("源站只收录这部作品的信息，未提供在线章节");
+        let selected;
+        const chapters = {}, groups = new Set();
+        let restricted = false;
+        this.visitRecords(text, value => {
+            if (String(value.id) === work && typeof value.name === "string" && value.cover && value.car_id == null)
+                selected = value;
+            if (String(value.car_id) !== work || value.img_num == null) return;
+            if ([value.is_vip, value.is_lock, value.is_paid].some(flag => flag === true || Number(flag) > 0)) {
+                restricted = true;
+                return;
+            }
+            const count = Number(value.img_num);
+            const identity = String(value.identity || value.id);
+            const name = typeof value.name === "string" ? value.name.trim() : "";
+            if (!Number.isSafeInteger(count) || count <= 0 || count > 2000 || !name ||
+                !/^(?:\d+|[a-f0-9]{32})$/i.test(identity)) throw new Error("vomic 章节数据不完整");
+            const group = typeof value.group_name === "string" ? value.group_name.trim() : "";
+            if (group && group !== "正篇") groups.add(group);
+            const key = [work, identity, count].join("|");
+            chapters[key] = (group && group !== "正篇" ? "[" + group + "] " : "") + name;
+        });
+        if (!Object.keys(chapters).length) {
+            if (restricted) throw new Error("该作品章节需要源站授权");
+            return null;
+        }
+        if (!selected?.name?.trim()) throw new Error("vomic 详情未返回所选作品");
+        const authors = typeof selected.author === "string" ? selected.author.trim() : "";
+        return new ComicDetails({url, title:selected.name.trim(), cover:selected.cover, description:selected.intro || "",
+            updateTime:selected.updated_at, chapters, tags:{"作者":authors ? [authors] : [], "分组":[...groups]}});
     }
 
     categories = [
@@ -280,52 +318,26 @@ class VomicSource extends ComicSource {
 
     comic = {
         loadInfo: async (id) => {
-            // App 内注册流程：探索页的「注册账号」卡片会以特殊 id 进入这里
-            if (id === "__register__") {
-                await this.account.register();
-                throw "✅ 注册成功，已自动登录，现在可以浏览和阅读了";
-            }
+            // Loading or prefetching a result is not consent to register.
+            // Account setup remains an explicit action in source management.
+            if (id === "__register__") throw new Error("请在书源管理中选择注册 vomic 账号");
+            if (!/^\d+$/.test(String(id))) throw new Error("vomic 作品编号无效");
             const url = this.site("/detail/" + id);
             const res = await Network.get(url, this.headers);
-            if (res.status !== 200) throw "加载详情失败";
-            const body = this.unesc(res.body);
-            if (body.includes("在线阅读，只收录")) throw "源站只收录这部作品的信息，未提供在线章节";
-            const wm = body.match(/"id":\d+,"name":"([^"]{1,80})","cover":"([^"]{1,200})","intro":"([^"]{0,400})","updated_at"/);
-            const title = wm ? this.unesc(wm[1]) : id;
-            const cover = wm ? this.unesc(wm[2]) : "";
-            const intro = wm ? this.unesc(wm[3]) : "";
-            const cre = /"id":(\d+),"name":"([^"]{1,80})","car_id":(\d+),"img_list"[^}]*?"img_num":(\d+),"likes_num"[^}]*?"group_name":"([^"]{0,30})"[^}]*?"identity":(?:"([a-f0-9]{32})"|null)/g;
-            const chapters = {};
-            const groups = [];
-            let m;
-            while ((m = cre.exec(body)) !== null) {
-                // Current uploads use chapter-id filenames; older uploads use identity hashes.
-                const chKey = [m[3], m[6] || m[1], m[4]].join("|");
-                const group = this.unesc(m[5]) || "";
-                if (group && group !== "正篇" && groups.indexOf(group) === -1) groups.push(group);
-                const name = this.unesc(m[2]);
-                const prefix = group && group !== "正篇" ? ["[", group, "] "].join("") : "";
-                chapters[chKey] = [prefix, name].join("");
-            }
-            if (Object.keys(chapters).length === 0) {
-                if (!await this.token()) throw "请先在源管理登录 vomic 账号";
-                throw "未解析到章节列表";
-            }
-            return new ComicDetails({
-                url: url,
-                title: title,
-                cover: cover,
-                description: intro,
-                chapters: chapters,
-                tags: groups.length ? { "分组": groups } : {}
-            });
+            if (res.status !== 200) throw new Error("加载详情失败：HTTP " + res.status);
+            const detail = this.parseDetail(res.body, String(id), url);
+            if (detail) return detail;
+            if (!await this.token()) throw new Error("请先在源管理登录 vomic 账号");
+            throw new Error("未解析到章节列表");
         },
 
         loadEp: async (comicId, epId) => {
             const parts = epId.split("|");
-            if (parts.length < 3) throw "章节参数错误";
-            const carId = parts[0], identity = parts[1], imgNum = parseInt(parts[2], 10) || 0;
-            if (imgNum <= 0) throw "该章节无图片";
+            const [carId, identity, count] = parts;
+            const imgNum = Number(count);
+            if (parts.length !== 3 || !/^\d+$/.test(carId) || carId !== String(comicId) ||
+                !/^(?:\d+|[a-f0-9]{32})$/i.test(identity) || !/^\d+$/.test(count) ||
+                !Number.isSafeInteger(imgNum) || imgNum < 1 || imgNum > 2000) throw new Error("vomic 章节参数错误");
             const auth = await this.token();
             if (!auth) throw "请先在源管理登录 vomic 账号";
             const images = new Array(imgNum);
@@ -337,22 +349,28 @@ class VomicSource extends ComicSource {
                     const n = ++cursor;
                     const reqUrl = self.apiUrl + "/pics/getImgUrl?name=" + carId + "/" + identity + "-" + n;
                     const res = await Network.get(reqUrl, Object.assign({}, self.headers));
+                    if (res.status !== 200) throw new Error("vomic 图片接口 HTTP " + res.status);
                     let j = null;
                     try { j = JSON.parse(res.body); } catch (e) { throw "图片响应异常"; }
                     if (!j || j.code !== 200 || !j.data) {
                         throw "图片获取失败，请确认登录状态";
                     }
+                    if (typeof j.data !== "string" || !/^https:\/\/[^/?#@\s]+\/[^?#\s]/i.test(j.data))
+                        throw new Error("vomic 图片地址无效");
                     images[n - 1] = j.data;
                 }
             };
             const workers = [];
             for (let w = 0; w < Math.min(CONC, imgNum); w++) workers.push(worker());
             await Promise.all(workers);
+            if (new Set(images).size !== imgNum) throw new Error("vomic 章节返回了重复图片");
             return { images: images };
         },
 
         onImageLoad: (url, comicId, epId) => {
-            return { headers: this.headers };
+            // The signed CDN URL is sufficient. Never send a site API bearer
+            // header to a third-party image host or persist it in download metadata.
+            return {headers: {"User-Agent":this.headers["User-Agent"], "Referer":this.baseUrl + "/"}};
         }
     }
 

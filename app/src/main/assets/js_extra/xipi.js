@@ -8,7 +8,7 @@
 class Xipi extends ComicSource {
     name = "嬉皮漫画";
     key = "xipi";
-    version = "1.1.0";
+    version = "1.1.1";
     minAppVersion = "1.6.0";
     url = "https://m.hipmh.com";
     baseUrl = "https://m.hipmh.com";
@@ -44,13 +44,18 @@ class Xipi extends ComicSource {
             apiHid: this.encode64("c:" + ids[2]) + hid.substring(split)};
     }
 
+    restricted(row) {
+        return row && [row.is_locked, row.requires_login, row.is_paid, row.is_vip]
+            .some(flag => flag === true || flag === 1 || flag === "1" || flag === "true");
+    }
+
     async api(path) {
         if (!/^\/v[12]\//.test(path)) throw new Error("嬉皮漫画接口地址无效");
         const response = await Network.get(this.apiUrl + path, this.headers);
         if (response.status !== 200 || !response.body) throw new Error("嬉皮漫画请求失败：HTTP " + response.status);
         const json = JSON.parse(response.body);
         if (json.code !== 200 || !json.data) throw new Error("嬉皮漫画接口错误：" + String(json.message || json.code));
-        if (json.data.is_locked === true || json.data.requires_login === true || json.data.is_paid === true)
+        if (this.restricted(json.data))
             throw new Error("该章节需要源站登录或购买");
         return json.data;
     }
@@ -61,14 +66,20 @@ class Xipi extends ComicSource {
         return this.coverUrl + path;
     }
 
-    card(item) {
+    card(item, requestedStatus) {
         const id = this.mid(item.mid || item.id);
-        if (!item.title) throw new Error("嬉皮漫画作品数据不完整");
-        return new Comic({id, title: String(item.title).trim(), cover: this.cover(item.vertical_image_url),
+        // Search includes status and views; the catalogue exposes stats.views and
+        // omits status even on a dedicated status=completed/ongoing route.
+        const views = item.views ?? item.stats?.views;
+        const status = item.status || requestedStatus;
+        if (!String(item.title || "").trim()) throw new Error("嬉皮漫画作品数据不完整");
+        return new Comic({id, title: String(item.title).trim(), cover: this.cover(item.vertical_image_url || item.cover_image_url),
             author: item.author_names ? item.author_names.join("、") : (item.authors || []).map(a => a.name).filter(Boolean).join("、"),
             tags: (item.genres || []).map(g => typeof g === "string" ? g : g.name).filter(Boolean),
-            status: {ongoing:"连载",completed:"完结",hiatus:"休刊"}[item.status] || null,
-            updatedAt: item.updated_at || null});
+            status: {ongoing:"连载",completed:"完结",hiatus:"休刊"}[status] || null,
+            updatedAt: item.updated_at || null,
+            clicks: Number.isSafeInteger(views) && views >= 0 ? views : null,
+            contentRating: item.content_rating || null});
     }
 
     search = {load: async (keyword, options, page) => {
@@ -89,7 +100,7 @@ class Xipi extends ComicSource {
             .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&");
         const data = await this.api("/v1/mangas?" + query);
         if (!Array.isArray(data.items) || !Number.isInteger(data.total_pages)) throw new Error("嬉皮漫画更新列表不完整");
-        return {comics: data.items.map(item => this.card(item)), maxPage: Math.max(1, data.total_pages)};
+        return {comics: data.items.map(item => this.card(item, filters.status)), maxPage: Math.max(1, data.total_pages)};
     }
 
     explore = [
@@ -164,12 +175,18 @@ class Xipi extends ComicSource {
         const count = first.total_pages;
         if (!Number.isInteger(count) || count < 1 || count > 512 || !Array.isArray(first.items))
             throw new Error("嬉皮漫画目录分页数据无效");
+        if (first.page != null && Number(first.page) !== 1) throw new Error("嬉皮漫画目录分页数据无效");
         const rows = [...first.items];
         for (let start = 2; start <= count; start += 3) {
             const requests = [];
             for (let page = start; page <= Math.min(start + 2, count); page++) requests.push(load(page));
-            for (const batch of await Promise.all(requests)) {
-                if (!Array.isArray(batch.items) || batch.total_pages !== count) throw new Error("嬉皮漫画目录已变化，请重试");
+            const batches = await Promise.all(requests);
+            for (let i = 0; i < batches.length; i++) {
+                const batch = batches[i];
+                if (!Array.isArray(batch.items) || !batch.items.length || batch.total_pages !== count ||
+                    (batch.page != null && Number(batch.page) !== start + i) ||
+                    (batch.total != null && first.total != null && Number(batch.total) !== Number(first.total)))
+                    throw new Error("嬉皮漫画目录已变化，请重试");
                 rows.push(...batch.items);
             }
         }
@@ -189,7 +206,12 @@ class Xipi extends ComicSource {
     metadata(mid, data) {
         const author = (data.authors || []).map(item => String(item.name || "").trim()).filter(Boolean).join("、");
         const tags = [...(data.categories || []), ...(data.genres || [])].map(item => item.name).filter(Boolean);
-        if (!data.title) throw new Error("嬉皮漫画详情数据不完整");
+        // Search uses an encoded key with slug; the detail API returns a numeric ID.
+        const identity = data.mid ?? data.id;
+        if (identity != null && (/^\d+$/.test(String(identity))
+            ? this.decode64(mid) !== "m:" + String(identity) : this.mid(identity) !== mid))
+            throw new Error("嬉皮漫画返回了其他作品");
+        if (!String(data.title || "").trim()) throw new Error("嬉皮漫画详情数据不完整");
         return {id:mid, title:String(data.title).trim(), description:data.description || "", author,
             cover:this.cover(data.vertical_image_url || data.cover_image_url), tags,
             status:{ongoing:"连载",completed:"完结",hiatus:"休刊"}[data.status] || null,
@@ -243,7 +265,8 @@ class Xipi extends ComicSource {
         loadInfo: async book => {
             const mid = this.mid(book), metadata = await this.discoverMetadata(mid);
             const rows = await this.catalog(mid), chapters = {};
-            for (const row of rows) chapters[row.hid] = row.title;
+            for (const row of rows) if (!this.restricted(row)) chapters[row.hid] = row.title;
+            if (!Object.keys(chapters).length) throw new Error("该作品全部章节需要源站登录或购买");
             return new ComicDetails({...metadata, tags:{"作者": metadata.author ? [metadata.author] : [], "题材":metadata.tags},
                 chapters, url:this.baseUrl + "/works/" + mid});
         },
@@ -252,6 +275,7 @@ class Xipi extends ComicSource {
             if (Number(this.decode64(mid).substring(2)) !== identity.manga) throw new Error("嬉皮漫画章节与作品不匹配");
             const row = (await this.catalog(mid)).find(item => item.hid === hid);
             if (!row) throw new Error("该章节已不在源站目录中");
+            if (this.restricted(row)) throw new Error("该章节需要源站登录或购买");
             const data = await this.api("/v2/chapter?hid=" + encodeURIComponent(identity.apiHid));
             if (data.manga_id !== identity.manga || data.chapter_id !== identity.chapter || data.chapter_title !== row.title)
                 throw new Error("嬉皮漫画返回了其他章节，请重试");

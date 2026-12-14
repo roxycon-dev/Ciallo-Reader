@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -40,7 +40,9 @@ import kotlin.math.floor
 
 /** Dimensions in the physical safe area, independent of locale and of the current turn animation. */
 @Immutable
-internal data class ReaderSpread(val leftEnd: Int, val rightStart: Int, val leafWidth: Int)
+internal data class ReaderSpread(
+    val leftEnd: Int, val rightStart: Int, val leafWidth: Int, val paired: Boolean = true,
+)
 
 @Immutable
 internal data class ReaderDesk(val topHeight: Int, val bottomHeight: Int)
@@ -75,7 +77,10 @@ internal fun readerFoldLayout(
     gap: Int,
     minLeaf: Int,
     minReading: Int,
-    minControls: Int
+    minControls: Int,
+    planarSpread: Boolean = false,
+    maxLeaf: Int = Int.MAX_VALUE,
+    honorSinglePane: Boolean = false,
 ): ReaderFoldLayout {
     val horizontal = posture.tabletopGutter(viewport)
     if (horizontal != null) {
@@ -83,11 +88,32 @@ internal fun readerFoldLayout(
         val bottom = floor(viewport.height - horizontal.bottom).toInt() - gap
         if (top >= minReading && bottom >= minControls) return ReaderFoldLayout(desk = ReaderDesk(top, bottom))
     }
-    if (!horizontalPages) return ReaderFoldLayout.Single
-    val gutter = posture.bookGutter(viewport) ?: return ReaderFoldLayout.Single
+    if (!horizontalPages && !honorSinglePane) return ReaderFoldLayout.Single
+    val available = viewport.width.toInt() - safeLeft - safeRight
+    val gutter = posture.bookGutter(viewport)
+    if (gutter == null) {
+        // Only an ordinary rectangular window can invent a spine. A stale or
+        // unrepresentable physical hinge is never replaced with a fake center.
+        if (!horizontalPages || !planarSpread || posture.hinge != null) return ReaderFoldLayout.Single
+        val spine = available / 2
+        val leftEnd = spine - gap
+        val rightStart = spine + gap
+        val width = minOf(leftEnd, available - rightStart, maxLeaf)
+        if (width < minLeaf) return ReaderFoldLayout.Single
+        return ReaderFoldLayout(spread = ReaderSpread(leftEnd, rightStart, width))
+    }
     val leftEnd = floor(gutter.left).toInt() - safeLeft - gap
     val rightStart = ceil(gutter.right).toInt() - safeLeft + gap
-    val available = viewport.width.toInt() - safeLeft - safeRight
+    if (!horizontalPages) {
+        // Letterbox the leaf into the larger physical pane; no text runs across the hinge.
+        val rightWidth = available - rightStart
+        val paneStart = if (rightWidth > leftEnd) rightStart else 0
+        val paneWidth = maxOf(leftEnd, rightWidth)
+        val width = minOf(paneWidth, maxLeaf)
+        if (width < minLeaf) return ReaderFoldLayout.Single
+        val end = paneStart + (paneWidth + width) / 2
+        return ReaderFoldLayout(spread = ReaderSpread(end, rightStart, width, paired = false))
+    }
     // Typeset both leaves with exactly the same measure, even with an offset hinge or side cutout.
     val width = minOf(leftEnd, available - rightStart)
     if (width < minLeaf) return ReaderFoldLayout.Single
@@ -96,9 +122,10 @@ internal fun readerFoldLayout(
 
 @Composable
 internal fun rememberReaderFoldLayout(
-    posture: FoldPosture, width: Int, height: Int, horizontalPages: Boolean, margin: Int
+    posture: FoldPosture, width: Int, height: Int, horizontalPages: Boolean, margin: Int,
+    columns: ReaderColumns = ReaderColumns.Auto,
 ): ReaderFoldLayout {
-    if (posture.hinge == null) return ReaderFoldLayout.Single
+
     val view = LocalView.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
@@ -108,7 +135,10 @@ internal fun rememberReaderFoldLayout(
     val right = safe.getRight(density, direction)
     val top = safe.getTop(density)
     val bottom = safe.getBottom(density)
-    return remember(view, posture, width, height, horizontalPages, density, left, right, top, bottom, margin) {
+    val planar = with(density) {
+        readerWantsPlanarSpread(columns, width.toDp().value, height.toDp().value)
+    }
+    return remember(view, posture, width, height, horizontalPages, density, left, right, top, bottom, margin, columns, planar) {
         // The route fills the host. Unlike boundsInWindow during a page animation, the owner's
         // location is stable while a predictive-back card is translated or tilted.
         val origin = IntArray(2).also(view::getLocationInWindow)
@@ -116,9 +146,10 @@ internal fun rememberReaderFoldLayout(
         val y = origin[1].toFloat()
         with(density) {
             readerFoldLayout(
-                posture, Rect(x, y, x + width, y + height), horizontalPages, left, right,
+                posture, Rect(x, y, x + width, y + height), horizontalPages && columns != ReaderColumns.Single, left, right,
                 gap = 5.dp.roundToPx(), minLeaf = maxOf(180, 100 + 2 * margin).dp.roundToPx(),
-                minReading = top + 148.dp.roundToPx(), minControls = bottom + 110.dp.roundToPx()
+                minReading = top + 148.dp.roundToPx(), minControls = bottom + 110.dp.roundToPx(),
+                planarSpread = planar, maxLeaf = 600.dp.roundToPx(), honorSinglePane = true
             )
         }
     }
@@ -136,15 +167,14 @@ internal fun tabletopKeyboardVisible(ime: WindowInsets = WindowInsets.ime): Bool
 /** The top pane consumes no screen-bottom navigation bar. The lower console owns that inset. */
 @Composable
 internal fun BoxScope.ReaderTopPane(
-    desk: ReaderDesk?, singleColumn: Boolean = false, content: @Composable BoxScope.() -> Unit,
+    desk: ReaderDesk?, content: @Composable BoxScope.() -> Unit,
 ) {
-    val measure = if (singleColumn) Modifier.widthIn(max = ReaderColumnWidth) else Modifier
     if (desk == null) {
-        Box(Modifier.align(Alignment.TopCenter).then(measure).fillMaxSize(), content = content)
+        Box(Modifier.align(Alignment.TopCenter).fillMaxSize(), content = content)
         return
     }
     Box(
-        Modifier.align(Alignment.TopCenter).then(measure).fillMaxWidth()
+        Modifier.align(Alignment.TopCenter).fillMaxWidth()
             .height(with(LocalDensity.current) { desk.topHeight.toDp() })
             .consumeWindowInsets(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
             .clipToBounds(),
@@ -165,7 +195,7 @@ internal fun ReaderLeaves(spread: ReaderSpread?, ink: Color, content: @Composabl
     Layout(
         content = {
             Box(Modifier.fillMaxSize().clipToBounds()) { content(0) }
-            Box(Modifier.fillMaxSize().clipToBounds()) { content(1) }
+            if (spread.paired) Box(Modifier.fillMaxSize().clipToBounds()) { content(1) }
         },
         modifier = Modifier.fillMaxSize().clipToBounds().drawWithCache {
             val left = spread.leftEnd.toFloat()
@@ -177,18 +207,20 @@ internal fun ReaderLeaves(spread: ReaderSpread?, ink: Color, content: @Composabl
             val insideRight = Brush.horizontalGradient(listOf(tint, clear), right, right + span)
             onDrawWithContent {
                 drawContent()
-                drawRect(insideLeft, Offset(left - span, 0f), Size(span, size.height))
-                drawRect(insideRight, Offset(right, 0f), Size(span, size.height))
+                if (spread.paired) {
+                    drawRect(insideLeft, Offset(left - span, 0f), Size(span, size.height))
+                    drawRect(insideRight, Offset(right, 0f), Size(span, size.height))
+                }
             }
         }
     ) { measurables, constraints ->
         val width = spread.leafWidth.coerceAtMost(constraints.maxWidth)
         val leaf = Constraints.fixed(width, constraints.maxHeight)
         val left = measurables[0].measure(leaf)
-        val right = measurables[1].measure(leaf)
+        val right = measurables.getOrNull(1)?.measure(leaf)
         layout(constraints.maxWidth, constraints.maxHeight) {
             left.place(spread.leftEnd - width, 0)
-            right.place(spread.rightStart, 0)
+            right?.place(spread.rightStart, 0)
         }
     }
 }

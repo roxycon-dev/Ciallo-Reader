@@ -38,6 +38,32 @@
                 throw new Error('接口数据结构异常，预期为 JSON 对象');
             return result;
         },
+        // First-page searches used to pass [] even when the adapter needs a sort key
+        // (e.g. JM or Picacg). Resolve the source's own defaults, not per-site guesses.
+        async search(src, keyword) {
+            const search = src.search;
+            if (!search || (typeof search.load !== 'function' && typeof search.loadNext !== 'function'))
+                throw new Error('该源未提供搜索接口');
+            const definitions = typeof search.optionList === 'function'
+                ? await search.optionList.call(src) : search.optionList;
+            const options = (Array.isArray(definitions) ? definitions : []).map(field => {
+                let value = field?.default ?? field?.defaultValue;
+                if (value == null) {
+                    const first = field?.options?.[0];
+                    if (first == null) return null;
+                    if (typeof first === 'object') value = first.value ?? first.key;
+                    else {
+                        const text = String(first);
+                        const cut = /^-[a-z_0-9]+-/i.test(text) ? text.indexOf('-', 1) : text.indexOf('-');
+                        value = cut < 0 ? text : text.slice(0, cut);
+                    }
+                }
+                return Array.isArray(value) ? JSON.stringify(value) : value == null ? null : String(value);
+            });
+            return search.__cialloCursorOnly || typeof search.load !== 'function'
+                ? search.loadNext.call(src, keyword, options, null)
+                : search.load.call(src, keyword, options, 1);
+        },
         chapters(value) {
             const entries = value instanceof Map ? Array.from(value.entries()) : Object.entries(value);
             const out = [];
@@ -58,6 +84,11 @@
             return out;
         },
         install(src, sourceKey) {
+            // The stock adapter can try to replay a saved password after HTTP 401.
+            // Only an explicit sign-in may renew the session; never fake a success.
+            if (sourceKey === 'picacg' && typeof src.account?.reLogin === 'function') {
+                src.account.reLogin = async () => { throw new Error('Login expired'); };
+            }
             if (sourceKey === 'wnacg' && src.comic) src.comic.loadInfo = id => cialloWnacgInfo.call(src, id);
             if (sourceKey !== 'jm' || typeof src.get !== 'function' || typeof src.convertData !== 'function') return;
             src.get = url => cialloJmGet.call(src, url);

@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+
 import com.example.i18n.tr
 
 import androidx.compose.animation.core.animate
@@ -91,7 +94,10 @@ internal fun ThemePaletteScreen(
                     }
             }
             com.example.ui.adaptive.AdaptiveWorkspace(
-                modifier = Modifier.widthIn(max = 1060.dp).fillMaxSize(),
+                modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize(),
+                splitAt = if (rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE) 900.dp else 2000.dp,
+                sidebarWidth = 392.dp,
+                landscapeOnly = true,
                 controls = { split ->
                     if (split) Box(Modifier.fillMaxWidth().padding(start = 24.dp, top = 12.dp)) { preview() }
                 },

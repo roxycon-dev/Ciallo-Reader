@@ -11,11 +11,16 @@ internal object JsDiscoverAdapter {
         val feeds = data.optJSONArray("feeds") ?: JSONArray()
         val categories = data.optJSONArray("categories") ?: JSONArray()
         return DiscoverCatalog(
-            (0 until feeds.length()).mapNotNull { i -> feeds.optJSONObject(i)?.let {
-                DiscoverFeed(it.optString("id"), it.optString("label"), it.optString("kind").takeUnless { v -> v.isBlank() || v == "null" }) } },
+            (0 until feeds.length()).mapNotNull { i ->
+                val feed = feeds.optJSONObject(i) ?: return@mapNotNull null
+                fun field(name: String) = feed.optString(name).trim().takeUnless { it.isEmpty() || it == "null" }
+                DiscoverFeed(field("id") ?: return@mapNotNull null, field("label") ?: return@mapNotNull null,
+                    field("kind"), field("range"), field("legacyId"))
+            }.distinctBy { it.id },
             (0 until categories.length()).mapNotNull { i -> categories.optJSONObject(i)?.let {
                 DiscoverNativeCategory(it.optString("id"), it.optString("label"), it.optString("group")) } },
             data.optBoolean("dynamicCategories"), data.optBoolean("explicit"), declared = true,
+            refreshedParts = data.optString("refreshedParts").takeIf { it.matches(Regex("part:\\d+:")) },
             statuses = data.optJSONArray("statuses")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
             capabilities = data.optJSONObject("capabilities")?.let { obj -> obj.keys().asSequence().associateWith { key ->
                 val values = obj.optJSONArray(key) ?: JSONArray()
@@ -33,7 +38,7 @@ internal object JsDiscoverAdapter {
             val raw = row.optJSONObject("book") ?: row
             val id = raw.optString("id").trim()
             val title = raw.optString("title").trim()
-            if (id.isBlank() || id.startsWith("__") || title.isBlank() || id == "null") return@mapNotNull null
+            if (id.isBlank() || id.startsWith("__") || title.isBlank() || id == "null" || title == "null") return@mapNotNull null
             val metadata = JsComicMetadata.book(raw, sourceId, id)
             fun text(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
                 row.opt(k)?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() && it != "null" } }

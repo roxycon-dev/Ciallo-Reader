@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -264,13 +263,20 @@ class LibraryRailW6ComposeTest {
                     Box(Modifier.fillMaxSize()) {
                         AdaptiveWorkspace(
                             modifier = Modifier.width(if (wide) 1040.dp else 540.dp).fillMaxHeight(),
-                            splitAt = 960.dp, sidebarWidth = 300.dp, landscapeOnly = true,
+                            splitAt = 840.dp, sidebarWidth = 340.dp, landscapeOnly = true,
                             controls = { split ->
-                                UnifiedSearchField(query, { query = it }, {
-                                    revision++
-                                    state.requestScrollToItem(0)
-                                }, { focused = it }, {}, "全部漫画", false,
-                                    Modifier.fillMaxWidth(), focused, groups.any { it.loading }, split)
+                                Column {
+                                    UnifiedSearchField(query, { query = it }, {
+                                        revision++
+                                        state.requestScrollToItem(0)
+                                    }, { focused = it }, {}, "全部漫画", false,
+                                        Modifier.fillMaxWidth(), focused, groups.any { it.loading }, split)
+                                    if (split) AggregateSidebarSources(
+                                        groups, state, expanded.toMap(), 0,
+                                        aggregateTabletColumns(684.dp, novels = false, tablet = true),
+                                        onRetry = { error("No failed source in this fixture") },
+                                    )
+                                }
                             },
                         ) { split ->
                             AggregateResultsPane(
@@ -291,25 +297,52 @@ class LibraryRailW6ComposeTest {
         }
         val field = compose.onNodeWithTag("library_query")
         val rail = compose.onNodeWithTag("aggregate_live_rail")
-        assertTrue(rail.fetchSemanticsNode().boundsInRoot.left >= 300f)
+        val vertical = compose.onNodeWithTag("aggregate_vertical_sources")
+        rail.assertDoesNotExist()
+        val sidebar = vertical.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val resultsPane = compose.onNodeWithTag("aggregate_grid").fetchSemanticsNode().boundsInRoot
+        val aBounds = compose.onNodeWithTag("aggregate_vertical_source_A").fetchSemanticsNode().boundsInRoot
+        val bBounds = compose.onNodeWithTag("aggregate_vertical_source_B").fetchSemanticsNode().boundsInRoot
+        assertEquals(16f, sidebar.left, 1f)
+        assertEquals(324f, sidebar.right, 1f)
+        assertEquals(356f, resultsPane.left, 1f)
+        assertTrue(sidebar.right <= resultsPane.left)
+        assertEquals(aBounds.left, bBounds.left, 1f)
+        assertTrue(aBounds.bottom <= bBounds.top)
+        assertTrue(sidebar.top >= field.fetchSemanticsNode().boundsInRoot.bottom)
         field.performClick().performTextInput("晚风")
         compose.runOnIdle { wide = false }
-        assertTrue(rail.fetchSemanticsNode().boundsInRoot.left < 24f)
+        vertical.assertDoesNotExist()
+        assertEquals(16f, rail.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.left, 1f)
         field.assertIsFocused().assertTextContains("晚风")
         compose.runOnIdle { wide = true }
         field.assertIsFocused().performImeAction()
         field.assertIsNotFocused()
-        compose.onNodeWithTag("aggregate_source_B").performClick().assertIsSelected()
+        compose.onNodeWithTag("aggregate_vertical_source_B").performClick().assertIsSelected()
+        compose.onNodeWithTag("aggregate_header_B").assertIsDisplayed()
         val restored = state.firstVisibleItemIndex
         compose.runOnIdle { visible = false }
         compose.runOnIdle { visible = true }
-        compose.onNodeWithTag("aggregate_source_B").assertIsSelected()
+        compose.onNodeWithTag("aggregate_vertical_source_B").assertIsSelected()
         assertEquals(restored, state.firstVisibleItemIndex)
         capture("07-landscape")
+        // Compact mode retains the animated source jump; desktop uses an immediate selection.
+        compose.runOnIdle { wide = false }
+        rail.assertIsDisplayed()
+        compose.onNodeWithTag("aggregate_source_B").assertIsSelected()
+        compose.onNodeWithTag("aggregate_header_B").assertIsDisplayed()
+        compose.runOnIdle { wide = true }
+        compose.onNodeWithTag("aggregate_vertical_source_B").assertIsSelected()
+        compose.onNodeWithTag("aggregate_header_B").assertIsDisplayed()
+        compose.runOnIdle { wide = false }
+        compose.onNodeWithTag("aggregate_source_B").assertIsSelected()
         field.performClick()
+        // The semantics scroll animates in the horizontal rail. Pause only after
+        // E is reachable, so the controlled clock measures the grid flight itself.
+        val destination = compose.onNodeWithTag("aggregate_source_E").performScrollTo().assertIsDisplayed()
         compose.mainClock.autoAdvance = false
         try {
-            compose.onNodeWithTag("aggregate_source_E").performClick()
+            destination.performClick()
             compose.mainClock.advanceTimeBy(48)
             assertTrue("No flight was launched", state.isScrollInProgress || state.firstVisibleItemIndex > restored)
             // The submitted text is identical. The old target must not re-pin during the new run.
@@ -367,4 +400,23 @@ class LibraryRailW6ComposeTest {
         assertTrue("Unexpected reversal: $trace", trace.zipWithNext().all { (a, b) -> b + 1 >= a })
     }
 
+
+    @Test fun verticalRailOnlyOffersRetryForTheFailedGroupAtItsOwnEntry() {
+        var retry: String? = null
+        val groups = listOf(group("ok", 1), group("working", 0, true),
+            group("failed", 0).copy(error = "offline fixture"))
+        compose.setContent {
+            MyApplicationTheme {
+                val grid = androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState()
+                Box(Modifier.width(340.dp)) {
+                    AggregateSidebarSources(groups, grid, emptyMap(), 0, 4, onRetry = { retry = it })
+                }
+            }
+        }
+        compose.onNodeWithTag("aggregate_retry_ok").assertDoesNotExist()
+        compose.onNodeWithTag("aggregate_retry_working").assertDoesNotExist()
+        compose.onNodeWithTag("aggregate_retry_failed").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            .performClick()
+        compose.runOnIdle { assertEquals("failed", retry) }
+    }
 }

@@ -217,8 +217,31 @@ internal fun NovelDownloadPanel(
                 AppIconButton(Icons.Default.Close, tr("收起"), onClick = onDismiss)
             }
         }
+        val running = rows.filter { it.state is DownloadState.Downloading || it.state is DownloadState.Pending }
+        val completed = rows.filter { it.state is DownloadState.Success || it.state is DownloadState.Error }
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("downloads_fixed_tools"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                if (selecting) "${tr("已选择")} ${selected.size} / ${rows.size}" else "${rows.size} ${tr("项")}",
+                Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AppIconButton(
+                if (selecting) Icons.Default.Close else Icons.Default.CheckCircle,
+                if (selecting) tr("退出多选") else tr("多选"),
+                onClick = { if (selecting) exitSelection() else selectionMode.value = true },
+                enabled = rows.isNotEmpty(),
+                wenkuSymbol = if (selecting) WenkuSymbol.Close else WenkuSymbol.Selected,
+            )
+            if (!selecting && com.example.ui.adaptive.rememberWindowPosture().isTablet) {
+                WenkuTextButton(tr("全部暂停"), onClick = {
+                    running.forEach { if (it.isComic) onComicPause(it.id) else onPause(it.id) }
+                }, enabled = running.isNotEmpty())
+                WenkuTextButton(tr("清理"), onClick = { deletion = completed }, enabled = completed.isNotEmpty())
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+            val columns = if (maxWidth >= 700.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
             var barHeightPx by remember { mutableIntStateOf(0) }
             val selectionBarPush by animateIntAsState(
                 targetValue = if (selecting) barHeightPx else 0,
@@ -235,22 +258,6 @@ internal fun NovelDownloadPanel(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(key = "overview", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (selecting) "${tr("已选择")} ${selected.size} / ${rows.size}" else "${rows.size} ${tr("项")}",
-                            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        AppIconButton(
-                            if (selecting) Icons.Default.Close else Icons.Default.CheckCircle,
-                            if (selecting) tr("退出多选") else tr("多选"),
-                            onClick = { if (selecting) exitSelection() else selectionMode.value = true },
-                            enabled = rows.isNotEmpty(),
-                            wenkuSymbol = if (selecting) WenkuSymbol.Close else WenkuSymbol.Selected,
-                        )
-                    }
-                }
                 items(rows, key = TransferRow::key) { row ->
                     val sourceName = sourceNames[row.book.sourceId]
                     val detail = row.chapter ?: row.book.format.uppercase(Locale.ROOT).takeIf { it.isNotBlank() }
@@ -343,7 +350,9 @@ private fun SelectionActionBar(
         modifier = modifier.onSizeChanged { onHeightChange(it.height) },
     ) {
         FlowRow(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .96f), com.example.ui.wenku.PaperCrystal.Pill)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {

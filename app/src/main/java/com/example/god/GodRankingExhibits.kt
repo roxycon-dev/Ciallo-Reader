@@ -68,53 +68,60 @@ internal fun GodPodiumStyle(
     onItemClick: (GodMomentEntity) -> Unit,
 ) {
     if (items.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        GodPodiumTopThree(items, compact, tilt, reduceMotion, interactions, onItemClick)
-
-        items.drop(3).forEach { item ->
-            GodItemCard(
-                moment = item.entity,
-                reduceMotion = reduceMotion,
-                interactions = interactions,
-                onItemClick = onItemClick,
-                modifier = Modifier.fillMaxWidth(),
-            ) { _ ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        "${item.rank.toString().padStart(2, '0')}",
-                        color = GodGold.LightEnd,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(item.entity.effectiveTitle(), fontFamily = AppFonts.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            item.entity.bookTitle,
-                            fontFamily = AppFonts.Serif,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                        )
-                        if (item.entity.note.isNotBlank()) {
-                            Text(
-                                item.entity.note,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.pullOutClickable { interactions.noteFor = item.entity },
-                            )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 640.dp) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GodPodiumTopThree(items, compact, tilt, reduceMotion, interactions, onItemClick)
+            items.drop(3).chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { item ->
+                        GodItemCard(
+                            moment = item.entity,
+                            reduceMotion = reduceMotion,
+                            interactions = interactions,
+                            onItemClick = onItemClick,
+                            modifier = Modifier.weight(1f),
+                        ) { _ ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    "${item.rank.toString().padStart(2, '0')}",
+                                    color = GodGold.LightEnd,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.entity.effectiveTitle(), fontFamily = AppFonts.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        item.entity.bookTitle,
+                                        fontFamily = AppFonts.Serif,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                    )
+                                    if (item.entity.note.isNotBlank()) {
+                                        Text(
+                                            item.entity.note,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.pullOutClickable { interactions.noteFor = item.entity },
+                                        )
+                                    }
+                                }
+                                Text("${item.entity.rating} ★", color = GodGold.LightEnd, fontSize = 12.sp)
+                            }
                         }
                     }
-                    Text("${item.entity.rating} ★", color = GodGold.LightEnd, fontSize = 12.sp)
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -132,6 +139,7 @@ private fun GodPodiumTopThree(
     onItemClick: (GodMomentEntity) -> Unit,
 ) {
     val dark = godIsDark()
+    val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
     val order = if (items.size >= 3) listOf(1, 0, 2) else items.indices.toList()
     Column {
         Row(
@@ -162,7 +170,7 @@ private fun GodPodiumTopThree(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
-                                .width(if (winner) 105.dp else 88.dp)
+                                .width(if (tablet) { if (winner) 128.dp else 108.dp } else if (winner) 105.dp else 88.dp)
                                 .aspectRatio(GodCoverEngine.COVER_RATIO)
                                 .graphicsLayer {
                                     translationX = if (reduceMotion) 0f else tilt.x * (if (winner) .34.dp else .17.dp).toPx()
@@ -431,105 +439,108 @@ internal fun GodPolaroidStyle(
     val dark = godIsDark()
     val wall = if (dark) Color(0xFF232321) else Color(0xFFF1EDE6)
     val paper = if (dark) Color(0xFFF2EFEA) else Color.White
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(wall)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(13.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "MOMENT WALL",
-                color = if (dark) Color(0xFFE5D1AD) else Color(0xFF705F49),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.7.sp,
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${items.size} FRAMES",
-                color = if (dark) Color(0xFFB9AD9C) else Color(0xFF8E8172),
-                fontSize = 10.sp,
-            )
-        }
-        items.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEach { item ->
-                    GodItemCard(
-                        moment = item.entity,
-                        reduceMotion = reduceMotion,
-                        interactions = interactions,
-                        onItemClick = onItemClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .graphicsLayer {
-                                translationX = if (reduceMotion) 0f else tilt.x * .2.dp.toPx()
-                            }
-                            .shadow(5.dp, RoundedCornerShape(4.dp)),
-                    ) { _ ->
-                        Column(
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = maxOf(2, (maxWidth / 210.dp).toInt())
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(wall)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "MOMENT WALL",
+                    color = if (dark) Color(0xFFE5D1AD) else Color(0xFF705F49),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.7.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${items.size} FRAMES",
+                    color = if (dark) Color(0xFFB9AD9C) else Color(0xFF8E8172),
+                    fontSize = 10.sp,
+                )
+            }
+            items.chunked(columns).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    pair.forEach { item ->
+                        GodItemCard(
+                            moment = item.entity,
+                            reduceMotion = reduceMotion,
+                            interactions = interactions,
+                            onItemClick = onItemClick,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(paper)
-                                .godFoil(tilt, FoilSurface.Photograph, reduceMotion)
-                                .padding(7.dp),
-                        ) {
-                            Box(
-                                Modifier
+                                .weight(1f)
+                                .graphicsLayer {
+                                    translationX = if (reduceMotion) 0f else tilt.x * .2.dp.toPx()
+                                }
+                                .shadow(5.dp, RoundedCornerShape(4.dp)),
+                        ) { _ ->
+                            Column(
+                                modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(GodCoverEngine.COVER_RATIO)
-                                    .clip(RoundedCornerShape(2.dp)),
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(paper)
+                                    .godFoil(tilt, FoilSurface.Photograph, reduceMotion)
+                                    .padding(7.dp),
                             ) {
-                                GodCoverImage(item.entity, Modifier.fillMaxSize())
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(GodCoverEngine.COVER_RATIO)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                ) {
+                                    GodCoverImage(item.entity, Modifier.fillMaxSize())
+                                    Text(
+                                        "${item.rank.toString().padStart(2, '0')}",
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(6.dp)
+                                            .background(Color(0xB922201E), RoundedCornerShape(3.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Spacer(Modifier.height(9.dp))
                                 Text(
-                                    "${item.rank.toString().padStart(2, '0')}",
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(6.dp)
-                                        .background(Color(0xB922201E), RoundedCornerShape(3.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                            Spacer(Modifier.height(9.dp))
-                            Text(
-                                item.entity.effectiveTitle(),
-                                fontFamily = AppFonts.Serif,
-                                color = Color(0xFF302C27),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "${item.entity.rating} ★  ·  ${item.entity.bookTitle}",
-                                fontFamily = AppFonts.Serif,
-                                color = Color(0xFF8C7250),
-                                fontSize = 9.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (item.entity.note.isNotBlank()) {
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    item.entity.note,
-                                    color = Color(0xFF786E62),
-                                    fontSize = 9.sp,
+                                    item.entity.effectiveTitle(),
+                                    fontFamily = AppFonts.Serif,
+                                    color = Color(0xFF302C27),
+                                    fontSize = if (columns > 2) 13.sp else 11.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.pullOutClickable { interactions.noteFor = item.entity },
                                 )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "${item.entity.rating} ★  ·  ${item.entity.bookTitle}",
+                                    fontFamily = AppFonts.Serif,
+                                    color = Color(0xFF8C7250),
+                                    fontSize = if (columns > 2) 11.sp else 9.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (item.entity.note.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        item.entity.note,
+                                        color = Color(0xFF786E62),
+                                        fontSize = if (columns > 2) 11.sp else 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.pullOutClickable { interactions.noteFor = item.entity },
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
                             }
-                            Spacer(Modifier.height(5.dp))
                         }
                     }
+                    repeat(columns - pair.size) { Spacer(Modifier.weight(1f)) }
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }

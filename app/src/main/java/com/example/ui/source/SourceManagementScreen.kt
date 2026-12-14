@@ -2,6 +2,12 @@
 
 package com.example.ui.source
 
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.example.ui.components.PullOutDropdownMenu
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.adaptive.WindowPosture
+
 import com.example.ui.components.spaceActivation
 import com.example.ui.components.buttonContract
 import com.example.source.SourceRefresh
@@ -69,9 +75,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -169,7 +175,6 @@ import com.example.ui.glasskit.GlassTokens
 import com.example.ui.glasskit.GlassTopBarStrip
 import com.example.ui.shelf.pressScale
 import com.example.ui.theme.AppFonts
-import com.example.ui.theme.LocalAppBottomInset
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -312,6 +317,10 @@ fun SourceManagementScreen(
     var showPasteDialog by remember { mutableStateOf(false) }
     var showNetworkDialog by remember { mutableStateOf(false) }
     var showImportPicker by remember { mutableStateOf(false) }
+    var importAnchor by remember { mutableStateOf<Rect?>(null) }
+    val sourcePosture = rememberWindowPosture()
+    val useImportPopover = sourcePosture == WindowPosture.TABLET_PORTRAIT ||
+        sourcePosture == WindowPosture.TABLET_LANDSCAPE || sourcePosture == WindowPosture.FOLDABLE_HINGE
     var loginSource by remember { mutableStateOf<BookSource?>(null) }
     var pasteJsonText by remember { mutableStateOf("") }
     var networkUrl by remember { mutableStateOf("") }
@@ -448,25 +457,25 @@ fun SourceManagementScreen(
                 },
             ) { innerPadding ->
                 BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                val columns = if (maxWidth >= 840.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
+                val columns = if (maxWidth >= 720.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(columns),
                     modifier = Modifier
-                        .widthIn(max = if (columns == 2) 1200.dp else 760.dp)
+                        .widthIn(max = if (columns == 2) 1120.dp else 760.dp)
                         .fillMaxSize()
                         .padding(innerPadding)
                         .paperOverscroll()
                         .padding(horizontal = SourcePageMargin),
-                    verticalArrangement = Arrangement.spacedBy(SourceCardGap),
+                    verticalItemSpacing = SourceCardGap,
                     horizontalArrangement = Arrangement.spacedBy(SourceCardGap),
                     contentPadding = PaddingValues(
                         top = 4.dp,
                         // D 导入行之后：底部安全区（含悬浮 Tab 栏与系统导航栏）+ 24
-                        bottom = LocalAppBottomInset.current + 24.dp
+                        bottom = 24.dp
                     )
                 ) {
                     // ── A 快捷入口卡：Z-Library 账号 / Venera 源仓库 / 调试日志 ──
-                    item(key = "quick_tiles", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "quick_tiles", span = StaggeredGridItemSpan.FullLine) {
                         SourceQuickTilesRow(
                             modifier = Modifier.wenkuPagePart(1),
                             hasZLibrary = zlibSource != null,
@@ -484,12 +493,15 @@ fun SourceManagementScreen(
                         )
                     }
 
-                    item(key = "source_order", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "source_order", span = StaggeredGridItemSpan.FullLine) {
                         SourceOrderEntry(ordering.mode, onClick = { showSourceOrder = true })
                     }
 
-                    item(key = "import_row", span = { GridItemSpan(maxLineSpan) }) {
-                        SourceImportEntryRow(onClick = { showImportPicker = true })
+                    item(key = "import_row", span = StaggeredGridItemSpan.FullLine) {
+                        SourceImportEntryRow(
+                             onClick = { showImportPicker = true },
+                             modifier = Modifier.onGloballyPositioned { importAnchor = it.boundsInWindow() },
+                         )
                     }
 
                     // ── B / C（+ 自定义）分组：每张卡 = 头部 + 行列表 ──
@@ -575,8 +587,7 @@ fun SourceManagementScreen(
         }
     }
 
-    if (showImportPicker) {
-        WenkuActionSheet(tr("导入书源"), onDismiss = { showImportPicker = false }) {
+    val importOptions: @Composable () -> Unit = {
             WenkuTextButton(
                 tr("导入漫画源 JS 文件"), onClick = paperDismiss {
                     showImportPicker = false
@@ -596,7 +607,15 @@ fun SourceManagementScreen(
                 com.example.i18n.tr("网络导入书源"), onClick = paperDismiss { showNetworkDialog = true },
                 modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Link
             )
-        }
+    }
+    if (useImportPopover && importAnchor != null) {
+        PullOutDropdownMenu(
+            expanded = showImportPicker,
+            onDismissRequest = { showImportPicker = false },
+            anchorInWindow = importAnchor,
+        ) { importOptions() }
+    } else if (showImportPicker) {
+        WenkuActionSheet(tr("导入书源"), onDismiss = { showImportPicker = false }) { importOptions() }
     }
 
     comicImport?.let { preview ->
@@ -1278,7 +1297,14 @@ private fun SourceRow(
     modifier: Modifier = Modifier,
 ) {
     var showSourceInfo by remember(source.id) { mutableStateOf(false) }
-    if (showSourceInfo) SourceInfoDialog(source = source, enabled = isEnabled, onDismiss = { showSourceInfo = false })
+    var infoAnchor by remember(source.id) { mutableStateOf<Rect?>(null) }
+    val posture = rememberWindowPosture()
+    val anchoredInfo = posture == WindowPosture.TABLET_PORTRAIT ||
+        posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.FOLDABLE_HINGE
+    if ((anchoredInfo && infoAnchor != null) || showSourceInfo) {
+        SourceInfoDialog(source = source, enabled = isEnabled, onDismiss = { showSourceInfo = false },
+            anchor = infoAnchor.takeIf { anchoredInfo }, visible = showSourceInfo)
+    }
     // “需登录/已登录”必须反映真实登录态，而非构造期的静态能力位：
     // 登录成功后 capabilities.requiresLogin 不变，旧实现因此永远显示“需登录”。
     val needsAuth = source.capabilities.requiresLogin ||
@@ -1349,7 +1375,8 @@ private fun SourceRow(
             )
             if (source.isComicSource) {
                 PullOutTextButton(onClick = { showSourceInfo = true }, contentPadding = PaddingValues(0.dp),
-                    modifier = Modifier.heightIn(min = 28.dp)) {
+                    modifier = Modifier.heightIn(min = if (anchoredInfo) 48.dp else 28.dp)
+                        .onGloballyPositioned { infoAnchor = it.boundsInWindow() }) {
                     Text(tr("漫画源 · 查看资料"), style = SourceIdStyle.copy(color = MaterialTheme.colorScheme.primary))
                 }
             }

@@ -21,9 +21,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -240,18 +247,23 @@ fun ComicChaptersScreen(
         }
     }
 
-    val split = com.example.ui.adaptive.rememberWindowWidthClass() ==
-        com.example.ui.adaptive.WindowWidthClass.EXPANDED
-    val chapterHeaderItems = if (split) LIST_HEADER_ITEMS - 1 else LIST_HEADER_ITEMS
+    val posture = rememberWindowPosture()
+    val fold = com.example.ui.wenku.LocalFoldPosture.current
+    val split = posture == WindowPosture.TABLET_LANDSCAPE ||
+        (fold.isBook && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600)
+    val pinnedTools = posture.isTablet && !fold.isTabletop
+    // The grid scroll API takes item indices, not row numbers. Full-span items
+    // each count once; a toolbar outside the grid never consumes a chapter slot.
+    val chapterHeaderItems = LIST_HEADER_ITEMS - (if (split) 1 else 0) - (if (pinnedTools) 1 else 0)
     val summaryScroll = rememberScrollState()
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     var toolsOpen by rememberSaveable(workKey) { mutableStateOf(false) }
-    val heroPassed by remember(listState, split) {
-        derivedStateOf { !split && listState.firstVisibleItemIndex > 0 }
+    val heroPassed by remember(listState, split, summaryScroll) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || (split && summaryScroll.value > 0) }
     }
     // Keep the same initial content origin while letting the real list move behind
     // the toolbar. Side panes and an error banner still reserve their own inset.
-    val underlap = !split && (error == null || chapters.isEmpty())
+    val underlap = !split && !pinnedTools && (error == null || chapters.isEmpty())
     val scrolled by remember(listState, split, summaryScroll) {
         derivedStateOf {
             if (split) summaryScroll.value > 0
@@ -369,6 +381,160 @@ fun ComicChaptersScreen(
         }
     }
 
+    @Composable fun readingActions() {
+        val cont = continueTargetChapter()
+        val siteChapter = cont?.first?.takeIf { it.external && it.externalUrl != null && onOpenExternalChapter != null }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .then(if (split) Modifier else Modifier.navigationBarsPadding())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 48.dp)
+                    .longPressDetector(onLongPress = onFavoriteLongPress),
+                contentAlignment = Alignment.Center,
+            ) {
+                FavoriteHeartIcon(
+                    favorite = favorite,
+                    enabled = favoriteEnabled,
+                    onToggle = onToggleFavorite,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            WenkuPillButton(
+                text = buildString {
+                    append(when { siteChapter != null -> tr("在源站阅读"); progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
+                    append(" · ")
+                    if (cont != null) {
+                        append(if (textMode) cont.first.title else com.example.source.ComicChapterTitle.label(cont.first.title))
+                        if (siteChapter == null && !textMode) {
+                            append(" · P")
+                            append(cont.second + 1)
+                        }
+                    } else {
+                        append(ordered.firstOrNull()?.chapter?.title?.let(com.example.source.ComicChapterTitle::label) ?: "开始阅读")
+                    }
+                },
+                onClick = {
+                    if (siteChapter != null) onOpenExternalChapter?.invoke(siteChapter)
+                    else if (cont != null && !cont.first.external) onReadChapterAt(cont.first, cont.second)
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                primary = true,
+                enabled = siteChapter != null || (cont != null && !cont.first.external),
+            )
+        }
+    }
+
+    @Composable fun batchChoices() {
+        effectiveSelection.singleOrNull()?.let { id ->
+            ordered.firstOrNull { it.chapter.id == id }?.let { row ->
+                val read = stateOnly[id] == ChapterReadState.READ
+                WenkuTextButton(if (read) tr("标为未读") else tr("标为已读"), {
+                    onMarkChapterRead(row.chapter, row.order, !read)
+                    exitSelection()
+                }, compact = true)
+                WenkuTextButton(tr("标记至本章已读"), {
+                    onMarkReadUpTo(row.chapter, row.order)
+                    exitSelection()
+                }, compact = true)
+            }
+        }
+        WenkuTextButton(tr("选未读"), {
+            replaceSelection(selectableChapters.filter { it.chapter.id in visibleIds &&
+                chapterStates[it.chapter.id]?.state != ChapterReadState.READ
+            }.map { it.chapter.id })
+        }, compact = true, wenkuSymbol = WenkuSymbol.Book)
+        WenkuTextButton(if (textMode) tr("选后 10 章") else tr("选后 10 话"), {
+            replaceSelection(ordered.map { it.chapter.id }.filter { it in visibleIds }.takeLast(10))
+        }, compact = true, wenkuSymbol = WenkuSymbol.Down)
+        WenkuTextButton(tr("反选"), {
+            replaceSelection((effectiveSelection - visibleIds) + (visibleIds - effectiveSelection.toSet()))
+        }, compact = true, wenkuSymbol = WenkuSymbol.Sync)
+    }
+
+    @Composable fun directoryToolbar(initialDirectoryLoading: Boolean) {
+        Column(Modifier.fillMaxWidth().wenkuPagePart(3), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val tools: @Composable () -> Unit = {
+                WenkuSectionHeader("02", "CONTENTS", tr("目录")) {
+                    if (ordered.size > 1) {
+                        WenkuTextButton(tr("目录工具"), { toolsOpen = !toolsOpen },
+                            selected = toolsOpen || query.isNotEmpty() || filter != 0,
+                            compact = true, wenkuSymbol = WenkuSymbol.Filter)
+                    }
+                }
+            }
+            if (!pinnedTools && initialDirectoryLoading) {
+                WenkuLoadingHandoff(loaded = true, skeleton = { DirectoryHeadingSkeleton() }) { tools() }
+            } else if (!pinnedTools) tools()
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WenkuTextButton(
+                    if (sortDesc) tr("倒序") else tr("正序"),
+                    onClick = { sortDesc = !sortDesc },
+                    enabled = ordered.size > 1, compact = true, selected = sortDesc,
+                    wenkuSymbol = if (sortDesc) WenkuSymbol.Down else WenkuSymbol.Up,
+                )
+                WenkuTextButton(
+                    "跳到最新章",
+                    onClick = {
+                        val latest = displayChapters.maxByOrNull { it.order }?.chapter?.id
+                        val row = latest?.let(::rowIndexOf) ?: -1
+                        if (row >= 0) scope.launch {
+                            if (reduceMotion) listState.scrollToItem(row + chapterHeaderItems)
+                            else listState.animateScrollToItem(row + chapterHeaderItems)
+                        }
+                    },
+                    enabled = ordered.isNotEmpty(), compact = true, wenkuSymbol = WenkuSymbol.Down,
+                )
+                if (pinnedTools && ordered.size > 1) {
+                    WenkuTextButton(tr("目录工具"), { toolsOpen = !toolsOpen },
+                        selected = toolsOpen || query.isNotEmpty() || filter != 0,
+                        compact = true, wenkuSymbol = WenkuSymbol.Filter)
+                }
+                if (chapterDownloads) {
+                    WenkuTextButton(tr("整本下载"), { confirmAll = true }, compact = true,
+                        enabled = selectableIds.isNotEmpty(), wenkuSymbol = WenkuSymbol.Download)
+                    WenkuTextButton(tr("多选"), { selectionMode = true }, compact = true,
+                        selected = selectionMode, enabled = selectableIds.isNotEmpty(),
+                        wenkuSymbol = WenkuSymbol.Selected)
+                }
+            }
+            if (downloadStatus != null) {
+                WenkuTextButton(downloadStatus, onOpenDownloads, compact = true, wenkuSymbol = WenkuSymbol.Download)
+            }
+            if (ordered.size > 1 && (toolsOpen || query.isNotEmpty() || filter != 0)) {
+                com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
+                    Modifier.fillMaxWidth())
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOfNotNull(tr("全部"), tr("未读"), tr("书签"), if (chapterDownloads) tr("未下载") else null).forEachIndexed { i, label ->
+                        WenkuTextButton(label, { filter = i }, compact = true, selected = filter == i)
+                    }
+                }
+                if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
+            }
+            if (toolsOpen && book != null && ordered.size > 1 && chapterDownloads) {
+                DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
+            }
+            if (!pinnedTools) {
+                AnimatedVisibility(
+                    visible = selectionMode,
+                    enter = if (reduceMotion) EnterTransition.None else expandVertically(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) + fadeIn(),
+                    exit = if (reduceMotion) ExitTransition.None else shrinkVertically(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) + fadeOut(),
+                ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        batchChoices()
+                    }
+                }
+            }
+        }
+    }
+
     val artworkKey = "online:" + book?.sourceId + ":" + book?.id
     val art = rememberCoverArtwork(artworkKey, book?.cover?.takeIf { it.isNotBlank() }, book?.title.orEmpty())
     LaunchedEffect(artworkKey, art.bitmap) {
@@ -397,7 +563,9 @@ fun ComicChaptersScreen(
                     if (!selecting) Box(Modifier.matchParentSize().catalogTopGlass(scrolled, strip))
                     CenterAlignedTopAppBar(
                         // An uncovered gap in the title must not activate a hidden chapter below it.
-                        modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false) } },
+                        modifier = Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
+                            .widthIn(max = 1280.dp).fillMaxWidth()
+                            .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false) } },
                         expandedHeight = 48.dp,
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = if (selecting) MaterialTheme.colorScheme.surface else Color.Transparent
@@ -443,79 +611,39 @@ fun ComicChaptersScreen(
             }
         },
         bottomBar = {
-            AnimatedContent(
-                targetState = selectionMode,
-                transitionSpec = {
-                    if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
-                    else fadeIn(tween(175, delayMillis = 110)) togetherWith fadeOut(tween(110))
-                },
-                label = "chapterSelectionFooter",
-            ) { selecting ->
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-                if (selecting) {
-                    val count = effectiveSelection.size
-                    val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
-                    WenkuTextButton(
-                        if (count == 0) tr("选择要下载的章节") else if (textMode) "下载 $count 章" else com.example.i18n.downloadChapters(count, "$size"),
-                        onClick = {
-                            val selected = effectiveSelection.toHashSet()
-                            onDownloadAll(selectableChapters.map { it.chapter }.filter { it.id in selected })
-                            exitSelection()
-                        },
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        enabled = count > 0, selected = true, wenkuSymbol = WenkuSymbol.Download,
-                    )
-                } else {
-                    val cont = continueTargetChapter()
-                    val siteChapter = cont?.first?.takeIf { it.external && it.externalUrl != null && onOpenExternalChapter != null }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 40.dp, height = 48.dp)
-                                .longPressDetector(onLongPress = onFavoriteLongPress),
-                            contentAlignment = Alignment.Center,
+            if (!split || selectionMode) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (selectionMode) {
+                        com.example.ui.wenku.WenkuGlassSurface(
+                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 6.dp).testTag("chapter_batch_dock"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            FavoriteHeartIcon(
-                                favorite = favorite,
-                                enabled = favoriteEnabled,
-                                onToggle = onToggleFavorite,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        WenkuPillButton(
-                            text = buildString {
-                                append(when { siteChapter != null -> tr("在源站阅读"); progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
-                                append(" · ")
-                                if (cont != null) {
-                                    append(if (textMode) cont.first.title else com.example.source.ComicChapterTitle.label(cont.first.title))
-                                    if (siteChapter == null && !textMode) {
-                                        append(" · P")
-                                        append(cont.second + 1)
+                            Column(Modifier.fillMaxWidth()) {
+                                if (pinnedTools) {
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        batchChoices()
                                     }
-                                } else {
-                                    append(ordered.firstOrNull()?.chapter?.title?.let(com.example.source.ComicChapterTitle::label) ?: "开始阅读")
                                 }
-                            },
-                            onClick = {
-                                if (siteChapter != null) onOpenExternalChapter?.invoke(siteChapter)
-                                else if (cont != null && !cont.first.external) onReadChapterAt(cont.first, cont.second)
-                            },
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            primary = true,
-                            enabled = siteChapter != null || (cont != null && !cont.first.external),
-                        )
+                                val count = effectiveSelection.size
+                                val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
+                                WenkuTextButton(
+                                    if (count == 0) tr("选择要下载的章节") else if (textMode) "下载 $count 章" else com.example.i18n.downloadChapters(count, "$size"),
+                                    onClick = {
+                                        val selected = effectiveSelection.toHashSet()
+                                        onDownloadAll(selectableChapters.map { it.chapter }.filter { it.id in selected })
+                                        exitSelection()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    enabled = count > 0, selected = true, wenkuSymbol = WenkuSymbol.Download,
+                                )
+                            }
+                        }
+                    } else {
+                        Box(Modifier.widthIn(max = 760.dp).fillMaxWidth()) { readingActions() }
                     }
-                }
-                }
                 }
             }
         },
@@ -529,13 +657,32 @@ fun ComicChaptersScreen(
         Box(modifier = Modifier.fillMaxSize().padding(contentInsets)) {
             val loadingDirectory = loading && chapters.isEmpty()
             val initialDirectoryLoading = remember(workKey) { loadingDirectory }
+            var spine by remember(fold, split) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+            var contentWidth by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
             Row(
-                Modifier.align(Alignment.TopCenter).widthIn(max = 1280.dp).fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(if (split) 12.dp else 0.dp),
+                Modifier.align(Alignment.TopCenter).widthIn(max = 1280.dp).fillMaxSize()
+                    .onGloballyPositioned { coordinates ->
+                        if (fold.isBook) {
+                            spine = fold.bookGutter(coordinates.boundsInWindow())
+                            contentWidth = coordinates.size.width
+                        }
+                    },
+                horizontalArrangement = Arrangement.spacedBy(if (!split) 0.dp else 12.dp + with(LocalDensity.current) {
+                    (spine?.width ?: 0f).toDp()
+                }),
             ) {
                 if (split) {
-                    Column(Modifier.width(344.dp).fillMaxHeight().verticalScroll(summaryScroll).padding(16.dp)) {
-                        ComicHeroHeader(book, textMode, onSearchText, onOpenCover, art, sidePane = true)
+                    val pane = spine?.let {
+                        val widthPx = if (direction == androidx.compose.ui.unit.LayoutDirection.Rtl)
+                            contentWidth - it.right else it.left
+                        with(LocalDensity.current) { widthPx.toDp() - 6.dp }
+                    } ?: 350.dp
+                    Column(Modifier.width(pane.coerceAtLeast(0.dp)).fillMaxHeight().testTag("chapter_master")) {
+                        Column(Modifier.weight(1f).verticalScroll(summaryScroll).padding(16.dp)) {
+                            ComicHeroHeader(book, textMode, onSearchText, onOpenCover, art, sidePane = true)
+                        }
+                        if (!selectionMode) readingActions()
                     }
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -546,15 +693,25 @@ fun ComicChaptersScreen(
                         onChangeSource = onChangeSource,
                     )
                 }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize()
+                if (pinnedTools && !loadingDirectory && !(error != null && chapters.isEmpty())) {
+                    Column(Modifier.fillMaxWidth().heightIn(max = 232.dp).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp).testTag("chapter_pinned_tools")) {
+                        directoryToolbar(initialDirectoryLoading)
+                    }
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val gridColumns = if (posture.isTablet && maxWidth >= 600.dp) 2 else 1
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize().testTag("chapter_grid")
                         .then(if (strip == null) Modifier else Modifier.layerBackdrop(strip))
                         .paperOverscroll(),
                     state = listState,
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = listTop + 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!split) item(key = "hero") {
+                    if (!split) item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
                         ComicHeroHeader(
                             book = book,
                             textMode = textMode,
@@ -563,7 +720,7 @@ fun ComicChaptersScreen(
                         )
                     }
                     if (loadingDirectory || error != null && chapters.isEmpty()) {
-                        item(key = "directory-status") {
+                        item(key = "directory-status", span = { GridItemSpan(maxLineSpan) }) {
                             if (loadingDirectory) {
                                 ComicDirectorySkeleton()
                             } else {
@@ -580,7 +737,7 @@ fun ComicChaptersScreen(
                             }
                         }
                     } else {
-                        item(key = "info") {
+                        item(key = "info", span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 text = buildAnnotatedString {
                                     sourceName?.takeIf { it.isNotBlank() && it != book?.sourceId }?.let { append("$it · ") }
@@ -598,98 +755,8 @@ fun ComicChaptersScreen(
                             )
                         }
 
-                        item(key = "toolbar") {
-                            Column(Modifier.fillMaxWidth().wenkuPagePart(3), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val tools: @Composable () -> Unit = {
-                                    WenkuSectionHeader("02", "CONTENTS", tr("目录")) {
-                                        if (ordered.size > 1) {
-                                            WenkuTextButton(tr("目录工具"), { toolsOpen = !toolsOpen },
-                                                selected = toolsOpen || query.isNotEmpty() || filter != 0,
-                                                compact = true, wenkuSymbol = WenkuSymbol.Filter)
-                                        }
-                                    }
-                                }
-                                if (initialDirectoryLoading) {
-                                    WenkuLoadingHandoff(loaded = true, skeleton = { DirectoryHeadingSkeleton() }) { tools() }
-                                } else tools()
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    WenkuTextButton(
-                                        if (sortDesc) tr("倒序") else tr("正序"),
-                                        onClick = { sortDesc = !sortDesc },
-                                        enabled = ordered.size > 1, compact = true, selected = sortDesc,
-                                        wenkuSymbol = if (sortDesc) WenkuSymbol.Down else WenkuSymbol.Up,
-                                    )
-                                    WenkuTextButton(
-                                        "跳到最新章",
-                                        onClick = {
-                                            val latest = displayChapters.maxByOrNull { it.order }?.chapter?.id
-                                            val row = latest?.let(::rowIndexOf) ?: -1
-                                            if (row >= 0) scope.launch {
-                                                if (reduceMotion) listState.scrollToItem(row + chapterHeaderItems)
-                                                else listState.animateScrollToItem(row + chapterHeaderItems)
-                                            }
-                                        },
-                                        enabled = ordered.isNotEmpty(), compact = true, wenkuSymbol = WenkuSymbol.Down,
-                                    )
-                                    if (chapterDownloads) {
-                                        WenkuTextButton(tr("整本下载"), { confirmAll = true }, compact = true,
-                                            enabled = selectableIds.isNotEmpty(), wenkuSymbol = WenkuSymbol.Download)
-                                        WenkuTextButton(tr("多选"), { selectionMode = true }, compact = true,
-                                            selected = selectionMode, enabled = selectableIds.isNotEmpty(),
-                                            wenkuSymbol = WenkuSymbol.Selected)
-                                    }
-                                }
-                                if (downloadStatus != null) {
-                                    WenkuTextButton(downloadStatus, onOpenDownloads, compact = true, wenkuSymbol = WenkuSymbol.Download)
-                                }
-                                if (ordered.size > 1 && (toolsOpen || query.isNotEmpty() || filter != 0)) {
-                                    com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
-                                        Modifier.fillMaxWidth())
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOfNotNull(tr("全部"), tr("未读"), tr("书签"), if (chapterDownloads) tr("未下载") else null).forEachIndexed { i, label ->
-                                            WenkuTextButton(label, { filter = i }, compact = true, selected = filter == i)
-                                        }
-                                    }
-                                    if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (toolsOpen && book != null && ordered.size > 1 && chapterDownloads) {
-                                    DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
-                                }
-                                AnimatedVisibility(
-                                    visible = selectionMode,
-                                    enter = if (reduceMotion) EnterTransition.None else expandVertically(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) + fadeIn(),
-                                    exit = if (reduceMotion) ExitTransition.None else shrinkVertically(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) + fadeOut(),
-                                ) {
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        effectiveSelection.singleOrNull()?.let { id ->
-                                            ordered.firstOrNull { it.chapter.id == id }?.let { row ->
-                                                val read = stateOnly[id] == ChapterReadState.READ
-                                                WenkuTextButton(if (read) tr("标为未读") else tr("标为已读"), {
-                                                    onMarkChapterRead(row.chapter, row.order, !read)
-                                                    exitSelection()
-                                                }, compact = true)
-                                                WenkuTextButton(tr("标记至本章已读"), {
-                                                    onMarkReadUpTo(row.chapter, row.order)
-                                                    exitSelection()
-                                                }, compact = true)
-                                            }
-                                        }
-                                        WenkuTextButton(tr("选未读"), {
-                                            replaceSelection(selectableChapters.filter { it.chapter.id in visibleIds &&
-                                                chapterStates[it.chapter.id]?.state != ChapterReadState.READ
-                                            }.map { it.chapter.id })
-                                        }, compact = true, wenkuSymbol = WenkuSymbol.Book)
-                                        WenkuTextButton(if (textMode) tr("选后 10 章") else tr("选后 10 话"), {
-                                            replaceSelection(ordered.map { it.chapter.id }.filter { it in visibleIds }.takeLast(10))
-                                        }, compact = true, wenkuSymbol = WenkuSymbol.Down)
-                                        WenkuTextButton(tr("反选"), {
-                                            replaceSelection((effectiveSelection - visibleIds) + (visibleIds - effectiveSelection.toSet()))
-                                        }, compact = true, wenkuSymbol = WenkuSymbol.Sync)
-                                    }
-                                }
-                            }
+                        if (!pinnedTools) item(key = "toolbar", span = { GridItemSpan(maxLineSpan) }) {
+                            directoryToolbar(initialDirectoryLoading)
                         }
                         itemsIndexed(godList, key = { _, god -> "god_${god.chapterId}" }) { index, g ->
                             val chapter = chapters.firstOrNull { it.id == g.chapterId }
@@ -802,7 +869,8 @@ fun ComicChaptersScreen(
                         }
                     }
                 }
-            }
+                }
+                }
             }
 
             // ⚠️ 神回编辑窗必须在这个**带底栏内边距**的 Box 里：放外面的话
@@ -1045,10 +1113,10 @@ private fun ChapterCardSpec(
             }
             Spacer(Modifier.width(8.dp))
 
-            // 右列（40×40）：多选=勾选框；下载中=环形进度；已下载/可下载=下载图标
-            // 多选点击时整块 40×40 是波纹区，裁成圆形（否则点勾选框四周有灰色矩形波纹）
+            // 右列（48×48）：多选=勾选框；下载中=环形进度；已下载/可下载=下载图标
+            // 多选点击时整块 48×48 是波纹区，裁成圆形（否则点勾选框四周有灰色矩形波纹）
             Box(
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(48.dp)
                     .then(
                         when {
                             selecting && canSelect -> Modifier.clip(CircleShape).pullOutClickable(onClick = onClick)
@@ -1272,9 +1340,9 @@ private fun GodCardSpec(
             }
             Spacer(Modifier.width(8.dp))
 
-            // 右列：多选=勾选框（波纹裁圆，避免灰色矩形）；普通=金星 14 + 评分（白 90%）+ 下载（白 70%，40×40）
+            // 右列：多选=勾选框（波纹裁圆，避免灰色矩形）；普通=金星 14 + 评分（白 90%）+ 下载（白 70%，48×48）
             Box(
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(48.dp)
                     .then(
                         if (selecting && canSelect) {
                             Modifier.clip(CircleShape).pullOutClickable(onClick = onToggleCheck)
@@ -1311,7 +1379,7 @@ private fun GodCardSpec(
                     icon = Icons.Filled.Download,
                     contentDescription = tr("下载"),
                     onClick = onDownload,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                     tint = Color.White.copy(alpha = 0.70f),
                     glyphSize = 20.dp,
                     wenkuSymbol = WenkuSymbol.Download,
@@ -1353,8 +1421,8 @@ private fun ComicHeroHeader(
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 650.dp
-            val stacked = sidePane || fontScale >= 1.45f && !wide
-            val coverWidth = if (wide || sidePane) 150.dp else 118.dp
+            val stacked = (sidePane && maxWidth < 286.dp) || fontScale >= 1.45f && !wide
+            val coverWidth = if (sidePane) 132.dp else if (wide) 150.dp else 118.dp
             val cover: @Composable () -> Unit = {
                 val flights = LocalCatalogFlights.current
                 val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
@@ -1387,7 +1455,7 @@ private fun ComicHeroHeader(
                             modifier = Modifier.wenkuReveal(0, axis = WenkuRevealAxis.Horizontal)
                                 .comicSearchActions(if (textMode) tr("书名") else tr("漫画名"), book.title, onTextClick),
                             style = MaterialTheme.typography.headlineSmall,
-                            fontSize = if (wide) 28.sp else 24.sp,
+                            fontSize = if (wide) 28.sp else if (sidePane) 19.sp else 24.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.ink,
                         )
@@ -1423,7 +1491,7 @@ private fun ComicHeroHeader(
             }
             if (stacked) {
                 Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
+                    Modifier.fillMaxWidth().padding(if (sidePane) 0.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     horizontalAlignment = if (sidePane) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
@@ -1432,7 +1500,7 @@ private fun ComicHeroHeader(
                 }
             } else {
                 Row(
-                    Modifier.fillMaxWidth().padding(16.dp),
+                    Modifier.fillMaxWidth().padding(if (sidePane) 0.dp else 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (wide) 24.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

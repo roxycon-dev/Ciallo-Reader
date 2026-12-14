@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.LaunchedEffect
@@ -135,7 +136,8 @@ fun SquishyToggleSwitch(
 
     Box(
         modifier = Modifier
-            .size(containerWidth.dp, containerHeight.dp)
+            // Reserve the whole finger target; do not stretch the animated track.
+            .size(maxOf(48, containerWidth).dp, maxOf(48, containerHeight).dp)
             // 第十一轮第 3 条修复：点击区域从"仅滑块小圆"(24dp) 扩大到整个开关轨道。
             // 旧版 clickable 挂在 Canvas（拇指圆）上，点轨道完全不响应——实机表现
             // "开关点不动"（隐私模式/密码保护拨不动的重要原因）。toggleable 同时
@@ -147,6 +149,8 @@ fun SquishyToggleSwitch(
                 role = Role.Switch,
                 onValueChange = { flip() }
             )
+            .wrapContentSize(Alignment.Center)
+            .size(containerWidth.dp, containerHeight.dp)
             .clip(CircleShape)
             .drawWithCache { onDrawBehind { drawRect(trackColor.value) } }
 

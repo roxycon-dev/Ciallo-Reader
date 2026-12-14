@@ -139,13 +139,20 @@ internal fun ListeningPillPresence(
             }
         }
     }
+    val posture = com.example.ui.adaptive.rememberWindowPosture()
+    val atEnd = posture == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE ||
+        com.example.ui.wenku.LocalFoldPosture.current.isBook
+    // The pill artwork already has a 16dp horizontal gutter; add 4dp, not another 20dp.
+    val cap = if (atEnd) 376.dp else if (posture.isTablet) 412.dp else 510.dp
     Box(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = if (geometry.dock.rail) AppRailWidth else 0.dp, bottom = geometry.dock.bottom + 10.dp),
-        contentAlignment = Alignment.BottomCenter,
+            .padding(start = if (geometry.dock.rail) AppRailWidth else 0.dp,
+                end = if (atEnd) 4.dp else 0.dp,
+                bottom = geometry.dock.bottom + if (atEnd) 14.dp else 10.dp),
+        contentAlignment = if (atEnd) Alignment.BottomEnd else Alignment.BottomCenter,
     ) {
-        Box(Modifier.widthIn(max = 510.dp).fillMaxWidth().height(geometry.height).graphicsLayer {
+        Box(Modifier.widthIn(max = cap).fillMaxWidth().height(geometry.height).graphicsLayer {
             val p = if (motion) progress.value.coerceIn(0f, 1f) else 1f
             alpha = p
             if (impulse == null) {

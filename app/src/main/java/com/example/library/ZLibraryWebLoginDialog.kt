@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -51,7 +50,7 @@ import java.net.URI
  *
  * 为什么是独立全屏窗口而不是嵌在登录弹窗里：弹层的内容列本身带 verticalScroll，
  * WebView 再放进去会被外层滚动手势截走，页面滚不动。这里让 WebView 直接占满剩余高度，
- * 自己滚动；键盘弹起时用 imePadding 缩小 WebView 而不是盖住它。
+ * 自己滚动；键盘弹起时用 safeDrawing 缩小 WebView 而不是盖住它。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -158,8 +157,7 @@ fun ZLibraryWebLoginDialog(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .imePadding(),
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),

@@ -61,10 +61,12 @@ internal fun VerticalNovelBody(
     touchBinding: ReaderTouchBinding = ReaderTouchBinding(),
     menuVisible: Boolean = false,
     onTurnAtEdge: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tabletMeasure: Boolean = false,
+    textLane: ReaderSpread? = null,
 ) {
-    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background) {
-        verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background)
+    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure) {
+        verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure)
     }
     AndroidView(
         factory = { VerticalTextView(it) },
@@ -76,6 +78,7 @@ internal fun VerticalNovelBody(
             view.onOffset = onOffset
             view.onToggleChrome = onToggleChrome
             view.touchZones = touchBinding.zones
+            view.updateTextLane(textLane)
             view.onSwipeAction = touchBinding.onAction
             view.onTap = { point, size ->
                 val action = if (menuVisible) TouchAction.CONTROLS else
@@ -84,9 +87,7 @@ internal fun VerticalNovelBody(
                     TouchAction.NEXT, TouchAction.PREVIOUS -> {
                         val next = action == TouchAction.NEXT
                         val direction = if (next.xor(mode == "vertical-rl")) 1 else -1
-                        if (view.canScrollHorizontally(direction)) {
-                            view.evaluateJavascript("window.scrollBy({left: innerWidth * 0.9 * $direction, behavior: 'smooth'})", null)
-                        } else onTurnAtEdge(next)
+                        view.turnColumns(direction) { if (it) onTurnAtEdge(next) }
                     }
                     TouchAction.CONTROLS -> onToggleChrome()
                     else -> touchBinding.onAction(action)
@@ -118,6 +119,45 @@ private class VerticalTextView(context: Context) : WebView(context) {
     private var downPoint = Offset.Zero
     private var downZone: TouchZone? = null
     private var zoneOwnsSwipe = false
+    private var textLane: ReaderSpread? = null
+    private var outsideLaneDrag = false
+    private var lastDragX = 0f
+
+    fun updateTextLane(lane: ReaderSpread?) {
+        if (textLane == lane) return
+        textLane = lane
+        applyTextLane()
+    }
+
+    private fun applyTextLane() {
+        if (!loaded || width <= 0) return
+        val density = resources.displayMetrics.density.coerceAtLeast(.1f)
+        val lane = textLane
+        val start = (lane?.let { it.leftEnd - it.leafWidth } ?: 0).coerceAtLeast(0) / density
+        val end = (lane?.let { width - it.leftEnd } ?: 0).coerceAtLeast(0) / density
+        evaluateJavascript("document.getElementById('reader').style.cssText = 'left:${start}px;right:${end}px'", null)
+    }
+
+    fun turnColumns(direction: Int, onBoundary: (Boolean) -> Unit) {
+        if (!loaded) return
+        val sign = direction.coerceIn(-1, 1)
+        val url = requestedUrl
+        evaluateJavascript("""(function() {
+            const reader = document.getElementById('reader');
+            if (!reader) return false;
+            const from = reader.scrollLeft;
+            const range = Math.max(0, reader.scrollWidth - reader.clientWidth);
+            const rtl = getComputedStyle(reader).writingMode === 'vertical-rl';
+            if ($sign < 0 ? (from <= (rtl ? -range : 0) + 1) : (from >= (rtl ? 0 : range) - 1)) return true;
+            reader.scrollBy({left: reader.clientWidth * 0.9 * $sign, behavior: 'smooth'});
+            return false;
+        })()""") { result -> if (loaded && url == requestedUrl) onBoundary(result == "true") }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw) applyTextLane()
+    }
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
 
@@ -178,6 +218,7 @@ private class VerticalTextView(context: Context) : WebView(context) {
             override fun onPageFinished(view: WebView, url: String) {
                 if (url != requestedUrl) return
                 loaded = true
+                applyTextLane()
                 jump(offset)
                 highlightParagraph(highlight)
             }
@@ -191,10 +232,38 @@ private class VerticalTextView(context: Context) : WebView(context) {
                 downPoint = point
                 downZone = touchZones.zoneAt(point, IntSize(width, height))
                 zoneOwnsSwipe = false
+                outsideLaneDrag = false
+                lastDragX = point.x
             }
-            MotionEvent.ACTION_POINTER_DOWN -> downZone = null
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                downZone = null
+                outsideLaneDrag = false
+            }
             MotionEvent.ACTION_MOVE -> {
                 val zone = downZone
+                val lane = textLane
+                val canStartLaneDrag = lane != null && zone.allowsNativeSwipe() && !zoneOwnsSwipe &&
+                    (downPoint.x < lane.leftEnd - lane.leafWidth || downPoint.x >= lane.leftEnd) &&
+                    kotlin.math.abs(point.x - downPoint.x) > touchSlop &&
+                    kotlin.math.abs(point.x - downPoint.x) > kotlin.math.abs(point.y - downPoint.y)
+                if (event.pointerCount == 1 && (outsideLaneDrag || canStartLaneDrag)) {
+                    if (!outsideLaneDrag) {
+                        val cancel = MotionEvent.obtain(event)
+                        try {
+                            cancel.action = MotionEvent.ACTION_CANCEL
+                            gestures.onTouchEvent(cancel)
+                            super.dispatchTouchEvent(cancel)
+                        } finally { cancel.recycle() }
+                        outsideLaneDrag = true
+                    }
+                    val delta = (lastDragX - point.x) / resources.displayMetrics.density.coerceAtLeast(.1f)
+                    if (delta.isFinite() && loaded) {
+                        evaluateJavascript("document.getElementById('reader').scrollBy($delta, 0)", null)
+                    }
+                    lastDragX = point.x
+                    return true
+                }
+                if (outsideLaneDrag) return true
                 if (!zoneOwnsSwipe && !zone.allowsNativeSwipe() && event.pointerCount == 1 &&
                     event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() &&
                     (point - downPoint).getDistance() > touchSlop) {
@@ -207,20 +276,26 @@ private class VerticalTextView(context: Context) : WebView(context) {
                     } finally { cancel.recycle() }
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (zoneOwnsSwipe) {
-                zoneOwnsSwipe = false
-                val zone = downZone
-                downZone = null
-                val density = resources.displayMetrics.density
-                val threshold = zone?.distanceDp?.times(density) ?: width * .15f
-                if (event.actionMasked == MotionEvent.ACTION_UP && (point - downPoint).getDistance() >= threshold) {
-                    when (zone?.swipe) {
-                        SwipeAction.CONTROLS -> onSwipeAction(TouchAction.CONTROLS)
-                        SwipeAction.SETTINGS -> onSwipeAction(TouchAction.SETTINGS)
-                        else -> Unit
-                    }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (outsideLaneDrag) {
+                    outsideLaneDrag = false
+                    return true
                 }
-                return true
+                if (zoneOwnsSwipe) {
+                    zoneOwnsSwipe = false
+                    val zone = downZone
+                    downZone = null
+                    val density = resources.displayMetrics.density
+                    val threshold = zone?.distanceDp?.times(density) ?: width * .15f
+                    if (event.actionMasked == MotionEvent.ACTION_UP && (point - downPoint).getDistance() >= threshold) {
+                        when (zone?.swipe) {
+                            SwipeAction.CONTROLS -> onSwipeAction(TouchAction.CONTROLS)
+                            SwipeAction.SETTINGS -> onSwipeAction(TouchAction.SETTINGS)
+                            else -> Unit
+                        }
+                    }
+                    return true
+                }
             }
         }
         if (zoneOwnsSwipe) return true
@@ -328,7 +403,8 @@ private fun verticalDocument(
     fontSize: Float,
     lineHeight: Float,
     foreground: Color,
-    background: Color
+    background: Color,
+    tabletMeasure: Boolean,
 ): VerticalDocument {
     val images = mutableListOf<String>()
     fun htmlColor(color: Color) = "#" + (color.toArgb() and 0xffffff).toString(16).padStart(6, '0')
@@ -341,6 +417,10 @@ private fun verticalDocument(
         append(";font-size:").append(fontSize.coerceIn(8f, 80f)).append("px;line-height:")
         append(lineHeight.coerceIn(10f, 130f)).append("px;}#reader{writing-mode:").append(cssMode)
         append(";text-orientation:mixed;}")
+        if (tabletMeasure) {
+            // Limit the printed column, not the WebView or its gesture hit bounds.
+            append("#reader#reader{padding-top:max(16px,calc((100vh - 920px)/2));padding-bottom:max(16px,calc((100vh - 920px)/2));}")
+        }
         append("""
             html,body{width:100%;height:100%;margin:0;overflow:hidden;}
             #reader{position:fixed;top:0;right:0;bottom:0;left:0;overflow-x:auto;overflow-y:hidden;

@@ -32,6 +32,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +56,47 @@ import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
 import kotlin.math.max
 
+/** Keep the search input, live state and jump targets in the same pane.
+ * The offset calculation must use the result width, never the window width. */
+@Composable
+internal fun AggregateSidebarSources(
+    groups: List<LibraryUiState.AggregateGroup>,
+    grid: LazyStaggeredGridState,
+    expanded: Map<String, Boolean>,
+    previewRows: Int,
+    columns: Int,
+    onRetry: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val headers = remember(groups, expanded, previewRows, columns) {
+        aggregateHeaderOffsets(groups, expanded, previewRows, aggregatePreviewCount(columns), columns)
+    }
+    val active by remember(headers, grid) {
+        derivedStateOf { aggregateViewportGroup(headers, grid.firstVisibleItemIndex) }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("aggregate_vertical_sources")) {
+        groups.forEachIndexed { index, group ->
+            key(group.sourceId) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val current = active == index
+                    com.example.ui.wenku.WenkuTextButton(
+                        group.sourceName + " · " + group.books.size,
+                        onClick = { scope.launch { grid.scrollToItem(headers[index]) } },
+                        modifier = Modifier.weight(1f).testTag("aggregate_vertical_source_" + group.sourceId)
+                            .semantics { selected = current },
+                        selected = current,
+                    )
+                    if (group.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else if (group.canRetry()) com.example.ui.wenku.WenkuTextButton(
+                        com.example.i18n.tr("重试"), { onRetry(group.sourceId) }, compact = true,
+                        modifier = Modifier.testTag("aggregate_retry_" + group.sourceId),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AggregateSourceHeader(
     sourceId: String,
@@ -63,7 +109,7 @@ internal fun AggregateSourceHeader(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(48.dp)
             .clip(PaperCrystal.Pill)
             .border(
                 width = 1.dp,
@@ -192,14 +238,16 @@ internal fun AggregateExpandButton(
  */
 internal fun aggregateGroupItemCount(
     group: LibraryUiState.AggregateGroup,
-    expanded: Boolean = false
+    expanded: Boolean = false,
+    previewCount: Int = AGGREGATE_PREVIEW_COUNT,
+    skeletonCount: Int = 4,
 ): Int = when {
     group.books.isNotEmpty() -> {
         val cards = if (expanded) group.books.size
-            else minOf(group.books.size, AGGREGATE_PREVIEW_COUNT)
-        if (!expanded && group.books.size > AGGREGATE_PREVIEW_COUNT) cards + 1 else cards
+            else minOf(group.books.size, previewCount)
+        if (!expanded && group.books.size > previewCount) cards + 1 else cards
     }
-    group.loading -> 4
+    group.loading -> skeletonCount
     else -> 1
 }
 
@@ -209,9 +257,11 @@ internal fun groupHeaderIndex(
     target: Int,
     expandedGroups: Map<String, Boolean> = emptyMap(),
     leadingItems: Int = 0,
+    previewCount: Int = AGGREGATE_PREVIEW_COUNT,
+    skeletonCount: Int = 4,
 ): Int {
     if (groups.isEmpty()) return leadingItems.coerceAtLeast(0)
-    return aggregateHeaderOffsets(groups, expandedGroups, leadingItems)[target.coerceIn(groups.indices)]
+    return aggregateHeaderOffsets(groups, expandedGroups, leadingItems, previewCount, skeletonCount)[target.coerceIn(groups.indices)]
 }
 
 /** One prefix table for both jumps and viewport tracking, including the optional keyword row. */
@@ -219,12 +269,14 @@ internal fun aggregateHeaderOffsets(
     groups: List<LibraryUiState.AggregateGroup>,
     expandedGroups: Map<String, Boolean>,
     leadingItems: Int,
+    previewCount: Int = AGGREGATE_PREVIEW_COUNT,
+    skeletonCount: Int = 4,
 ): IntArray {
     var next = leadingItems.coerceAtLeast(0)
     return IntArray(groups.size) { index ->
         val group = groups[index]
         val header = next
-        next += 1 + aggregateGroupItemCount(group, expandedGroups[group.sourceId] == true)
+        next += 1 + aggregateGroupItemCount(group, expandedGroups[group.sourceId] == true, previewCount, skeletonCount)
         header
     }
 }
@@ -249,7 +301,7 @@ internal fun AggregateJumpSheet(
 ) {
     PullOutBottomSheet(
         onDismissRequest = onDismiss,
-        dragHandle = null,
+        dragHandle = null, wideMaxWidth = 840.dp,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxHeight(0.6f)
@@ -258,13 +310,12 @@ internal fun AggregateJumpSheet(
     ) {
         val close = com.example.ui.components.LocalOverlayClose.current
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .paperSheetDragHandle()
-                    .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
             ) {
                 Row(

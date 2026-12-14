@@ -52,6 +52,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.example.ui.adaptive.adaptiveSheetWidth
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -383,7 +385,7 @@ private fun GodEditor(
         BottomSheetEntrance(modifier = Modifier.align(Alignment.BottomCenter)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .adaptiveSheetWidth()
                 .fillMaxHeight(SHEET_HEIGHT_FRACTION)
                 .then(backCard)
                 .godAcrylicPanel(shape = shape, darkTheme = dark)
@@ -404,110 +406,123 @@ private fun GodEditor(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                .padding(bottom = 16.dp),
-            ) {
-                // ① 标题
-                GodSheetBlock(index = 0, reduce = reduce) {
-                    GodSheetTitle(
-                        editing = editing,
-                        reduce = reduce,
-                        dark = dark,
-                        bookTitle = request.bookTitle,
-                        chapterTitle = request.chapterTitle,
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                // ② 封面
-                GodSheetBlock(index = 1, reduce = reduce) {
-                    GodCoverSection(
-                        preview = preview,
-                        loading = loadingCover || previewPending,
-                        pages = request.pages,
-                        selected = (coverSource as? CoverSource.ComicPage)?.pageIndex ?: -1,
-                        albumSelected = coverSource is CoverSource.Album,
-                        initialPage = request.initialPageIndex,
-                        remoteLoader = remoteLoader,
-                        reduce = reduce,
-                        onPickPage = page@ { idx ->
-                            if (saving) return@page
-                            if (coverSource == CoverSource.ComicPage(idx) && !loadingCover && sourceBitmap == null) coverRetry++
-                            setCoverSource(CoverSource.ComicPage(idx))
-                            setCrop(CropParams.DEFAULT)
-                        },
-                        onPickAlbum = album@ {
-                            if (saving) return@album
-                            runCatching {
-                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }.onFailure {
-                                notices.post(tr("无法打开相册"), AppSnackKind.ERROR)
-                            }
-                        },
-                        onCrop = {
-                            if (!saving && sourceBitmap != null) showCrop = true
-                            else notices.post(tr("封面尚未就绪"))
-                        },
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-                // ③ 评分
-                GodSheetBlock(index = 2, reduce = reduce) {
-                    GodFormSection(number = "01", title = tr("为这一话打分"), caption = tr("半星也能准确表达喜欢的程度")) {
-                        GodStarRating(
-                            rating = rating,
-                            onRatingChange = { if (!saving) rating = it },
-                            reduceMotion = reduce,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-                // ④ 名称
-                GodSheetBlock(index = 3, reduce = reduce) {
-                    GodFormSection(number = "02", title = tr("留下它的名字"), caption = tr("留空时自动使用书名和章节号")) {
-                        GodTitleField(
-                            value = if (titleCustom) titleText else "",
-                            placeholder = defaultTitle,
-                            custom = titleCustom,
-                            onValueChange = change@ { raw ->
-                                if (saving) return@change
-                                val v = raw.take(TITLE_MAX)
-                                titleText = v
-                                // 清空 = 放弃自定义 → 自动回退默认标题
-                                titleCustom = v.isNotBlank()
-                            },
-                            onResetDefault = reset@ {
-                                if (saving) return@reset
-                                titleCustom = false
-                                titleText = ""
-                            },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(18.dp))
-                // ⑤ 随笔
-                GodSheetBlock(index = 4, reduce = reduce) {
-                    GodFormSection(number = "03", title = tr("这一刻的想法"), caption = tr("写给下次重读的自己")) {
-                        GodNoteField(
-                            value = note,
-                            onValueChange = { if (!saving) note = it.take(NOTE_MAX) },
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val split = maxWidth >= 780.dp &&
+                    com.example.ui.adaptive.rememberWindowPosture() == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE
+                val coverScroll = rememberScrollState()
+                val formScroll = rememberScrollState()
+                @Composable fun coverEditor() {
+                    // ① 标题
+                    GodSheetBlock(index = 0, reduce = reduce) {
+                        GodSheetTitle(
+                            editing = editing,
+                            reduce = reduce,
                             dark = dark,
+                            bookTitle = request.bookTitle,
+                            chapterTitle = request.chapterTitle,
                         )
                     }
-                }
 
-                // 底部多留一段：滚到底时内容不被渐隐带吃掉
-                Spacer(Modifier.height(34.dp))
-            }
+                    Spacer(Modifier.height(14.dp))
+                    // ② 封面
+                    GodSheetBlock(index = 1, reduce = reduce) {
+                        GodCoverSection(
+                            preview = preview,
+                            loading = loadingCover || previewPending,
+                            pages = request.pages,
+                            selected = (coverSource as? CoverSource.ComicPage)?.pageIndex ?: -1,
+                            albumSelected = coverSource is CoverSource.Album,
+                            initialPage = request.initialPageIndex,
+                            remoteLoader = remoteLoader,
+                            reduce = reduce,
+                            onPickPage = page@ { idx ->
+                                if (saving) return@page
+                                if (coverSource == CoverSource.ComicPage(idx) && !loadingCover && sourceBitmap == null) coverRetry++
+                                setCoverSource(CoverSource.ComicPage(idx))
+                                setCrop(CropParams.DEFAULT)
+                            },
+                            onPickAlbum = album@ {
+                                if (saving) return@album
+                                runCatching {
+                                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }.onFailure {
+                                    notices.post(tr("无法打开相册"), AppSnackKind.ERROR)
+                                }
+                            },
+                            onCrop = {
+                                if (!saving && sourceBitmap != null) showCrop = true
+                                else notices.post(tr("封面尚未就绪"))
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+                }
+                @Composable fun formEditor() {
+                    // ③ 评分
+                    GodSheetBlock(index = 2, reduce = reduce) {
+                        GodFormSection(number = "01", title = tr("为这一话打分"), caption = tr("半星也能准确表达喜欢的程度")) {
+                            GodStarRating(
+                                rating = rating,
+                                onRatingChange = { if (!saving) rating = it },
+                                reduceMotion = reduce,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+                    // ④ 名称
+                    GodSheetBlock(index = 3, reduce = reduce) {
+                        GodFormSection(number = "02", title = tr("留下它的名字"), caption = tr("留空时自动使用书名和章节号")) {
+                            GodTitleField(
+                                value = if (titleCustom) titleText else "",
+                                placeholder = defaultTitle,
+                                custom = titleCustom,
+                                onValueChange = change@ { raw ->
+                                    if (saving) return@change
+                                    val v = raw.take(TITLE_MAX)
+                                    titleText = v
+                                    // 清空 = 放弃自定义 → 自动回退默认标题
+                                    titleCustom = v.isNotBlank()
+                                },
+                                onResetDefault = reset@ {
+                                    if (saving) return@reset
+                                    titleCustom = false
+                                    titleText = ""
+                                },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+                    // ⑤ 随笔
+                    GodSheetBlock(index = 4, reduce = reduce) {
+                        GodFormSection(number = "03", title = tr("这一刻的想法"), caption = tr("写给下次重读的自己")) {
+                            GodNoteField(
+                                value = note,
+                                onValueChange = { if (!saving) note = it.take(NOTE_MAX) },
+                                dark = dark,
+                            )
+                        }
+                    }
+
+                    // 底部多留一段：滚到底时内容不被渐隐带吃掉
+                    Spacer(Modifier.height(34.dp))
+                }
+                if (split) {
+                    Row(Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        Column(Modifier.weight(.44f).fillMaxHeight().verticalScroll(coverScroll)) { coverEditor() }
+                        Column(Modifier.weight(.56f).fillMaxHeight().verticalScroll(formScroll)) { formEditor() }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize().verticalScroll(formScroll)
+                        .padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+                        coverEditor()
+                        formEditor()
+                    }
+                }
             }
 
             // ⑥ 吸底操作栏

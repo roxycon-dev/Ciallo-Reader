@@ -1,5 +1,8 @@
 package com.example.ui
 
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+
 import com.example.i18n.tr
 
 import androidx.compose.foundation.layout.*
@@ -53,7 +56,10 @@ internal fun CardAppearanceScreen(
     GlassManagementPage(tr("自定义卡片参数"), "APPEARANCE / CARDS", onBack) { insets ->
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             com.example.ui.adaptive.AdaptiveWorkspace(
-                modifier = Modifier.widthIn(max = 1040.dp).fillMaxSize(),
+                modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize(),
+                splitAt = if (rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE) 900.dp else 2000.dp,
+                sidebarWidth = 392.dp,
+                landscapeOnly = true,
                 controls = { _ ->
                     // Preserve card identity, press state and the cached backdrop while dragging.
                     CompositionLocalProvider(
@@ -93,9 +99,10 @@ internal fun CardAppearanceScreen(
                         }
                     }
                 },
-            ) { _ ->
+            ) { split ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize().paperOverscroll(),
+                    modifier = Modifier.widthIn(max = if (split) 528.dp else 760.dp).fillMaxSize().paperOverscroll(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 24.dp),
                 ) {
@@ -189,6 +196,7 @@ internal fun CardAppearanceScreen(
                 }
             }
         }
+    }
     }
 }
 

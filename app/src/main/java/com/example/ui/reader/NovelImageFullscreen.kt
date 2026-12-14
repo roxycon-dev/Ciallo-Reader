@@ -262,10 +262,11 @@ private fun ArchiveImageGallery(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
+    var showTools by remember { mutableStateOf(true) }
     Scaffold(
         containerColor = colors.paper,
         topBar = {
-            CenterAlignedTopAppBar(
+            if (showTools) CenterAlignedTopAppBar(
                 expandedHeight = 52.dp,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.paper),
                 navigationIcon = {
@@ -307,7 +308,10 @@ private fun ArchiveImageGallery(
             )
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().then(if (cover) Modifier.padding(padding) else Modifier.safeDrawingPadding()),
+            contentAlignment = Alignment.Center
+        ) {
             // Keep the original decoded face under the flight. Replacing it must neither reset
             // a live pinch nor reveal a second stationary copy beneath a moving cover.
             val preview = gallery?.source?.image.liveCover()?.asAndroidBitmap()
@@ -319,7 +323,8 @@ private fun ArchiveImageGallery(
                     initialScale = if (cover) .9f else 1f,
                     maxScale = if (cover) 5f else 6f,
                     doubleTapScale = if (cover) 2f else 2.5f,
-                    onTap = onBack.takeIf { cover },
+                    onTap = if (cover) onBack else ({ showTools = !showTools }),
+                    onSwipeClose = onBack,
                     gallery = gallery,
                 )
                 loading -> CircularProgressIndicator(color = colors.ink)
@@ -361,12 +366,14 @@ private fun ZoomableGalleryImage(
     maxScale: Float,
     doubleTapScale: Float,
     onTap: (() -> Unit)?,
+    onSwipeClose: (() -> Unit)?,
     gallery: GalleryFlight?,
 ) {
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val close by rememberUpdatedState(onTap)
+    val tap by rememberUpdatedState(onTap)
+    val close by rememberUpdatedState(onSwipeClose)
     val scale = remember(gallery ?: bitmap) { mutableFloatStateOf(initialScale) }
     val translation = remember(gallery ?: bitmap) { mutableStateOf(Offset.Zero) }
     val drag = remember(gallery) { mutableFloatStateOf(0f) }
@@ -405,7 +412,7 @@ private fun ZoomableGalleryImage(
                 translation.value = bound(translation.value, scale.floatValue)
             }
             .onGloballyPositioned { if (gallery != null) viewportBounds = it.fullCoverBounds() }
-            .then(if (onTap == null) Modifier else Modifier.pointerInput(gallery, reduceMotion) {
+            .then(if (onSwipeClose == null) Modifier else Modifier.pointerInput(gallery, reduceMotion) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     if (scale.floatValue > initialScale + .01f || gallery?.moving == true) return@awaitEachGesture
@@ -465,7 +472,7 @@ private fun ZoomableGalleryImage(
             }
             .pointerInput(bitmap, reduceMotion, onTap != null) {
                 detectTapGestures(
-                    onTap = if (onTap != null) ({ close?.invoke() }) else null,
+                    onTap = if (onTap != null) ({ tap?.invoke() }) else null,
                     onDoubleTap = { point ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         settle?.cancel()

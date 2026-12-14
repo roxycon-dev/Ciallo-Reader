@@ -236,7 +236,7 @@ fun PageScrubberOverlay(
         //   侧页变窄完全是旋转的透视收窄（foreshortening），不做任何 scale 模拟远近
         // - 内壁朝向：rotationY 取负 → 页面法线指向圆心，侧页外缘朝观察者前倾
         val slotAngle = 30f                    // 相邻页圆心角（度）
-        val kR = maxOf(source.width * 1.24f, screenW * .88f)
+        val kR = minOf(source.width * 1.24f, pageW * 2.2f)
         // 弧长步进：中心页屏幕位移 ≈ offset 位移（拖动跟手 1:1）
         val stride = kR * Math.toRadians(slotAngle.toDouble()).toFloat()
 

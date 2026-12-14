@@ -167,225 +167,246 @@ fun WeeklyReadingChart(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Chart Bars Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .drawWithCache {
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
-                        val y = 24.dp.toPx() + 100.dp.toPx() * (1f - dailyGoalMinutes.toFloat() / maxMinutes)
-                        onDrawWithContent {
-                            drawContent()
-                            if (dailyGoalMinutes > 0) drawLine(goalInk, Offset(0f, y), Offset(size.width, y),
-                                strokeWidth = 1.dp.toPx(), pathEffect = dash)
-                        }
-                    },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                dayNamesShown.forEachIndexed { index, dayName ->
-                    val mins = minutesPerDay.getOrElse(index) { 0 }
-                    val isToday = index == todayIndex
-                    val isSelected = index == selectedDayIndex
-                    
-                    val rawFraction = if (maxMinutes <= 0 || mins <= 0) 0f else (mins.toFloat() / maxMinutes.toFloat()).coerceIn(0.04f, 1f)
-                    val animatedRaw = animateFloatAsState(
-                        targetValue = rawFraction,
-                        animationSpec = tween(if (animateBars) 450 else 0, easing = FastOutSlowInEasing),
-                        label = "barValue_$index"
-                    )
-                    val scaleState = animateFloatAsState(
-                        targetValue = if (isSelected) 1.08f else 1.0f,
-                        animationSpec = tween(if (animateBars) 150 else 0),
-                        label = "barScale"
-                    )
-                    val from = WenkuMotion.listStart(index)
-                    val to = WenkuMotion.listEnd(index)
-
-                    val barGradient = when {
-                        isToday || isSelected -> listOf(chartSecondary, chartPrimary)
-                        index == peakDayIdx && mins > 0 -> listOf(MintGold.copy(alpha = 0.80f), MintGold.copy(alpha = 0.50f))
-                        mins > 0 -> listOf(
-                            chartSecondary.copy(alpha = 0.65f),
-                            chartPrimary.copy(alpha = 0.45f)
-                        )
-                        else -> listOf(Color.LightGray.copy(alpha = 0.4f), Color.LightGray.copy(alpha = 0.2f))
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .pullOutClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                selectedDayIndex = index
-                            }
-                    ) {
-                        // 1. Top duration label box aligned at 20.dp height
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(20.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Text(
-                                text = if (mins > 0) com.example.i18n.minutesShort(mins) else "-",
-                                fontSize = 10.sp,
-                                fontWeight = when {
-                                    index == peakDayIdx && mins > 0 -> FontWeight.Bold
-                                    isSelected || isToday -> FontWeight.Bold
-                                    else -> FontWeight.Normal
-                                },
-                                color = when {
-                                    isToday -> MintPrimary
-                                    index == peakDayIdx && mins > 0 -> MintGold
-                                    isSelected -> MintSecondary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                },
-                                maxLines = 1,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        // 2. Bar Container strictly 100.dp height
-                        Box(
-                            modifier = Modifier
-                                .width(22.dp)
-                                .height(100.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            // Baseline for 0-minute days
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .background(
-                                        color = Color.LightGray.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(2.dp)
-                                    )
-                            )
-
-                            // Animated bar inside 100dp container
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                        .then(
-                                            if (isSelected) {
-                                                Modifier.consistentShadow(
-                                                    elevation = 6.dp,
-                                                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
-                                                    ambientColor = chartPrimary.copy(alpha = 0.30f),
-                                                    spotColor = chartPrimary.copy(alpha = 0.30f)
-                                                )
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .graphicsLayer {
-                                            val phase = ((entrance.value - from) / (to - from)).coerceIn(0f, 1f)
-                                            scaleX = scaleState.value
-                                            scaleY = animatedRaw.value * WenkuMotion.ease.transform(phase)
-                                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                                        }
-                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                        .background(brush = Brush.verticalGradient(colors = barGradient))
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // 3. Day label tag at bottom
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = when {
-                                isToday -> MintPrimary
-                                isSelected -> MintSecondary.copy(alpha = 0.2f)
-                                else -> Color.Transparent
-                            }
-                        ) {
-                            Text(
-                                text = dayName,
-                                fontSize = 11.sp,
-                                fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = when {
-                                    isToday -> Color.White
-                                    isSelected -> MintSecondary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Detail Popover Card for Selected Day
-            val selMins = minutesPerDay.getOrElse(selectedDayIndex) { 0 }
-            val selRecords = dayRecords.getOrElse(selectedDayIndex) { emptyList() }
-            val selDayName = dayNamesShown.getOrElse(selectedDayIndex) { "" }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val split = maxWidth >= 760.dp &&
+                    com.example.ui.adaptive.rememberWindowPosture() == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE
+                val barHeight = if (split) 148.dp else 100.dp
+                val barWidth = if (split) (maxWidth * .038f).coerceIn(32.dp, 40.dp) else 22.dp
+                @Composable fun bars() {
+                    // Chart Bars Row
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        WenkuIcon(WenkuSymbol.Book, size = 16.dp, tint = MintPrimary, entrance = false)
-                        Text(
-                            text = com.example.i18n.dayReadLog(selDayName),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (selMins > 0 && selRecords.isNotEmpty()) {
-                                com.example.i18n.dayRecordSummary(selRecords.size)
-                            } else if (selMins > 0) {
-                                com.example.i18n.tr("自选阅读")
-                            } else {
-                                com.example.i18n.tr("无阅读记录")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .drawWithCache {
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+                                val y = 24.dp.toPx() + barHeight.toPx() * (1f - dailyGoalMinutes.toFloat() / maxMinutes)
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (dailyGoalMinutes > 0) drawLine(goalInk, Offset(0f, y), Offset(size.width, y),
+                                        strokeWidth = 1.dp.toPx(), pathEffect = dash)
+                                }
                             },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selMins > 0) MintPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        dayNamesShown.forEachIndexed { index, dayName ->
+                            val mins = minutesPerDay.getOrElse(index) { 0 }
+                            val isToday = index == todayIndex
+                            val isSelected = index == selectedDayIndex
+
+                            val rawFraction = if (maxMinutes <= 0 || mins <= 0) 0f else (mins.toFloat() / maxMinutes.toFloat()).coerceIn(0.04f, 1f)
+                            val animatedRaw = animateFloatAsState(
+                                targetValue = rawFraction,
+                                animationSpec = tween(if (animateBars) 450 else 0, easing = FastOutSlowInEasing),
+                                label = "barValue_$index"
+                            )
+                            val scaleState = animateFloatAsState(
+                                targetValue = if (isSelected) 1.08f else 1.0f,
+                                animationSpec = tween(if (animateBars) 150 else 0),
+                                label = "barScale"
+                            )
+                            val from = WenkuMotion.listStart(index)
+                            val to = WenkuMotion.listEnd(index)
+
+                            val barGradient = when {
+                                isToday || isSelected -> listOf(chartSecondary, chartPrimary)
+                                index == peakDayIdx && mins > 0 -> listOf(MintGold.copy(alpha = 0.80f), MintGold.copy(alpha = 0.50f))
+                                mins > 0 -> listOf(
+                                    chartSecondary.copy(alpha = 0.65f),
+                                    chartPrimary.copy(alpha = 0.45f)
+                                )
+                                else -> listOf(Color.LightGray.copy(alpha = 0.4f), Color.LightGray.copy(alpha = 0.2f))
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .pullOutClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        selectedDayIndex = index
+                                    }
+                            ) {
+                                // 1. Top duration label box aligned at 20.dp height
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(20.dp),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    Text(
+                                        text = if (mins > 0) com.example.i18n.minutesShort(mins) else "-",
+                                        fontSize = 10.sp,
+                                        fontWeight = when {
+                                            index == peakDayIdx && mins > 0 -> FontWeight.Bold
+                                            isSelected || isToday -> FontWeight.Bold
+                                            else -> FontWeight.Normal
+                                        },
+                                        color = when {
+                                            isToday -> MintPrimary
+                                            index == peakDayIdx && mins > 0 -> MintGold
+                                            isSelected -> MintSecondary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        },
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                // 2. Bar Container using the same height as the goal line
+                                Box(
+                                    modifier = Modifier
+                                        .width(barWidth)
+                                        .height(barHeight),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    // Baseline for 0-minute days
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .background(
+                                                color = Color.LightGray.copy(alpha = 0.4f),
+                                                shape = RoundedCornerShape(2.dp)
+                                            )
+                                    )
+
+                                    // Animated bar inside a fixed-height container
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                                .then(
+                                                    if (isSelected) {
+                                                        Modifier.consistentShadow(
+                                                            elevation = 6.dp,
+                                                            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
+                                                            ambientColor = chartPrimary.copy(alpha = 0.30f),
+                                                            spotColor = chartPrimary.copy(alpha = 0.30f)
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .graphicsLayer {
+                                                    val phase = ((entrance.value - from) / (to - from)).coerceIn(0f, 1f)
+                                                    scaleX = scaleState.value
+                                                    scaleY = animatedRaw.value * WenkuMotion.ease.transform(phase)
+                                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                                                }
+                                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                                .background(brush = Brush.verticalGradient(colors = barGradient))
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // 3. Day label tag at bottom
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = when {
+                                        isToday -> MintPrimary
+                                        isSelected -> MintSecondary.copy(alpha = 0.2f)
+                                        else -> Color.Transparent
+                                    }
+                                ) {
+                                    Text(
+                                        text = dayName,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = when {
+                                            isToday -> Color.White
+                                            isSelected -> MintSecondary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                @Composable fun details() {
+                    // Detail Popover Card for Selected Day
+                    val selMins = minutesPerDay.getOrElse(selectedDayIndex) { 0 }
+                    val selRecords = dayRecords.getOrElse(selectedDayIndex) { emptyList() }
+                    val selDayName = dayNamesShown.getOrElse(selectedDayIndex) { "" }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                WenkuIcon(WenkuSymbol.Book, size = 16.dp, tint = MintPrimary, entrance = false)
+                                Text(
+                                    text = com.example.i18n.dayReadLog(selDayName),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (selMins > 0 && selRecords.isNotEmpty()) {
+                                        com.example.i18n.dayRecordSummary(selRecords.size)
+                                    } else if (selMins > 0) {
+                                        com.example.i18n.tr("自选阅读")
+                                    } else {
+                                        com.example.i18n.tr("无阅读记录")
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selMins > 0) MintPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Text(
+                                text = if (selMins > 0) com.example.i18n.minutesTotal(selMins) else tr("0 分钟"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
-                    Text(
-                        text = if (selMins > 0) com.example.i18n.minutesTotal(selMins) else tr("0 分钟"),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                    // 选中日封面轮播：周几阅读记录直接接入漫画封面
+                    DayCoverCarousel(
+                        records = dayRecords.getOrElse(selectedDayIndex) { emptyList() },
+                        books = books,
+                        recordCovers = recordCovers,
+                        recordBooks = recordBooks,
+                        recordCoverHeaders = recordCoverHeaders,
+                        onDeleteRecord = onDeleteRecord,
+                        onOpenRecordDetail = onOpenRecordDetail,
+                        onOpenBook = onOpenBook
                     )
                 }
+                if (split) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(.6f)) { bars() }
+                        Column(Modifier.weight(.4f)) { details() }
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        bars()
+                        Spacer(Modifier.height(16.dp))
+                        details()
+                    }
+                }
             }
-
-            // 选中日封面轮播：周几阅读记录直接接入漫画封面
-            DayCoverCarousel(
-                records = dayRecords.getOrElse(selectedDayIndex) { emptyList() },
-                books = books,
-                recordCovers = recordCovers,
-                recordBooks = recordBooks,
-                recordCoverHeaders = recordCoverHeaders,
-                onDeleteRecord = onDeleteRecord,
-                onOpenRecordDetail = onOpenRecordDetail,
-                onOpenBook = onOpenBook
-            )
         }
     }
 }

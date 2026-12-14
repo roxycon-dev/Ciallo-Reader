@@ -282,6 +282,19 @@ fun rememberStrings(): StringTable = LocalStrings.current
 private val EN by lazy { englishDictionary() }
 
 private fun englishDictionary(): Map<String, String> = mapOf(
+    // Tablet and foldable reading controls
+    "全部暂停" to "Pause all",
+    "始终单页" to "Single page",
+    "始终双页" to "Two pages",
+    "排版列数" to "Page layout",
+    "智能双页" to "Smart spread",
+    "侧边翻页，底部两角打开控制栏，避免手势误退出" to "Tap the sides to turn pages or a bottom corner for controls. Exit gestures are disabled.",
+    "平板双手握持" to "Two-handed grip",
+    "条漫横屏宽度" to "Strip width in landscape",
+    "横屏平板或双页优先完整显示" to "Fit whole pages in tablet landscape and spread mode.",
+    "竖屏单页，横屏自动双页。" to "One page in portrait, two in landscape.",
+    "自动适配" to "Auto fit",
+    "搜索与书源" to "Search and sources",
     "浏览筛选" to "Browse filters",
     "未找到与“%s”匹配的内容，请尝试更换关键词或书源" to "No matches for “%s”. Try another keyword or source.",
     "扩展名称" to "Alternate title",
@@ -361,6 +374,8 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "连接失败" to "Connection failed",
     "保存失败，请重试" to "Could not save. Please try again.",
     "源仓库刷新完成，共 %d 个漫画源" to "Refreshed %d comic sources",
+    "已加载 %d 个漫画源（含内置与缓存），部分更新失败，可重试" to
+        "Loaded %d comic sources, including bundled and cached sources. Some updates failed. Try again.",
     "源仓库刷新失败或仓库为空，请检查网络后重试" to "Refresh failed or repository empty. Check your connection and retry.",
     "共 %s 项" to "%s items",
     "没有匹配的音色" to "No matching voices",
@@ -3012,6 +3027,7 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "数据包保存失败" to "Could not save the package",
     "设置保存失败" to "Could not save settings",
     // ── 版本记录（发布摘要） ────────────────────────────────────
+    "平板与折叠屏适配、漫画源与离线阅读修复、纯净模式启动修正" to "Tablet and foldable layouts, manga source and offline reading fixes, and Pure Mode startup",
     "修复滑块跟手、封面退场与小说翻页闪帧" to "Fix slider tracking, cover return transitions, and novel page-turn flashes",
     "发现画报、书库聚合轨、设置调校与晶体交互升级" to "Discovery showcases, a live multi-source library rail, and interactive settings previews",
     "小说目录多选、单章下载与补下缺章" to "Select chapters, download individually and fill in missing chapters",

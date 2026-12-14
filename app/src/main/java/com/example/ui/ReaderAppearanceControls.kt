@@ -115,7 +115,7 @@ internal fun ReaderPageModeChip(
         color = Color.Transparent,
         border = if (selected) BorderStroke(1.dp, MintPrimary.copy(alpha = 0.8f)) else null,
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clickableWithFeedback(onClick = onClick)
             .semantics { this.selected = selected }
             .readingGlass(shape)
@@ -162,7 +162,7 @@ internal fun ReaderFontOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(DesignTokens.RadiusSm))
             .background(if (selected) MintPrimary.copy(alpha = 0.10f) else Color.Transparent)
             .pullOutClickable(onClick = onClick)

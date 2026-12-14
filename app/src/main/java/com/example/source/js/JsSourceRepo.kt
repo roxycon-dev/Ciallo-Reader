@@ -3,6 +3,11 @@ package com.example.source.js
 import com.example.i18n.tr
 
 import android.content.Context
+import android.util.AtomicFile
+import com.example.data.readImportBytes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -75,7 +80,12 @@ object JsSourceRepo {
     /** 本地补丁版本：升级后尝试更新源脚本，失败时仍可使用旧缓存。 */
     // 51：强制重拉远程源——goda 上游 v1.2.1 修复站点改版（/api/v2 章节图片混淆解码），
     // 旧缓存脚本搜不到/打不开，需随本次启动刷新（2026-11-19 实测搜索/目录/取图全链路可用）。
-    private const val PATCH_VERSION = 52
+    // Revalidate legacy downloads before replacing them with an atomic, versioned snapshot.
+    private const val PATCH_VERSION = 53
+    private const val MAX_SCRIPT_BYTES = 512 * 1024
+    private const val MAX_INDEX_BYTES = 2 * 1024 * 1024
+    private val refreshMutex = Mutex()
+    private val cacheLock = Any()
     // Raw cache format stays stable when compatibility patches change.
     private const val RAW_CACHE_PREFIX = "// EASYREADER_RAW_SOURCE_V28\n"
 
@@ -172,114 +182,117 @@ object JsSourceRepo {
 
     private fun indexFile(context: Context): File = File(dir(context), "index.json")
 
-    /** 从本地缓存加载已安装的 JS 源（尊重成人源开关）。 */
-    suspend fun loadCached(context: Context, includeAdult: Boolean): List<JsComicSource> =
-        withContext(Dispatchers.IO) {
-            val index = indexFile(context)
-            if (!index.exists()) return@withContext loadLocalExtras(context)
-            try {
-                val metas = parseIndex(index.readText())
-                    .filter { includeAdult || !it.adult }
-                val loaded = metas.mapNotNull { meta ->
-                  try {
-                    val file = File(dir(context), meta.fileName)
-                    if (!file.exists() || file.length()>512*1024) return@mapNotNull null
-                    val body = file.readText()
-                    if (!validScript(body)) {
-                        Log.w("JsRepo", "invalid cached script: ${meta.fileName}")
-                        return@mapNotNull null
-                    }
-                    JsComicSource(
-                        context = context,
-                        sourceKey = meta.key,
-                        name = meta.name,
-                        version = meta.version,
-                        // 旧版缓存已存放补丁后的脚本；新版有标记，才在内存里补丁。
-                        script = if (body.startsWith(RAW_CACHE_PREFIX)) {
-                            patchScript(meta.key, body.removePrefix(RAW_CACHE_PREFIX))
-                        } else if (meta.key in setOf("copy_manga", "copy_manga_multi_accounts")) {
-                            patchScript(meta.key, body)
-                        } else if (meta.key in setOf("wnacg", "mxs", "jm")) {
-                            // These repairs are idempotent and also migrate pre-raw-cache scripts.
-                            patchScript(meta.key, body)
-                        } else patchDiscoverSource(meta.key, body),
-                        insecureTls = meta.insecure,
-                        loginRequired = meta.key in LOGIN_KEYS
-                    )
-                  } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    Log.w("JsRepo", "failed to load cached source: ${meta.key}", e)
-                    null
-                  }
-                }
-                // 本地内置源不受成人开关影响；即便远端缓存为空也始终可用
-                loaded + loadLocalExtras(context)
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.w("JsRepo", "failed to load cached source index", e)
-                loadLocalExtras(context)
-            }
+    private fun readIndex(context: Context): String =
+        AtomicFile(indexFile(context)).openRead().use { it.readImportBytes(MAX_INDEX_BYTES).toString(Charsets.UTF_8) }
+
+    private fun atomicWrite(file: File, bytes: ByteArray) {
+        val target = AtomicFile(file)
+        val stream = target.startWrite()
+        try {
+            stream.write(bytes)
+            target.finishWrite(stream)
+        } catch (failure: Exception) {
+            target.failWrite(stream)
+            throw failure
         }
-
-    /** 缓存中有脚本缺失或无效时，下次启动补拉，同时继续提供已加载的源。 */
-    fun needsRepair(context: Context, includeAdult: Boolean): Boolean = runCatching {
-        if (context.getSharedPreferences("js_source_meta", Context.MODE_PRIVATE)
-                .getInt("patch_version", 0) != PATCH_VERSION
-        ) return@runCatching true
-        val index = indexFile(context)
-        if (!index.exists()) return@runCatching true
-        parseIndex(index.readText())
-            .filter { includeAdult || !it.adult }
-            .any { meta ->
-                val file = File(dir(context), meta.fileName)
-                if (!file.exists()) true else {
-                    val body = file.readText()
-                    !validScript(body) || !body.startsWith(RAW_CACHE_PREFIX)
-                }
-            }
-    }.getOrDefault(true)
-
-    private fun validScript(body: String): Boolean =
-        body.length >= 1024 && !body.trimStart().startsWith("<")
-
-    /**
-     * 书源健康检查：并行搜索一个通用关键词，
-     * 返回“搜索失败/超时”的源 key（当前网络下不可用，建议停用）。
-     */
-    suspend fun healthCheck(
-        sources: List<JsComicSource>
-    ): Set<String> = withContext(Dispatchers.IO) {
-        if (sources.isEmpty()) return@withContext emptySet()
-        val disabled = HashSet<String>()
-        coroutineScope {
-            sources.map { source ->
-                async {
-                    val result = withTimeoutOrNull(12000) { source.search("斗破苍穹") }
-                    when (result) {
-                        is SourceResult.Success -> {
-                            // 能连通但搜出结果时再验一次章节，避免“搜到却点不开”的源留在列表里
-                            if (result.data.isNotEmpty()) {
-                                val chapterResult = withTimeoutOrNull(10000) {
-                                    source.getChapters(result.data.first().id)
-                                }
-                                if (chapterResult == null || chapterResult is SourceResult.Error) {
-                                    disabled.add(source.sourceKey)
-                                }
-                            }
-                        }
-                        is SourceResult.Error -> disabled.add(source.sourceKey)
-                        null -> disabled.add(source.sourceKey)
-                    }
-                }
-            }.awaitAll()
-        }
-        disabled
     }
 
-    /**
-     * 从远程仓库安装/更新全部源（跳过失败源），并写入本地缓存。
-     * 返回成功安装的源列表；网络失败返回空并保留旧缓存。
-     */
+    // Do not trust a proxy's 200 HTML/error page, a mismatched script name or a damaged
+    // post-upgrade cache. Acorn additionally validates new downloads before publication.
+    private val declaration = Regex("""\bclass\s+[A-Za-z_$][\w$]*\s+extends\s+ComicSource\s*\{""")
+    private val declaredKey = Regex("""(?m)^\s*key\s*=\s*['"]([\w.-]+)['"]""")
+    private val blobName = Regex("""venera_[0-9a-f]{64}\.js""")
+
+    private fun validScript(body: String, key: String? = null): Boolean {
+        if (body.length > MAX_SCRIPT_BYTES || body.toByteArray().size > MAX_SCRIPT_BYTES) return false
+        val source = body.removePrefix(RAW_CACHE_PREFIX).trimStart().removePrefix("\uFEFF").trimStart()
+        if (source.startsWith("<") || !declaration.containsMatchIn(source) || '}' !in source) return false
+        return key == null || declaredKey.find(source)?.groupValues?.get(1)?.let { it == key } != false
+    }
+
+    private fun scriptFileName(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return "venera_" + digest.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') } + ".js"
+    }
+
+    private fun cachedBody(context: Context, meta: SourceMeta): String? = try {
+        val file = File(dir(context), meta.fileName)
+        if (!file.isFile || file.length() > MAX_SCRIPT_BYTES) null else {
+            val bytes = file.inputStream().use { it.readImportBytes(MAX_SCRIPT_BYTES) }
+            if (blobName.matches(meta.fileName) && scriptFileName(bytes) != file.name) null
+            else bytes.toString(Charsets.UTF_8).takeIf { validScript(it, meta.key) }
+        }
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        null
+    }
+
+    private fun loadCachedSource(context: Context, meta: SourceMeta): JsComicSource? {
+        return try {
+            val body = cachedBody(context, meta) ?: return null
+            // Old caches contain patched code; new caches contain the untouched source.
+            val script = when {
+                body.startsWith(RAW_CACHE_PREFIX) -> patchScript(meta.key, body.removePrefix(RAW_CACHE_PREFIX))
+                meta.key in setOf("copy_manga", "copy_manga_multi_accounts", "wnacg", "mxs", "jm") ->
+                    patchScript(meta.key, body)
+                else -> patchDiscoverSource(meta.key, body)
+            }
+            JsComicSource(context, meta.key, meta.name, meta.version, script, meta.insecure, meta.key in LOGIN_KEYS)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w("JsRepo", "Invalid cached source: " + meta.key)
+            null
+        }
+    }
+
+    /** One unreadable entry does not remove unrelated sources or the bundled fallback. */
+    suspend fun loadCached(context: Context, includeAdult: Boolean): List<JsComicSource> =
+        withContext(Dispatchers.IO) {
+            val loaded = synchronized(cacheLock) {
+                try {
+                    parseIndex(readIndex(context)).filter { includeAdult || !it.adult }
+                        .mapNotNull { loadCachedSource(context, it) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    emptyList()
+                }
+            }
+            loaded + loadLocalExtras(context)
+        }
+
+    /** A partial refresh must retry even when every retained fallback looks valid. */
+    fun needsRepair(context: Context, includeAdult: Boolean): Boolean = synchronized(cacheLock) {
+        runCatching {
+            val prefs = context.getSharedPreferences("js_source_meta", Context.MODE_PRIVATE)
+            if (prefs.getInt("patch_version", 0) != PATCH_VERSION ||
+                (includeAdult && prefs.getBoolean("deferred_adult", false))
+            ) return@runCatching true
+            parseIndex(readIndex(context), strict = true)
+                .filter { includeAdult || !it.adult }
+                .any { cachedBody(context, it)?.startsWith(RAW_CACHE_PREFIX) != true }
+        }.getOrDefault(true)
+    }
+
+    /** Optional diagnostics: missing sign-in is not a broken source. */
+    suspend fun healthCheck(sources: List<JsComicSource>): Set<String> = withContext(Dispatchers.IO) {
+        sources.map { source ->
+            async {
+                if (source.capabilities.searchRequiresLogin && !source.isLoggedIn()) return@async null
+                val result = withTimeoutOrNull(12000) { source.search("斗破苍穹") }
+                val first = result?.getOrNull()?.firstOrNull()
+                val checked = if (first != null &&
+                    (!source.capabilities.downloadRequiresLogin || source.isLoggedIn())
+                ) withTimeoutOrNull(10000) { source.getChapters(first.id) } else result
+                when {
+                    checked == null -> source.sourceKey
+                    checked is SourceResult.Error && checked.exception !is com.example.source.SourceException.LoginRequired -> source.sourceKey
+                    else -> null
+                }
+            }
+        }.awaitAll().filterNotNull().toSet()
+    }
+
+    /** Refresh all visible entries. An empty return means nothing was committed. */
     suspend fun install(
         context: Context,
         repoUrl: String,
@@ -288,110 +301,166 @@ object JsSourceRepo {
     ): List<JsComicSource> = withContext(Dispatchers.IO) {
         try {
             onStatus("正在获取源仓库列表…")
-            val indexEntry = fetchIndex(context, repoUrl)
-            if (indexEntry == null) {
-                Log.w("JsRepo", "fetch index failed: $repoUrl")
-                return@withContext emptyList()
+            val (indexUrl, json) = fetchIndex(context, repoUrl) ?: return@withContext emptyList()
+            val installed = installSnapshot(context, json, includeAdult) { meta ->
+                fetchScript(context, indexUrl, meta)
             }
-            val (indexUrl, indexJson) = indexEntry
-            val metas = parseIndex(indexJson).filter { includeAdult || !it.adult }
-            Log.i("JsRepo", "index ok, metas=${metas.size}")
-            val baseUrl = indexUrl.substringBeforeLast('/', indexUrl)
-            val semaphore = Semaphore(4)
-            val results = coroutineScope {
-                metas.map { meta ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            try {
-                                val script = fetchScript(context, baseUrl, meta.fileName)
-                                if (script != null && script.length<=512*1024) {
-                                    val patched = patchScript(meta.key, script)
-                                    // 缓存原始脚本；loadCached 会在内存中补丁一次，避免重启后二次改写。
-                                    val atomic=android.util.AtomicFile(File(dir(context),meta.fileName))
-                                    val out=atomic.startWrite()
-                                    try { out.write((RAW_CACHE_PREFIX+script).toByteArray()); atomic.finishWrite(out) }
-                                    catch(e:Exception) { atomic.failWrite(out); throw e }
-                                    meta to patched
-                                } else null
-                            } catch (e: Exception) {
-                                Log.w("JsRepo", "install failed: ${meta.fileName}", e)
-                                null
+            if (installed.isNotEmpty()) onStatus("已加载漫画源 " + installed.size + " 个（含本地与缓存）")
+            installed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("JsRepo", "Unable to update source repository: " + e.javaClass.simpleName)
+            emptyList()
+        }
+    }
+
+    internal data class ValidatedScript(val script: String, val version: String)
+
+    /**
+     * Commit only after staging content-addressed, verified raw files. The old index keeps
+     * referring to the old bytes on cancellation, I/O failure or a package filename change.
+     * Never claim a newer version for a source that failed to download.
+     */
+    internal suspend fun installSnapshot(
+        context: Context, indexJson: String, includeAdult: Boolean,
+        download: suspend (SourceMeta) -> ValidatedScript?
+    ): List<JsComicSource> = refreshMutex.withLock {
+        val metas = try {
+            parseIndex(indexJson, strict = true)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            return@withLock emptyList()
+        }
+        val visible = metas.filter { includeAdult || !it.adult }
+        if (visible.isEmpty()) return@withLock emptyList()
+        val semaphore = Semaphore(4)
+        val staged = coroutineScope {
+            visible.map { meta ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        try {
+                            val validated = download(meta) ?: return@withPermit null
+                            val body = RAW_CACHE_PREFIX + validated.script
+                            if (!validScript(body, meta.key)) return@withPermit null
+                            val bytes = body.toByteArray()
+                            val next = meta.copy(fileName = scriptFileName(bytes), version = validated.version)
+                            synchronized(cacheLock) {
+                                if (cachedBody(context, next) == null) {
+                                    atomicWrite(File(dir(context), next.fileName), bytes)
+                                }
                             }
+                            next
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("JsRepo", "Unable to stage source: " + meta.key)
+                            null
                         }
                     }
-                }.awaitAll().filterNotNull()
-            }
-            if (results.isEmpty()) return@withContext emptyList()
-            indexFile(context).writeText(indexJson)
-            context.getSharedPreferences("js_source_meta", Context.MODE_PRIVATE)
-                .edit()
-                .putInt("patch_version", PATCH_VERSION)
-                .apply()
-            Log.i("JsRepo", "installed ${results.size} sources")
-            onStatus("已安装 ${results.size} 个漫画源")
-            results.map { (meta, script) ->
-                JsComicSource(
-                    context = context,
-                    sourceKey = meta.key,
-                    name = meta.name,
-                    version = meta.version,
-                    script = script,
-                    insecureTls = meta.insecure,
-                    loginRequired = meta.key in LOGIN_KEYS
-                )
-            } + loadLocalExtras(context)
-        } catch (e: Exception) {
-            Log.w("JsRepo", "install failed", e)
-            loadLocalExtras(context)
+                }
+            }.awaitAll().filterNotNull().associateBy { it.key }
         }
+        if (staged.isEmpty()) return@withLock emptyList()
+        val installed = synchronized(cacheLock) {
+            val previous = runCatching { parseIndex(readIndex(context)) }
+                .getOrDefault(emptyList()).associateBy { it.key }
+            val records = JSONArray()
+            val active = mutableListOf<JsComicSource>()
+            val retained = hashSetOf<String>()
+            var updated = 0
+            for (entry in metas) {
+                val fresh = staged[entry.key]
+                val freshSource = fresh?.let { loadCachedSource(context, it) }
+                val meta = if (freshSource != null) {
+                    updated++
+                    requireNotNull(fresh)
+                } else previous[entry.key] ?: continue
+                val source = freshSource ?: loadCachedSource(context, meta) ?: continue
+                retained.add(meta.fileName)
+                records.put(JSONObject().put("key", meta.key).put("name", meta.name)
+                    .put("version", meta.version).put("fileName", meta.fileName))
+                if (includeAdult || !meta.adult) active.add(source)
+            }
+            if (updated == 0) return@withLock emptyList()
+            val json = records.toString()
+            require(json.toByteArray().size <= MAX_INDEX_BYTES)
+            val prefs = context.getSharedPreferences("js_source_meta", Context.MODE_PRIVATE)
+            // Mark incomplete first; process death at the commit boundary must not suppress a retry.
+            prefs.edit().putInt("patch_version", -1).apply()
+            atomicWrite(indexFile(context), json.toByteArray())
+            check(readIndex(context) == json)
+            prefs.edit().putInt("patch_version", if (updated == visible.size) PATCH_VERSION else -1)
+                .putBoolean("deferred_adult", !includeAdult && metas.any { it.adult }).apply()
+            // Only retired content-addressed blobs owned by this repository. Never remove
+            // legacy names, portable imports, or anything in a user-imported source folder.
+            dir(context).listFiles()?.filter { blobName.matches(it.name) && it.name !in retained && it.isFile }
+                ?.forEach { it.delete() }
+            active
+        }
+        installed + loadLocalExtras(context)
     }
 
-    /** 依次尝试配置仓库与镜像，返回（成功 URL，index 内容）。 */
+    private const val OFFICIAL_INDEX = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json"
+
+    private fun candidates(indexUrl: String): List<String> {
+        // Do not silently change a custom repository to an unrelated public one on a bad response.
+        if (indexUrl != OFFICIAL_INDEX && indexUrl !in INDEX_MIRRORS) return listOf(indexUrl)
+        return (listOf(indexUrl, OFFICIAL_INDEX) + INDEX_MIRRORS).distinct()
+    }
+
     private fun fetchIndex(context: Context, repoUrl: String): Pair<String, String>? {
-        val candidates = listOf(repoUrl) + INDEX_MIRRORS
-        for (url in candidates) {
-            val body = fetch(context, url)
-            if (body != null && runCatching { JSONArray(body) }.isSuccess) {
-                Log.i("JsRepo", "index fetched from: $url")
-                return url to body
+        for (url in candidates(repoUrl)) {
+            val body = fetch(context, url, MAX_INDEX_BYTES) ?: continue
+            if (runCatching { parseIndex(body, strict = true).isNotEmpty() }.getOrDefault(false)) return url to body
+        }
+        return null
+    }
+
+    private suspend fun fetchScript(context: Context, indexUrl: String, meta: SourceMeta): ValidatedScript? {
+        for (index in candidates(indexUrl)) {
+            val url = index.substringBeforeLast('/') + "/" + meta.fileName
+            val body = fetch(context, url, MAX_SCRIPT_BYTES - RAW_CACHE_PREFIX.length) ?: continue
+            if (!validScript(body, meta.key)) continue
+            try {
+                // Re-use import preview's syntax-only Acorn parser. No source code runs here.
+                // Some mirrors have a newer script than the index; report the actual script version.
+                val info = ImportedComicSources.inspectScript(context, patchScript(meta.key, body))
+                if (info.key == meta.key && info.hasSearch) return ValidatedScript(body, info.version)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Log.w("JsRepo", "Invalid source definition: " + meta.key)
             }
-            Log.w("JsRepo", "index mirror failed: $url")
         }
         return null
     }
 
-    /** 脚本优先从 index 成功的那条链路下载，失败时再试其它镜像的对应路径。 */
-    private fun fetchScript(context: Context, baseUrl: String, fileName: String): String? {
-        val candidates = listOf("$baseUrl/$fileName") + INDEX_MIRRORS.map {
-            "${it.substringBeforeLast('/', it)}/$fileName"
-        }
-        for (url in candidates) {
-            val body = fetch(context, url)
-            if (body != null && validScript(body)) return body
-        }
-        return null
-    }
+    private fun parseIndex(json: String): List<SourceMeta> = parseIndex(json, strict = false)
 
-    private fun parseIndex(json: String): List<SourceMeta> {
+    private fun parseIndex(json: String, strict: Boolean): List<SourceMeta> {
         com.example.source.parser.RuleBudget.json(json)
         val arr = JSONArray(json)
-        require(arr.length()<=500) { tr("书源仓库条目过多") }
+        require(arr.length() <= 500) { tr("书源仓库条目过多") }
         val seen = HashSet<String>()
+        val files = HashSet<String>()
+        val safeName = Regex("[A-Za-z0-9_.-]{1,160}\\.js")
+        val safeKey = Regex("[A-Za-z0-9_.-]{1,100}")
         return (0 until arr.length()).mapNotNull { i ->
-            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-            val key = obj.optString("key")
-            val fileName = obj.optString("fileName")
-            if (key.isBlank() || fileName.isBlank() || key in EXCLUDED_KEYS) return@mapNotNull null
-            if(fileName.contains("/") || fileName.contains("\\") || fileName.contains("..") || !fileName.endsWith(".js")) return@mapNotNull null
-            if (!seen.add(key)) return@mapNotNull null
-            SourceMeta(
-                key = key,
-                name = obj.optString("name", key),
-                fileName = fileName,
-                version = obj.optString("version", "0"),
-                adult = key in ADULT_KEYS,
-                insecure = key in INSECURE_KEYS
-            )
+            val obj = arr.optJSONObject(i)
+            val key = obj?.opt("key") as? String ?: ""
+            val fileName = obj?.opt("fileName") as? String ?: ""
+            if (key in EXCLUDED_KEYS || LOCAL_EXTRA_SOURCES.any { it.first == key }) return@mapNotNull null
+            if (obj == null || !safeKey.matches(key) || ImportedComicSources.isImportedId("js_$key") ||
+                !safeName.matches(fileName) || ".." in fileName || key in seen || fileName in files
+            ) {
+                require(!strict) { tr("书源定义无效") }
+                return@mapNotNull null
+            }
+            seen.add(key)
+            files.add(fileName)
+            SourceMeta(key, obj.optString("name", key).ifBlank { key }, fileName, obj.optString("version", "0"),
+                key in ADULT_KEYS, key in INSECURE_KEYS)
         }
     }
 
@@ -552,7 +621,44 @@ object JsSourceRepo {
             .replace("Network.get(url, {})", "Network.get(url, this.__cialloBrowseHeaders)")
             .replace("let pages = Number(pagesLink[pagesLink.length - 1].text)", "let pages = pagesLink.length ? Number(pagesLink[pagesLink.length - 1].text) : page; if (!Number.isFinite(pages)) pages = page;")
             .replace("div.info > div.title > a, a.ImgA span", "div.info > div.title > a, a.txtA, a.ImgA span")
-        if (patched.contains("async __cialloList(path, page)")) return patched
+        fun addHome(text: String): String {
+            if ("async __cialloHome()" in text) return text
+            // Older installs already contain this single "latest" feed. Extend it in place so
+            // bookmarks for explore:0 keep their meaning. Do not change the ranking object.
+            val latest = "load: async page => this.__cialloList('/albums-index-page-' + page + '.html', page) }"
+            if ("$latest];" !in text) return text
+            val home = """
+                { title: '首页推荐', type: 'multiPartPage', load: async () => this.__cialloHome() }];
+                async __cialloHome() {
+                    const response = await Network.get(this.baseUrl, this.__cialloBrowseHeaders);
+                    if (response.status !== 200) throw new Error('首页加载失败：' + response.status);
+                    const doc = new HtmlDocument(response.body);
+                    try {
+                        const titles = doc.querySelectorAll('div.title_sort');
+                        const bodies = doc.querySelectorAll('div.bodywrap');
+                        if (titles.length !== bodies.length) throw new Error('源站首页分组结构已变化，请更新书源');
+                        const sections = [];
+                        for (let i = 0; i < titles.length; i++) {
+                            const label = titles[i].querySelector('div.title_h2');
+                            const title = (label && label.text || '').replace(/\s+/g, ' ').trim();
+                            if (!title) continue;
+                            const comics = bodies[i].querySelectorAll('.gallary_wrap > ul.cc > li, #classify_container > li, ul.imgBox > li')
+                                .map(c => this.parseComic(c)).filter(Boolean);
+                            if (!comics.length) continue;
+                            const more = titles[i].querySelector('div.r > a');
+                            const link = more && more.attributes.href;
+                            const section = {title, comics};
+                            if (link && /^\/[^/]/.test(link)) section.viewMore = 'category:' + title + '@' + link;
+                            sections.push(section);
+                        }
+                        if (!sections.length) throw new Error('源站首页未提供有效分组，请刷新书源');
+                        return sections;
+                    } finally { doc.dispose(); }
+                }
+            """.trimIndent()
+            return text.replace("$latest];", "$latest,\n$home")
+        }
+        if (patched.contains("async __cialloList(path, page)")) return addHome(patched)
         val start = patched.indexOf("    parseComic(c) {")
         val end = patched.indexOf("    // categories", start)
         if (start < 0 || end < start) return patched
@@ -596,7 +702,7 @@ object JsSourceRepo {
 
 """.trimIndent() + "\n\n"
         patched = patched.substring(0, start) + browse + patched.substring(end)
-        return patched
+        return addHome(patched)
     }
 
     /** Repairs confirmed against live catalogue responses; applied after the existing reader repairs. */
@@ -1305,26 +1411,9 @@ function __cialloChapterJson(doc, html) {
             }
             patched
         }
-        // picacg：登录后补存账号，否则搜索时的 reLogin 报 Invalid account data
-        "picacg" -> {
-            var patched = script.replace(
-                Regex("""this\.saveData\('token', json\.data\.token\)\s*return 'ok'"""),
-                """this.saveData('token', json.data.token); this.saveData('account', [account, pwd]); return 'ok'"""
-            )
-            // 账号数据缺失时不再中断，直接用现有 token 重试
-            patched = patched.replace(
-                Regex("""if\(!Array\.isArray\(account\)\) \{\s*throw new Error\('Failed to reLogin: Invalid account data'\);\s*\}"""),
-                """if(!Array.isArray(account)) { return 'ok'; }"""
-            )
-            patched = patched.replace(
-                Regex("""this\.buildHeaders\('POST', `comics/advanced-search\?page=\$\{page\}`, this\.loadData\('token'\)\)"""),
-                """this.buildHeaders('POST', 'comics/advanced-search?page=' + page, this.loadData('token'))"""
-            )
-            patched.replace(
-                Regex("""throw 'Invalid status code: ' \+ res\.status"""),
-                """throw 'Invalid status code: ' + res.status + ' body=' + String(res.body || '').substring(0, 160)"""
-            )
-        }
+        // Never inject password persistence, fake a successful re-login, or echo an HTTP body.
+        // The response adapter turns a stale session into a sign-in prompt.
+        "picacg" -> script
         // 拷贝漫画：动态 API 域名没有真正持久化（脚本里写 this.settings 不走 loadSetting），
         // 导致一直用默认域名 api.copy2000.online，它一抽风就全挂。
         // 这里把网络2接口返回的可用域名 saveData 持久化，并加入候选域名 + 失败自动刷新重试。
@@ -1531,7 +1620,7 @@ function __cialloChapterJson(doc, html) {
         else -> script
     })
 
-    private fun fetch(context: Context, url: String): String? {
+    private fun fetch(context: Context, url: String, maxBytes: Int): String? {
         return try {
             val request = Request.Builder()
                 .url(url)
@@ -1542,7 +1631,11 @@ function __cialloChapterJson(doc, html) {
                 .build()
             JsSourceProxy.failoverClient(context.applicationContext, baseClient)
                 .newCall(request).execute().use { response ->
-                if (!response.isSuccessful) null else response.body?.string()
+                if (!response.isSuccessful) return@use null
+                val body = response.body ?: return@use null
+                if (body.contentLength() > maxBytes || body.source().request(maxBytes + 1L)) return@use null
+                Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(body.bytes()))
+                    .toString().removePrefix("\uFEFF")
             }
         } catch (e: Exception) {
             null

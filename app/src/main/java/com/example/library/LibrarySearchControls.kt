@@ -172,6 +172,7 @@ internal fun UnifiedSearchField(
     searchFocused: Boolean = false,
     searching: Boolean = false,
     split: Boolean = false,
+    splitActions: @Composable RowScope.() -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     val focus = remember { FocusRequester() }
@@ -193,20 +194,15 @@ internal fun UnifiedSearchField(
     }
     GlassCard(
         modifier = modifier.heightIn(min = 56.dp).testTag("library_search")
-            .searchCrystalEdge(searchFocused, colors.primary),
-        shape = PaperCrystal.Pill,
+            .searchCrystalEdge(searchFocused, colors.primary, twoRows = split),
+        shape = if (split) PaperCrystal.Panel else PaperCrystal.Pill,
         tint = colors.surface.copy(alpha = .74f),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             // A fixed source slot, and an independent clear slot. Neither a longer
             // name nor the first keystroke can move the text origin or resize its cursor.
             val sourceWidth = (maxWidth * .34f).coerceIn(62.dp, 144.dp)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SearchSourceRoller(sourceLabel, sourceSheetOpen, onSourceClick, Modifier.width(sourceWidth))
-                Box(Modifier.width(1.dp).height(24.dp).background(colors.outlineVariant))
+            @Composable fun RowScope.field() {
                 BasicTextField(
                     value = query, onValueChange = onQueryChange, singleLine = true,
                     textStyle = TextStyle(fontSize = 15.sp, color = colors.onSurface),
@@ -226,7 +222,7 @@ internal fun UnifiedSearchField(
                         }
                     },
                 )
-                Box(Modifier.width(36.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.width(if (split) 48.dp else 36.dp), contentAlignment = Alignment.CenterEnd) {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = query.isNotEmpty(),
                         enter = if (reduce) EnterTransition.None else
@@ -238,12 +234,28 @@ internal fun UnifiedSearchField(
                     ) {
                         PullOutIconButton(
                             icon = Icons.Default.Close, contentDescription = tr("清空"),
-                            onClick = { onQueryChange("") }, modifier = Modifier.size(36.dp).testTag("library_clear"),
+                            onClick = { onQueryChange("") }, modifier = Modifier.size(if (split) 48.dp else 36.dp).testTag("library_clear"),
                             tint = colors.onSurfaceVariant, glyphSize = 18.dp,
                         )
                     }
                 }
                 SearchScanButton(searching, submit)
+            }
+            if (split) Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) { field() }
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SearchSourceRoller(sourceLabel, sourceSheetOpen, onSourceClick, Modifier.weight(1f))
+                    splitActions()
+                }
+            } else Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SearchSourceRoller(sourceLabel, sourceSheetOpen, onSourceClick, Modifier.width(sourceWidth))
+                Box(Modifier.width(1.dp).height(24.dp).background(colors.outlineVariant))
+                field()
+
             }
         }
     }
@@ -461,7 +473,7 @@ private fun HistoryChip(
                 rotationZ = if (editing && access.decorativeMotion)
                     sin(wave.value * 12.56637f - index * .92f) * .92f * editPhase.value else 0f
             }
-            .clip(PaperCrystal.Pill).heightIn(min = 36.dp)
+            .clip(PaperCrystal.Pill).heightIn(min = if (com.example.ui.adaptive.rememberWindowPosture().isTablet) 48.dp else 36.dp)
             .background(colors.primary.copy(alpha = if (muted) .06f else .10f))
             .pullOutCombinedClickable(
                 interactionSource = interaction, indication = null,

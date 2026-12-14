@@ -205,30 +205,30 @@ class SourceViewModel(
         _importStatus.value = null
     }
 
-    /** 刷新 Venera 源仓库：移除现有 JS 源并从远程仓库重新安装。 */
+    /** 刷新 Venera 源仓库：保留导入源和用户设置，安装成功后一次替换。 */
     fun refreshJsSources() {
         if (_refresh.value != SourceRefresh.IDLE) return
         _refresh.value = SourceRefresh.BUSY
         viewModelScope.launch {
             try {
                 val prefs = com.example.data.PreferencesManager(getApplication())
-                val sources = JsSourceRepo.install(
-                    context = getApplication(),
-                    repoUrl = prefs.jsSourceRepoUrl,
-                    includeAdult = prefs.showAdultSources
-                )
-                if (sources.isNotEmpty()) {
-                    val installedIds = sources.mapTo(hashSetOf()) { it.id }
-                    sourceManager.allSources.value
-                        .filterIsInstance<JsComicSource>()
-                        .filter { !it.isUserImported && it.id !in installedIds }
-                        .forEach { sourceManager.unregisterSource(it.id) }
-                    sources.forEach { source ->
-                        sourceManager.registerSource(source, defaultEnabled = true)
+                val count = sourceManager.syncComicRepository {
+                    JsSourceRepo.install(getApplication(), prefs.jsSourceRepoUrl, prefs.showAdultSources)
+                }
+                if (count > 0) {
+                    val incomplete = withContext(Dispatchers.IO) {
+                        JsSourceRepo.needsRepair(getApplication(), prefs.showAdultSources)
                     }
-                    _importStatus.value = SourceNotice(tr("源仓库刷新完成，共 %d 个漫画源").format(sources.size))
-                    _refresh.value = SourceRefresh.DONE
-                    kotlinx.coroutines.delay(1200)
+                    if (incomplete) {
+                        _importStatus.value = SourceNotice(
+                            tr("已加载 %d 个漫画源（含内置与缓存），部分更新失败，可重试").format(count),
+                            failed = true
+                        )
+                    } else {
+                        _importStatus.value = SourceNotice(tr("源仓库刷新完成，共 %d 个漫画源").format(count))
+                        _refresh.value = SourceRefresh.DONE
+                        kotlinx.coroutines.delay(1200)
+                    }
                 } else {
                     _importStatus.value = SourceNotice(tr("源仓库刷新失败或仓库为空，请检查网络后重试"), failed = true)
                 }

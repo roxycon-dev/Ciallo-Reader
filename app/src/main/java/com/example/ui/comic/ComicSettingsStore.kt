@@ -37,7 +37,10 @@ class ComicSettingsStore(context: Context) {
             builtinPreset(
                 PRESET_MANGA, "日漫", "JP",
                 ComicReaderConfig(
-                    mode = ComicMode.SINGLE,
+                    mode = ComicMode.SMART,
+                    automaticFit = true,
+                    doubleFirstAlone = true,
+                    doubleGapDp = 0f,
                     direction = ComicDirection.RTL,
                     fit = ComicFit.FIT_WIDTH,
                     pageAnim = ComicPageAnim.CURL,
@@ -264,6 +267,16 @@ class ComicSettingsStore(context: Context) {
 
     fun saveBookState(bookKey: String, state: ComicBookState) {
         prefs.edit().putString("book_state_$bookKey", state.toJson().toString()).apply()
+    }
+
+    private fun pairingPreference(bookKey: String, chapter: String, firstPage: String, cover: Boolean): String =
+        "pair_v1_" + listOf(bookKey, chapter, firstPage, cover.toString()).joinToString("") { "${it.length}:$it" }
+
+    internal fun loadPairingAnchor(bookKey: String, chapter: String, firstPage: String, cover: Boolean): Int? =
+        prefs.getInt(pairingPreference(bookKey, chapter, firstPage, cover), -1).takeIf { it >= 0 }
+
+    internal fun savePairingAnchor(bookKey: String, chapter: String, firstPage: String, cover: Boolean, raw: Int) {
+        if (raw >= 0) prefs.edit().putInt(pairingPreference(bookKey, chapter, firstPage, cover), raw).apply()
     }
 
     internal fun loadChapterResume(bookKey: String, chapter: String): ComicChapterResume? =

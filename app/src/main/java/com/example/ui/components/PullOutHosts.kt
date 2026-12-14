@@ -402,6 +402,12 @@ fun PullOutBottomSheet(
     scrimColor: Color = Color.Black.copy(alpha = PullOutConfig.SCRIM),
     dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
     wideMaxWidth: Dp = 560.dp,
+    portraitMaxWidth: Dp = Dp.Unspecified,
+    fitKeyboard: Boolean = false,
+    centerTabletKeyboard: Boolean = true,
+    dismissGesturesEnabled: Boolean = true,
+    panelEdge: com.example.ui.wenku.SheetEdge = com.example.ui.wenku.SheetEdge.Bottom,
+    railWidth: Dp = 420.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // R15：统一到 Wenku 玻璃 sheet（与发现页「书源加载详情」同一套宿主）。
@@ -411,6 +417,9 @@ fun PullOutBottomSheet(
         onDismissRequest = onDismissRequest,
         grabber = dragHandle != null,
         wideMaxWidth = wideMaxWidth,
+        portraitMaxWidth = portraitMaxWidth, panelEdge = panelEdge, railWidth = railWidth,
+        fitKeyboard = fitKeyboard, centerTabletKeyboard = centerTabletKeyboard,
+        dismissGesturesEnabled = dismissGesturesEnabled,
     ) {
         Column(modifier.fillMaxWidth()) { content() }
     }
@@ -427,8 +436,9 @@ fun PullOutAlertDialog(
     text: (@Composable () -> Unit)? = null,
     shape: Shape = RoundedCornerShape(DesignTokens.RadiusOverlay),
     containerColor: Color = MaterialTheme.colorScheme.surface,
+    dismissEnabled: Boolean = true,
 ) {
-    AcrylicDialog(onDismissRequest, modifier, shape,
+    AcrylicDialog(onDismissRequest, modifier, shape, containerColor = containerColor, dismissEnabled = dismissEnabled,
         title = { icon?.invoke(); title?.invoke() }, text = text,
         confirmButton = { val close = LocalOverlayClose.current; CompositionLocalProvider(LocalPaperButtonAction provides close) { confirmButton() } },
         dismissButton = dismissButton?.let { slot -> { val close = LocalOverlayClose.current; CompositionLocalProvider(LocalPaperButtonAction provides close) { slot() } } })
@@ -450,7 +460,8 @@ fun PullOutDropdownMenu(
     LaunchedEffect(expanded) { if (expanded) retained = true }
     if (!expanded && !retained) return
     val sourceView = LocalView.current
-    val screenAnchor = remember {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val screenAnchor = remember(sourceView, config.screenWidthDp, config.screenHeightDp, anchorInWindow) {
         anchorInWindow?.translate(sourceView.paperWindowOffset()) ?: PullOutSources.latest?.bounds
     }
     var dismissRequested by remember { mutableStateOf(false) }
@@ -470,8 +481,8 @@ fun PullOutDropdownMenu(
             borderlessSurface = containerColor.takeIf { borderless },
         ) {
             Column(
-                modifier = Modifier
-                    .widthIn(min = 180.dp, max = 360.dp)
+                modifier = modifier
+                    .widthIn(min = 184.dp, max = 324.dp)
                     .then(if (borderless) Modifier else Modifier
                         .clip(RoundedCornerShape(DesignTokens.SpaceXl))
                         .background(containerColor))

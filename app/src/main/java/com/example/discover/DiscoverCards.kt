@@ -1,5 +1,7 @@
 package com.example.discover
 
+import com.example.ui.components.PullOutIconButton
+import androidx.compose.material.icons.filled.MoreVert
 import com.example.ui.wenku.awaitPaneSelection
 import com.example.ui.components.buttonContract
 import com.example.i18n.tr
@@ -80,6 +82,14 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
             .clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f))
             .pullOutCombinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = { anchor[0]?.takeIf { it.isAttached }?.let { onMenu(it.boundsInWindow()); haptics.perform(HapticKind.MEDIUM) } })
             // The catalogue owns horizontal navigation; combinedClickable still owns taps and long presses.
+        val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
+        @Composable fun overflow(modifier: Modifier = Modifier) {
+            if (tablet) PullOutIconButton(
+                icon = Icons.Filled.MoreVert, contentDescription = tr("更多操作"), modifier = modifier,
+                onClick = { anchor[0]?.takeIf { it.isAttached }?.let { onMenu(it.boundsInWindow()) } },
+                glyphSize = 18.dp,
+            )
+        }
         Column(cardModifier) {
             when (layout) {
                 DiscoverLayout.LIST -> {
@@ -100,7 +110,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                             Row(verticalAlignment = Alignment.Top) {
                                 Text(work.book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-                                FollowButton(followed, false) { onFollow(!followed) }
+                                if (tablet) overflow() else FollowButton(followed, false) { onFollow(!followed) }
                             }
                             if (!largeText && !compact && work.book.author.isKnownComicAuthor()) Text(work.book.author, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             work.variants.firstNotNullOfOrNull { it.latestChapter?.takeIf(String::isNotBlank) }?.let { chapter ->
@@ -115,6 +125,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                 DiscoverLayout.GRID -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f)) {
                         Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source, coverAnchor)
+                        if (tablet) overflow(Modifier.align(Alignment.TopStart))
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.45f).align(Alignment.BottomCenter)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))))
@@ -132,7 +143,11 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                     }
                 }
                 DiscoverLayout.LARGE -> {
-                    Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f)) {
+                    val posture = com.example.ui.adaptive.rememberWindowPosture()
+                    Box(Modifier.fillMaxWidth().then(
+                        if (posture.isTablet) Modifier.height(if (posture == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE) 220.dp else 240.dp)
+                        else Modifier.aspectRatio(4f / 3f)
+                    )) {
                         val depth = if (grid == null || !discoverEffectsEnabled()) Modifier else Modifier.graphicsLayer {
                             // Read layoutInfo in the layer only. Keep badges, title, hit box and flight bounds fixed.
                             val info = grid.layoutInfo
@@ -144,9 +159,8 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                         }
                         Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource,
                             coverRequests, coverResumeCount, source, coverAnchor, artwork = depth)
-                        FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) {
-                            onFollow(!followed)
-                        }
+                        if (tablet) overflow(Modifier.align(Alignment.TopStart))
+                        FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .90f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                             Text(work.book.title, fontFamily = AppFonts.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)

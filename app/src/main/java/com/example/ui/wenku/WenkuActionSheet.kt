@@ -27,16 +27,19 @@ internal fun WenkuActionSheet(
     fitKeyboard: Boolean = false,
     centerVertically: Boolean = false,
     requestDismiss: Boolean = false,
+    wideMaxWidth: androidx.compose.ui.unit.Dp = 560.dp,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     WenkuSheetDialog(
         onDismissRequest = onDismiss, dismissGesturesEnabled = dismissEnabled,
-        fitKeyboard = fitKeyboard, alignCenter = centerVertically, requestDismiss = requestDismiss
+        fitKeyboard = fitKeyboard, alignCenter = centerVertically, requestDismiss = requestDismiss,
+        wideMaxWidth = wideMaxWidth
     ) {
         WenkuLoadedContentSequence {
             Column(
                 Modifier.fillMaxWidth().semantics { paneTitle = title }
-                    .verticalScroll(rememberScrollState())
+                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(horizontal = 22.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

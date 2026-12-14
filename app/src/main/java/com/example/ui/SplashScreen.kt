@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.platform.LocalConfiguration
+
 import com.example.i18n.tr
 
 import android.graphics.BitmapFactory
@@ -51,6 +54,10 @@ fun SplashScreen(
     onSplashFinished: () -> Unit
 ) {
     val context = LocalContext.current
+    val viewport = LocalConfiguration.current
+    val density = LocalDensity.current
+    val targetWidth = with(density) { viewport.screenWidthDp.dp.roundToPx() }.coerceAtLeast(1)
+    val targetHeight = with(density) { viewport.screenHeightDp.dp.roundToPx() }.coerceAtLeast(1)
     val reduceMotion = rememberWenkuAccessibility().reduceMotion
     val scale = remember { Animatable(if (reduceMotion) 1f else 1.05f) }
     val alpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
@@ -67,10 +74,10 @@ fun SplashScreen(
     var customBitmap by remember(customPoster) { mutableStateOf<ImageBitmap?>(null) }
     var customDecodeFinished by remember(customPoster) { mutableStateOf(false) }
 
-    LaunchedEffect(customPoster, isPureMode) {
+    LaunchedEffect(customPoster, isPureMode, targetWidth, targetHeight) {
         if (!isPureMode && !customPoster.isNullOrEmpty()) {
             customBitmap = withContext(Dispatchers.IO) {
-                decodeSplashBitmap(context, customPoster)
+                decodeSplashBitmap(context, customPoster, targetWidth, targetHeight)
             }
             if (customBitmap == null) {
                 Log.w(TAG, "Custom splash poster failed to decode, falling back to default.")
@@ -150,12 +157,20 @@ fun SplashScreen(
         Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }) {
             val poster = customBitmap
             if (poster != null) {
+                val preservePortrait = targetWidth > targetHeight && poster.height > poster.width
+                if (preservePortrait) {
+                    Image(
+                        bitmap = poster, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().blur(24.dp),
+                    )
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
+                }
                 Image(
                     bitmap = poster, contentDescription = tr("开屏海报"),
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (preservePortrait) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = scale.value
-                        scaleY = scale.value
+                        scaleX = if (preservePortrait) 1f else scale.value
+                        scaleY = if (preservePortrait) 1f else scale.value
                     },
                 )
                 Box(
@@ -273,36 +288,44 @@ internal fun splitPlateQuote(body: String): String {
     return body.take(split + 1) + "\n" + body.drop(split + 1).trimStart()
 }
 
-private fun decodeSplashBitmap(context: android.content.Context, model: String): ImageBitmap? {
+/** Decode near the rendered size, with a hard pixel budget for very wide or tall artwork. */
+internal fun splashPosterSampleSize(width: Int, height: Int, targetWidth: Int, targetHeight: Int): Int {
+    if (width <= 0 || height <= 0) return 1
+    val fit = targetWidth > targetHeight && height > width
+    val x = targetWidth.coerceAtLeast(1).toDouble() / width
+    val y = targetHeight.coerceAtLeast(1).toDouble() / height
+    val scale = if (fit) minOf(x, y) else maxOf(x, y)
+    val renderWidth = (width * scale).coerceAtMost(width.toDouble())
+    val renderHeight = (height * scale).coerceAtMost(height.toDouble())
+    var sample = 1
+    while (width.toDouble() / (sample * 2) >= renderWidth &&
+        height.toDouble() / (sample * 2) >= renderHeight) sample *= 2
+    while ((width.toLong() / sample) * (height.toLong() / sample) > 8_000_000L) sample *= 2
+    return sample
+}
+
+private fun decodeSplashBitmap(
+    context: android.content.Context, model: String, targetWidth: Int, targetHeight: Int,
+): ImageBitmap? {
+    fun decode(options: BitmapFactory.Options): android.graphics.Bitmap? {
+        if (model.startsWith("content://")) {
+            return context.contentResolver.openInputStream(Uri.parse(model))?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            }
+        }
+        val path = if (model.startsWith("file://")) Uri.parse(model).path else model
+        val file = path?.let(::File)?.takeIf { it.isFile } ?: return null
+        return BitmapFactory.decodeFile(file.absolutePath, options)
+    }
     return try {
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = 2 // Downsample 2x for fast decoding and low memory
-            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-        }
-        when {
-            model.startsWith("content://") -> {
-                context.contentResolver.openInputStream(Uri.parse(model))?.use { input ->
-                    BitmapFactory.decodeStream(input, null, options)?.asImageBitmap()
-                }
-            }
-            model.startsWith("file://") -> {
-                val path = Uri.parse(model).path
-                if (path != null) {
-                    val file = File(path)
-                    if (file.exists()) {
-                        BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
-                    } else null
-                } else null
-            }
-            else -> {
-                val file = File(model)
-                if (file.exists()) {
-                    BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
-                } else null
-            }
-        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decode(bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        decode(BitmapFactory.Options().apply {
+            inSampleSize = splashPosterSampleSize(bounds.outWidth, bounds.outHeight, targetWidth, targetHeight)
+        })?.asImageBitmap()
     } catch (e: Exception) {
-        Log.e(TAG, "Failed to decode splash bitmap: $model", e)
+        Log.w(TAG, "Unable to decode custom splash poster", e)
         null
     }
 }

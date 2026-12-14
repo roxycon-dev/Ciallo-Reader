@@ -4,6 +4,8 @@ import com.example.i18n.tr
 
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -282,11 +284,12 @@ fun StorageDetailDialog(
     val canEdit = allowDelete && !scanning && !deleting
     val colors = MaterialTheme.colorScheme
 
-    WenkuSheetDialog(onDismissRequest = onDismiss, dismissGesturesEnabled = !deleting) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, dismissGesturesEnabled = !deleting, wideMaxWidth = 840.dp) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val maxListHeight = maxHeight * .60f
+            val split = maxWidth >= 740.dp
+            val maxListHeight = maxHeight * if (split) .84f else .60f
             WenkuLoadedContentSequence(contentKey = scanning) {
-                Column(Modifier.fillMaxWidth().padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 24.dp)) {
+                @Composable fun summary() {
                     Row(Modifier.fillMaxWidth().wenkuPagePart(0), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -300,6 +303,8 @@ fun StorageDetailDialog(
                         AppIconButton(Icons.Filled.Close, tr("关闭面板"), onClick = paperDismiss {}, enabled = !deleting)
                     }
                     Spacer(Modifier.height(8.dp))
+                }
+                @Composable fun fileList() {
                     if (entries.isEmpty()) {
                         Text(
                             if (scanning) tr("正在读取存储内容…") else tr("暂无可管理的内容"),
@@ -365,6 +370,8 @@ fun StorageDetailDialog(
                             }
                         }
                     }
+                }
+                @Composable fun actions() {
                     if (eligibleFiles.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -383,6 +390,22 @@ fun StorageDetailDialog(
                                 wenkuSymbol = WenkuSymbol.Check,
                             )
                         }
+                    }
+                }
+                val container = Modifier.fillMaxWidth().padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 24.dp)
+                if (split) {
+                    Row(container, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        Column(Modifier.weight(.42f).verticalScroll(rememberScrollState())) {
+                            summary()
+                            actions()
+                        }
+                        Column(Modifier.weight(.58f)) { fileList() }
+                    }
+                } else {
+                    Column(container) {
+                        summary()
+                        Box(Modifier.weight(1f, fill = false)) { fileList() }
+                        actions()
                     }
                 }
             }

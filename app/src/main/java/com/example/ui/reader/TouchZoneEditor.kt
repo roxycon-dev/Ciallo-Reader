@@ -62,13 +62,15 @@ fun TouchZoneEditor(
     reverse: Boolean = false,
     modeLabel: String? = null,
     allowCalibration: Boolean = true,
+    tabletNovel: Boolean = false,
 ) {
     var draft by remember { mutableStateOf(zones) }
     var resetRequested by remember { mutableStateOf(false) }
     val visible = draft ?: if (resetRequested) resetZones else defaults
     var selectedId by remember { mutableStateOf(visible.firstOrNull()?.id) }
     val selected = visible.firstOrNull { it.id == selectedId }
-    val range = selected?.distanceDp ?: defaultDistanceDp
+    val maxDistance = if (tabletNovel) 64f else 360f
+    val range = (selected?.distanceDp ?: defaultDistanceDp).coerceAtMost(maxDistance)
     var calibrating by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
     var sample by remember { mutableFloatStateOf(0f) }
@@ -86,8 +88,7 @@ fun TouchZoneEditor(
     val hapticsEnabled = com.example.ui.feedback.LocalHapticsEnabled.current
     fun edit(zone: TouchZone) { draft = visible.map { if (it.id == zone.id) zone.normalized() else it } }
     fun startCalibration() { trying = false; calibrating = true; completed = false; sample = 0f; controlsExpanded = false }
-    fun applyOneHand(rightHand: Boolean) {
-        val preset = oneHandZones(rightHand)
+    fun applyPreset(preset: List<TouchZone>) {
         draft = preset
         resetRequested = false
         selectedId = preset.last().id
@@ -232,7 +233,7 @@ fun TouchZoneEditor(
                                 if (released && !dragged && !measuring) {
                                     selectedId = target.id
                                 } else if (released && measuring && sample >= 12f) {
-                                    currentEdit(target.copy(distanceDp = sample.coerceIn(12f, 360f)))
+                                    currentEdit(target.copy(distanceDp = sample.coerceIn(12f, maxDistance)))
                                     calibrating = false
                                     completed = true
                                     if (hapticsEnabled) haptics.performHapticFeedback(
@@ -300,8 +301,11 @@ fun TouchZoneEditor(
                     controlsExpanded = true
                 }, enabled = visible.size < 64) { Text(tr("添加分区")) }
                 PullOutTextButton(onClick = { controlsExpanded = !controlsExpanded }) { Text(if (controlsExpanded) tr("收起工具") else tr("分区动作")) }
-                PullOutTextButton(onClick = { applyOneHand(false) }) { Text(tr("左手 L")) }
-                PullOutTextButton(onClick = { applyOneHand(true) }) { Text(tr("右手 L")) }
+                PullOutTextButton(onClick = { applyPreset(oneHandZones(false)) }) { Text(tr("左手 L")) }
+                PullOutTextButton(onClick = { applyPreset(oneHandZones(true)) }) { Text(tr("右手 L")) }
+                if (tabletNovel) PullOutTextButton(onClick = { applyPreset(tabletNovelGripZones(!vertical && allowCalibration)) }) {
+                    Text(tr("平板双手握持"))
+                }
                 PullOutTextButton(onClick = { calibrating = false; controlsExpanded = false; trying = true }) { Text(tr("试读")) }
                 PullOutIconButton(icon = Icons.Default.OpenInFull, contentDescription = tr("全屏调整"),
                     onClick = { calibrating = false; geometryOnly = true })
@@ -332,17 +336,17 @@ fun TouchZoneEditor(
                             if (selected.distanceDp != null) {
                                 Text("触发距离 ${range.roundToInt()} dp", color = colors.primary, fontSize = DesignTokens.TypeCaption)
                                 CialloCrystalSlider(
-                                    value = range.coerceIn(12f, 360f),
+                                    value = range.coerceIn(12f, maxDistance),
                                     onValueChange = { edit(selected.copy(distanceDp = it)); completed = false },
                                     variant = CrystalSliderVariant.Compact, contentDescription = tr("触发距离"),
-                                    valueRange = 12f..360f, formatLabel = { "${it.roundToInt()} dp" },
+                                    valueRange = 12f..maxDistance, formatLabel = { "${it.roundToInt()} dp" },
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
                                 PullOutTextButton(onClick = { startCalibration() }) { Icon(Icons.Default.Gesture, null); Text(tr("校准滑动")) }
                                 if (selected.distanceDp != null) PullOutTextButton(onClick = { edit(selected.copy(distanceDp = null)); completed = false }) {
                                     Text(tr("使用默认距离"))
-                                } else PullOutTextButton(onClick = { edit(selected.copy(distanceDp = range.coerceIn(12f, 360f))) }) {
+                                } else PullOutTextButton(onClick = { edit(selected.copy(distanceDp = range.coerceIn(12f, maxDistance))) }) {
                                     Text(tr("手动调整"))
                                 }
                             }

@@ -22,6 +22,30 @@ internal object JsSourcePayload {
         else -> ""
     }
 
+    // Only real galleries (not an empty response from an episodic source) can be
+    // opened without an episode id. Leave custom adapters' gallery convention intact.
+    private val episodic = setOf(
+        "copy_manga", "copy_manga_multi_accounts", "picacg", "jm", "comick", "manwaba",
+        "goda", "mxs", "manhuaren", "hcomic", "hot_manga", "mycomic",
+        "aimanhua", "bilimanga", "nineteen", "pufei", "vomic", "xipi"
+    )
+
+    fun requiresCatalogue(key: String): Boolean = key in episodic
+
+    fun pageUrl(raw: String, imported: Boolean): String {
+        val url = if (raw.startsWith("//")) "https:$raw" else raw
+        val valid = if (imported) ImportedComicSources.mediaUrl(url)
+            else com.example.source.DetailLink.valid(url)?.let { url }
+        return valid ?: throw SourceException.ParseError(tr("源站图片列表包含缺失或异常的页面，请稍后重试"))
+    }
+
+    fun pages(data: JSONObject?, imported: Boolean): List<String> {
+        val urls = images(data)
+        // A single rejected image invalidates the chapter. Filtering here shifts page numbers
+        // and can turn a partial download into an apparently complete offline book.
+        return if (imported) urls.map { pageUrl(it, true) } else urls
+    }
+
     fun images(data: JSONObject?): List<String> {
         val array = requiredArray(data, "images")
         return (0 until array.length()).map { index ->

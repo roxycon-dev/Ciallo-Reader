@@ -7,8 +7,6 @@ import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.components.pullOutClickable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,87 +43,94 @@ fun DuplicateComicSheet(
     } else request.candidates.map { it.favorite }
     PullOutBottomSheet(
         onDismissRequest = { if (!request.busy) onDismiss() },
+        fitKeyboard = true, dismissGesturesEnabled = !request.busy,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding()) {
-            Text(tr("可能重复的作品"),
-                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            Text("「${request.book.title}」 · ${sourceName(request.book.sourceId)}",
-                style = MaterialTheme.typography.titleSmall, fontFamily = AppFonts.Serif)
-            Spacer(Modifier.height(8.dp))
-            Text(tr("喜欢里有名称相似的作品。选一本替换并迁移阅读标记，或让两个来源并存。"),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PullOutTextButton(enabled = !request.busy, onClick = { manual = !manual; selected = null }) {
-                Text(if (manual) tr("返回相似作品") else tr("另一种译名？手动选旧收藏"))
-            }
-            if (manual) {
-                OutlinedTextField(value = query, onValueChange = { query = it }, enabled = !request.busy,
-                    label = { Text(tr("搜喜欢里的书名或作者")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-            }
-            if (shown.isNotEmpty()) {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(shown, key = { "${it.sourceId}::${it.comicId}" }) { favorite ->
-                        val chosen = selected == favorite
-                        Surface(shape = RoundedCornerShape(16.dp),
-                            color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth().pullOutClickable(enabled = !request.busy) {
-                                selected = if (chosen) null else favorite
-                            }) {
-                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                BookCoverFrame(Modifier.size(56.dp, 78.dp)) {
-                                    FavoriteCover(
-                                        favorite.localThumbPath, favorite.coverUrl, favorite.sourceId, null,
-                                        favorite.title, Modifier.matchParentSize(), author = favorite.author,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(favorite.title, fontFamily = AppFonts.Serif, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    if (favorite.author.isNotBlank()) Text(favorite.author, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                    Text(sourceName(favorite.sourceId), style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary)
-                                    favorite.latestChapterTitle?.let { Text("最新：$it", style = MaterialTheme.typography.bodySmall, maxLines = 1) }
-                                    request.candidates.firstOrNull { it.favorite == favorite }?.let {
-                                        Text(it.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                                RadioButton(selected = chosen, onClick = null)
-                            }
-                        }
+        // One scrolling owner, including IME-narrowed windows and very large libraries.
+        LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "header") {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(tr("可能重复的作品"),
+                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("「${request.book.title}」 · ${sourceName(request.book.sourceId)}",
+                        style = MaterialTheme.typography.titleSmall, fontFamily = AppFonts.Serif)
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr("喜欢里有名称相似的作品。选一本替换并迁移阅读标记，或让两个来源并存。"),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    PullOutTextButton(enabled = !request.busy, onClick = { manual = !manual; selected = null }) {
+                        Text(if (manual) tr("返回相似作品") else tr("另一种译名？手动选旧收藏"))
+                    }
+                    if (manual) {
+                        OutlinedTextField(value = query, onValueChange = { query = it; selected = null }, enabled = !request.busy,
+                            label = { Text(tr("搜喜欢里的书名或作者")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
-            } else if (manual) {
-                Text(tr("没有匹配的旧收藏，换个关键词试试"), style = MaterialTheme.typography.bodySmall)
             }
-            selected?.let {
-                Spacer(Modifier.height(12.dp))
-                Text(tr("会保留旧收藏的分类，按话号 / 卷号 / 标题迁移已读和书签。页码从对应话的第一页开始；未匹配记录保留在旧来源。"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            items(shown, key = { "book:${it.sourceId}::${it.comicId}" }) { favorite ->
+                val chosen = selected == favorite
+                Surface(shape = RoundedCornerShape(16.dp),
+                    color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().pullOutClickable(enabled = !request.busy) {
+                        selected = if (chosen) null else favorite
+                    }) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BookCoverFrame(Modifier.size(56.dp, 78.dp)) {
+                            FavoriteCover(
+                                favorite.localThumbPath, favorite.coverUrl, favorite.sourceId, null,
+                                favorite.title, Modifier.matchParentSize(), author = favorite.author,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(favorite.title, fontFamily = AppFonts.Serif, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (favorite.author.isNotBlank()) Text(favorite.author, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text(sourceName(favorite.sourceId), style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary)
+                            favorite.latestChapterTitle?.let { Text("最新：$it", style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+                            request.candidates.firstOrNull { it.favorite == favorite }?.let {
+                                Text(it.reason, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        RadioButton(selected = chosen, onClick = null)
+                    }
+                }
             }
-            request.error?.let { Text(it, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error) }
-            Spacer(Modifier.height(16.dp))
-            if (request.busy) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    com.example.ui.components.AppProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(tr("正在保存与迁移…"))
+            item(key = "actions") {
+                Column(Modifier.fillMaxWidth()) {
+                    if (shown.isEmpty() && manual) {
+                        Text(tr("没有匹配的旧收藏，换个关键词试试"), style = MaterialTheme.typography.bodySmall)
+                    }
+                    selected?.let {
+                        Spacer(Modifier.height(12.dp))
+                        Text(tr("会保留旧收藏的分类，按话号 / 卷号 / 标题迁移已读和书签。页码从对应话的第一页开始；未匹配记录保留在旧来源。"),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    request.error?.let { Text(it, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error) }
+                    Spacer(Modifier.height(16.dp))
+                    if (request.busy) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            com.example.ui.components.AppProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(tr("正在保存与迁移…"))
+                        }
+                    } else {
+                        selected?.let { favorite ->
+                            PullOutButton(onClick = { onConfirm(favorite) }, modifier = Modifier.fillMaxWidth()) { Text(tr("替换这一本并迁移阅读记录")) }
+                        }
+                        if (selected == null) {
+                            PullOutButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
+                        } else {
+                            PullOutTextButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
+                        }
+                        PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss), modifier = Modifier.fillMaxWidth()) { Text(tr("取消")) }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
-            } else {
-                selected?.let { favorite ->
-                    PullOutButton(onClick = { onConfirm(favorite) }, modifier = Modifier.fillMaxWidth()) { Text(tr("替换这一本并迁移阅读记录")) }
-                }
-                if (selected == null) {
-                    PullOutButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
-                } else {
-                    PullOutTextButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
-                }
-                PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss), modifier = Modifier.fillMaxWidth()) { Text(tr("取消")) }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }

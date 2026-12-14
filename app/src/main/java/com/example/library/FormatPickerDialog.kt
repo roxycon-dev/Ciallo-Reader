@@ -1,17 +1,10 @@
 package com.example.library
 
 import com.example.ui.wenku.PaperCrystal
-import com.example.ui.components.acrylicPanel
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutIconButton
-import com.example.ui.components.PullOutDialog
 import com.example.ui.components.pullOutClickable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -22,20 +15,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import com.example.source.BookFormat
 import com.example.ui.components.AppActionButton
 import com.example.ui.components.AppButtonSize
 import com.example.ui.components.AppButtonVariant
 import com.example.ui.components.ChasingDots
-import com.example.ui.components.DialogLiquidGlass
-import com.example.ui.components.GlassDialogWindowEffect
-import com.example.ui.adaptive.AdaptiveSpec
 
 /**
  * 下载格式选择弹窗（亚克力立牌玻璃，与全局弹窗统一风格）。
@@ -49,94 +37,73 @@ fun FormatPickerDialog(
     onPick: (BookFormat) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
-    val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }
+    com.example.ui.components.AcrylicDialog(
+        onDismissRequest = onDismiss,
+        dismissEnabled = !loading,
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("选择下载格式"),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = bookTitle,
+                            fontFamily = com.example.ui.theme.AppFonts.Serif,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!loading) {
+                        PullOutIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = tr("关闭"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = com.example.ui.components.paperDismiss(onDismiss)
+                        )
+                    }
+                }
 
-    PullOutDialog(
-        onDismissRequest = { if (!loading) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        DialogLiquidGlass {
-            GlassDialogWindowEffect(activity = activity, blurRadiusPx = blurPx)
-            // 平板/横屏钳宽居中（手机全宽观感不变）
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp)
-                    .widthIn(max = AdaptiveSpec.dialogMaxWidth)
-                    .acrylicPanel()
-                    .padding(20.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(16.dp))
+
+                if (loading) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp)
+                    ) {
+                        ChasingDots(color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            "正在获取可用格式…",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tr("选择下载格式"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                color = MaterialTheme.colorScheme.onSurface
+                        formats.forEach { fmt ->
+                            FormatRow(
+                                format = fmt,
+                                onClick = { onPick(fmt) }
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = bookTitle,
-                                fontFamily = com.example.ui.theme.AppFonts.Serif,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (!loading) {
-                            PullOutIconButton(
-                                icon = Icons.Default.Close,
-                                contentDescription = tr("关闭"),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                onClick = com.example.ui.components.paperDismiss(onDismiss)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    if (loading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp)
-                        ) {
-                            ChasingDots(color = MaterialTheme.colorScheme.primary)
-                            Text(
-                                "正在获取可用格式…",
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            formats.forEach { fmt ->
-                                FormatRow(
-                                    format = fmt,
-                                    onClick = { onPick(fmt) }
-                                )
-                            }
                         }
                     }
                 }
             }
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -147,6 +114,7 @@ private fun FormatRow(format: BookFormat, onClick: () -> Unit) {
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(PaperCrystal.Panel)
             .pullOutClickable(
                 interactionSource = interaction,

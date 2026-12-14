@@ -60,8 +60,8 @@ internal fun SharedWorkNavigation(nav: NavHostController, library: LibraryViewMo
     val sources by library.availableSources.collectAsStateWithLifecycle()
     val ready by library.sourcesReady.collectAsStateWithLifecycle()
     LaunchedEffect(request, sources, ready, entry) {
-        val target = pending.take(request, route, ready) ?: return@LaunchedEffect
-        val source = sources.firstOrNull { it.id == target.sourceId }
+        val source = sources.firstOrNull { it.id == request.target.sourceId }
+        val target = pending.take(request, route, ready || source != null) ?: return@LaunchedEffect
         if (source is com.example.source.ComicSource) {
             library.openComic(com.example.source.SearchBook(
                 id = target.bookId, sourceId = target.sourceId,

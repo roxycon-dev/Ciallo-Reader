@@ -188,14 +188,26 @@ internal object ImportedComicSources {
       if (classes.length !== 1) return JSON.stringify(fields);
       const source = classes[0];
       fields.className = source.id.name;
+      // Literal empty/disabled APIs are not capabilities. Dynamic getters, inherited
+      // properties, spreads and indirect definitions cannot be ruled out in a static preview.
+      const supports = (value, names) => {
+          if (!value || value.type === "Literal" || value.type === "ArrayExpression") return false;
+          if (value.type !== "ObjectExpression") return true;
+          return value.properties.some(p => {
+              if (p.type === "SpreadElement" || (p.computed && p.key?.type !== "Literal")) return true;
+              const k = p.key?.name ?? p.key?.value;
+              if (k === "__proto__") return true;
+              return names.includes(k) && !["Literal", "ArrayExpression", "ObjectExpression"].includes(p.value?.type);
+          });
+      };
       const members = source.body.body.filter(item => !item.static && !item.computed);
       for (const member of members) {
           const key = member.key?.name ?? member.key?.value;
           if (["name", "key", "version"].includes(key) &&
               member.value?.type === "Literal" && typeof member.value.value === "string")
               fields[key] = member.value.value;
-          if (key === "account" && member.value?.value !== null) fields.hasAccount = true;
-          if (key === "search" && member.value?.value !== null) fields.hasSearch = true;
+          if (key === "account") fields.hasAccount = supports(member.value, ["login"]);
+          if (key === "search") fields.hasSearch = supports(member.value, ["load", "loadNext"]);
       }
       fields.hasSearch = !!fields.hasSearch;
       return JSON.stringify(fields);

@@ -26,6 +26,10 @@ import com.example.ui.design.DesignTokens
 import com.example.ui.wenku.LocalViewportSheetHandle
 import com.example.ui.wenku.LocalViewportSheetSurface
 import com.example.ui.wenku.WenkuSheetHost
+import com.example.ui.wenku.SheetEdge
+import com.example.ui.wenku.rememberReaderPanelEdge
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
 import com.kashif_e.backdrop.backdrops.LayerBackdrop
 import com.kashif_e.backdrop.drawPlainBackdrop
 import com.kashif_e.backdrop.effects.blur
@@ -42,6 +46,9 @@ internal fun ReadingSettingsPanel(
 ) {
     var closing by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val panelEdge = rememberReaderPanelEdge()
+    val wide = panelEdge == SheetEdge.End
+    val tabletPortrait = rememberWindowPosture() == WindowPosture.TABLET_PORTRAIT
     Dialog(
         onDismissRequest = { closing = true },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
@@ -51,14 +58,13 @@ internal fun ReadingSettingsPanel(
         SideEffect { window?.setDimAmount(0f) }
         WenkuSheetHost(
             visible = true, anchorBounds = null, onDismiss = onDismiss, viewportContent = true,
-            grabber = false, dismissRequested = closing, scrimAlpha = 0f,
+            panelEdge = panelEdge, grabber = false, dismissRequested = closing, scrimAlpha = 0f,
         ) {
             val close = LocalOverlayClose.current
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
-                val wide = maxWidth >= 600.dp || maxWidth > maxHeight
                 val shape = RoundedCornerShape(DesignTokens.RadiusOverlay)
-                val cap = if (wide) maxHeight * .90f else maxHeight * .48f
-                val width = if (wide) minOf(420.dp, maxWidth * .65f).coerceAtLeast(288.dp) else 560.dp
+                val cap = maxHeight * if (wide) .90f else if (tabletPortrait) .52f else .48f
+                val width = if (wide) minOf(400.dp, maxWidth * .65f) else if (tabletPortrait) 600.dp else 560.dp
                 val glass = if (backdrop == null) Modifier else Modifier.drawPlainBackdrop(
                     backdrop = backdrop, shape = { shape },
                     effects = {
@@ -77,10 +83,14 @@ internal fun ReadingSettingsPanel(
                             spotColor = Color.Black.copy(alpha = .10f))
                         .clip(shape).then(glass)
                         .background(Brush.verticalGradient(listOf(
-                            themeColor.copy(alpha = if (backdrop != null) .78f else .97f),
-                            themeColor.copy(alpha = if (backdrop != null) .91f else 1f),
+                            // Narrow inspectors sit directly on dense printed text. Keep the
+                            // material translucent without readable glyphs behind the controls.
+                            themeColor.copy(alpha = if (wide) .965f else if (backdrop != null) .78f else .97f),
+                            themeColor.copy(alpha = if (wide) .99f else if (backdrop != null) .91f else 1f),
                         )))
-                        .border(.8.dp, contentColor.copy(alpha = .14f), shape).overlayTouchShield(),
+                        .border(.8.dp, contentColor.copy(alpha = .14f), shape)
+                        // The rail already owns taps; consuming UP here would cancel horizontal dismiss.
+                        .then(if (wide) Modifier else Modifier.overlayTouchShield()),
                 ) {
                     Box(Modifier.fillMaxWidth().height(28.dp).then(LocalViewportSheetHandle.current)
                         .testTag("reading-settings-handle"), contentAlignment = Alignment.Center) {

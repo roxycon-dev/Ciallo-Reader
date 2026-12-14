@@ -55,6 +55,13 @@ import com.example.ui.reader.readerPaperColors
 import com.example.ui.reader.readerBodyStyle
 import com.example.ui.reader.minimumReaderLineHeight
 import com.example.ui.reader.ReaderColumnWidth
+import com.example.ui.reader.ReaderColumns
+import com.example.ui.reader.ReaderColumnSettings
+import com.example.ui.reader.readerDockWidth
+import com.example.ui.reader.tabletNovelGripZones
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.wenku.rememberReaderPanelEdge
 import com.example.ui.reader.ReaderMinuteClock
 import com.example.ui.reader.novelPaper
 import com.example.ui.reader.rememberChapterOpening
@@ -394,6 +401,12 @@ fun ReaderScreen(
 ) {
 
     val context = LocalContext.current
+    val columnSettings = remember(context) { ReaderColumnSettings(context.applicationContext) }
+    var columns by remember(columnSettings) { mutableStateOf(columnSettings.columns) }
+    val windowPosture = rememberWindowPosture()
+    val wideReaderHud = windowPosture == WindowPosture.TABLET_LANDSCAPE
+    val tabletGrip = windowPosture == WindowPosture.TABLET_PORTRAIT || wideReaderHud ||
+        windowPosture == WindowPosture.FOLDABLE_HINGE
 
 
 
@@ -546,7 +559,13 @@ fun ReaderScreen(
     }
     var previewTouchZones by remember(touchProfile) { mutableStateOf<List<TouchZone>?>(null) }
     var previewTouchActive by remember(touchProfile) { mutableStateOf(false) }
-    val touchZones = if (previewTouchActive) previewTouchZones else savedTouchZones
+    val defaultGripZones = if (tabletGrip) remember(isScrollMode, isVertical) {
+        tabletNovelGripZones(!isScrollMode && !isVertical)
+    } else null
+    val activeTouchZones = if (previewTouchActive) previewTouchZones ?: defaultGripZones else savedTouchZones ?: defaultGripZones
+    val touchZones = remember(activeTouchZones, tabletGrip) {
+        if (tabletGrip) activeTouchZones?.map { it.copy(distanceDp = it.distanceDp?.coerceAtMost(64f)) } else activeTouchZones
+    }
 
 
     // Room maps physical chapters to logical offsets before publishing the chapter list.
@@ -1020,9 +1039,10 @@ fun ReaderScreen(
 
             val density = LocalDensity.current
             val panes = rememberReaderFoldLayout(
-                fold, constraints.maxWidth, constraints.maxHeight, horizontalPages, marginHorizontal
+                fold, constraints.maxWidth, constraints.maxHeight, horizontalPages, marginHorizontal, columns
             )
             val spread = panes.spread
+            val paired = spread?.paired == true
             val desk = panes.desk
             val folio = prefs.showOverlayHeaderFooter && desk == null
             // A vertical fold changes the measure, not the measured header/footer height.
@@ -1075,7 +1095,7 @@ fun ReaderScreen(
 
             val containerWidthPx = pageContainerSize?.let {
 
-                ((spread?.leafWidth ?: it.width) - with(density) { 2 * marginHorizontal.dp.roundToPx() }).coerceAtLeast(1)
+                ((spread?.leafWidth ?: minOf(it.width, with(density) { ReaderColumnWidth.roundToPx() })) - with(density) { 2 * marginHorizontal.dp.roundToPx() }).coerceAtLeast(1)
 
             } ?: fallbackWidthPx
 
@@ -1164,7 +1184,7 @@ fun ReaderScreen(
 
             val pageAnchors = remember(pagesList) { ReaderPageAnchors(pagesList) }
             val focusedLeaf = pageAnchors.pageAt(currentCharOffset)
-            val leaves = readerLeaves(focusedLeaf, pagesList.size, spread != null)
+            val leaves = readerLeaves(focusedLeaf, pagesList.size, paired)
             val activeSubPageIndex = leaves.first
             // A previous-chapter turn targets its last page. Wait for the final pagination
             // chunk before replacing the sentinel with an offset that can be persisted.
@@ -1241,11 +1261,11 @@ fun ReaderScreen(
                 listeningChapterKey, followListening && textSelection == null && !scrubberVisible)
             val reportOnline by rememberUpdatedState(onOnlinePosition)
             var reportedEnd by remember(onlineBookKey, restoredChapter) { mutableStateOf(false) }
-            val spreadEnd = if (spread != null && onlineBookKey != null && !prefs.incognitoBrowsingEnabled)
+            val spreadEnd = if (paired && onlineBookKey != null && !prefs.incognitoBrowsingEnabled)
                 remember(book?.id, book?.sourceId, onlineBookKey) { SpreadEndHandoff() }
             else null
             if (onlineBookKey != null && canSavePosition && positionReady && slotReady &&
-                (spread == null || (formattedContent.isNotBlank() &&
+                (!paired || (formattedContent.isNotBlank() &&
                     pageAnchors.startOf(pagesList.size) == formattedContent.length))) {
                 val visibleIndex = currentChapterIndex
                 val screens = if (isScrollMode) 0 else pagesList.size
@@ -1666,7 +1686,7 @@ fun ReaderScreen(
             // Sheet/selection/scrubber handlers have priority; the page exits only on the next Back.
             androidx.activity.compose.BackHandler(enabled = hudVisible && !scrubberVisible) { showBars = false }
             if (waiting || readerLoadError != null) {
-                ReaderTopPane(desk, singleColumn = spread == null) {
+                ReaderTopPane(desk) {
                     if (retained != null) RetainedReaderPage(retained, scrollState)
                     if (readerLoadError == null) {
                         DelayedChapterProgress(currentChapterIndex, textColor)
@@ -1738,7 +1758,7 @@ fun ReaderScreen(
                                 textWidthPx, textHeightPx, bodyTextStyle, marginHorizontal, textColor,
                                 readerPaper, folio,
                                 pageAnchors.startOf(leaves.last + 1).toFloat() / formattedContent.length.coerceAtLeast(1),
-                                spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.first + 1) else null,
+                                spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.first + 1) else null,
                             )
                         }
                         SideEffect {
@@ -1751,7 +1771,7 @@ fun ReaderScreen(
                                 .collect { pixel -> if (pixel != null) handoff.recordScroll(shown, pixel) }
                         }
                     } else if (isVertical) SideEffect { handoff.clear() }
-                    ReaderTopPane(desk, singleColumn = spread == null) {
+                    ReaderTopPane(desk) {
 
                             Column(
 
@@ -1838,7 +1858,7 @@ fun ReaderScreen(
 
                                             ContinuousNovelBody(
                                                 window = checkNotNull(continuous), scroll = scrollState,
-                                                restored = pendingScrollOffset, margin = marginHorizontal,
+                                                restored = pendingScrollOffset, margin = marginHorizontal, textLane = spread,
                                                 body = bodyTextStyle, ink = textColor, marks = railMarks,
                                                 spoken = listeningHighlight, spokenColor = listeningHighlightColor,
                                                 searchBlock = searchHighlightChunk, query = searchHighlightQuery,
@@ -1895,7 +1915,7 @@ fun ReaderScreen(
                                             interactive = false,
 
                                                 pageIndex = activeSubPageIndex,
-                                                spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
 
                                                 pageText = pagesList.getOrNull(activeSubPageIndex) ?: "",
 
@@ -1945,7 +1965,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = leaves.next,
-                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.next + 1) else null,
+                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.next + 1) else null,
 
                                                     pageText = pagesList.getOrNull(leaves.next) ?: "",
 
@@ -1977,7 +1997,7 @@ fun ReaderScreen(
                                                 // Keep the visible page behind the turn until the destination exists.
                                                 RenderSinglePage(
                                                     interactive = false, pageIndex = activeSubPageIndex,
-                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
                                                     pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
                                                     opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
                                                     marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
@@ -1991,7 +2011,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = 0,
-                                                    spread = spread, facingText = if (spread != null) nextChapterPages.getOrNull(1) else null,
+                                                    spread = spread, facingText = if (paired) nextChapterPages.getOrNull(1) else null,
 
                                                     pageText = nextChapterPages.firstOrNull() ?: "",
 
@@ -2063,7 +2083,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = leaves.previous,
-                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(leaves.previous + 1) else null,
+                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.previous + 1) else null,
 
                                                     pageText = pagesList.getOrNull(leaves.previous) ?: "",
 
@@ -2095,7 +2115,7 @@ fun ReaderScreen(
                                                 // Keep the visible page behind the turn until the destination exists.
                                                 RenderSinglePage(
                                                     interactive = false, pageIndex = activeSubPageIndex,
-                                                    spread = spread, facingText = if (spread != null) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
                                                     pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
                                                     opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
                                                     marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
@@ -2111,7 +2131,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = lastIdx,
-                                                    spread = spread, facingText = if (spread != null) prevChapterPages.getOrNull(lastIdx + 1) else null,
+                                                    spread = spread, facingText = if (paired) prevChapterPages.getOrNull(lastIdx + 1) else null,
 
                                                     pageText = prevChapterPages.getOrNull(lastIdx) ?: "",
 
@@ -2213,7 +2233,7 @@ fun ReaderScreen(
                                                     currentCharOffset = Int.MAX_VALUE
                                                 }
                                             },
-                                            modifier = Modifier.fillMaxSize()
+                                            tabletMeasure = tabletGrip, textLane = spread, modifier = Modifier.fillMaxSize()
                                         )
                                         ReaderBookmarkRibbon(ribbon, ribbonMarked, ribbonBlocked, bgColor, marginHorizontal)
                                         }
@@ -2617,7 +2637,7 @@ fun ReaderScreen(
 
             visible = desk == null && scrollTopVisible && !hudVisible && !secondaryOpen,
 
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = DesignTokens.SpaceXl, bottom = 80.dp)
+            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = DesignTokens.SpaceXl, bottom = 80.dp)
 
         ) {
 
@@ -2633,7 +2653,7 @@ fun ReaderScreen(
 
                 shadowElevation = 0.dp,
 
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
                     .consistentShadow(DesignTokens.SpaceXs, CircleShape)
 
             ) {
@@ -2724,7 +2744,7 @@ fun ReaderScreen(
 
                                             }
 
-                                            .statusBarsPadding()
+                                            .displayCutoutPadding().statusBarsPadding()
 
                                     ) {
 
@@ -2793,66 +2813,94 @@ fun ReaderScreen(
                                                 glyphSize = DesignTokens.SpaceXl
                                             )
 
-                                            var showReaderMoreMenu by remember { mutableStateOf(false) }
-                                            var moreCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
-                                            var moreAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-                                            Box {
-                                                AppIconButton(
-                                                    icon = Icons.Filled.MoreVert,
-                                                    contentDescription = com.example.i18n.AppLocale.t("更多"),
-                                                    onClick = {
-                                                        moreAnchor = moreCoordinates?.takeIf { it.isAttached }?.boundsInWindow()
-                                                        showReaderMoreMenu = true
-                                                    },
-                                                    modifier = Modifier.onGloballyPositioned { moreCoordinates = it },
-                                                    tint = barContentColor,
-                                                    glyphSize = DesignTokens.SpaceXl
-                                                )
-                                                PullOutDropdownMenu(
-                                                    expanded = showReaderMoreMenu,
-                                                    onDismissRequest = { showReaderMoreMenu = false },
-                                                    anchorInWindow = moreAnchor,
-                                                    borderless = true,
-                                                ) {
-                                                    PullOutDropdownMenuItem(
-                                                        text = { Text(com.example.i18n.AppLocale.t("全文搜索")) },
-                                                        leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; isAutoScrolling = false; showSearchDialog = true }
-                                                    )
-                                                    PullOutDropdownMenuItem(
-                                                        text = { Text(tr("词典查词")) },
-                                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperOpen {
-                                                            showReaderMoreMenu = false
-                                                            isAutoScrolling = false
-                                                            val excerpt = if (isScrollMode) readingOffset().coerceIn(0, formattedContent.length).let { offset ->
-                                                                formattedContent.readerTextWindow(1200, offset)
-                                                            }
-                                                                else pagesList.getOrNull(focusedLeaf).orEmpty()
-                                                            openLookup(currentChapterIndex, NovelInlineImages.stripTokens(excerpt))
+                                            if (wideReaderHud) {
+                                                AppIconButton(Icons.Filled.Search, tr("全文搜索"), tint = barContentColor, onClick = {
+                                                    isAutoScrolling = false
+                                                    showSearchDialog = true
+                                                })
+                                                AppIconButton(Icons.AutoMirrored.Filled.MenuBook, tr("词典查词"), tint = barContentColor, onClick = {
+                                                    isAutoScrolling = false
+                                                    val excerpt = if (isScrollMode) formattedContent.readerTextWindow(
+                                                        1200, readingOffset().coerceIn(0, formattedContent.length)
+                                                    ) else pagesList.getOrNull(focusedLeaf).orEmpty()
+                                                    openLookup(currentChapterIndex, NovelInlineImages.stripTokens(excerpt))
+                                                })
+                                                AppIconButton(Icons.Filled.Bookmarks, tr("书签与批注"), tint = barContentColor,
+                                                    onClick = { showAnnotationsSheet = true })
+                                                AppIconButton(Icons.Filled.UnfoldMore, tr("自动滚屏"), tint = barContentColor, onClick = {
+                                                    if (!isScrollMode) {
+                                                        AppToast.makeText(context, tr("自动滚屏需切换到滚动模式"), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        isAutoScrolling = !isAutoScrolling
+                                                        if (isAutoScrolling) {
+                                                            showBars = false
+                                                            if (isTtsPlaying) ttsManager.pause()
                                                         }
+                                                    }
+                                                })
+                                            }
+                                            if (!wideReaderHud) {
+                                                var showReaderMoreMenu by remember { mutableStateOf(false) }
+                                                var moreCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+                                                var moreAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                                                Box {
+                                                    AppIconButton(
+                                                        icon = Icons.Filled.MoreVert,
+                                                        contentDescription = com.example.i18n.AppLocale.t("更多"),
+                                                        onClick = {
+                                                            moreAnchor = moreCoordinates?.takeIf { it.isAttached }?.boundsInWindow()
+                                                            showReaderMoreMenu = true
+                                                        },
+                                                        modifier = Modifier.onGloballyPositioned { moreCoordinates = it },
+                                                        tint = barContentColor,
+                                                        glyphSize = DesignTokens.SpaceXl
                                                     )
-                                                    PullOutDropdownMenuItem(
-                                                        text = { Text(com.example.i18n.AppLocale.t("书签与批注")) },
-                                                        leadingIcon = { Icon(Icons.Filled.Bookmarks, null, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; showAnnotationsSheet = true }
-                                                    )
-                                                    PullOutDropdownMenuItem(
-                                                        text = { Text(if (isAutoScrolling) com.example.i18n.AppLocale.t("停止自动滚屏") else com.example.i18n.AppLocale.t("自动滚屏")) },
-                                                        leadingIcon = { Icon(Icons.Filled.UnfoldMore, null, tint = if (isAutoScrolling) MintGold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
-                                                        onClick = com.example.ui.components.paperDismiss {
-                                                            if (!isScrollMode) {
-                                                                AppToast.makeText(context, tr("自动滚屏需切换到滚动模式"), Toast.LENGTH_SHORT).show()
-                                                            } else {
-                                                                isAutoScrolling = !isAutoScrolling
-                                                                if (isAutoScrolling) {
-                                                                    // The stop chip occupies the progress slider's vertical band.
-                                                                    showBars = false
-                                                                    if (isTtsPlaying) ttsManager.pause()
+                                                    PullOutDropdownMenu(
+                                                        expanded = showReaderMoreMenu,
+                                                        onDismissRequest = { showReaderMoreMenu = false },
+                                                        anchorInWindow = moreAnchor,
+                                                        borderless = true,
+                                                    ) {
+                                                        PullOutDropdownMenuItem(
+                                                            text = { Text(com.example.i18n.AppLocale.t("全文搜索")) },
+                                                            leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
+                                                            onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; isAutoScrolling = false; showSearchDialog = true }
+                                                        )
+                                                        PullOutDropdownMenuItem(
+                                                            text = { Text(tr("词典查词")) },
+                                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
+                                                            onClick = com.example.ui.components.paperOpen {
+                                                                showReaderMoreMenu = false
+                                                                isAutoScrolling = false
+                                                                val excerpt = if (isScrollMode) readingOffset().coerceIn(0, formattedContent.length).let { offset ->
+                                                                    formattedContent.readerTextWindow(1200, offset)
+                                                                }
+                                                                    else pagesList.getOrNull(focusedLeaf).orEmpty()
+                                                                openLookup(currentChapterIndex, NovelInlineImages.stripTokens(excerpt))
+                                                            }
+                                                        )
+                                                        PullOutDropdownMenuItem(
+                                                            text = { Text(com.example.i18n.AppLocale.t("书签与批注")) },
+                                                            leadingIcon = { Icon(Icons.Filled.Bookmarks, null, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
+                                                            onClick = com.example.ui.components.paperOpen { showReaderMoreMenu = false; showAnnotationsSheet = true }
+                                                        )
+                                                        PullOutDropdownMenuItem(
+                                                            text = { Text(if (isAutoScrolling) com.example.i18n.AppLocale.t("停止自动滚屏") else com.example.i18n.AppLocale.t("自动滚屏")) },
+                                                            leadingIcon = { Icon(Icons.Filled.UnfoldMore, null, tint = if (isAutoScrolling) MintGold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(DesignTokens.SpaceLoose)) },
+                                                            onClick = com.example.ui.components.paperDismiss {
+                                                                if (!isScrollMode) {
+                                                                    AppToast.makeText(context, tr("自动滚屏需切换到滚动模式"), Toast.LENGTH_SHORT).show()
+                                                                } else {
+                                                                    isAutoScrolling = !isAutoScrolling
+                                                                    if (isAutoScrolling) {
+                                                                        // The stop chip occupies the progress slider's vertical band.
+                                                                        showBars = false
+                                                                        if (isTtsPlaying) ttsManager.pause()
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                    )
+                                                        )
+                                                    }
                                                 }
                                             }
 
@@ -2871,9 +2919,30 @@ fun ReaderScreen(
                 val pageCount = leaves.count(pagesList.size)
                 val pagedProgress = horizontalPages && pageCount >= 2 && !waiting && readerLoadError == null
                 val lastPage = (pageCount - 1).coerceAtLeast(1)
+                val tocAction: @Composable () -> Unit = {
+                    AppIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents), { showTocSheet = true }, tint = barContentColor)
+                }
+                val readerActions: @Composable () -> Unit = {
+                    AppIconButton(
+                        icon = if (isTtsPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
+                        contentDescription = if (isTtsPlaying) readerStringResource(R.string.reader_speaking) else readerStringResource(R.string.reader_listening),
+                        tint = if (isTtsPlaying) barGold else barContentColor,
+                        active = isTtsPlaying, onClick = openListening
+                    )
+                    AppIconButton(
+                        icon = if (readingAtNight) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        contentDescription = if (readingAtNight) readerStringResource(R.string.reader_day) else readerStringResource(R.string.reader_night),
+                        tint = barContentColor,
+                        onClick = {
+                            readerTheme = if (readingAtNight) lastDayTheme else lastNightTheme
+                            prefs.readerTheme = readerTheme
+                        }
+                    )
+                    AppIconButton(Icons.Filled.Settings, readerStringResource(R.string.reader_typography), { showSettingsSheet = true }, tint = barContentColor)
+                }
                 Column(
                     Modifier.align(Alignment.BottomCenter)
-                        .widthIn(max = 480.dp).fillMaxWidth()
+                        .widthIn(max = readerDockWidth()).fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -2897,6 +2966,7 @@ fun ReaderScreen(
                                 .padding(horizontal = DesignTokens.SpaceSm),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (wideReaderHud) tocAction()
                             AppIconButton(
                                 icon = Icons.Filled.SkipPrevious,
                                 contentDescription = com.example.i18n.AppLocale.t("上一章"),
@@ -2956,30 +3026,22 @@ fun ReaderScreen(
                                     }
                                 }
                             )
+                            if (wideReaderHud) {
+                                dragPos?.let { fraction ->
+                                    Text(previewLabel(fraction, if (pagedProgress) pageCount else 0),
+                                        color = barContentColor, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                }
+                                readerActions()
+                            }
                         }
                     }
-                    WenkuReaderChromeLayer(chrome, hudVisible, part = WenkuReaderChromePart.Dock) {
+                    if (!wideReaderHud) WenkuReaderChromeLayer(chrome, hudVisible, part = WenkuReaderChromePart.Dock) {
                         ReaderProgressDock(
                             preview = dragPos?.let { previewLabel(it, if (pagedProgress) pageCount else 0) },
                             paper = chromeTint, outline = chromeOutline, ink = barContentColor,
                         ) {
-                            AppIconButton(Icons.Filled.AutoStories, readerStringResource(R.string.reader_contents), { showTocSheet = true }, tint = barContentColor)
-                            AppIconButton(
-                                icon = if (isTtsPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
-                                contentDescription = if (isTtsPlaying) readerStringResource(R.string.reader_speaking) else readerStringResource(R.string.reader_listening),
-                                tint = if (isTtsPlaying) barGold else barContentColor,
-                                active = isTtsPlaying, onClick = openListening
-                            )
-                            AppIconButton(
-                                icon = if (readingAtNight) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                                contentDescription = if (readingAtNight) readerStringResource(R.string.reader_day) else readerStringResource(R.string.reader_night),
-                                tint = barContentColor,
-                                onClick = {
-                                    readerTheme = if (readingAtNight) lastDayTheme else lastNightTheme
-                                    prefs.readerTheme = readerTheme
-                                }
-                            )
-                            AppIconButton(Icons.Filled.Settings, readerStringResource(R.string.reader_typography), { showSettingsSheet = true }, tint = barContentColor)
+                            tocAction()
+                            readerActions()
                         }
                     }
                 }
@@ -3001,7 +3063,7 @@ fun ReaderScreen(
                             val idx = turn * leaves.stride
                             RenderSinglePage(
                                 interactive = false, pageIndex = idx, spread = spread,
-                                facingText = if (spread != null) pagesList.getOrNull(idx + 1) else null,
+                                facingText = if (paired) pagesList.getOrNull(idx + 1) else null,
                                 pageText = pagesList.getOrNull(idx).orEmpty(),
                                 opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
                                 marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
@@ -3047,7 +3109,8 @@ fun ReaderScreen(
 
 
 
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showTocSheet = false }, fitKeyboard = true) {
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showTocSheet = false }, fitKeyboard = true,
+            panelEdge = rememberReaderPanelEdge(start = true, portraitStart = true), railWidth = 380.dp, portraitMaxWidth = 600.dp) {
 
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
 Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth().padding(DesignTokens.SpaceLg).padding(bottom = DesignTokens.SpaceSection)) {
@@ -3152,15 +3215,15 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
         val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
         val minimalTouch = com.example.ui.components.LocalRenderQuality.current.minimal
         val split = if (pageTurnMode == PageTurnType.SIMULATE.id || minimalTouch) 1f / 3f else .28f
-        val defaults = if (isScrollMode || isVertical) listOf(TouchZone(id = "scroll", left = 0f, top = 0f, right = 1f, bottom = 1f))
+        val defaults = defaultGripZones ?: if (isScrollMode || isVertical) listOf(TouchZone(id = "scroll", left = 0f, top = 0f, right = 1f, bottom = 1f))
         else listOf(
             TouchZone(id = "left", left = 0f, top = 0f, right = split, bottom = 1f, tap = TouchAction.PREVIOUS),
             TouchZone(id = "center", left = split, top = 0f, right = 1f - split, bottom = 1f),
             TouchZone(id = "right", left = 1f - split, top = 0f, right = 1f, bottom = 1f, tap = TouchAction.NEXT),
         )
         androidx.compose.runtime.key(touchProfile) {
-            com.example.ui.reader.TouchZoneEditor(savedTouchZones, defaults, if (minimalTouch) 48f else (touchViewport?.width?.div(LocalDensity.current.density) ?: width) * .15f,
-                vertical = isScrollMode, onSave = { savedTouchZones = it?.takeIf { zones -> zones.isNotEmpty() }; touchStore.save(touchProfile, it) },
+            com.example.ui.reader.TouchZoneEditor(savedTouchZones, defaults, if (tabletGrip) 56f else if (minimalTouch) 48f else (touchViewport?.width?.div(LocalDensity.current.density) ?: width) * .15f,
+                vertical = isScrollMode, tabletNovel = tabletGrip, onSave = { savedTouchZones = it?.takeIf { zones -> zones.isNotEmpty() }; touchStore.save(touchProfile, it) },
                 onDismiss = { previewTouchActive = false; showTouchEditor = false },
                 modeLabel = if (isVertical) tr("竖排") else PageTurnType.entries.firstOrNull { it.id == pageTurnMode }?.title,
                 allowCalibration = !isScrollMode && !isVertical,
@@ -3214,6 +3277,21 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 }
 
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+                if (tabletGrip) {
+                    Text(tr("排版列数"), color = textColor, fontSize = DesignTokens.TypeLabel)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        ReaderColumns.entries.forEach { option ->
+                            val label = when (option) {
+                                ReaderColumns.Auto -> tr("自动")
+                                ReaderColumns.Single -> tr("始终单页")
+                                ReaderColumns.Double -> tr("始终双页")
+                            }
+                            androidx.compose.material3.FilterChip(selected = columns == option,
+                                onClick = { columns = option; columnSettings.columns = option },
+                                label = { Text(label) })
+                        }
+                    }
+                }
                 /* ── 分组：文字（字号 / 字体 / 行间距 / 页边距）── */
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceLoose))
                 Text(
@@ -3589,11 +3667,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
         val query = if (searchScope == 0) chapterQuery else searchKeyword
         val matches = if (searchScope == 0) chapterMatches.orEmpty() else searchResults
         val searching = query.isNotBlank() && if (searchScope == 0) chapterMatches == null else isSearching
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showSearchDialog = false }, fitKeyboard = true) {
+        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showSearchDialog = false }, fitKeyboard = true,
+            panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false) {
             val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
             val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
             Column(
-                Modifier.fillMaxWidth().fillMaxHeight(.72f)
+                Modifier.fillMaxWidth().fillMaxHeight(if (tabletGrip) 1f else .72f)
                     .padding(horizontal = DesignTokens.SpaceLg)
                     .padding(bottom = DesignTokens.SpaceLg)
             ) {
@@ -3676,19 +3755,26 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
         PullOutBottomSheet(
 
             onDismissRequest = { showAnnotationsSheet = false },
+            panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false,
 
             containerColor = MaterialTheme.colorScheme.surface
 
         ) {
             val closeAnnotations = com.example.ui.components.LocalOverlayClose.current
 
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth().padding(DesignTokens.SpaceLg).padding(bottom = DesignTokens.SpaceSection)) {
-
+            LazyColumn(
+                Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth(),
+                contentPadding = PaddingValues(DesignTokens.SpaceLg),
+            ) {
+                item("heading") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("书签与批注"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        AppIconButton(Icons.Filled.Close, tr("关闭"), onClick = { closeAnnotations {} })
+                    }
+                }
                 if (highlights.isNotEmpty()) {
-                    Text(tr("范围批注"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    LazyColumn(Modifier.heightIn(max = 176.dp)) {
-                        itemsIndexed(highlights, key = { _, mark -> mark.id }) { _, mark ->
+                    item("highlights") { Text(tr("范围批注"), style = MaterialTheme.typography.titleMedium) }
+                    itemsIndexed(highlights, key = { _, mark -> "mark:${mark.id}" }) { _, mark ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f).clickableWithFeedback {
                                     closeAnnotations {
@@ -3703,29 +3789,15 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 }
                                 AppIconButton(Icons.Filled.Delete, tr("删除"), { onDeleteHighlight(mark.id) })
                             }
-                        }
                     }
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
+                    item("separator") { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
                 }
-                Text("书签记录 (${bookmarks.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-
-                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
-
-
-
-                if (bookmarks.isEmpty()) {
-
+                item("bookmarks") {
+                    Text("书签记录 (${bookmarks.size})", style = MaterialTheme.typography.titleMedium)
+                }
+                if (bookmarks.isEmpty()) item("empty") {
                     Text(tr("无书签"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                } else {
-
-                    LazyColumn(modifier = Modifier.height(280.dp)) {
-
-                        // 书签会增删，key 用数据库主键：删除某条后其余条目平滑上移，
-                        // 而不是整列瞬间跳位。
-                        itemsIndexed(bookmarks, key = { _, bm -> bm.id }) { _, bm ->
-
+                } else itemsIndexed(bookmarks, key = { _, bookmark -> "bookmark:${bookmark.id}" }) { _, bm ->
                             Row(
 
                                 modifier = Modifier
@@ -3770,28 +3842,22 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
                             }
 
-                        }
-
-                    }
-
                 }
-
             }
-            }
-
         }
 
     }
 
 
 
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
     PullOutVisibility(
 
         visible = showRestDialog,
 
         modifier = Modifier
 
-            .fillMaxWidth()
+            .widthIn(max = 520.dp).fillMaxWidth()
 
             .padding(DesignTokens.SpaceLg)
 
@@ -3909,6 +3975,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
         }
 
+    }
     }
 
 

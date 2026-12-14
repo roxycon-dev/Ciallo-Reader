@@ -181,7 +181,8 @@ internal fun ReadingGoalControl(minutes: Int, averageSeconds: Long, onChange: (I
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val narrow = maxWidth < 208.dp + with(LocalDensity.current) { 94.sp.toDp() }
+        val narrow = com.example.ui.adaptive.rememberWindowPosture().isTablet ||
+            maxWidth < 208.dp + with(LocalDensity.current) { 94.sp.toDp() }
         if (maxWidth < 208.dp) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 dial(); caption(); stepper()

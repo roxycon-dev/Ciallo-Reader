@@ -4,6 +4,8 @@ package com.example.ui
 
 import com.example.ui.reader.ReaderSpread
 import com.example.ui.reader.ReaderLeaves
+import com.example.ui.reader.readerColumnPadding
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -99,96 +101,98 @@ internal fun RenderSinglePage(
         val leafText = if (side == 0) pageText else facingText ?: return@ReaderLeaves
         val leafIndex = pageIndex + side
         val leafOffset = if (side == 0) pageOffset else pageOffset + pageText.length
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .novelPaper(paper)
-                .padding(horizontal = marginHorizontal.dp, vertical = PAGE_VERTICAL_PADDING_DP.dp)
-        ) {
-            val firstPageOpening = opening?.takeIf { leafIndex == 0 }
-            if (firstPageOpening != null) ChapterOpeningHeader(firstPageOpening)
+        BoxWithConstraints(Modifier.fillMaxSize().novelPaper(paper)) {
+            val sidePadding = if (spread == null) readerColumnPadding(maxWidth, marginHorizontal.dp) else marginHorizontal.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = sidePadding, vertical = PAGE_VERTICAL_PADDING_DP.dp)
+            ) {
+                val firstPageOpening = opening?.takeIf { leafIndex == 0 }
+                if (firstPageOpening != null) ChapterOpeningHeader(firstPageOpening)
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                // 块驱动渲染：文本块用 BasicText（含搜索高亮标注），图片块按长宽高
-                // 独立占空间（宽=内容宽、高=按长宽比收敛）—— 不再走文本流内联占位，
-                // 彻底避开占位失效导致的叠绘 / novel_img_N 字面 / 点击命中错位
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight()
-                        .padding(bottom = PAGE_TEXT_BOTTOM_PADDING_DP.dp)
-                        .clipToBounds()
-                ) {
-                    val blockDensity = LocalDensity.current
-                    fun annotatedBlock(text: String, offset: Int) = buildAnnotatedString {
-                        append(text)
-                        addBookSpans(bookSpans, offset, text.length)
-                        addReaderMarks(marks, offset, text.length)
-                        spokenParagraph?.let { addListeningHighlight(it, offset, text.length, spokenColor) }
-                        if (!highlightQuery.isNullOrBlank() && highlightStyle != null) {
-                            var at = text.indexOf(highlightQuery, ignoreCase = true)
-                            while (at >= 0) {
-                                addStyle(highlightStyle, at, at + highlightQuery.length)
-                                at = text.indexOf(highlightQuery, at + highlightQuery.length, ignoreCase = true)
-                            }
-                        }
-                    }
-                    var blockOffset = leafOffset
-                    // The first full-height illustration must fit *below* the title as well.
-                    val imageLimit = (maxImageHeightPx - (firstPageOpening?.reservePx ?: 0)).coerceAtLeast(1f)
-                    remember(leafText, contentWidthPx, imageLimit, blockDensity.density) {
-                        NovelInlineImages.splitIntoBlocks(leafText, contentWidthPx, imageLimit, blockDensity.density)
-                    }.forEachIndexed { blockIndex, block ->
-                        val offset = blockOffset
-                        blockOffset += block.raw.length
-                        when (block) {
-                            is com.example.ui.reader.NovelInlineImages.InlineBlock.Image -> {
-                                if (registerImageHit) {
-                                    // 注册真实屏幕矩形：翻页手势宿主按位置命中插图（点击打开全屏而非翻页）。
-                                    // id 用稳定随机串 —— 同一张图在正文多处引用/多层叠放时互不覆盖
-                                    val regId = remember(hitKey, leafIndex, blockIndex) {
-                                        "img_${blockIndex}_${java.util.UUID.randomUUID()}"
-                                    }
-                                    androidx.compose.runtime.DisposableEffect(regId) {
-                                        onDispose { NovelInlineImages.ImageHitRegistry.unregister(regId) }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(with(blockDensity) { block.heightPx.toDp() })
-                                            .clipToBounds()
-                                            .onGloballyPositioned { coords ->
-                                                NovelInlineImages.ImageHitRegistry.register(
-                                                    regId, block.path, coords.boundsInWindow(), hitKey
-                                                )
-                                            }
-                                    ) {
-                                        NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = interactive)
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(with(blockDensity) { block.heightPx.toDp() })
-                                            .clipToBounds()
-                                    ) {
-                                        NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = interactive)
-                                    }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                    // 块驱动渲染：文本块用 BasicText（含搜索高亮标注），图片块按长宽高
+                    // 独立占空间（宽=内容宽、高=按长宽比收敛）—— 不再走文本流内联占位，
+                    // 彻底避开占位失效导致的叠绘 / novel_img_N 字面 / 点击命中错位
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight()
+                            .padding(bottom = PAGE_TEXT_BOTTOM_PADDING_DP.dp)
+                            .clipToBounds()
+                    ) {
+                        val blockDensity = LocalDensity.current
+                        fun annotatedBlock(text: String, offset: Int) = buildAnnotatedString {
+                            append(text)
+                            addBookSpans(bookSpans, offset, text.length)
+                            addReaderMarks(marks, offset, text.length)
+                            spokenParagraph?.let { addListeningHighlight(it, offset, text.length, spokenColor) }
+                            if (!highlightQuery.isNullOrBlank() && highlightStyle != null) {
+                                var at = text.indexOf(highlightQuery, ignoreCase = true)
+                                while (at >= 0) {
+                                    addStyle(highlightStyle, at, at + highlightQuery.length)
+                                    at = text.indexOf(highlightQuery, at + highlightQuery.length, ignoreCase = true)
                                 }
                             }
-                            is com.example.ui.reader.NovelInlineImages.InlineBlock.Text -> {
-                                var selectionLayout by remember(block.text) { mutableStateOf<TextLayoutResult?>(null) }
-                                BasicText(
-                            text = remember(block.text, offset, bookSpans, marks, spokenParagraph, spokenColor, highlightQuery, highlightStyle) {
-                                annotatedBlock(block.text, offset)
-                            },
-                                    style = bodyStyle,
-                                    onTextLayout = if (onSelect == null) null else { result: TextLayoutResult -> selectionLayout = result },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .readerTextLongPress(block.text, offset, { selectionLayout }, onSelect)
-                                        .clipToBounds()
-                                )
+                        }
+                        var blockOffset = leafOffset
+                        // The first full-height illustration must fit *below* the title as well.
+                        val imageLimit = (maxImageHeightPx - (firstPageOpening?.reservePx ?: 0)).coerceAtLeast(1f)
+                        remember(leafText, contentWidthPx, imageLimit, blockDensity.density) {
+                            NovelInlineImages.splitIntoBlocks(leafText, contentWidthPx, imageLimit, blockDensity.density)
+                        }.forEachIndexed { blockIndex, block ->
+                            val offset = blockOffset
+                            blockOffset += block.raw.length
+                            when (block) {
+                                is com.example.ui.reader.NovelInlineImages.InlineBlock.Image -> {
+                                    if (registerImageHit) {
+                                        // 注册真实屏幕矩形：翻页手势宿主按位置命中插图（点击打开全屏而非翻页）。
+                                        // id 用稳定随机串 —— 同一张图在正文多处引用/多层叠放时互不覆盖
+                                        val regId = remember(hitKey, leafIndex, blockIndex) {
+                                            "img_${blockIndex}_${java.util.UUID.randomUUID()}"
+                                        }
+                                        androidx.compose.runtime.DisposableEffect(regId) {
+                                            onDispose { NovelInlineImages.ImageHitRegistry.unregister(regId) }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(with(blockDensity) { block.heightPx.toDp() })
+                                                .clipToBounds()
+                                                .onGloballyPositioned { coords ->
+                                                    NovelInlineImages.ImageHitRegistry.register(
+                                                        regId, block.path, coords.boundsInWindow(), hitKey
+                                                    )
+                                                }
+                                        ) {
+                                            NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = interactive)
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(with(blockDensity) { block.heightPx.toDp() })
+                                                .clipToBounds()
+                                        ) {
+                                            NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = interactive)
+                                        }
+                                    }
+                                }
+                                is com.example.ui.reader.NovelInlineImages.InlineBlock.Text -> {
+                                    var selectionLayout by remember(block.text) { mutableStateOf<TextLayoutResult?>(null) }
+                                    BasicText(
+                                text = remember(block.text, offset, bookSpans, marks, spokenParagraph, spokenColor, highlightQuery, highlightStyle) {
+                                    annotatedBlock(block.text, offset)
+                                },
+                                        style = bodyStyle,
+                                        onTextLayout = if (onSelect == null) null else { result: TextLayoutResult -> selectionLayout = result },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .readerTextLongPress(block.text, offset, { selectionLayout }, onSelect)
+                                            .clipToBounds()
+                                    )
+                                }
                             }
                         }
                     }

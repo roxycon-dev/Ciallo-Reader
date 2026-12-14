@@ -38,7 +38,7 @@ internal fun aggregateColumns(split: Boolean): StaggeredGridCells {
     if (split) return StaggeredGridCells.Adaptive(156.dp)
     return when (rememberWindowWidthClass()) {
         WindowWidthClass.EXPANDED -> StaggeredGridCells.Adaptive(150.dp)
-        WindowWidthClass.MEDIUM -> StaggeredGridCells.Fixed(3)
+        WindowWidthClass.MEDIUM -> StaggeredGridCells.Adaptive(156.dp)
         WindowWidthClass.COMPACT -> StaggeredGridCells.Fixed(2)
     }
 }
@@ -50,6 +50,17 @@ private class SourceJump(val sourceId: String?)
  * The rail stays outside the scrollable, so its presence never shifts a jump index. The
  * keyword preview is a normal, full-span item counted by both directions of the mapping.
  */
+internal fun aggregatePreviewCount(columns: Int): Int =
+    if (columns <= 2) AGGREGATE_PREVIEW_COUNT else if (columns == 3 || columns == 4) columns * 2 else columns
+
+internal fun aggregateTabletColumns(width: Dp, novels: Boolean, tablet: Boolean): Int =
+    if (!tablet) 2 else if (novels) (if (width >= 700.dp) 2 else 1)
+    else ((width.value - 22f) / 166f).toInt().coerceAtLeast(2)
+
+/** Keep the visible group's identity independent of how many previews each lane emits. */
+private data class AggregateViewportShape(val split: Boolean, val columns: Int, val skeletonCount: Int)
+private data class AggregateViewportAnchor(val sourceId: String, val itemInGroup: Int, val scrollOffset: Int)
+
 @Composable
 internal fun AggregateResultsPane(
     results: LibraryUiState.AggregateResults,
@@ -67,10 +78,15 @@ internal fun AggregateResultsPane(
     emptyContent: @Composable () -> Unit,
     searchRevision: Int = 0,
 ) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+    val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
+    val columns = aggregateTabletColumns(maxWidth, novels, tablet)
+    val previewCount = aggregatePreviewCount(columns)
+    val skeletonCount = if (tablet) columns else 4
     val groups = results.groups
     val expanded = expandedGroups.toMap()
-    val headers = remember(groups, expanded, keywordPreviewCount) {
-        aggregateHeaderOffsets(groups, expanded, keywordPreviewCount)
+    val headers = remember(groups, expanded, keywordPreviewCount, previewCount, skeletonCount) {
+        aggregateHeaderOffsets(groups, expanded, keywordPreviewCount, previewCount, skeletonCount)
     }
     val reduced = rememberWenkuAccessibility().reduceMotion
     val paneVisible = LocalWenkuPaneVisible.current
@@ -104,6 +120,48 @@ internal fun AggregateResultsPane(
         }
     }
 
+    val shape = AggregateViewportShape(split, columns, skeletonCount)
+    var observedShape by remember(query, novels, searchRevision, state) { mutableStateOf(shape) }
+    var lastAnchor by remember(query, novels, searchRevision, state) {
+        mutableStateOf<AggregateViewportAnchor?>(null)
+    }
+    val latestShape by androidx.compose.runtime.rememberUpdatedState(shape)
+    val latestGroups by androidx.compose.runtime.rememberUpdatedState(groups)
+    val latestHeaders by androidx.compose.runtime.rememberUpdatedState(headers)
+
+    // The lazy grid may temporarily report lane 0 while movable content is reattached.
+    // Restore the old source ID, not the old absolute item index; preview length changes
+    // can put that index in the previous source even when both lists have the same items.
+    LaunchedEffect(shape, state, query, novels, searchRevision, paneVisible) {
+        if (!paneVisible) return@LaunchedEffect
+        if (observedShape != shape) {
+            val anchor = lastAnchor
+            if (jump == null && anchor != null) {
+                val index = latestGroups.indexOfFirst { it.sourceId == anchor.sourceId }
+                if (index >= 0) {
+                    val start = latestHeaders[index]
+                    val end = latestHeaders.getOrNull(index + 1) ?: (start + 1 +
+                        aggregateGroupItemCount(latestGroups[index], expandedGroups[anchor.sourceId] == true,
+                            previewCount, skeletonCount))
+                    val relative = anchor.itemInGroup.coerceIn(0, (end - start - 1).coerceAtLeast(0))
+                    state.scrollToItem(start + relative, if (relative == anchor.itemInGroup) anchor.scrollOffset else 0)
+                }
+            }
+            observedShape = shape
+        }
+        snapshotFlow {
+            val first = state.firstVisibleItemIndex
+            val offset = state.firstVisibleItemScrollOffset
+            if (first == 0 && offset == 0) null else {
+                val index = aggregateViewportGroup(latestHeaders, first)
+                val group = latestGroups.getOrNull(index)
+                val start = latestHeaders.getOrNull(index)
+                if (group == null || start == null) null
+                else AggregateViewportAnchor(group.sourceId, (first - start).coerceAtLeast(0), offset)
+            }
+        }.collect { if (latestShape == shape) lastAnchor = it }
+    }
+
     val hasHits = groups.any { it.books.isNotEmpty() }
     var hadHits by remember(query) { mutableStateOf(hasHits) }
     var waitingAtTop by remember(query) { mutableStateOf(false) }
@@ -121,8 +179,8 @@ internal fun AggregateResultsPane(
         hadHits = hasHits
     }
 
-    Column(modifier) {
-        AggregateLiveSourceRail(
+    Column(Modifier.fillMaxSize()) {
+        if (!split) AggregateLiveSourceRail(
             groups, activeGroupIdx, onJump = { jump = SourceJump(it) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
@@ -132,7 +190,7 @@ internal fun AggregateResultsPane(
             val reflow = rememberWenkuReflowState()
             WenkuReflowScope(reflow, Modifier.fillMaxSize(), trigger = expanded) {
                 LazyVerticalStaggeredGrid(
-                    columns = aggregateColumns(split),
+                    columns = StaggeredGridCells.Fixed(columns),
                     state = state,
                     modifier = Modifier.fillMaxSize().testTag("aggregate_grid").paperOverscroll()
                         .pointerInput(query, novels, searchRevision) {
@@ -163,12 +221,12 @@ internal fun AggregateResultsPane(
                         }
                         if (group.books.isNotEmpty()) {
                             val open = expanded[id] == true
-                            val visible = if (open) group.books else group.books.take(AGGREGATE_PREVIEW_COUNT)
+                            val visible = if (open) group.books else group.books.take(previewCount)
                             itemsIndexed(
                                 visible,
                                 key = { _, book -> "book:${id.length}:$id:${book.id}" },
                                 contentType = { _, _ -> "book" },
-                                span = { _, book -> if (fullSpan(book)) StaggeredGridItemSpan.FullLine
+                                span = { _, book -> if (fullSpan(book) && !(novels && columns > 1)) StaggeredGridItemSpan.FullLine
                                     else StaggeredGridItemSpan.SingleLane },
                             ) { index, book ->
                                 val order = groupIndex + index + 1
@@ -199,10 +257,10 @@ internal fun AggregateResultsPane(
                         } else if (group.loading) {
                             items(
                                 4, key = { "skeleton:$id:$it" }, contentType = { "skeleton" },
-                                span = { if (novels) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane },
+                                span = { if (novels && columns == 1 || novels && !tablet) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane },
                             ) { index ->
                                 WenkuReflowItem("skeleton:$id:$index", order = index) {
-                                    AggregateBookSkeleton(index, novels)
+                                    AggregateBookSkeleton(index, novels && columns == 1 || novels && !tablet)
                                 }
                             }
                         } else {
@@ -247,4 +305,5 @@ internal fun AggregateResultsPane(
             },
         )
     }
+}
 }

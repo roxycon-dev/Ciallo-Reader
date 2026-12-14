@@ -9,6 +9,7 @@ import com.example.source.AuthenticationState
 import com.example.source.ComicChapter
 import com.example.source.ComicInfo
 import com.example.source.ComicSource
+import com.example.source.DetailLink
 import com.example.source.DownloadInfo
 import com.example.source.LoginCredential
 import com.example.source.SearchBook
@@ -21,7 +22,6 @@ import com.example.source.js.JsSourceProxy
 import com.example.discover.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,13 +34,8 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * MangaDex comic source backed by the mangadex.live mirror.
- *
- * The official MangaDex API is blocked on many mainland networks and many
- * chapters are "external" without hosted images. mangadex.live mirrors the
- * full catalog with direct CDN image URLs (t.imoutcl.sbs), which is reachable
- * from the phone, and every chapter has readable pages - including chapters
- * that are external on the official API.
+ * The API and legacy HTML catalogue use distinct IDs. An external chapter belongs
+ * at its publisher: expose its validated link instead of treating it as a file.
  */
 class MangaDexSource(
     private val client: OkHttpClient = defaultClient,
@@ -71,15 +66,23 @@ class MangaDexSource(
             capabilities = mapOf("updates" to DiscoverDimension.UPDATES.ranges, "ranking" to listOf("热门", "新作", "完结"))))
     }
     override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> = withContext(Dispatchers.IO) {
-        val tagIds = (query.categoryIds + listOfNotNull(query.categoryId)).filter { it.startsWith("md:tag:") }
-            .map { it.removePrefix("md:tag:") }.filter { it.matches(Regex("[a-f0-9-]{36}")) }.distinct()
+        fun unsupported() = SourceResult.Success(DiscoverPage(supported = false, notice = "MangaDex 未提供此栏目或分类"))
+        val requestedTags = (query.categoryIds + listOfNotNull(query.categoryId)).distinct()
+        val tagIds = requestedTags.mapNotNull { tag ->
+            tag.takeIf { it.startsWith("md:tag:") }?.removePrefix("md:tag:")?.takeIf {
+                it.matches(Regex("[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}"))
+            }
+        }
+        // Never turn stale category/feed IDs into a different unfiltered list.
+        if (tagIds.size != requestedTags.size || query.page !in 1..334) return@withContext unsupported()
         val tagBrowse = tagIds.isNotEmpty()
-        if (query.feedId != null && !tagBrowse) {
+        if (query.feedId != null) {
             val nativeQuery = when (query.feedId) {
                 "md:popular" -> query.copy(dimension = DiscoverDimension.RANKING, range = "热门", feedId = null)
                 "md:new" -> query.copy(dimension = DiscoverDimension.RANKING, range = "新作", feedId = null)
                 "md:completed" -> query.copy(dimension = DiscoverDimension.RANKING, range = "完结", feedId = null)
-                else -> query.copy(dimension = DiscoverDimension.UPDATES, range = "最新", feedId = null)
+                "native", "md:latest" -> query.copy(dimension = DiscoverDimension.UPDATES, range = "最新", feedId = null)
+                else -> return@withContext unsupported()
             }
             return@withContext when (val response = discover(nativeQuery)) {
                 is SourceResult.Error -> response
@@ -87,12 +90,12 @@ class MangaDexSource(
                     entries = response.data.entries.map { it.copy(native = true, origin = "MangaDex ${nativeQuery.range}") }))
             }
         }
-        if (!tagBrowse && (query.dimension !in setOf(DiscoverDimension.UPDATES, DiscoverDimension.RANKING) ||
-            (query.dimension == DiscoverDimension.RANKING && query.range == "飙升")))
+        if (query.dimension !in setOf(DiscoverDimension.UPDATES, DiscoverDimension.RANKING) ||
+            query.range !in query.dimension.ranges || query.range == "飙升")
             return@withContext SourceResult.Success(DiscoverPage(supported = false, notice = "MangaDex 未提供此维度数据"))
         try {
-            val limit = 30
-            val offset = (query.page - 1) * limit
+            val offset = (query.page - 1) * 30
+            val limit = minOf(30, 10_000 - offset)
             val includes = "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist"
             val ratings = "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive" +
                 if (query.includeAdult) "&contentRating%5B%5D=erotica&contentRating%5B%5D=pornographic" else ""
@@ -107,32 +110,42 @@ class MangaDexSource(
                     "&translatedLanguage%5B%5D=zh&translatedLanguage%5B%5D=zh-hk&translatedLanguage%5B%5D=en" +
                     "&publishAtSince=${URLEncoder.encode(since, "UTF-8")}$ratings")
                     ?: return@withContext SourceResult.Error(SourceException.NetworkError(tr("MangaDex 更新接口不可达")))
-                val chapters = response.optJSONArray("data") ?: org.json.JSONArray()
+                val chapters = response.optJSONArray("data")
+                    ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("MangaDex 更新列表异常")))
                 for (i in 0 until chapters.length()) {
                     val chapter = chapters.optJSONObject(i) ?: continue
                     val attrs = chapter.optJSONObject("attributes") ?: continue
+                    if (attrs.optBoolean("isUnavailable")) continue
                     val rels = chapter.optJSONArray("relationships") ?: continue
                     val uuid = (0 until rels.length()).firstNotNullOfOrNull { n -> rels.optJSONObject(n)
                         ?.takeIf { it.optString("type") == "manga" }?.optString("id") } ?: continue
                     val time = DiscoverEngine.parseDate(attrs.optString("publishAt"))
                     if (time == null || time < start || time > System.currentTimeMillis()) continue
-                    if (uuid !in updates) updates[uuid] = time to attrs.optString("title").ifBlank { "第${attrs.optString("chapter", "?")}话" }
+                    val title = attrs.optString("title").takeUnless { it.isBlank() || it == "null" }
+                    val number = attrs.optString("chapter").takeUnless { it.isBlank() || it == "null" }
+                    if (uuid !in updates) updates[uuid] = time to (title ?: number?.let { "第${it}话" } ?: "单话")
                 }
                 collection = if (updates.isEmpty()) org.json.JSONArray() else apiGet("$OFFICIAL_API/manga?limit=$limit$includes$ratings&" +
                     updates.keys.joinToString("&") { "ids%5B%5D=$it" })?.optJSONArray("data")
                     ?: return@withContext SourceResult.Error(SourceException.NetworkError(tr("MangaDex 作品信息加载失败")))
             } else {
-                val order = if (query.range == "新作") "createdAt" else "followedCount"
+                val order = when {
+                    tagBrowse && query.dimension == DiscoverDimension.UPDATES -> "latestUploadedChapter"
+                    query.range == "新作" -> "createdAt"
+                    else -> "followedCount"
+                }
                 val status = if (query.range == "完结") "&status%5B%5D=completed" else ""
                 val tagsFilter = if (tagBrowse) "&includedTagsMode=OR" + tagIds.joinToString("") { "&includedTags%5B%5D=$it" } else ""
-                response = apiGet("$OFFICIAL_API/manga?limit=$limit&offset=$offset&order%5B$order%5D=desc$includes$ratings$status$tagsFilter")
+                response = apiGet("$OFFICIAL_API/manga?limit=$limit&offset=$offset&order%5B$order%5D=desc$includes$ratings$status$tagsFilter$AVAILABLE_CHAPTERS")
                     ?: return@withContext SourceResult.Error(SourceException.NetworkError(tr("MangaDex 榜单接口不可达")))
-                collection = response.optJSONArray("data") ?: org.json.JSONArray()
+                collection = response.optJSONArray("data")
+                    ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("MangaDex 榜单数据异常")))
             }
             val entries = (0 until collection.length()).mapNotNull { i ->
                 val item = collection.optJSONObject(i) ?: return@mapNotNull null
                 val uuid = item.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val attrs = item.optJSONObject("attributes") ?: return@mapNotNull null
+                if (query.dimension == DiscoverDimension.UPDATES && !tagBrowse && uuid !in updates) return@mapNotNull null
                 val info = officialInfo(attrs).copy(artists = officialCreators(item, "artist"))
                 val rels = item.optJSONArray("relationships") ?: org.json.JSONArray()
                 val fileName = (0 until rels.length()).firstNotNullOfOrNull { n -> rels.optJSONObject(n)
@@ -140,16 +153,16 @@ class MangaDexSource(
                 val mainTitle = officialText(attrs.optJSONObject("title")) ?: return@mapNotNull null
                 synchronized(officialTitleCache) { officialTitleCache[uuid] = mainTitle
                     if (officialTitleCache.size > 64) officialTitleCache.remove(officialTitleCache.keys.first()) }
-                val tags = info.tags + listOfNotNull(attrs.optString("publicationDemographic").ifBlank { null },
+                val tags = info.tags + listOfNotNull(attrs.optString("publicationDemographic").takeUnless { it.isBlank() || it == "null" },
                     attrs.optString("contentRating").takeIf { it in setOf("erotica", "pornographic") })
-                DiscoverEntry(SearchBook("mdapi:$uuid", id, mainTitle, officialCreators(item, "author").joinToString("、"),
+                DiscoverEntry(SearchBook("mdapi:$uuid", id, displayTitle(attrs) ?: mainTitle, officialCreators(item, "author").joinToString("、"),
                     fileName?.let { "https://uploads.mangadex.org/covers/$uuid/$it.512.jpg" }, format = "漫画", comicId = "mdapi:$uuid",
                     comicInfo = info.copy(tags = tags)), updatedAt = updates[uuid]?.first, latestChapter = updates[uuid]?.second,
                     rank = if (!tagBrowse && query.dimension == DiscoverDimension.RANKING) offset + i + 1 else null,
                     native = tagBrowse, origin = if (tagBrowse) tr("分类推荐") else null,
                     nativeOrder = if (query.dimension == DiscoverDimension.UPDATES && !tagBrowse) updates.keys.indexOf(uuid) + offset + 1 else offset + i + 1)
             }
-            SourceResult.Success(DiscoverPage(entries, offset + response.optInt("limit", limit) < response.optInt("total"), native = tagBrowse,
+            SourceResult.Success(DiscoverPage(entries.sortedBy { it.nativeOrder }, offset + response.optInt("limit", limit) < minOf(10_000, response.optInt("total")), native = tagBrowse,
                 notice = if (query.dimension == DiscoverDimension.RANKING) "MangaDex 原生${query.range}排行" else null))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { SourceResult.Error(SourceException.Unknown("MangaDex 发现加载失败：${e.message}", e)) }
@@ -159,7 +172,9 @@ class MangaDexSource(
     } ?: "$BASE/manga/${Uri.encode(bookId)}"
     override val capabilities: SourceCapabilities = SourceCapabilities(
         supportSearch = true,
-        supportDownload = false,
+        // Hosted chapters use ComicDownloadManager. External entries are not
+        // downloadable, and getDownloadInfo does not provide a whole-book file.
+        supportDownload = true,
         supportComic = true,
         environmentOnly = false
     )
@@ -170,6 +185,9 @@ class MangaDexSource(
         private const val REFERER = "https://mangadex.live/"
         /** 第九轮：官方 API（title 搜索覆盖 altTitles 中文别名；镜像站搜索只匹配主标题） */
         private const val OFFICIAL_API = "https://api.mangadex.org"
+        // Filter out records with no translations without hiding works that
+        // only have a different language or incomplete Chinese coverage.
+        private const val AVAILABLE_CHAPTERS = "&hasAvailableChapters=true"
         private const val UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -183,50 +201,25 @@ class MangaDexSource(
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> =
         withContext(Dispatchers.IO) {
             try {
-                // 第九轮补强：镜像站（mangadex.live）的站内搜索只匹配罗马音/英文主标题
-                // ——实测 航海王/海贼王/无职転生 均为 0 结果，而官方 API 的 title 搜索
-                // 覆盖 altTitles（含中文别名，航海王→One Piece 命中）。两条路径合并：
-                // 镜像结果直接可用（章节/图链路成熟），官方 API 结果带 mdapi: 前缀 id，
-                // 详情/章节/图走官方 API 专用实现。
-                val encoded = URLEncoder.encode(keyword, "UTF-8")
-                val mirrorRequest = async { runCatching { searchMirror(encoded) } }
-                val officialRequest = async { searchOfficialApi(keyword) }
-                val mirrorResult = mirrorRequest.await()
-                val mirror = mirrorResult.getOrDefault(emptyList())
-                val official = officialRequest.await()
-                if (mirrorResult.isFailure && official.isEmpty()) {
-                    throw SourceException.NetworkError(
-                        "MangaDex 搜索服务暂时不可用: ${mirrorResult.exceptionOrNull()?.message}"
-                    )
+                // Prefer authoritative results. Do not make a successful search
+                // wait for a second host or send it there in the background.
+                val query = keyword.trim()
+                if (query.isEmpty()) return@withContext SourceResult.Success(emptyList())
+                val official = try {
+                    searchOfficialApi(query)
+                } catch (_: IOException) {
+                    null
                 }
-                // 同名作品优先使用官方 ID，避免镜像搜索能命中但详情页已失效。
-                val merged = LinkedHashMap<String, SearchBook>()
-                mirror.forEach { merged[it.id] = it }
-                official.forEach { api ->
-                    val apiMainTitle = officialUuid(api.id)?.let { uuid ->
-                        synchronized(officialTitleCache) { officialTitleCache[uuid] }
-                    }
-                    val mirrorMatch = mirror.firstOrNull {
-                        it.title.equals(api.title, ignoreCase = true) ||
-                            normalizeTitle(it.title) == normalizeTitle(api.title) ||
-                            (apiMainTitle != null &&
-                                normalizeTitle(it.title) == normalizeTitle(apiMainTitle))
-                    }
-                    if (mirrorMatch != null) {
-                        synchronized(mirrorToOfficialCache) {
-                            mirrorToOfficialCache[mirrorMatch.id] = api.id
-                            if (mirrorToOfficialCache.size > 64) {
-                                mirrorToOfficialCache.remove(mirrorToOfficialCache.keys.first())
-                            }
-                        }
-                        merged[mirrorMatch.id] = api
-                    } else {
-                        merged[api.id] = api
-                    }
+                val books = if (!official.isNullOrEmpty()) official.distinctBy { it.id }
+                else {
+                    val mirror = lookup { searchMirror(URLEncoder.encode(query, "UTF-8")) }
+                    // A successful empty catalogue is still a valid no-match.
+                    mirror.getOrElse { if (official != null) emptyList() else throw it }
                 }
-                val books = merged.values.toList()
-                Log.i(TAG, "search '$keyword' -> mirror ${mirror.size} + official ${official.size} = ${books.size} books")
+                Log.i(TAG, "search returned ${books.size} books")
                 SourceResult.Success(books)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SourceException) {
                 Log.e(TAG, "search failed: ${e.message}", e)
                 SourceResult.Error(e)
@@ -238,6 +231,14 @@ class MangaDexSource(
                 SourceResult.Error(SourceException.Unknown("未知错误: ${e.message}", e))
             }
         }
+
+    private inline fun <T> lookup(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     private fun normalizeTitle(t: String): String =
         t.lowercase().replace(Regex("[\\s＆&！!？?，,。·・:：\\-—～~]"), "")
@@ -253,8 +254,8 @@ class MangaDexSource(
             val title = link.attr("title").ifBlank { link.text() }.trim()
             val img = unit.selectFirst("img[src]") ?: unit.selectFirst("img[data-src]")
             val cover = img?.let {
-                (it.attr("src").ifBlank { it.attr("data-src") }).trim()
-            }.orEmpty()
+                DetailLink.resolve(it.attr("data-src").ifBlank { it.attr("src") }, REFERER)
+            }
             val langCode = unit.selectFirst(".content li a[href^=/read/]")?.attr("href")
                 ?.trim('/')?.split('/')?.getOrNull(2)
             books.add(
@@ -263,7 +264,7 @@ class MangaDexSource(
                     sourceId = id,
                     title = title.ifBlank { "未知书名" },
                     author = "",
-                    cover = cover.ifBlank { null }?.replace(".256.jpg", ".512.jpg"),
+                    cover = cover?.replace(".256.jpg", ".512.jpg"),
                     format = "漫画",
                     language = langCode?.let { languageLabel(it) }
                 )
@@ -274,62 +275,31 @@ class MangaDexSource(
 
     /**
      * 官方 API 搜索（api.mangadex.org）：title 参数覆盖 altTitles，
-     * 中文别名（航海王/海贼王/无职转生…）可直接命中。任何失败静默返回空——
-     * 官方 API 在部分网络不可达（注释见类头），此时镜像路径独立支撑搜索。
+     * 独立报告网络错误；另一路仍可正常返回空结果。
      * 结果 id 带 "mdapi:" 前缀，getDetail/getChapters/getChapterImages 据此分派。
      */
-    private fun searchOfficialApi(keyword: String): List<SearchBook> = runCatching {
+    private fun searchOfficialApi(keyword: String): List<SearchBook> {
         val encoded = URLEncoder.encode(keyword, "UTF-8")
         val url = "$OFFICIAL_API/manga?title=$encoded&limit=12" +
             "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive" +
-            "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist&order%5Brelevance%5D=desc"
+            "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist&order%5Brelevance%5D=desc$AVAILABLE_CHAPTERS"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "application/json")
             .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                Log.i(TAG, "official api search HTTP ${response.code}")
-                return emptyList()
-            }
+        return http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw SourceException.NetworkError("MangaDex 搜索 HTTP ${response.code}")
             val root = SourceResponse.jsonObject(response.readSourceText())
-            val data = root.optJSONArray("data") ?: return emptyList()
+            val data = root.optJSONArray("data") ?: throw SourceException.ParseError(tr("MangaDex 未返回搜索列表"))
             val out = ArrayList<SearchBook>(data.length())
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
                 val uuid = item.optString("id")
                 if (uuid.isBlank()) continue
                 val attrs = item.optJSONObject("attributes") ?: continue
-                val titleObj = attrs.optJSONObject("title")
-                val mainTitle = titleObj?.let { t ->
-                    listOf("en", "ja-ro", "ja", "zh-hans", "zh").firstNotNullOfOrNull { k ->
-                        t.optString(k, "").takeIf { it.isNotBlank() }
-                    }
-                } ?: ""
-                // altTitles 里取最优展示标题（优先中文，其次英文，再取第一个）
-                val altList = attrs.optJSONArray("altTitles")
-                var zhAlt: String? = null
-                var firstAlt: String? = null
-                if (altList != null) {
-                    for (k in 0 until altList.length()) {
-                        val alt = altList.optJSONObject(k) ?: continue
-                        val zh = alt.optString("zh-hans", "").ifBlank { alt.optString("zh", "") }
-                        if (zh.isNotBlank() && zhAlt == null) zhAlt = zh
-                        if (firstAlt == null) {
-                            for (keyIdx in 0 until alt.names().length()) {
-                                val keyName = alt.names().getString(keyIdx)
-                                val v = alt.optString(keyName, "").takeIf { it.isNotBlank() }
-                                if (v != null) {
-                                    firstAlt = v
-                                    break
-                                }
-                            }
-                        }
-                    }
-                }
-                val displayTitle = listOf(zhAlt, mainTitle, firstAlt)
-                    .firstOrNull { !it.isNullOrBlank() } ?: "未知书名"
+                val mainTitle = officialText(attrs.optJSONObject("title")) ?: continue
+                val displayTitle = displayTitle(attrs) ?: continue
                 // cover：includes[] 里的 cover_art 关系 → 文件名拼官方 CDN URL
                 var cover: String? = null
                 val rels = item.optJSONArray("relationships")
@@ -357,6 +327,7 @@ class MangaDexSource(
                 out.add(
                     SearchBook(
                         id = "mdapi:$uuid",
+                        comicId = "mdapi:$uuid",
                         sourceId = id,
                         title = displayTitle,
                         author = officialCreators(item, "author").joinToString("、"),
@@ -369,9 +340,21 @@ class MangaDexSource(
             }
             out
         }
-    }.getOrDefault(emptyList())
+    }
 
-    /** id 是否为官方 API 条目（"mdapi:<uuid>"） */
+    /** Keep the same title from search through the detail screen and offline shelf. */
+    private fun displayTitle(attrs: JSONObject): String? {
+        val aliases = attrs.optJSONArray("altTitles")
+        for (key in listOf("zh-hans", "zh", "zh-hk", "zh-tw")) {
+            val main = attrs.optJSONObject("title")?.optString(key)
+            if (!main.isNullOrBlank() && main != "null") return main
+            for (index in 0 until (aliases?.length() ?: 0)) {
+                val name = aliases?.optJSONObject(index)?.optString(key)
+                if (!name.isNullOrBlank() && name != "null") return name
+            }
+        }
+        return officialText(attrs.optJSONObject("title"))
+    }
     private fun officialText(values: JSONObject?): String? = values?.let { obj ->
         listOf("zh-hans", "zh", "zh-hk", "en", "ja").firstNotNullOfOrNull { key ->
             obj.optString(key).takeIf { it.isNotBlank() && it != "null" }
@@ -414,7 +397,6 @@ class MangaDexSource(
     /** 官方条目 uuid → 罗马音/英文主标题（章节无图时按标题回退镜像搜索的桥接表）。
      *  进程内会话缓存，容量极小（近次搜索结果量级）。 */
     private val officialTitleCache = LinkedHashMap<String, String>()
-    private val mirrorToOfficialCache = LinkedHashMap<String, String>()
 
     /** uuid → 镜像站 slug：外链章节回退镜像时避免每章重复"取标题→搜索→匹配"。 */
     private val mirrorSlugCache = LinkedHashMap<String, String>()
@@ -434,11 +416,11 @@ class MangaDexSource(
                         }
                 }
             ?: return null
-        val candidates = runCatching { searchMirror(URLEncoder.encode(mainTitle, "UTF-8")) }
+        val candidates = lookup { searchMirror(URLEncoder.encode(mainTitle, "UTF-8")) }
             .getOrDefault(emptyList())
             .filter { it.id.isNotBlank() && !it.id.startsWith("mdapi:") }
         val target = normalizeTitle(mainTitle)
-        val slug = candidates.firstOrNull { normalizeTitle(it.title) == target }?.id ?: return null
+        val slug = candidates.singleOrNull { normalizeTitle(it.title) == target }?.id ?: return null
         synchronized(mirrorSlugCache) {
             mirrorSlugCache[uuid] = slug
             if (mirrorSlugCache.size > 32) mirrorSlugCache.remove(mirrorSlugCache.keys.first())
@@ -446,7 +428,7 @@ class MangaDexSource(
         return slug
     }
 
-    private fun apiGet(url: String): JSONObject? = runCatching {
+    private fun apiGet(url: String): JSONObject? = lookup {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
@@ -460,39 +442,50 @@ class MangaDexSource(
 
     /** 官方章节 id 直接交给 at-home API；章节列表已提供这个 id。 */
     private fun officialChapterImages(chapterId: String): List<String> {
-        val atHome = apiGet("$OFFICIAL_API/at-home/server/$chapterId") ?: return emptyList()
-        val baseUrl = atHome.optString("baseUrl")
-        val chapter = atHome.optJSONObject("chapter") ?: return emptyList()
+        if (!chapterId.matches(Regex("[a-zA-Z0-9_-]+"))) throw SourceException.ParseError(tr("章节标识无效"))
+        val atHome = apiGet("$OFFICIAL_API/at-home/server/$chapterId")
+            ?: throw SourceException.NetworkError(tr("MangaDex 图片接口不可用，请稍后重试"))
+        fun invalid(): Nothing = throw SourceException.ParseError(tr("MangaDex 章节图片不完整"))
+        val baseUrl = DetailLink.valid(atHome.optString("baseUrl"))?.trimEnd('/')
+            ?.takeIf { it.startsWith("https://") && '?' !in it && '#' !in it } ?: invalid()
+        val chapter = atHome.optJSONObject("chapter") ?: invalid()
         val hash = chapter.optString("hash")
-        val pages = chapter.optJSONArray("data") ?: return emptyList()
-        if (baseUrl.isBlank() || hash.isBlank()) return emptyList()
-        val out = ArrayList<String>(pages.length())
-        for (i in 0 until pages.length()) {
-            val p = pages.optString(i, "")
-            if (p.isNotBlank()) out.add("$baseUrl/data/$hash/$p")
+        if (hash == "null" || !hash.matches(Regex("[a-zA-Z0-9_-]+"))) invalid()
+        val pages = chapter.optJSONArray("data") ?: invalid()
+        if (pages.length() !in 1..2000) invalid()
+        val seen = HashSet<String>()
+        val validFile = Regex("[a-zA-Z0-9_.-]+")
+        return (0 until pages.length()).map { i ->
+            val file = pages.opt(i) as? String ?: invalid()
+            if (!file.matches(validFile) || file == "." || file == ".." || !seen.add(file)) invalid()
+            "$baseUrl/data/$hash/$file"
         }
-        return out
     }
 
     private fun officialImagesAvailable(images: List<String>): Boolean {
         val first = images.firstOrNull() ?: return false
         // The at-home API can list files that the image server already returns 404
         // for. Read only a small range before accepting those URLs as a chapter.
-        return runCatching {
-            val request = Request.Builder().url(first).header("User-Agent", UA)
-                .header("Range", "bytes=0-63").build()
-            http.newCall(request).execute().use { response ->
-                response.isSuccessful && response.peekBody(64).bytes().isNotEmpty()
+        val request = Request.Builder().url(first).header("User-Agent", UA)
+            .header("Range", "bytes=0-63").build()
+        return http.newCall(request).execute().use { response ->
+            // Only a confirmed missing hosted image qualifies for legacy recovery.
+            // Never route a denial, verification, malformed payload or timeout to a mirror.
+            if (response.code == 404) return@use false
+            if (!response.isSuccessful) throw SourceException.NetworkError("MangaDex 图片 HTTP ${response.code}")
+            val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+            val prefix = response.peekBody(64).bytes()
+            val firstByte = prefix.toString(Charsets.US_ASCII).trimStart().firstOrNull()
+            if (prefix.isEmpty() || (type.isNotBlank() && !type.startsWith("image/") &&
+                    type != "application/octet-stream") || firstByte == '<' || firstByte == '{' || firstByte == '[') {
+                throw SourceException.ParseError(tr("MangaDex 返回的不是正文图片"))
             }
-        }.getOrDefault(false)
+            true
+        }
     }
 
-    /**
-     * 第九轮回退：官方章节无托管图（externalLink 除外链）时，
-     * 用 uuid→主标题桥接表在镜像站搜同作品，再在镜像章节列表里找同号章节，
-     * 最后走镜像 read 页拿直链图。任何一步失败都静默返回空。
-     */
-    private fun mirrorFallbackImages(uuid: String, chapterNum: Float): List<String> = runCatching {
+    /** Legacy recovery for a missing hosted file, never publisher-only entries. */
+    private fun mirrorFallbackImages(uuid: String, chapterNum: Float): List<String> = lookup {
         val slug = mirrorSlugFor(uuid) ?: return emptyList()
         // 拉镜像章节列表，找同号
         val doc = Jsoup.parse(getHtml("$BASE/manga/$slug"))
@@ -533,13 +526,17 @@ class MangaDexSource(
             }
             if (readPath != null) break
         }
-        if (readPath.isNullOrBlank()) return emptyList()
-        val pageDoc = Jsoup.parse(getHtml("$BASE/$readPath", referer = true))
-        pageDoc.select("img[src]").mapNotNull { img ->
-            val src = img.attr("src").trim()
-            if (src.startsWith("http") && src.contains("/chapter/")) src else null
-        }
+        if (readPath.isNullOrBlank() || !readPath.startsWith("read/$slug/")) return emptyList()
+        mirrorPages(Jsoup.parse(getHtml("$BASE/$readPath", referer = true)))
     }.getOrDefault(emptyList())
+
+    private fun mirrorPages(doc: Document): List<String> = doc.select("img[data-src], img[src]")
+        .mapNotNull { image ->
+            val src = image.attr("data-src").ifBlank { image.attr("src") }
+            DetailLink.resolve(src, REFERER)?.takeIf {
+                java.net.URI(it).path.orEmpty().contains("/chapter/")
+            }
+        }.distinct()
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> =
         withContext(Dispatchers.IO) {
@@ -555,12 +552,10 @@ class MangaDexSource(
                     )
                     val item = json.optJSONObject("data")
                         ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("作品不存在")))
+                    if (item.optString("id", uuid) != uuid) throw SourceException.ParseError(tr("源站返回了其他作品"))
                     val attrs = item.optJSONObject("attributes")
-                    val titleObj = attrs?.optJSONObject("title")
-                    val title = titleObj?.let { t ->
-                        listOf("en", "ja-ro", "ja", "zh-hans", "zh")
-                            .firstNotNullOfOrNull { k -> t.optString(k, "").takeIf { it.isNotBlank() } }
-                    } ?: uuid
+                        ?: throw SourceException.ParseError(tr("作品详情不完整"))
+                    val title = displayTitle(attrs) ?: throw SourceException.ParseError(tr("作品标题缺失"))
                     var cover: String? = null
                     val rels = item.optJSONArray("relationships")
                     if (rels != null) {
@@ -578,6 +573,7 @@ class MangaDexSource(
                     return@withContext SourceResult.Success(
                         SearchBook(
                             id = bookId,
+                            comicId = bookId,
                             sourceId = id,
                             title = title,
                             author = officialCreators(item, "author").joinToString("、"),
@@ -588,17 +584,10 @@ class MangaDexSource(
                         )
                     )
                 }
-                val mirrorHtml = runCatching { getHtml("$BASE/manga/$bookId") }
-                val officialFallback = synchronized(mirrorToOfficialCache) {
-                    mirrorToOfficialCache[bookId]
-                }
-                if (mirrorHtml.isFailure && officialFallback != null) {
-                    return@withContext getDetail(officialFallback)
-                }
-                val doc = Jsoup.parse(mirrorHtml.getOrThrow())
-                val title = doc.selectFirst("h1")?.text()?.trim()
-                    ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
-                    ?: bookId
+                val doc = Jsoup.parse(getHtml("$BASE/manga/$bookId"))
+                val title = doc.selectFirst("h1")?.text()?.trim()?.takeIf(String::isNotEmpty)
+                    ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()?.takeIf(String::isNotEmpty)
+                    ?: throw SourceException.ParseError(tr("作品标题缺失"))
                 val cover = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()
                     ?: doc.selectFirst("img[src*=cover]")?.attr("src")?.trim()
                 val author = parseJsonLdAuthor(doc)
@@ -609,10 +598,12 @@ class MangaDexSource(
                         title = title,
                         author = author,
                         description = doc.selectFirst("meta[name=description]")?.attr("content")?.takeIf { it.isNotBlank() },
-                        cover = cover?.ifBlank { null }?.replace(".256.jpg", ".512.jpg"),
+                        cover = DetailLink.resolve(cover, REFERER)?.replace(".256.jpg", ".512.jpg"),
                         format = "漫画"
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SourceException) {
                 Log.e(TAG, "detail failed: ${e.message}", e)
                 SourceResult.Error(e)
@@ -625,96 +616,104 @@ class MangaDexSource(
             }
         }
 
+    private data class Edition(val chapter: ComicChapter, val priority: Int, val number: Float?)
+
+    private fun officialChapters(officialId: String): List<ComicChapter> {
+        val rows = ArrayList<Edition>()
+        val seen = HashSet<String>()
+        var offset = 0
+        var expected: Int? = null
+        val pageSize = 500
+        fun incomplete(): Nothing = throw SourceException.ParseError(tr("MangaDex 目录不完整，请稍后重试"))
+        do {
+            val feed = apiGet(
+                "$OFFICIAL_API/manga/$officialId/feed?order%5Bchapter%5D=asc&limit=$pageSize&offset=$offset" +
+                    "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica"
+            ) ?: throw SourceException.NetworkError(tr("MangaDex 官方 API 不可达"))
+            val data = feed.optJSONArray("data") ?: incomplete()
+            val total = feed.optInt("total", offset + data.length())
+            if (total !in 0..10_000 || (expected != null && expected != total) ||
+                feed.optInt("offset", offset) != offset || data.length() > pageSize ||
+                offset + data.length() > total || (data.length() == 0 && offset < total)) incomplete()
+            expected = total
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: incomplete()
+                val attrs = item.optJSONObject("attributes") ?: incomplete()
+                val chapterId = item.optString("id")
+                if (chapterId.isBlank() || chapterId == "null" || !seen.add(chapterId)) incomplete()
+                val rels = item.optJSONArray("relationships")
+                if (rels != null) for (index in 0 until rels.length()) {
+                    val rel = rels.optJSONObject(index) ?: continue
+                    if (rel.optString("type") == "manga" && rel.optString("id") != officialId) incomplete()
+                }
+                if (attrs.optBoolean("isUnavailable")) continue
+                val external = attrs.optString("externalUrl").trim().takeUnless { it.isBlank() || it == "null" }
+                val externalUrl = DetailLink.valid(external)
+                // Do not expose a publisher-only chapter as a hosted file, even
+                // when its URL is malformed or the CDN has no pages for it.
+                if (external != null && externalUrl == null) continue
+                if (external == null && !attrs.isNull("pages") && attrs.optInt("pages") <= 0) continue
+                val number = attrs.optString("chapter").toFloatOrNull()?.takeIf { it.isFinite() }
+                val key = number ?: (offset + i).toFloat()
+                val label = when {
+                    number == null -> "单话"
+                    key == key.toLong().toFloat() -> "第${key.toLong()}话"
+                    else -> "第$key 话"
+                }
+                val chapter = ComicChapter(
+                    id = "mdapich:$officialId:$chapterId:$key",
+                    title = attrs.optString("title").trim().takeUnless { it.isBlank() || it == "null" } ?: label,
+                    volume = attrs.optString("volume").trim().takeUnless { it.isBlank() || it == "null" },
+                    order = key, external = externalUrl != null, externalUrl = externalUrl
+                )
+                val languageRank = when (attrs.optString("translatedLanguage").lowercase()) {
+                    "zh", "zh-hans" -> 0
+                    "zh-hk", "zh-tw" -> 1
+                    "en" -> 2
+                    else -> 3
+                }
+                rows += Edition(chapter, languageRank + if (chapter.external) 10 else 0, number)
+            }
+            offset += data.length()
+        } while (offset < total)
+        if (rows.isEmpty()) throw SourceException.ParseError(tr("MangaDex 当前没有可用章节"))
+
+        // Some series restart numbering each volume. Never collapse distinct
+        // volumes, but allow translations without a volume to match one unique volume.
+        val volumes = rows.filter { it.number != null }.groupBy { it.number }
+            .mapValues { (_, values) -> values.mapNotNull { it.chapter.volume }.distinct() }
+        val preferred = linkedMapOf<Pair<String?, Float>, Edition>()
+        val chapters = ArrayList<ComicChapter>()
+        for (row in rows) {
+            val number = row.number
+            if (number == null) {
+                chapters.add(row.chapter)
+                continue
+            }
+            val volume = row.chapter.volume ?: volumes[number]?.singleOrNull()
+            val key = volume to number
+            if ((preferred[key]?.priority ?: Int.MAX_VALUE) > row.priority) preferred[key] = row
+        }
+        chapters.addAll(preferred.values.map { it.chapter })
+        return if (volumes.values.any { it.size > 1 }) {
+            chapters.sortedWith(compareBy<ComicChapter> { it.volume?.toFloatOrNull() ?: Float.MAX_VALUE }
+                .thenBy { it.volume }.thenBy { it.order })
+        } else chapters.sortedBy { it.order }
+    }
+
     override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> =
         withContext(Dispatchers.IO) {
             try {
                 // 第九轮：官方 API 条目——章节列表按官方 feed 拉取（中→英优先）
                 val officialId = officialUuid(bookId)
                 if (officialId != null) {
-                    val chapters = ArrayList<ComicChapter>()
-                    val bestByNumber = LinkedHashMap<Float, Pair<Int, ComicChapter>>()
-                    var offset = 0
-                    val pageSize = 500
-                    var numberedCount = 0
-                    var externalCount = 0
-                    do {
-                        val feed = apiGet(
-                            "$OFFICIAL_API/manga/$officialId/feed?translatedLanguage%5B%5D=zh" +
-                                "&translatedLanguage%5B%5D=zh-hk" +
-                                "&translatedLanguage%5B%5D=en" +
-                                "&order%5Bchapter%5D=asc&limit=$pageSize&offset=$offset" +
-                                "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive" +
-                                "&contentRating%5B%5D=erotica"
-                        ) ?: return@withContext SourceResult.Error(
-                            SourceException.NetworkError(tr("MangaDex 官方 API 不可达"))
-                        )
-                        val data = feed.optJSONArray("data") ?: break
-                        for (i in 0 until data.length()) {
-                            val item = data.optJSONObject(i) ?: continue
-                            val attrs = item.optJSONObject("attributes") ?: continue
-                            val chapterId = item.optString("id")
-                            val num = attrs.optDouble("chapter", Double.NaN)
-                            if (chapterId.isBlank()) continue
-                            val numbered = !num.isNaN()
-                            val key = if (numbered) num.toFloat() else (offset + i).toFloat()
-                            val label = if (!numbered) {
-                                "单话"
-                            } else if (key == key.toLong().toFloat()) {
-                                "第${key.toLong()}话"
-                            } else {
-                                "第$key 话"
-                            }
-                            val chapter = ComicChapter(
-                                id = "mdapich:$officialId:$chapterId:$key",
-                                title = attrs.optString("title", "").ifBlank { label },
-                                order = key
-                            )
-                            if (numbered) {
-                                numberedCount++
-                                val languageRank = when (attrs.optString("translatedLanguage").lowercase()) {
-                                    "zh", "zh-hans" -> 0
-                                    "zh-hk", "zh-tw" -> 1
-                                    "en" -> 2
-                                    else -> 3
-                                }
-                                val external = !attrs.isNull("externalUrl") &&
-                                    attrs.optString("externalUrl").isNotBlank()
-                                if (external) externalCount++
-                                val rank = languageRank + (if (external) 10 else 0)
-                                val current = bestByNumber[key]
-                                if (current == null || rank < current.first) {
-                                    bestByNumber[key] = rank to chapter
-                                }
-                            } else {
-                                chapters.add(chapter)
-                            }
-                        }
-                        offset += data.length()
-                        if (data.length() < pageSize || offset >= feed.optInt("total", offset)) break
-                    } while (offset < 10000)
-                    chapters.addAll(bestByNumber.values.map { it.second })
-                    chapters.sortBy { it.order }
-                    // 章节全为外链（如 One Piece 全卷外链 MangaPlus）时，阅读/下载
-                    // 每章都要走镜像回退；在列表加载时就定位一次镜像 slug 并缓存，
-                    // 后续各章直接复用，同时把"镜像没有该作品"提前暴露。
-                    if (numberedCount > 0 && externalCount >= numberedCount) {
-                        runCatching { mirrorSlugFor(officialId) }
-                    }
+                    val chapters = officialChapters(officialId)
                     Log.i(TAG, "official chapters for $officialId -> ${chapters.size}")
                     return@withContext SourceResult.Success(chapters)
                 }
-                val mirrorHtml = runCatching { getHtml("$BASE/manga/$bookId") }
-                val blocks = mirrorHtml.getOrNull()?.let { Jsoup.parse(it).select("ul.chapter-list-item") }
-                    ?: emptyList()
+                val blocks = Jsoup.parse(getHtml("$BASE/manga/$bookId")).select("ul.chapter-list-item")
                 if (blocks.isEmpty()) {
-                    val officialFallback = synchronized(mirrorToOfficialCache) {
-                        mirrorToOfficialCache[bookId]
-                    }
-                    if (officialFallback != null) {
-                        return@withContext getChapters(officialFallback)
-                    }
-                    mirrorHtml.exceptionOrNull()?.let { throw it }
-                    return@withContext SourceResult.Success(emptyList())
+                    return@withContext SourceResult.Error(SourceException.ParseError(tr("MangaDex 未返回章节目录")))
                 }
 
                 // 语言优先级：中 > 英 > 其余按章节数从多到少
@@ -752,8 +751,11 @@ class MangaDexSource(
                 }
 
                 val chapters = byNumber.values.sortedBy { it.order }
+                if (chapters.isEmpty()) throw SourceException.ParseError(tr("MangaDex 未返回章节目录"))
                 Log.i(TAG, "chapters for $bookId -> ${chapters.size}")
                 SourceResult.Success(chapters)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SourceException) {
                 Log.e(TAG, "chapters failed: ${e.message}", e)
                 SourceResult.Error(e)
@@ -769,12 +771,10 @@ class MangaDexSource(
     override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> =
         withContext(Dispatchers.IO) {
             try {
-                // 第九轮：官方 API 章节（mdapich:<uuid>）——at-home 接口取图；
-                // 无图（章节为 externalLink/无中文英文托管源）时回退镜像：
-                // 按标题搜镜像拿 slug → 镜像章节列表找同号章节 → 镜像 read 页直链
+                // Only a 404 for a listed hosted file can use legacy recovery.
                 if (chapterId.startsWith("mdapich:")) {
                     val parts = chapterId.removePrefix("mdapich:").split(':')
-                    // 旧版 ID 只有章节 UUID；新版同时携带作品 UUID，供外链章节回退镜像。
+                    // 旧版 ID 只有章节 UUID；新版同时携带作品 UUID，便于核对缺图章节。
                     val mangaUuid = parts.getOrNull(0).takeIf { parts.size >= 3 }
                     val chapterUuid = parts.getOrNull(if (mangaUuid == null) 0 else 1).orEmpty()
                     val chapterNum = parts.getOrNull(if (mangaUuid == null) 1 else 2)?.toFloatOrNull()
@@ -783,21 +783,30 @@ class MangaDexSource(
                     if (officialImagesAvailable(images)) {
                         return@withContext SourceResult.Success(images)
                     }
-                    // Saved chapters from older versions may carry only the chapter UUID.
-                    val metadata = if (mangaUuid == null || chapterNum == null) {
-                        apiGet("$OFFICIAL_API/chapter/$chapterUuid")?.optJSONObject("data")
-                    } else null
-                    val mangaId = mangaUuid ?: metadata?.optJSONArray("relationships")?.let { rels ->
+                    // The chapter can become external or unavailable after the
+                    // catalogue is cached. Revalidate identity and access for every
+                    // ID format before attempting a missing-file recovery.
+                    val metadata = apiGet("$OFFICIAL_API/chapter/$chapterUuid")?.optJSONObject("data")
+                        ?: throw SourceException.ParseError(tr("无法确认章节状态，请刷新目录"))
+                    val attrs = metadata.optJSONObject("attributes")
+                        ?: throw SourceException.ParseError(tr("无法确认章节状态，请刷新目录"))
+                    val external = attrs.optString("externalUrl").trim()
+                    if (attrs.optBoolean("isUnavailable") || (external.isNotBlank() && external != "null") ||
+                        (!attrs.isNull("pages") && attrs.optInt("pages") <= 0)) {
+                        throw SourceException.ParseError(tr("该章节需在源站阅读"))
+                    }
+                    val mangaId = metadata.optJSONArray("relationships")?.let { rels ->
                         (0 until rels.length()).firstNotNullOfOrNull { i ->
                             rels.optJSONObject(i)?.takeIf { it.optString("type") == "manga" }?.optString("id")
                         }
                     }
-                    val number = chapterNum ?: metadata?.optJSONObject("attributes")
-                        ?.optString("chapter")?.toFloatOrNull()
-                    // 回退镜像：uuid→标题桥接表 → 镜像搜索 → 同号章节
-                    val fallback = if (!mangaId.isNullOrBlank() && number != null) {
-                        mirrorFallbackImages(mangaId, number)
-                    } else emptyList()
+                    val number = attrs.optString("chapter").toFloatOrNull()
+                    if (mangaId.isNullOrBlank() || number == null || !number.isFinite() ||
+                        (mangaUuid != null && mangaUuid != mangaId) || (chapterNum != null && chapterNum != number) ||
+                        metadata.optString("id", chapterUuid) != chapterUuid) {
+                        throw SourceException.ParseError(tr("源站章节已变化，请刷新目录"))
+                    }
+                    val fallback = mirrorFallbackImages(mangaId, number)
                     Log.i(TAG, "mirror fallback for $chapterUuid ch$chapterNum -> ${fallback.size}")
                     return@withContext if (fallback.isEmpty()) {
                         SourceResult.Error(
@@ -812,16 +821,15 @@ class MangaDexSource(
                     return@withContext SourceResult.Error(SourceException.ParseError(tr("章节标识无效")))
                 }
                 val doc = Jsoup.parse(getHtml("$BASE/$path", referer = true))
-                val images = doc.select("img[src]").mapNotNull { img ->
-                    val src = img.attr("src").trim()
-                    if (src.startsWith("http") && src.contains("/chapter/")) src else null
-                }
+                val images = mirrorPages(doc)
                 Log.i(TAG, "chapter images $chapterId -> ${images.size}")
                 if (images.isEmpty()) {
                     SourceResult.Error(SourceException.ParseError(tr("该章节没有可读取的图片")))
                 } else {
                     SourceResult.Success(images)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SourceException) {
                 Log.e(TAG, "chapter images failed: ${e.message}", e)
                 SourceResult.Error(e)
@@ -876,7 +884,7 @@ class MangaDexSource(
             val a = li.selectFirst("a[href^=/read/]") ?: continue
             val text = a.text().trim()
             val href = a.attr("href").trim('/')
-            if (href.isBlank()) continue
+            if (!href.startsWith("read/$slug/")) continue
             out[num] = ComicChapter(
                 id = href,
                 title = text.ifBlank { "第${numStr}话" },

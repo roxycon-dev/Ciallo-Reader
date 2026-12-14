@@ -17,31 +17,51 @@ function __cialloDiscoverCompletedLabel(label) {
 }
 function __cialloDiscoverKind(label) {
     const text = String(label || '');
-    if (/更新|latest|recent updates|recently updated/i.test(text)) return 'updates';
-    if (/热议|熱議|讨论|討論|discussion|comments/i.test(text)) return 'discussion';
-    if (/点击|點擊|阅读量|閱讀量|views|clicks/i.test(text)) return 'clicks';
-    if (/榜|排行|热门|熱門|人气|人氣|飙升|飆升|完结|完結|新作|新书|新書|上架|popular|ranking|trending|hot|completed|new releases|recently added/i.test(text)) return 'ranking';
+    // "最新上架" (new titles) and "最近更新" (updates) are different source orders.
+    if (/点击|點擊|阅读量|閱讀量|\b(?:views|clicks)\b/i.test(text)) return 'clicks';
+    if (/热议|熱議|讨论|討論|\b(?:discussion|comments)\b/i.test(text)) return 'discussion';
+    if (/推荐|推薦|精选|精選|优选|優選|必看|\b(?:recommend(?:ed|ations?)?|featured|picks)\b/i.test(text) &&
+        !/榜|排行/i.test(text)) return 'recommend';
+    // Keep random routes visible under their own names, but never promote them to
+    // curated picks, including via the unnamed-group fallback for home sections.
+    if (/随机|隨機|\brandom\b/i.test(text)) return 'random';
+    if (/榜|排行|热门|熱門|热度|熱度|人气|人氣|飙升|飆升|上升最快|新作|新书|新書|上架|畅销|暢銷|最多喜歡|最多喜欢|\b(?:popular|ranking|trending|hot|new releases|recently added)\b/i.test(text) ||
+        __cialloDiscoverCompletedLabel(text)) return 'ranking';
+    if (/更新|最新|时间倒序|時間倒序|\b(?:latest|recent updates|recently updated|new uploads|date added)\b/i.test(text)) return 'updates';
     return null;
+}
+function __cialloDiscoverRange(feed) {
+    if (feed.kind === 'updates') return '最新';
+    const label = String(feed.label || '');
+    if (feed.kind === 'clicks' || feed.kind === 'discussion') return /榜|排行/.test(label) ? '热门' : null;
+    if (feed.kind !== 'ranking') return null;
+    if (__cialloDiscoverCompletedLabel(label)) return '完结';
+    if (/飙升|飆升|上升最快|\b(?:rising|trending)\b/i.test(label)) return '飙升';
+    if (/新作|新书|新書|上架|\b(?:new|recently added)\b/i.test(label)) return '新作';
+    // A curated recommendation list, sales or favorites list isn't a popularity metric.
+    if (/推荐|推薦|畅销|暢銷|收藏|最多喜歡|最多喜欢/i.test(label)) return null;
+    return '热门';
+}
+function __cialloDiscoverUsable(label) {
+    return !/账号|帐号|帳號|登录|登入|注册|註冊|\b(?:account|login|register|sign in)\b/i.test(String(label || ''));
+}
+function __cialloDiscoverHash(text) {
+    let hash = 2166136261;
+    for (let n = 0; n < text.length; n++) hash = Math.imul(hash ^ text.charCodeAt(n), 16777619);
+    return (hash >>> 0).toString(16);
 }
 function __cialloCategoryKey(part, target) {
     const a=target.attributes||{};
     const text=JSON.stringify([target.page,a.param??null,a.category??a.keyword??'',a.options??[]]);
-    let hash=2166136261;
-    for(let n=0;n<text.length;n++)hash=Math.imul(hash^text.charCodeAt(n),16777619);
-    return 'dynamic:'+part+':'+(hash>>>0).toString(16);
+    return 'dynamic:'+part+':'+__cialloDiscoverHash(text);
 }
 function __cialloDiscoverCapabilities(feeds) {
     const result = {};
     const add = (kind, range) => { if (kind && range) (result[kind] ||= []).includes(range) || result[kind].push(range); };
     for (const f of feeds) {
         const text = String(f.label || '');
-        if (f.kind === 'updates') add('updates', '最新');
-        if (f.kind === 'ranking') {
-            if (/热门|熱門|人气|人氣|popular|hot|总|總|all/i.test(text) || !/飙升|飆升|rising|trending|新作|新书|新書|上架|new|完结|完結|completed/i.test(text)) add('ranking', '热门');
-            if (/飙升|飆升|rising|trending/i.test(text)) add('ranking', '飙升');
-            if (/新作|新书|新書|上架|new|recent add/i.test(text)) add('ranking', '新作');
-            if (__cialloDiscoverCompletedLabel(text)) add('ranking', '完结');
-        }
+        const range = __cialloDiscoverRange(f);
+        if (range) add(f.kind === 'updates' ? 'updates' : 'ranking', range);
         if (['discussion', 'clicks'].includes(f.kind)) {
             for (const [range, pattern] of Object.entries(f.kind === 'discussion' ?
                 {'24h':/24h|24小时|24小時|日|day/i,'7d':/7d|7天|周|週|week/i,'30d':/30d|30天|月|month/i} :
@@ -51,21 +71,107 @@ function __cialloDiscoverCapabilities(feeds) {
     }
     return result;
 }
+function __cialloDiscoverDefinitions(definitions, category) {
+    return (Array.isArray(definitions) ? definitions : []).filter(o => o &&
+        !(o.notShowWhen || []).includes(category) && (!(o.showWhen || []).length || o.showWhen.includes(category)));
+}
+function __cialloDiscoverDefault(o) {
+    const value = o.default ?? o.defaultValue ?? __cialloDiscoverOption((o.options || [])[0]).value;
+    return Array.isArray(value) ? JSON.stringify(value) : value == null ? null : String(value);
+}
+// Some sources expose their leaderboards only as a named category plus option lists,
+// not through categoryComics.ranking. Keep source option *values* opaque, including "".
+function __cialloDiscoverCategoryFeeds(src, feeds, category, definitions) {
+    const name = category.category;
+    const ranking = category.param === 'ranking' || /^(?:排行(?:榜)?|排行榜单|rankings?)$/i.test(name);
+    const all = /^(?:全部(?:漫画|漫畫)?|all)$/i.test(name) ||
+        (src.key === 'jm' && String(category.param) === '0');
+    function offer(label, kind, options) {
+        if (!label || !kind) return;
+        const key = JSON.stringify([name, category.param, options]);
+        const id = 'sort:' + __cialloDiscoverHash(key);
+        if (feeds.some(f => f.id === id)) return;
+        const feed = {id, label, kind, type:'categoryFeed'};
+        // A restored id is matched against today's declared choices. No serialized path,
+        // category parameter or JavaScript expression from a request is ever executed.
+        Object.defineProperty(feed, 'route', {value:{categoryId:category.id, options}});
+        feeds.push(feed);
+    }
+    const defs = __cialloDiscoverDefinitions(definitions, name);
+    if (ranking) {
+        let combinations = [[]];
+        for (const definition of defs) {
+            const choices = (definition.options || []).map(__cialloDiscoverOption);
+            if (!choices.length || combinations.length * choices.length > 64) return;
+            combinations = combinations.flatMap(prefix => choices.map(c => [...prefix, c]));
+        }
+        for (const choices of combinations) {
+            const label = choices.map(o => o.label).join(' · ') || category.label;
+            offer(label, 'ranking', choices.map(o => o.value));
+        }
+    } else if (all) {
+        const defaults = defs.map(__cialloDiscoverDefault);
+        defs.forEach((d, i) => {
+            // "已完结" in a status selector is a filter, never a leaderboard.
+            const choices = (d.options || []).map(__cialloDiscoverOption);
+            if (choices.some(o => /^(?:连载中?|連載中?|已?完[结結]|ongoing|completed)$/i.test(o.label))) return;
+            for (const choice of choices) {
+                let label = choice.label;
+                if (/正序|升序|old to new/i.test(label)) continue;
+                if (/^时间倒序$/.test(label) && /datetime_updated/.test(choice.value)) label = '最新更新';
+                if (/^热度倒序$/.test(label)) label = '热门';
+                if (/^收藏$/.test(label)) label = '收藏榜';
+                if (src.key === 'jm' && feeds.some(f => f.type === 'ranking' && f.value === choice.value)) continue;
+                const options = defaults.slice();
+                options[i] = choice.value;
+                offer(label, __cialloDiscoverKind(label), options);
+            }
+        });
+    } else if (/^(?:最近更新|热门漫画|熱門漫畫|每週必看|每周必看|最新更新|推荐|推薦)$/.test(name)) {
+        // A date-dependent optionLoader (e.g. weekly picks) runs only on explicit page load.
+        offer(category.label, __cialloDiscoverKind(category.label), null);
+    }
+}
+function __cialloDiscoverFinalize(src, catalog) {
+    for (const f of catalog.feeds) f.range = __cialloDiscoverRange(f);
+    catalog.capabilities = { ...__cialloDiscoverCapabilities(catalog.feeds), ...(src.discover?.capabilities || {}) };
+    return catalog;
+}
 function __cialloDiscoverCatalog(src) {
     const feeds = [];
     const sections = Array.isArray(src.explore) ? src.explore : [];
     sections.forEach((s, index) => {
-        if (s && !/账号|帳號|登录|登入|account|login/i.test(s.title || '') && (typeof s.load === 'function' || typeof s.loadNext === 'function'))
-            feeds.push({ id: 'explore:' + index, label: s.title || '原站推荐', kind: __cialloDiscoverKind(s.title), type: s.type || 'singlePageWithMultiPart' });
+        if (!s || s.__cialloUnavailable || !__cialloDiscoverUsable(s.title) ||
+            !(typeof s.load === 'function' || typeof s.loadNext === 'function')) return;
+        let label = String(s.title || '').trim() || '首页', kind = __cialloDiscoverKind(label);
+        // The WNACG compatibility wrapper supplies the *container* title, not a
+        // recommendation from the site. Only its actual returned groups can prove that.
+        if (src.key === 'wnacg' && s.type === 'multiPartPage') { label = '首页'; kind = null; }
+        if (src.key === 'hitomi' && label === 'hitomi.la') { label = '最新收录'; kind = 'updates'; }
+        if (src.key === 'ehentai' && /\bwatched\b/i.test(label)) kind = 'personal';
+        if (src.key === 'picacg' && /\b(?:H24|D7|D30)\b/i.test(label)) kind = 'ranking';
+        feeds.push({ id:'explore:' + index, label, kind, type:s.type || 'singlePageWithMultiPart' });
     });
     const ranking = src.categoryComics && src.categoryComics.ranking;
-    if (ranking && !ranking.__cialloUnavailable && (typeof ranking.load === 'function' || typeof ranking.loadNext === 'function' || typeof ranking.loadWithNext === 'function')) {
-        const options = Array.isArray(ranking.options) ? ranking.options : Object.entries(ranking.options || {}).map(([value, label]) => ({ value, label }));
+    if (ranking && !ranking.__cialloUnavailable &&
+        (src.category?.enableRankingPage !== false || Object.keys(ranking.options || {}).length > 0) &&
+        (typeof ranking.load === 'function' || typeof ranking.loadNext === 'function' || typeof ranking.loadWithNext === 'function')) {
+        const options = Array.isArray(ranking.options) ? ranking.options :
+            Object.entries(ranking.options || {}).map(([value, label]) => ({ value, label }));
         (options.length ? options : ['-原站排行']).forEach(raw => {
             const o = __cialloDiscoverOption(raw);
-            feeds.push({ id: 'ranking:' + o.value, label: o.label,
-                kind: 'ranking', type: 'ranking', value: o.value });
+            const kind = src.key === 'nhentai' && o.value === 'date' ? 'updates' : 'ranking';
+            if (!__cialloDiscoverUsable(o.label) || feeds.some(f => f.id === 'ranking:' + o.value)) return;
+            feeds.push({ id:'ranking:' + o.value, label:o.label, kind, type:'ranking', value:o.value });
         });
+    }
+    if (src.key === 'picacg') {
+        // H24, D7 and D30 have two names for the same leaderboard endpoint. Show it once.
+        for (let i = feeds.length - 1; i >= 0; --i) {
+            const alias = /^Picacg (H24|D7|D30)$/i.exec(feeds[i].label);
+            const target = alias && feeds.find(f => f.id === 'ranking:' + alias[1]);
+            if (target) { target.legacyId = feeds[i].id; feeds.splice(i, 1); }
+        }
     }
     const categories = [];
     const parts = src.category && Array.isArray(src.category.parts) ? src.category.parts : [];
@@ -93,9 +199,36 @@ function __cialloDiscoverCatalog(src) {
     }
     const statusOptions = Array.isArray(src.categoryComics?.optionList) ? src.categoryComics.optionList.flatMap(d => (d.options || []).map(__cialloDiscoverOption)) : [];
     const statuses = statusOptions.filter(o => /^(连载|連載|连载中|連載中|完结|完結|已完结|已完結|ongoing|publishing|completed|finished)$/i.test(o.label)).map(o => /完结|完結|completed|finished/i.test(o.label) ? '完结' : '连载');
-    return { feeds, categories, statuses: [...new Set(statuses)], capabilities: { ...__cialloDiscoverCapabilities(feeds), ...(src.discover?.capabilities || {}) }, dynamicCategories: dynamic, hasCategoryLoader: !!(src.categoryComics &&
-        (typeof src.categoryComics.load === 'function' || typeof src.categoryComics.loadNext === 'function')),
-        explicit: !!(src.discover && typeof src.discover.load === 'function') };
+    const hasCategoryLoader = !!(src.categoryComics &&
+        (typeof src.categoryComics.load === 'function' || typeof src.categoryComics.loadNext === 'function'));
+    if (hasCategoryLoader) {
+        for (const c of categories) {
+            if (c.itemType !== 'category') continue;
+            if (typeof src.categoryComics.optionLoader === 'function' && /^排行榜?$/.test(c.category)) continue;
+            __cialloDiscoverCategoryFeeds(src, feeds, c, src.categoryComics.optionList);
+        }
+    }
+    // Prefer a real homepage over a source's technical fallback "latest" entry.
+    const home = feeds.findIndex(f => (f.kind === 'recommend' && f.type !== 'categoryFeed') ||
+        (src.key === 'wnacg' && f.type === 'multiPartPage'));
+    if (home > 0) feeds.unshift(feeds.splice(home, 1)[0]);
+    return __cialloDiscoverFinalize(src, { feeds, categories, statuses:[...new Set(statuses)],
+        dynamicCategories:dynamic, hasCategoryLoader, explicit:typeof src.discover?.load === 'function' });
+}
+async function __cialloDiscoverDirectory(src) {
+    const catalog = __cialloDiscoverCatalog(src);
+    const api = src.categoryComics;
+    if (catalog.hasCategoryLoader && typeof api.optionLoader === 'function') {
+        for (const category of catalog.categories) {
+            // Only statically defined option loaders for known public ranking selectors.
+            if ((src.key === 'mxs' && category.category === '排行榜') ||
+                (src.key === 'jm' && String(category.param) === '0' && category.category === '最新A漫')) {
+                const defs = await api.optionLoader.call(src, category.category, category.param);
+                __cialloDiscoverCategoryFeeds(src, catalog.feeds, category, defs);
+            }
+        }
+    }
+    return __cialloDiscoverFinalize(src, catalog);
 }
 async function __cialloDiscoverDynamicCategories(src, catalog) {
     const cached = src.__cialloDynamicCategories;
@@ -140,7 +273,37 @@ function __cialloDiscoverPagination(value, q, paged) {
     const populated = __cialloDiscoverParts(value, '').some(p => p.comics.length);
     return { nextCursor: null, hasMore: populated && (max == null || Number(max) > q.page) };
 }
+function __cialloDiscoverSelect(feeds, q) {
+    const desired = String(q.dimension || '').toLowerCase();
+    const available = feeds.filter(f => {
+        if (desired === 'updates') return f.kind === desired;
+        if (desired === 'ranking') return f.kind !== 'updates' && __cialloDiscoverRange(f) === q.range;
+        return f.kind === desired && __cialloDiscoverCapabilities([f])[desired]?.includes(q.range);
+    });
+    if (desired === 'ranking' && q.range === '热门') {
+        const best = available.find(f => /^(?:热门|熱門|热门漫画|熱門漫畫|人气榜|人氣榜|最高人气|popular(?: all)?)$/i.test(f.label)) ||
+            available.find(f => /总|總|历史|歷史|\ball\b/i.test(f.label));
+        if (best) return best;
+    }
+    return available[0];
+}
+function __cialloDiscoverPart(parent, part, src) {
+    let label = String(part.title || '').trim();
+    if (!label || !__cialloDiscoverUsable(label)) return null;
+    // These legacy home buckets are genres, not a date/score order. The real
+    // global sorts come from the "全部" category's sort selector.
+    if (src.key === 'manwaba') {
+        const names = { '热门':'首页', '最新完整版':'古风', '最新更新':'玄幻', '热门收藏':'校园' };
+        if (Object.prototype.hasOwnProperty.call(names, label)) label = names[label];
+    }
+    if ((src.key === 'copy_manga' || src.key === 'copy_manga_multi_accounts') && label === '最新') label = '最新上架';
+    const id = 'part:' + parent.id.split(':')[1] + ':' + __cialloDiscoverHash(label);
+    return {id, label, type:'part', kind:__cialloDiscoverKind(label)};
+}
 async function __cialloDiscover(src, q) {
+    // Genre filters are local to a named list. Never replace an explicit leaderboard
+    // with a category's default (usually latest) and keep its leaderboard heading.
+    if (q.feedId && q.feedId !== 'native' && q.categoryIds?.length) q = {...q, categoryIds:[]};
     if (Array.isArray(q.categoryIds) && q.categoryIds.length > 1) {
         const saved = q.cursor ? JSON.parse(q.cursor) : {};
         const next = {}, entries = []; let catalog;
@@ -155,18 +318,46 @@ async function __cialloDiscover(src, q) {
             supported:true,native:true,hasMore:Object.values(next).some(v=>v!==false),nextCursor:JSON.stringify(next)};
     }
     if (q.categoryIds && q.categoryIds.length === 1) q = {...q,feedId:null,categoryId:q.categoryIds[0]};
-    const catalog = __cialloDiscoverCatalog(src);
+    const catalog = await __cialloDiscoverDirectory(src);
+    const unavailable = notice => ({supported:false, entries:[], hasMore:false, catalog, notice});
     if (q.catalogOnly) return q.resolveDynamic ? await __cialloDiscoverDynamicCategories(src, catalog) : catalog;
-    if (src.discover && typeof src.discover.load === 'function' && !q.feedId && !q.categoryId) {
+    if (src.key === 'picacg' && !src.isLogged) return unavailable('该源需要登录：请在书源管理中登录');
+    if (catalog.explicit && !q.feedId && !q.categoryId) {
         const result = await src.discover.load.call(src, q);
         return { ...result, catalog };
     }
-    let result, label, paged, kind, appliedStatus = null, categoryTags = [];
-    // Request native status routes before filtering; an unknown status is never treated as completed/ongoing.
-    if (q.status && !q.categoryId && !(src.discover && !q.feedId)) {
+    const native = !!q.feedId || !!q.categoryId;
+    const desired = String(q.dimension || '').toLowerCase();
+    const recommendationsOnly = q.feedId === 'recommend';
+    const partKey = /^part:(\d+):[0-9a-f]+$/.exec(q.feedId || '');
+    let result, label, paged, kind, feed, appliedStatus = null, categoryTags = [];
+    // Prefer a server status route only on a free category query, never over a named list.
+    if (q.status && !q.categoryId && !q.feedId && desired !== 'ranking') {
         const pattern = q.status === '完结' ? /^(完结|完結|已完结|已完結|completed|finished)$/i : /^(连载|連載|连载中|連載中|ongoing|publishing)$/i;
         const route = catalog.categories.find(c => pattern.test(c.label));
-        if (route) q = {...q,feedId:null,categoryId:route.id};
+        if (route) q = {...q, categoryId:route.id};
+    }
+    if (!q.categoryId) {
+        if (partKey) {
+            feed = catalog.feeds.find(f => f.id === 'explore:' + partKey[1]);
+        } else if (recommendationsOnly) {
+            feed = catalog.feeds.find(f => f.kind === 'recommend' && f.type !== 'categoryFeed') ||
+                catalog.feeds.find(f => !f.kind && /multiPart|mixed/i.test(f.type)) ||
+                catalog.feeds.find(f => f.kind === 'recommend');
+        } else if (q.feedId === 'native') {
+            feed = catalog.feeds.find(f => f.kind !== 'personal');
+            if (!feed && catalog.dynamicCategories) await __cialloDiscoverDynamicCategories(src, catalog);
+            if (!feed && catalog.categories.length) return __cialloDiscover(src, { ...q, feedId:null, categoryId:catalog.categories[0].id });
+        } else if (q.feedId) {
+            feed = catalog.feeds.find(f => f.id === q.feedId || f.legacyId === q.feedId);
+        } else {
+            feed = __cialloDiscoverSelect(catalog.feeds, q) ||
+                catalog.feeds.find(f => (!f.kind || f.kind === 'recommend') && /multiPart|mixed/i.test(f.type));
+        }
+        if (!feed) return unavailable(recommendationsOnly ? '该站未提供独立推荐' :
+            q.feedId ? '原站栏目已变化，请重新选择' : '该站未提供当前榜单或时间范围');
+        if (feed.kind === 'personal' && !src.isLogged) return unavailable('该源需要登录：请在书源管理中登录');
+        if (feed.route) q = {...q, categoryId:feed.route.categoryId};
     }
     if (q.categoryId) {
         if (String(q.categoryId).startsWith('dynamic:')) await __cialloDiscoverDynamicCategories(src, catalog);
@@ -177,12 +368,10 @@ async function __cialloDiscover(src, q) {
             return { supported: false, entries: [], catalog, notice: '该书源未实现分类加载接口' };
         const optionDefinitions = typeof api.optionLoader === 'function' ? await api.optionLoader.call(src, category.category, category.param)
             : typeof api.optionList === 'function' ? await api.optionList.call(src, category.category, category.param) : api.optionList;
-        const definitions = (Array.isArray(optionDefinitions) ? optionDefinitions : []).filter(o => !(o.notShowWhen || []).includes(category.category) && (!(o.showWhen || []).length || o.showWhen.includes(category.category)));
-        const options = category.options && category.options.length ? category.options.slice() : definitions.map(o => {
-            const value=o.default ?? o.defaultValue ?? __cialloDiscoverOption((o.options || [])[0]).value;
-            return Array.isArray(value)?JSON.stringify(value):value == null?null:String(value);
-        });
-        definitions.forEach((definition,index) => {
+        const definitions = __cialloDiscoverDefinitions(optionDefinitions, category.category);
+        const options = feed?.route?.options?.slice() ?? (category.options?.length ?
+            category.options.slice() : definitions.map(__cialloDiscoverDefault));
+        if (!feed?.route) definitions.forEach((definition,index) => {
             const choices=(definition.options||[]).map(__cialloDiscoverOption);
             const statusPattern=q.status === '完结' ? /^(完结|完結|已完结|已完結|completed|finished)$/i : q.status === '连载' ? /^(连载|連載|连载中|連載中|ongoing|publishing)$/i : null;
             const statusChoice=statusPattern && choices.find(o=>statusPattern.test(o.label));
@@ -207,28 +396,12 @@ async function __cialloDiscover(src, q) {
             result = paged === 'cursor' ? await api.loadNext.call(src, category.category, category.param, options, q.cursor ?? null)
                 : await api.load.call(src, category.category, category.param, options, q.page, q.cursor ?? null);
         }
-        label = [category.label, ...definitions.map((d,i)=>(d.options||[]).map(__cialloDiscoverOption).find(o=>String(o.value)===String(options[i]))?.label).filter(value=>value && !/^(全部|All)$/i.test(value))].join(' · '); kind = 'native'; categoryTags = [category.label];
+        label = feed?.label || [category.label, ...definitions.map((d,i)=>(d.options||[]).map(__cialloDiscoverOption)
+            .find(o=>String(o.value)===String(options[i]))?.label).filter(value=>value && !/^(全部|All)$/i.test(value))].join(' · ');
+        kind = feed?.kind || 'native';
+        if (!feed) categoryTags = [category.label];
     } else {
-        let feed = q.feedId && q.feedId !== 'native' ? catalog.feeds.find(f => f.id === q.feedId) : null;
-        const desired = String(q.dimension || '').toLowerCase();
-        if (!feed && q.feedId === 'native') {
-            feed = catalog.feeds[0];
-            if (!feed && catalog.dynamicCategories) await __cialloDiscoverDynamicCategories(src, catalog);
-            if (!feed && catalog.categories.length) return __cialloDiscover(src, { ...q, feedId: null, categoryId: catalog.categories[0].id });
-        }
-        if (!feed && !q.feedId && desired === 'ranking') {
-            const rangePattern = { '热门': /热门|熱門|人气|人氣|popular|hot|总|總|all/i, '飙升': /飙升|飆升|rising|trending/i,
-                '新作': /新作|新书|新書|上架|new|recent add/i, '完结': /完结|完結|completed/i }[q.range];
-            feed = catalog.feeds.find(f => f.kind === 'ranking' && rangePattern && rangePattern.test(f.label) &&
-                (q.range !== '完结' || __cialloDiscoverCompletedLabel(f.label)));
-            if (!feed && q.range === '热门') feed = catalog.feeds.find(f => f.type === 'ranking');
-        }
-        if (!feed && !q.feedId) feed = catalog.feeds.find(f => f.kind === desired &&
-            (desired !== 'clicks' || q.range === '总' || ({'日':/日|day/i,'周':/周|週|week/i,'月':/月|month/i}[q.range]?.test(f.label)))) ||
-            catalog.feeds.find(f => /multiPart|singlePageWithMultiPart|mixed/i.test(f.type));
-        if (!feed) return { supported: false, entries: [], catalog };
         label = feed.label; kind = feed.kind;
-        if (__cialloDiscoverCompletedLabel(label)) appliedStatus = '完结';
         if (feed.type === 'ranking') {
             const api = src.categoryComics.ranking;
             paged = typeof api.load === 'function' ? true : 'cursor';
@@ -238,7 +411,7 @@ async function __cialloDiscover(src, q) {
             const section = src.explore[Number(feed.id.split(':')[1])];
             const isPaged = ['multiPageComicList', 'multiPage'].includes(section.type);
             const isMixed = section.type === 'mixed';
-            paged = isMixed ? 'mixed' : isPaged ? (typeof section.load === 'function' ? true : 'cursor') : false;
+            paged = typeof section.load !== 'function' ? 'cursor' : isMixed ? 'mixed' : isPaged;
             if (!paged && q.page > 1) return { entries: [], hasMore: false, supported: true, catalog, origin: label };
             // Venera's actual MultiPageLoadingState starts mixed pages at 1 (despite its 0-based docs).
             // Explicit pageBase:0 remains available for sources that follow the documented contract.
@@ -246,28 +419,49 @@ async function __cialloDiscover(src, q) {
                 : await section.load.call(src, isMixed ? q.page - (section.pageBase === 0 ? 1 : 0) : paged ? q.page : null);
         }
     }
-    let parts = __cialloDiscoverParts(result, label);
-    parts = parts.map(p => ({...p, title: p.title || label}));
-    const observed = __cialloDiscoverCapabilities(parts.map(p=>({label:p.title,kind:__cialloDiscoverKind(p.title)})));
-    for(const [key,ranges] of Object.entries(observed)) catalog.capabilities[key]=Array.from(new Set([...(catalog.capabilities[key]||[]),...ranges]));
-    const native = !!q.feedId || !!q.categoryId;
-    const desired = String(q.dimension || '').toLowerCase();
-    if (!native) {
-        parts = parts.filter(p => (kind === desired || __cialloDiscoverKind(p.title) === desired));
-        if (desired === 'ranking') {
-            const specific = { '飙升': /飙升|飆升|rising|trending/i, '新作': /新作|新书|新書|上架|new|recent add/i, '完结': /完结|完結|completed/i }[q.range];
-            if (specific) parts = parts.filter(p => (specific.test(p.title || '') || specific.test(label || '')) &&
-                (q.range !== '完结' || (!__cialloDiscoverNegativeCompletionLabel(p.title) &&
-                    (__cialloDiscoverCompletedLabel(p.title) || __cialloDiscoverCompletedLabel(label)))));
+    let parts = __cialloDiscoverParts(result, label).map(part => ({...part, title:part.title || label}));
+    let page = __cialloDiscoverPagination(result, q, paged);
+    const grouped = feed && /multiPart|mixed/i.test(feed.type);
+    if (grouped) {
+        // nhentai emits two named sections on page one, then only unlabelled new uploads.
+        // The first-page "Popular Now" must never continue into those newer items.
+        const mixedUploads = src.key === 'nhentai' && feed.type === 'mixed';
+        parts = parts.map(p => {
+            const title = mixedUploads && q.page > 1 && p.title === label ? 'New Uploads' : p.title;
+            return {...p, section:__cialloDiscoverPart(feed, {title}, src)};
+        }).filter(p => p.section).map(p => ({...p, title:p.section.label}));
+        if (q.page === 1) catalog.refreshedParts = 'part:' + feed.id.split(':')[1] + ':';
+        for (const p of parts) {
+            if (p.title !== label && !catalog.feeds.some(f => f.id === p.section.id)) catalog.feeds.push(p.section);
         }
-        // Native time-window names must match the requested window; counts alone cannot certify it.
-        if (desired === 'discussion' || (desired === 'clicks' && q.range !== '总')) {
-            const window = { '24h': /24h|24小时|24小時|日|day/i, '7d': /7d|7天|周|週|week/i,
-                '30d': /30d|30天|月|month/i, '日': /日|day/i, '周': /周|週|week/i, '月': /月|month/i }[q.range];
-            parts = parts.filter(p => window && window.test(p.title + ' ' + label));
+        __cialloDiscoverFinalize(src, catalog);
+        if (partKey) {
+            parts = parts.filter(p => p.section.id === q.feedId);
+            if (!parts.length) return unavailable('原站栏目已变化，请重新选择');
+            label = parts[0].title;
+            kind = parts[0].section.kind;
+        } else if (recommendationsOnly) {
+            const picks = parts.filter(p => p.section.kind === 'recommend');
+            parts = picks.length ? picks : parts.filter(p => !p.section.kind &&
+                (feed.kind === 'recommend' || src.key === 'jm'));
+        } else if (!native) {
+            const selected = __cialloDiscoverSelect(parts.map(p => p.section), q);
+            if (selected) {
+                parts = parts.filter(p => p.section.id === selected.id);
+                label = selected.label;
+                kind = selected.kind;
+            } else if (__cialloDiscoverSelect([feed], q)) {
+                parts = parts.filter(p => (!p.section.kind || p.section.kind === 'recommend') &&
+                    (q.range !== '完结' || !__cialloDiscoverNegativeCompletionLabel(p.title)));
+            } else parts = [];
+        }
+        if (mixedUploads && (partKey || !native) && !parts.some(p => p.title === 'New Uploads'))
+            page = {hasMore:false, nextCursor:null};
+        if (!parts.length && (!native || recommendationsOnly)) {
+            return unavailable(recommendationsOnly ? '该站未提供独立推荐' : '该站未提供当前榜单或时间范围');
         }
     }
-    const page = __cialloDiscoverPagination(result, q, paged);
+    if (__cialloDiscoverCompletedLabel(label)) appliedStatus = '完结';
     let offset = Number(q.offset || 0);
     const entries = parts.flatMap(part => part.comics.filter(c => c && c.id != null && !String(c.id).startsWith('__') && c.title).map(c => {
         offset++;
@@ -275,8 +469,11 @@ async function __cialloDiscover(src, q) {
             : c.tags && typeof c.tags === 'object' ? { ...c.tags, '分类': [...(Array.isArray(c.tags['分类']) ? c.tags['分类'] : []), ...categoryTags] }
             : [...(typeof c.tags === 'string' ? [c.tags] : []), ...categoryTags];
         const providedStatus = typeof c.status === 'string' && !c.status.trim() ? null : c.status;
-        return { ...c, tags, status: providedStatus ?? appliedStatus ?? (/^(完结|完結|completed)$/i.test(categoryTags[0]||'') ? '完结' : /^(连载|連載|ongoing)$/i.test(categoryTags[0]||'') ? '连载' : null), nativeOrder: offset, origin: String(part.title || label),
-            rank: (!native && desired === 'ranking') || kind === 'ranking' ? offset : c.rank ?? null,
+        const completion = __cialloDiscoverNegativeCompletionLabel(part.title) ? null :
+            (__cialloDiscoverCompletedLabel(part.title) ? '完结' : appliedStatus);
+        return { ...c, tags, status: providedStatus ?? completion ?? (/^(完结|完結|completed)$/i.test(categoryTags[0]||'') ? '完结' : /^(连载|連載|ongoing)$/i.test(categoryTags[0]||'') ? '连载' : null), nativeOrder: offset, origin: String(part.title || label),
+            rank: (!native && desired === 'ranking') || kind === 'ranking' ||
+                (kind === 'clicks' && /榜|排行/.test(label)) ? c.rank ?? offset : c.rank ?? null,
             subtitle: c.subtitle ?? c.subTitle ?? null };
     }));
     return { entries, catalog, ...page, supported: native || parts.length > 0, native,

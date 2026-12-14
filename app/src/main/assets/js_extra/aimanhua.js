@@ -6,7 +6,7 @@
 class AiManhua extends ComicSource {
     name = "爱漫画";
     key = "aimanhua";
-    version = "1.0.8";
+    version = "1.0.9";
     minAppVersion = "1.6.0";
     url = "https://www.alipaypay.com";
     baseUrl = "https://www.alipaypay.com";
@@ -21,6 +21,7 @@ class AiManhua extends ComicSource {
 
     abs(value) {
         value = String(value || "").trim();
+        if (!value || /^(?:data|javascript|blob):/i.test(value)) return "";
         if (value.startsWith("//")) return "https:" + value;
         if (/^https?:\/\//.test(value)) return value;
         return this.baseUrl + (value.startsWith("/") ? value : "/" + value);
@@ -44,7 +45,7 @@ class AiManhua extends ComicSource {
         for (const origin of origins) {
             try {
                 const r = await Network.get(origin + path, {...this.headers, "Referer": origin + "/"});
-                if (r.status === 401 || r.status === 403) throw new Error("爱漫画站点访问受限：" + r.status);
+                if ([401,403,407,429,451].includes(r.status)) throw new Error("爱漫画站点访问受限：" + r.status);
                 const finalPath = String(r.url || "").replace(/^https?:\/\/[^/]+/, "");
                 if (workRoute && (r.status === 404 || /^\/err\/(?:comic|chapter)(?:[/?#]|$)/.test(finalPath))) {
                     unavailable++;
@@ -52,6 +53,8 @@ class AiManhua extends ComicSource {
                 }
                 if (r.status !== 200 || !r.body || !String(r.body).trim()) throw new Error("爱漫画页面请求失败：" + r.status);
                 const body = String(r.body);
+                if (/<title[^>]*>\s*(?:Just a moment|Access denied|Forbidden)|\/cdn-cgi\/challenge-platform\//i.test(body))
+                    throw new Error("爱漫画站点访问受限，请在源站确认");
                 if (path.startsWith("/index.php/api/")) JSON.parse(body);
                 else if (!/\bMcpath\s*=/.test(body)) throw new Error("爱漫画返回了无效页面");
                 if (validate) validate(body);
@@ -59,7 +62,7 @@ class AiManhua extends ComicSource {
                 delete this.failedOrigins[origin];
                 return body;
             } catch (error) {
-                if (/访问受限/.test(String(error))) throw error;
+                if (/访问受限|验证|拦截|HTTP (?:401|403|407|429|451)/.test(String(error))) throw error;
                 // A missing title or malformed response is specific to this route, not the entire host.
                 if (!workRoute && !path.startsWith("/index.php/api/")) this.failedOrigins[origin] = Date.now();
                 lastError = error;
@@ -77,10 +80,14 @@ class AiManhua extends ComicSource {
         const parse = body => {
             const json = JSON.parse(body);
             if (json.code !== 1 || !Array.isArray(json.data) || !json.data.length) throw new Error("爱漫画未返回完整章节目录");
+            const seen = new Set();
             return json.data.map(item => {
-            const path = String(item.link || "");
-            if (!new RegExp("^/" + id + "/[0-9]+\\.html$").test(path) || !item.name) throw new Error("爱漫画章节数据不完整");
-            return {path, title: String(item.name), pages: Number(item.pnum), locked: Number(item.price) > 0 || Number(item.vip) > 0 || Number(item.cion) > 0};
+                const path = String(item.link || "");
+                if (!new RegExp("^/" + id + "/[0-9]+\\.html$").test(path) || !item.name || seen.has(path))
+                    throw new Error("爱漫画章节数据不完整");
+                seen.add(path);
+                return {path, title: String(item.name), pages: Number(item.pnum),
+                    locked: [item.price, item.vip, item.cion].some(value => Number(value) > 0)};
             });
         };
         let rows;
@@ -93,15 +100,19 @@ class AiManhua extends ComicSource {
     parseSearch(html) {
         const doc = new HtmlDocument(html);
         try {
-            const comics = [];
+            const comics = [], seen = new Set();
             for (const item of doc.querySelectorAll(".bookList_3 .item")) {
                 const title = item.querySelector("p.title a");
                 const img = item.querySelector("img.cover");
                 const author = item.querySelector("p.tip");
                 if (!title) continue;
-                const id = this.abs(title.attributes.href);
-                this.bookId(id);
-                comics.push(new Comic({id, title: title.text.trim(), cover: img ? this.imageUrl(img.attributes.src) : "", subTitle: author ? author.text.trim() : "", tags: []}));
+                const work = String(title.attributes.href || "").match(/^(?:https:\/\/(?:www\.alipaypay\.com|mh\.iqtao\.cn))?\/(\d+)\.html(?:[?#].*)?$/);
+                if (!work || !title.text.trim() || seen.has(work[1])) continue;
+                seen.add(work[1]);
+                const id = this.abs("/" + work[1] + ".html");
+                comics.push(new Comic({id, title: title.text.trim(),
+                    cover: img ? this.imageUrl(img.attributes["data-src"] || img.attributes.src) : "",
+                    author: author ? author.text.trim() : "", subTitle: author ? author.text.trim() : "", tags: []}));
             }
             if (!comics.length && !doc.querySelector(".bookList_3")) throw new Error("爱漫画未返回搜索页面，请重试");
             return {comics, maxPage: 1};
@@ -112,7 +123,7 @@ class AiManhua extends ComicSource {
     explore = [{title: "最新更新", type: "multiPageComicList",
         load: async page => this.browse("/category/order/updatetime", page)},
         {title: "新作上架", type: "multiPageComicList", load: async page => this.browse("/category/order/addtime", page)},
-        {title: "完结榜", type: "multiPageComicList", load: async page => this.browse("/category/finish/2", page)}];
+        {title: "完结", type: "multiPageComicList", load: async page => this.browse("/category/finish/2", page)}];
 
     category = {title: "爱漫画分类", parts: [{name: "题材", type: "fixed",
         categories: ["全部", "冒险热血", "武侠格斗", "科幻魔幻", "侦探推理", "耽美爱情", "生活漫画"],
@@ -181,7 +192,7 @@ class AiManhua extends ComicSource {
             const status = field(/^状\s*态\s*[:：]\s*/);
             const updateTime = field(/^更新时间\s*[:：]\s*/);
             const tags = doc.querySelectorAll('.info a[href*="/category/tags/"]').map(a => a.text.trim()).filter(Boolean);
-            return {id:book,title:title.text.trim(),cover:cover ? this.imageUrl(cover.attributes.src) : "",author:author || "",status,updateTime,tags};
+            return {id:book,title:title.text.trim(),cover:cover ? this.imageUrl(cover.attributes["data-src"] || cover.attributes.src) : "",author:author || "",status,updateTime,tags};
         } finally { doc.dispose(); }
     }
 
@@ -195,7 +206,7 @@ class AiManhua extends ComicSource {
     parseImages(html, expected) {
         const doc = new HtmlDocument(html);
         try {
-            const images = doc.querySelectorAll("#comicContain img").map(img => this.readerImageUrl(img.attributes["data-src"] || img.attributes.src));
+            const images = doc.querySelectorAll("#comicContain img").map(img => this.readerImageUrl(img.attributes["data-src"] || img.attributes["data-original"] || img.attributes.src));
             if (!images.length) throw new Error("爱漫画未提供正文图片");
             const modern = doc.querySelectorAll("#comicContain .comic-page");
             const key = html.match(/const\s+XOR_KEY\s*=\s*(0x[0-9a-f]+|[0-9]+)/i);
@@ -208,7 +219,8 @@ class AiManhua extends ComicSource {
             } else if (!Number.isInteger(expected) || expected <= 0 || images.length !== expected) {
                 throw new Error("爱漫画章节图片不完整：" + images.length + "/" + expected);
             }
-            if (images.some(url => !/^https?:\/\//.test(url))) throw new Error("爱漫画图片地址无效");
+            if (images.some(url => !/^https?:\/\/[^/?#\s]+\/[^?#\s]/i.test(url)) || new Set(images).size !== images.length)
+                throw new Error("爱漫画章节存在缺页或无效图片");
             return {images};
         } finally { doc.dispose(); }
     }
@@ -231,21 +243,24 @@ class AiManhua extends ComicSource {
                 if (!title) throw new Error("爱漫画详情页面无效");
                 const chapters = {};
                 // API order preserves announcements and half chapters; IDs are not episode numbers.
-                for (const row of rows) chapters[this.abs(row.path)] = row.title;
+                for (const row of rows) if (!row.locked) chapters[this.abs(row.path)] = row.title;
+                if (!Object.keys(chapters).length) throw new Error("该作品全部章节需要源站授权");
                 const description = doc.querySelector(".info p.content");
                 const authorEl = doc.querySelector(".info > p > span.l");
                 const author = authorEl ? authorEl.text.replace(/^作\s*者\s*[:：]\s*/, "").trim() : "";
-                return new ComicDetails({...metadata, title: title.text.trim(), cover: cover ? this.imageUrl(cover.attributes.src) : "", description: description ? description.text.split("\\n")[0].trim() : "", tags: {"作者": author ? [author] : [], "状态": metadata.status ? [metadata.status] : [], "更新": metadata.updateTime ? [metadata.updateTime] : [], "题材": metadata.tags}, chapters, url: this.baseUrl + "/" + id + ".html"});
+                return new ComicDetails({...metadata, title: title.text.trim(), cover: cover ? this.imageUrl(cover.attributes["data-src"] || cover.attributes.src) : "", description: description ? description.text.split("\\n")[0].trim() : "", tags: {"作者": author ? [author] : [], "状态": metadata.status ? [metadata.status] : [], "更新": metadata.updateTime ? [metadata.updateTime] : [], "题材": metadata.tags}, chapters, url: this.baseUrl + "/" + id + ".html"});
             } finally { doc.dispose(); }
         },
         loadEp: async (comicId, epId) => {
             const url = this.abs(epId);
             const match = url.match(/^https:\/\/www\.alipaypay\.com\/(\d+)\/(\d+)\.html$/);
-            if (!match) throw new Error("爱漫画章节链接无效");
+            if (!match || match[1] !== this.bookId(comicId)) throw new Error("爱漫画章节与作品不匹配");
             const row = (await this.catalog(match[1])).find(item => this.abs(item.path) === url);
             if (!row) throw new Error("该章节已不在源站目录中");
             if (row.locked) throw new Error("该章节需要源站授权");
-            return this.parseImages(await this.page(url, html => this.parseImages(html, row.pages)), row.pages);
+            let parsed;
+            const html = await this.page(url, body => { parsed = this.parseImages(body, row.pages); });
+            return parsed || this.parseImages(html, row.pages);
         },
         // Rewrite previously cached proxy URLs as well as newly parsed pages.
         onImageLoad: (url) => ({url: this.readerImageUrl(url), headers: {"User-Agent": this.headers["User-Agent"], "Accept": "image/jpeg"}}),

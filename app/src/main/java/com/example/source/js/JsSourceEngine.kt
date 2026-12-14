@@ -122,7 +122,8 @@ class JsSourceEngine(
         try {
             val raw = quickJs.evaluate<String?>(instrument(code), filename = "call.js")
             if (raw?.contains("\"ok\":false") == true) {
-                Log.w("JsEngine[$sourceKey]", "js error: ${raw.take(400)}")
+                // Adapter exceptions can contain account data, signed URLs or response bodies.
+                Log.w("JsEngine[$sourceKey]", "Source call failed")
             }
             raw
         } catch (e: Exception) {
@@ -548,6 +549,8 @@ class JsSourceEngine(
                     this.title = options.title;
                     this.order = options.order;
                     this.group = options.group;
+                    this.external = options.external;
+                    this.externalUrl = options.externalUrl;
                 }
             }
             class Category {

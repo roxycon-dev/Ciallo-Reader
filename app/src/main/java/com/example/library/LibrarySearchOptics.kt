@@ -55,10 +55,12 @@ import com.example.ui.wenku.rememberWenkuAccessibility
 
 /** One finite sweep per focus entry. Stroke width never participates in field measurement. */
 @Composable
-internal fun Modifier.searchCrystalEdge(focused: Boolean, accent: Color): Modifier {
+internal fun Modifier.searchCrystalEdge(focused: Boolean, accent: Color, twoRows: Boolean = false): Modifier {
     val access = rememberWenkuAccessibility()
     val radius = LocalCardTweaks.current.cornerRadiusDp
-    val shape = remember(radius) { PaperCrystal.Pill.scaledCardCorners(radius) }
+    val shape = remember(radius, twoRows) {
+        (if (twoRows) PaperCrystal.Panel else PaperCrystal.Pill).scaledCardCorners(radius)
+    }
     val animated = access.decorativeMotion && !access.highContrast
     val blend = animateFloatAsState(
         if (focused) 1f else 0f,

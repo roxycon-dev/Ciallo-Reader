@@ -2,7 +2,7 @@
 class Pufei extends ComicSource {
     name = "扑飞漫画";
     key = "pufei";
-    version = "1.0.6";
+    version = "1.0.7";
     minAppVersion = "1.6.0";
     url = "https://www.pufeimh.com";
     baseUrl = "https://www.pufeimh.com";
@@ -89,7 +89,6 @@ class Pufei extends ComicSource {
         return this.discoverRows(page,route[1]==='tags'?'tags':'cid',route[2]);
     }};
     explore = [
-        {title:"热门目录",type:"multiPageComicList",load:async page=>this.discoverRows(page)},
         {title:"点击总榜",type:"multiPageComicList",load:async page=>this.discoverRows(page)}
     ];
     async discoverRows(page,field,value) {
@@ -97,16 +96,28 @@ class Pufei extends ComicSource {
         const raw = await this.json(url);
         const items = this.compact(raw);
         this.rememberSearchLinks(items);
-        const comics = raw.filter(b=>b.name&&b.url).map(b=>({id:this.abs(b.url),title:this.titleText(b.name),
-            cover:b.pic_local?this.abs(b.pic_local):this.abs(b.pic||''),author:b.author||'',
+        const seen = new Set();
+        const comics = raw.filter(b => {
+            if (!this.readableCard(b)) return false;
+            const key = this.pageKey(b.url);
+            if (seen.has(key)) return false;
+            seen.add(key); return true;
+        }).map(b=>({id:this.abs(b.url),title:this.titleText(b.name),
+            cover:b.pic_local || b.pic ? this.abs(b.pic_local || b.pic) : "",author:b.author||'',
             tags:Array.isArray(b.tags)?b.tags:[],status:b.serialize||null,latestChapter:b.chapter_name||null,
             clicks:/^\d+$/.test(String(b.hits))?Number(b.hits):null}));
-        return { comics, maxPage: raw.length === 40 ? null : page };
+        return { comics, maxPage: raw.length === 40 ? Number(page) + 1 : Number(page) };
+    }
+
+    readableCard(book) {
+        return book && String(book.name || "").trim() &&
+            /^https:\/\/(?:www|m)\.pufeimh\.com\/comic\/[^?#\s]+(?:[?#].*)?$/i.test(this.abs(book.url)) &&
+            (book.chapter_nums == null || Number(book.chapter_nums) > 0);
     }
 
     compact(items) {
-        return items.filter(b => b.chapter_nums === undefined || Number(b.chapter_nums) > 0).map(b => [this.titleText(b.name), b.url,
-            b.pic_local ? this.abs(b.pic_local) : this.abs(b.pic || ""), b.author || "", b.chapter_url || "",
+        return items.filter(b => this.readableCard(b)).map(b => [this.titleText(b.name), b.url,
+            b.pic_local || b.pic ? this.abs(b.pic_local || b.pic) : "", b.author || "", b.chapter_url || "",
             b.source_url || ""]);
     }
 
@@ -156,9 +167,10 @@ class Pufei extends ComicSource {
         for (const b of items) {
             if (!b[0].toLowerCase().includes(keyword.toLowerCase()) || !b[1]) continue;
             matched.push(b);
-            if (!unique.has(b[1])) {
-                unique.set(b[1], new Comic({
-                id: this.abs(b[1]), title: b[0], cover: b[2], subTitle: b[3], tags: []
+            const key = this.pageKey(b[1]);
+            if (!unique.has(key)) {
+                unique.set(key, new Comic({
+                id: this.abs(b[1]), title: b[0], cover: b[2], author: b[3], subTitle: b[3], tags: []
                 }));
             }
         }
@@ -201,15 +213,40 @@ class Pufei extends ComicSource {
         if (typeof r === "string") {
             try { r = JSON.parse(r); } catch (_) { return null; }
         }
+        this.checkAccess(r);
         return r && !r.error ? r : null;
     }
 
+    requirePublic(row) {
+        const flags = row && [row.isVip, row.is_vip, row.is_paid, row.is_locked, row.requires_login, row.vip, row.price, row.coin];
+        if (flags?.some(value => value === true || value === "true" || Number(value) > 0)) {
+            const error = new Error("扑飞章节需要源站登录或购买");
+            error.accessDenied = true;
+            throw error;
+        }
+    }
+
+    checkAccess(response) {
+        const blocked = response && ([401,403,407,429,451].includes(Number(response.status)) ||
+            /访问受限|验证|拦截|HTTP (?:401|403|407|429|451)/.test(String(response.error || "")) ||
+            /<title[^>]*>\s*(?:Just a moment|Access denied|Forbidden)|\/cdn-cgi\/challenge-platform\//i
+                .test(String(response.body || "").slice(0,32768)));
+        if (blocked) {
+            const error = new Error("扑飞站点访问受限，请在源站确认");
+            error.accessDenied = true;
+            throw error;
+        }
+    }
+
     async html(url) {
+        if (!/^https:\/\/(?:(?:www|m)\.(?:pufeimh\.com|guoman\.net)|manhuafree\.com)\//i.test(String(url)))
+            throw new Error("扑飞页面链接无效");
         // The host decodes UTF-8/GBK directly; avoid converting the entire HTML
         // through Base64 and the JS byte-buffer bridge on mobile devices.
         const headers = /^https:\/\/(?:www|m)\.guoman\.net\//.test(String(url))
             ? { ...this.headers, "Referer": "https://www.guoman.net/" } : this.headers;
         const r = await this.request(url, headers);
+        this.checkAccess(r);
         if (!r || r.status !== 200 || typeof r.body !== "string" || !r.body.trim()) return null;
         return r.body;
     }
@@ -317,6 +354,7 @@ class Pufei extends ComicSource {
         // Same public AES-CBC contract as pic-v2.js; never execute remote JS.
         const plain = Convert.decryptAesCbc(bytes.slice(16), Convert.encodeUtf8("9S8$vJnU2ANeSRoF"), bytes.slice(0,16));
         const params = JSON.parse(Convert.decodeUtf8(plain));
+        this.requirePublic(params);
         if (!["www.pufeimh.com", "m.pufeimh.com", "www.guoman.net", "m.guoman.net"].includes(params.host) || !Array.isArray(params.images) ||
             !params.images.length ||
             params.images.some(url => typeof url !== "string" || !/^https?:\/\//i.test(url))) return null;
@@ -347,9 +385,13 @@ class Pufei extends ComicSource {
         const book = await this.supplierJson("manga/get?mid=" + mid + "&mode=all");
         if (!book?.title || !Array.isArray(book.chapters) || !book.chapters.length) return null;
         const chapters = {};
-        for (const c of book.chapters) if (c.id && /^\d+$/.test(String(c.id)) && c.attributes?.title)
+        for (const c of book.chapters) {
+            if (!c?.id || !/^\d+$/.test(String(c.id)) || !c.attributes?.title) return null;
+            this.requirePublic(c);
+            this.requirePublic(c.attributes);
             chapters["https://v2.apikk.top/api/v2/chapter/getinfo?m=" + mid + "&c=" + c.id] = c.attributes.title;
-        if (!Object.keys(chapters).length) return null;
+        }
+        if (Object.keys(chapters).length !== book.chapters.length) return null;
         return { title: book.title, cover: book.cover || "", description: book.desc || "", chapters, tags: {} };
     }
 
@@ -362,8 +404,8 @@ class Pufei extends ComicSource {
         if (slug) {
             try {
                 const details = await this.supplierDetails(slug);
-                if (details) return details;
-            } catch (_) { /* A moved entry can still be found by its exact title. */ }
+                if (details && this.workName(details.title) === name) return details;
+            } catch (error) { if (error?.accessDenied) throw error; }
         }
         // Follow the supplier's actual public search form when old slugs moved.
         // Recommendations and merely similar titles cannot substitute the work.
@@ -382,11 +424,11 @@ class Pufei extends ComicSource {
         for (const candidate of candidates.slice(0, 3)) {
             try {
                 const details = await this.supplierDetails(candidate);
-                if (!details) continue;
+                if (!details || this.workName(details.title) !== name) continue;
                 this.saveData("supplier_resolutions_v1", [{name, slug: candidate, at: Date.now()},
                     ...resolutions.filter(v => v.name !== name)].slice(0, 64));
                 return details;
-            } catch (_) { /* Try another exact-title entry, then the original site. */ }
+            } catch (error) { if (error?.accessDenied) throw error; }
         }
         return null;
     }
@@ -424,9 +466,12 @@ class Pufei extends ComicSource {
         const query = url.slice("https://v2.apikk.top/api/v2/chapter/getinfo?".length);
         if (!/^m=\d+&c=\d+$/.test(query)) throw new Error("无效的扑飞供应章节地址");
         const data = await this.supplierJson("chapter/getinfo?" + query);
+        this.requirePublic(data);
+        this.requirePublic(data?.info);
         const config = data?.info?.images;
         const images = Array.isArray(config?.images) ? config.images : this.decodeSupplierImages(config?.images);
         if (!images || !images.length) throw new Error("扑飞供应章节没有返回图片");
+        this.requirePublic(config);
         const host = Number(config.line) === 2 ? "https://c-nd2-1.6wm.top" : "https://c-nd3-1.6wm.top";
         return images.map(v => {
             if (typeof v?.url !== "string" || !v.url.startsWith("/") || v.url.startsWith("//"))
@@ -501,6 +546,7 @@ class Pufei extends ComicSource {
             const result = await this.publicJson("comic/image/" + id + "?page=" + page +
                 "&page_size=200&imageSource=" + encodeURIComponent("https://tu.mhttu.cc"));
             const data = result?.data;
+            this.requirePublic(data);
             const total = Number(data?.pagination?.total);
             if (!Array.isArray(data?.images) || !data.images.length || !Number.isInteger(total) || total <= 0 ||
                 total > 2000 || (expected !== null && expected !== total)) throw new Error("扑飞备用章节没有返回完整图片列表");
@@ -537,7 +583,7 @@ class Pufei extends ComicSource {
                 try {
                     details = await this.currentSupplier(hint);
                     if (details) details.author = hint.author || "";
-                } catch (_) { /* Original public entry remains a fallback. */ }
+                } catch (error) { if (error?.accessDenied) throw error; }
             }
             if (!details && hint?.mirror) {
                 try {
@@ -546,7 +592,7 @@ class Pufei extends ComicSource {
                         candidate.tags = { "阅读线路": ["爱国漫（备用公开线路）"] };
                         details = candidate;
                     }
-                } catch (_) { /* An unavailable mirror cannot substitute another work. */ }
+                } catch (error) { if (error?.accessDenied) throw error; }
             }
             if (!details && (hint?.supplier || hint?.publicSupplier)) details = await this.publicDetails(hint);
             const entries = [url];
@@ -557,7 +603,8 @@ class Pufei extends ComicSource {
                 if (details) break;
                 // A 404 at an obsolete slug must not prevent its current public
                 // chapter redirect or the other layout from being attempted.
-                try { details = this.parseDetails(await this.html(entry)); } catch (_) {}
+                try { details = this.parseDetails(await this.html(entry)); }
+                catch (error) { if (error?.accessDenied) throw error; }
             }
             if (!details && hint && !hint.supplier && !hint.publicSupplier) details = await this.publicDetails(hint);
             if (!details) throw new Error("扑飞没有返回完整漫画详情或章节目录，请重试");
@@ -577,7 +624,8 @@ class Pufei extends ComicSource {
                 const alternate = this.alternatePage(url);
                 if (alternate) images = this.parseImages(await this.html(alternate));
             }
-            if (!images) throw new Error("扑飞章节没有返回有效图片列表，请重试");
+            if (!Array.isArray(images) || !images.length || images.length > 2000 || new Set(images).size !== images.length)
+                throw new Error("扑飞章节没有返回完整图片列表，请重试");
             this.rememberPages(key, images);
             return { images };
         },

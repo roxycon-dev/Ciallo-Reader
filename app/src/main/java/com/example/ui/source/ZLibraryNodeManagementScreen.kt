@@ -1,5 +1,10 @@
 package com.example.ui.source
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.LocalDensity
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -7,8 +12,10 @@ import com.example.i18n.tr
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -147,16 +154,21 @@ fun ZLibraryNodeManagementScreen(
                 }
             },
         ) { innerPadding ->
-            LazyColumn(
-                modifier = Modifier
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            val grid = maxWidth >= 720.dp && LocalDensity.current.fontScale < 1.3f
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(if (grid) 2 else 1),
+                modifier = Modifier.widthIn(max = 1120.dp)
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .padding(horizontal = 16.dp)
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(vertical = 16.dp)
             ) {
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     GlassKitCard(modifier = Modifier.fillMaxWidth().wenkuPagePart(1)) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -205,7 +217,7 @@ fun ZLibraryNodeManagementScreen(
                     }
                 }
 
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
                         "节点列表",
                         modifier = Modifier.wenkuPagePart(2),
@@ -243,7 +255,7 @@ fun ZLibraryNodeManagementScreen(
                     )
                 }
 
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         "自定义节点",
@@ -274,7 +286,7 @@ fun ZLibraryNodeManagementScreen(
                     )
                 }
 
-                item {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(
                         modifier = Modifier.fillMaxWidth().wenkuPagePart(builtinNodes.size + customNodeList.size + 4),
                         verticalAlignment = Alignment.CenterVertically,
@@ -305,6 +317,7 @@ fun ZLibraryNodeManagementScreen(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -417,9 +430,11 @@ private fun NodeCard(
     val isFail = status.state.failed
     val colors = MaterialTheme.colorScheme
     GlassKitCard(modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(14.dp)) {
+            val inline = maxWidth >= 460.dp && LocalDensity.current.fontScale <= 1.15f
+            val details: @Composable () -> Unit = {
+            Column {
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(node, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace)
                         if (isSelected) {
@@ -456,9 +471,9 @@ private fun NodeCard(
                         }
                         Text("$label · ${status.label}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
-                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            }
+            val buttons: @Composable () -> Unit = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 WenkuTextButton(
                     text = tr("检测"),
@@ -475,7 +490,7 @@ private fun NodeCard(
                     wenkuSymbol = if (isSelected) WenkuSymbol.Selected else WenkuSymbol.Circle
                 )
                 if (canDelete) {
-                    Spacer(modifier = Modifier.weight(1f))
+                    if (!inline) Spacer(modifier = Modifier.weight(1f))
                     AppIconButton(
                         icon = Icons.Default.Delete,
                         contentDescription = tr("删除节点"),
@@ -485,6 +500,17 @@ private fun NodeCard(
                     )
                 }
             }
+            }
+            if (inline) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.weight(1f)) { details() }
+                    buttons()
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { details(); buttons() }
+            }
+
         }
     }
 }

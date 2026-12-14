@@ -29,8 +29,10 @@ internal class SourceSearchCoordinator(
     ): SourceResult<List<SearchBook>> {
         val query = keyword.trim()
         val site = sites.getOrPut(source.id) { Site() }
+        // Protected search results must not outlive a logout/account change on the same adapter.
+        val cacheable = !source.capabilities.searchRequiresLogin
         fun cached(): SourceResult.Success<List<SearchBook>>? = site.cache[query]?.takeIf {
-            it.source === source && now() - it.at in 0 until cacheMs
+            cacheable && it.source === source && now() - it.at in 0 until cacheMs
         }?.let { SourceResult.Success(it.books) }
         cached()?.let { return it }
         return site.gate.withLock {
@@ -42,7 +44,7 @@ internal class SourceSearchCoordinator(
                     val elapsed = now() - start
                     if (result is SourceResult.Success) onLoaded(source, elapsed)
                     // Empty results and failures may be temporary throttling responses.
-                    if (result is SourceResult.Success && result.data.isNotEmpty()) {
+                    if (cacheable && result is SourceResult.Success && result.data.isNotEmpty()) {
                         site.cache = (site.cache.filter { now() - it.value.at < cacheMs } +
                             (query to Cached(source, now(), result.data.toList())))
                             .entries.sortedByDescending { it.value.at }.take(8).associate { it.toPair() }

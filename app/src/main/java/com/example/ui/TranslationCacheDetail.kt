@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -144,7 +145,7 @@ fun TranslationCacheDetailDialog(
     val selectedFiles = entries.filter { checked[it.file] == true }.map { it.file }
     val totalSize = entries.sumOf { it.size }
 
-    PullOutDialog(onDismissRequest = onDismiss) {
+    com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = onDismiss, wideMaxWidth = 720.dp) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -172,7 +173,7 @@ fun TranslationCacheDetailDialog(
                     }
                 } else {
                     LazyColumn(
-                        Modifier.fillMaxWidth().height(340.dp),
+                        Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         // 全选行
@@ -184,7 +185,7 @@ fun TranslationCacheDetailDialog(
                                         val allOn = entries.isNotEmpty() && entries.all { checked[it.file] == true }
                                         entries.forEach { checked[it.file] = !allOn }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -206,7 +207,7 @@ fun TranslationCacheDetailDialog(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .pullOutClickable { checked[entry.file] = !(checked[entry.file] ?: false) }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(

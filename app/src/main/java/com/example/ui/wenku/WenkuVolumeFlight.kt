@@ -178,6 +178,8 @@ internal object WenkuVolumeFlightBridge {
  */
 @Composable
 fun WenkuVolumeFlightOverlay(modifier: Modifier = Modifier) {
+    val tabletBook = com.example.ui.adaptive.rememberWindowPosture() ==
+        com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE
     val a11y = rememberWenkuAccessibility()
     var viewport by remember { mutableStateOf<Rect?>(null) }
     val request = WenkuVolumeFlightBridge.request
@@ -236,7 +238,8 @@ fun WenkuVolumeFlightOverlay(modifier: Modifier = Modifier) {
                     request = request,
                     origin = viewport,
                     clock = clock,
-                    artist = artist
+                    artist = artist,
+                    tabletBook = tabletBook,
                 )
             )
     )
@@ -247,7 +250,8 @@ private fun Modifier.drawFlightVolume(
     request: WenkuVolumeFlightRequest,
     origin: Rect?,
     clock: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
-    artist: ShelfVolumeArtist
+    artist: ShelfVolumeArtist,
+    tabletBook: Boolean,
 ): Modifier = drawWithContent {
     drawContent()
     val view = origin ?: return@drawWithContent
@@ -258,7 +262,7 @@ private fun Modifier.drawFlightVolume(
         val t = (q / CLOSE_FADE_IN).coerceIn(0f, 1f)
         t * t * (3f - 2f * t)
     } else null
-    val targetScale = ShelfOpenTimeline.fillScale(request.art, view.width, view.height)
+    val targetScale = ShelfOpenTimeline.fillScale(request.art, view.width, view.height, bookLike = tabletBook)
     val pose = ShelfOpenTimeline.poseAt(
         p = p,
         art = request.art,

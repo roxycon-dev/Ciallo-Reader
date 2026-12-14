@@ -45,6 +45,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -252,7 +254,8 @@ fun GodRankingScreen(
         }
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 1120.dp).fillMaxWidth()
                 .padding(padding),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

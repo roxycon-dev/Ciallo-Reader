@@ -1,5 +1,13 @@
 package com.example.ui.shelf
 
+import com.example.ui.adaptive.rememberWindowPosture
+import androidx.compose.ui.platform.testTag
+import com.example.ui.adaptive.WindowPosture
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -516,6 +524,7 @@ fun CategoryPickerSheet(
  * @param coverOf 拖拽时跟随手指的缩略图内容
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ShelfSelectionHost(
     state: ShelfSelectionState,
     categories: List<String>,
@@ -540,6 +549,7 @@ fun ShelfSelectionHost(
     aliveKeys: Set<String> = emptySet(),
     /** 「我喜欢的」的分类名（用来推导哪些落点胶囊是真的还在） */
     favoriteCategories: List<String> = emptyList(),
+    currentFavoriteCategory: String? = null,
     /** 命中兜底：卡片坐标回调不可靠时，按列表真实布局信息兜住点击/长按 */
     fallbackHit: (androidx.compose.ui.geometry.Offset) -> String? = { null },
     /**
@@ -551,6 +561,8 @@ fun ShelfSelectionHost(
 ) {
     val haptics = rememberAppHaptics()
     val reduceMotion = LocalReduceMotion.current
+    val posture = rememberWindowPosture()
+    val tablet = posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.TABLET_PORTRAIT || posture == WindowPosture.FOLDABLE_HINGE
     val density = LocalDensity.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
 
@@ -806,6 +818,36 @@ fun ShelfSelectionHost(
         //
         // 原位轮廓必须画在宿主层：书卡自身此刻 alpha=0（避免留下白块），
         // 画在卡内的任何东西都会被一起淡掉。用已修好的像素级 layout 定位，零错位。
+        if (tablet && state.phase == ShelfPhase.DRAGGING) {
+            val targets = if (state.scope == ShelfSelectionScope.FAV) {
+                favoriteCategories.filterNot { it == currentFavoriteCategory }.map { dropTargetOfFavoriteCategory(it) to it }
+            } else categories.filterNot { it == currentCategory }.map { dropTargetOfCategory(it) to it }
+            DisposableEffect(state, targets) {
+                state.beginDockTargets()
+                onDispose { state.endDockTargets() }
+            }
+            if (targets.isNotEmpty()) {
+                Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp)
+                    .widthIn(max = 720.dp).padding(horizontal = 12.dp)
+                    .multiSelectGlassBar(shape = PaperCrystal.Floating)
+                    .padding(10.dp).testTag("shelf_drop_dock")) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        targets.forEach { (id, name) ->
+                            key(id) {
+                                Box(Modifier.then(state.dockTargetModifier(id)).heightIn(min = 48.dp)
+                                    .background(if (state.hoverTarget == id) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surface, PaperCrystal.Pill)
+                                    .padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                                    Text(name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (state.phase == ShelfPhase.DRAGGING) {
             state.dragging.forEach { key ->
                 val r = localRect(state.coverRect(key))
@@ -824,7 +866,12 @@ fun ShelfSelectionHost(
                 state = state,
                 coverOf = coverOf,
                 reduceMotion = reduceMotion,
-                ghostSize = pickedSize,
+                ghostSize = pickedSize?.let {
+                     if (!tablet) it else {
+                         val scale = shelfGhostScale(it.width, it.height, density.density)
+                         androidx.compose.ui.geometry.Size(it.width * scale, it.height * scale)
+                     }
+                 },
             )
         }
 
@@ -1050,6 +1097,8 @@ private fun DragFlightLayer(
 ) {
     val density = LocalDensity.current
     val returning = flight.kind != DragFlightKind.MOVE
+    val posture = rememberWindowPosture()
+    val tablet = posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.TABLET_PORTRAIT || posture == WindowPosture.FOLDABLE_HINGE
 
     var started by remember(flight.id) { mutableStateOf(false) }
     val progress = remember(flight.id) { androidx.compose.animation.core.Animatable(0f) }
@@ -1142,8 +1191,12 @@ private fun DragFlightLayer(
         val layerAlpha = if (index == 0) 1f else 0.94f + 0.06f * pClamped
 
         // 与真实卡片同一套尺寸（实时矩形），落位时才严丝合缝，不会"落完瞬间换尺寸"。
-        val ghostW = target?.width ?: with(density) { 104.dp.toPx() }
-        val ghostH = target?.height ?: with(density) { 132.dp.toPx() }
+        val nativeW = target?.width ?: with(density) { 104.dp.toPx() }
+        val nativeH = target?.height ?: with(density) { 132.dp.toPx() }
+        val initialSize = if (tablet) shelfGhostScale(nativeW, nativeH, density.density) else 1f
+        val growth = if (returning) initialSize + (1f - initialSize) * pClamped else initialSize
+        val ghostW = nativeW * growth
+        val ghostH = nativeH * growth
         Box(
             modifier = Modifier
                 .offset {

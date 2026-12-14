@@ -18,6 +18,7 @@ import com.example.source.js.JsSourceRepo
 import com.example.source.zlibrary.ZLibrarySource
 import com.example.source.zlibrary.guessFileFormatFromUrl
 import com.example.source.storage.SharedPreferencesSourceStorage
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -312,21 +313,13 @@ class LibraryViewModel private constructor(
                 com.example.source.js.ImportedComicSources.load(application).forEach { source ->
                     if (sourceManager.getSource(source.id) == null) sourceManager.registerSource(source)
                 }
-                val cachedJsSources = JsSourceRepo.loadCached(application, prefs.showAdultSources)
-                val refreshedJsSources = if (cachedJsSources.isEmpty() ||
-                    JsSourceRepo.needsRepair(application, prefs.showAdultSources)
-                ) {
-                    JsSourceRepo.install(application, prefs.jsSourceRepoUrl, prefs.showAdultSources)
-                } else emptyList()
-                val jsSources = (cachedJsSources + refreshedJsSources)
-                    .associateBy { it.sourceKey }.values.toList()
-                jsSources.forEach { source ->
-                    sourceManager.registerSource(source, defaultEnabled = true)
+                sourceManager.syncComicRepository(
+                    loadCached = { JsSourceRepo.loadCached(application, prefs.showAdultSources) }
+                ) { cached ->
+                    if (cached.isEmpty() || JsSourceRepo.needsRepair(application, prefs.showAdultSources)) {
+                        JsSourceRepo.install(application, prefs.jsSourceRepoUrl, prefs.showAdultSources)
+                    } else emptyList()
                 }
-                Log.i(
-                    "JsRepo",
-                    "JS sources ready: ${jsSources.size} (${jsSources.joinToString { it.name }})"
-                )
             }
             _sourcesReady.value = true
 
@@ -343,9 +336,8 @@ class LibraryViewModel private constructor(
         _onlineNovelChapter.value = OnlineNovelChapterState()
         _novelPages.value = emptyMap()
         imagesRequestSeq++
-        comicPrefetchJobs.values.forEach { it.cancel() }
-        comicPrefetchJobs.clear()
-        comicPrefetchCache.clear()
+        comicPrefetch.clear()
+        _comicChapterLoading.value = false
         _comicBook.value = book
         _activeComicChapter.value = null
         _comicIsTextMode.value = sourceManager.availableSources.value
@@ -479,6 +471,8 @@ class LibraryViewModel private constructor(
 
     private fun cancelAggregateSearch() {
         aggregateSearchSeq++
+        aggregateRetryJobs.values.toList().forEach { it.cancel() }
+        aggregateRetryJobs.clear()
         aggregateSearchJob?.cancel()
         aggregateSearchJob = null
         singleSearchJob?.cancel()
@@ -507,6 +501,7 @@ class LibraryViewModel private constructor(
 
     private var aggregateSearchSeq = 0L
     private var aggregateSearchJob: Job? = null
+    private val aggregateRetryJobs = mutableMapOf<String, Job>()
     private var singleSearchJob: Job? = null
     private val aggregateSearchSlots = Semaphore(4)
     // JS sources can perform several network requests, including transport fallback.
@@ -607,6 +602,38 @@ class LibraryViewModel private constructor(
         }
     }
 
+    /** Retry the failed group's current submitted query; retain other results and scroll anchors. */
+    fun retryAggregateSource(sourceId: String) {
+        if (!_aggregateMode.value || sourceId in aggregateRetryJobs) return
+        val seq = aggregateSearchSeq
+        val mode = _aggregateKind.value
+        val keyword = _searchKeywords.value.firstOrNull()?.takeIf(String::isNotBlank) ?: return
+        val aliases = _searchKeywords.value.drop(1)
+        val state = _uiState.value as? LibraryUiState.AggregateResults ?: return
+        val failed = state.groups.firstOrNull { it.sourceId == sourceId }?.takeIf { it.canRetry() } ?: return
+        fun activeSource() = sourceManager.availableSources.value.firstOrNull { it.id == sourceId }
+        val source = activeSource()?.takeIf { it.canRetryAggregate(mode) } ?: return
+        fun current() = seq == aggregateSearchSeq && _aggregateMode.value && _aggregateKind.value == mode &&
+            _searchKeywords.value.firstOrNull() == keyword
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val runner = if (mode == "novel") novelAggregateSearch else comicAggregateSearch
+                retryAggregateGroup(source, keyword, aliases, mode, failed, runner,
+                    current = ::current, activeSource = ::activeSource,
+                ) { replacement ->
+                    _uiState.update { currentState ->
+                        if (current()) (currentState as? LibraryUiState.AggregateResults)
+                            ?.replaceRetryGroup(replacement) ?: currentState else currentState
+                    }
+                }
+            } finally {
+                if (current()) aggregateRetryJobs.remove(sourceId)
+            }
+        }
+        aggregateRetryJobs[sourceId] = job
+        job.start()
+    }
+
     fun loadChapters(book: SearchBook) {
         val requestSeq = ++chaptersRequestSeq
         val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId } as? ComicSource
@@ -672,9 +699,10 @@ class LibraryViewModel private constructor(
 
     fun loadChapterImages(chapter: ComicChapter) {
         val requestSeq = ++imagesRequestSeq
+        val book = _comicBook.value
         val source = sourceManager.availableSources.value
-            .firstOrNull { it.id == _comicBook.value?.sourceId } as? ComicSource
-        if (source == null) {
+            .firstOrNull { it.id == book?.sourceId } as? ComicSource
+        if (source == null || book == null) {
             _comicChapterError.value = com.example.i18n.tr("该漫画的书源已停用")
             _comicChapterLoading.value = false
             return
@@ -686,24 +714,13 @@ class LibraryViewModel private constructor(
             _comicChapterError.value = null
             _comicChapterImages.value = emptyList()
             try {
-                // 下一章预取命中：图片列表零网络直接上屏（对齐 Mihon/Kotatsu 预载策略）
-                val prefetched = comicPrefetchCache[chapter.id]
-                if (prefetched != null) {
-                    if (requestSeq != imagesRequestSeq) return@launch
-                    _comicChapterImages.value = prefetched
-                    _comicChapterHeaders.value = runCatching {
-                        source.getChapterImageHeaders(chapter.id, prefetched)
-                    }.getOrDefault(emptyMap())
-                    return@launch
-                }
-                val result = source.getChapterImages(chapter.id)
+                _comicChapterHeaders.value = emptyMap()
+                val result = comicPrefetch.load(source, book.id, chapter)
                 if (requestSeq != imagesRequestSeq) return@launch
                 when (result) {
                     is SourceResult.Success -> {
-                        val headers = source.getChapterImageHeaders(chapter.id, result.data)
-                        if (requestSeq != imagesRequestSeq) return@launch
-                        _comicChapterImages.value = result.data
-                        _comicChapterHeaders.value = headers
+                        _comicChapterHeaders.value = result.data.headers
+                        _comicChapterImages.value = result.data.urls
                     }
                     is SourceResult.Error -> {
                         _comicChapterError.value = result.exception.message ?: com.example.i18n.tr("图片加载失败")
@@ -736,46 +753,14 @@ class LibraryViewModel private constructor(
 
     /* ── 下一章预取（对齐 Mihon/Kotatsu：读到章尾自动预载下一章） ── */
 
-    // 插入序缓存（近 6 章）；预取命中后切章零网络
-    private val comicPrefetchCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
-    private val comicPrefetchJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val comicPrefetchInFlight =
-        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val comicPrefetch = ComicChapterPrefetch(viewModelScope) { url, headers ->
+        com.example.ui.warmComicPage(url, headers)
+    }
 
-    /** 读到章尾时预取下一章：图片列表进内存缓存，前两页图片进阅读器磁盘缓存。 */
     fun prefetchNextComicChapter(chapter: ComicChapter?) {
-        val ch = chapter ?: return
-        if (comicPrefetchCache.containsKey(ch.id)) return
-        if (!comicPrefetchInFlight.add(ch.id)) return
-        val selected = _comicBook.value ?: return
-        val source = sourceManager.availableSources.value.firstOrNull { it.id == selected.sourceId } as? ComicSource ?: return
-        comicPrefetchJobs[ch.id] = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-                    source.getChapterImages(ch.id)
-                }
-                if (result is SourceResult.Success && result.data.isNotEmpty() && _comicBook.value == selected) {
-                    // 近 6 章上限：超出时挤掉最早的
-                    if (comicPrefetchCache.size >= 6) {
-                        comicPrefetchCache.remove(comicPrefetchCache.keys.first())
-                    }
-                    comicPrefetchCache[ch.id] = result.data
-                    val headers = runCatching {
-                        source.getChapterImageHeaders(ch.id, result.data)
-                    }.getOrDefault(emptyMap())
-                    // 前两页直接进阅读器加载器（磁盘缓存 512MB）：切章首屏零网络
-                    result.data.take(2).forEach { url ->
-                        com.example.ui.warmComicPage(url, headers[url].orEmpty())
-                    }
-                }
-            } catch (e: Exception) {
-                if(e is CancellationException) throw e
-                // 预取失败静默：切章时按正常流程加载
-            } finally {
-                comicPrefetchInFlight.remove(ch.id)
-                comicPrefetchJobs.remove(ch.id)
-            }
-        }
+        val book = _comicBook.value ?: return
+        val source = availableSources.value.firstOrNull { it.id == book.sourceId } as? ComicSource ?: return
+        comicPrefetch.enqueue(source, book.id, chapter ?: return)
     }
 
     fun downloadComicChapter(book: SearchBook, chapter: ComicChapter) {
@@ -858,9 +843,8 @@ class LibraryViewModel private constructor(
         _onlineNovelChapter.value = OnlineNovelChapterState()
         chaptersRequestSeq++
         imagesRequestSeq++
-        comicPrefetchJobs.values.forEach { it.cancel() }
-        comicPrefetchJobs.clear()
-        comicPrefetchCache.clear()
+        comicPrefetch.clear()
+        _comicChapterLoading.value = false
         _comicBook.value = null
         _comicChapters.value = emptyList()
         _comicChaptersError.value = null

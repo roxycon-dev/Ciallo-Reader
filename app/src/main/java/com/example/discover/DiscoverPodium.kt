@@ -82,6 +82,7 @@ internal fun DiscoverRankingPodium(
     onOpen: (DiscoverWork, CatalogAnchor) -> Unit,
     onFollow: (DiscoverWork, Boolean) -> Unit,
     onMenu: (DiscoverWork, Rect) -> Unit,
+    wide: Boolean = false,
 ) {
     val effects = discoverEffectsEnabled()
     val light = rememberPodiumLight(effects)
@@ -92,21 +93,21 @@ internal fun DiscoverRankingPodium(
         contentAlignment = Alignment.TopCenter,
     ) {
         Row(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 9.dp, vertical = 14.dp),
+            Modifier.widthIn(max = if (wide) 840.dp else 600.dp).fillMaxWidth().padding(horizontal = 9.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (rank in listOf(2, 1, 3)) {
+            for (rank in if (wide) listOf(1, 2, 3) else listOf(2, 1, 3)) {
                 val work = rows[rank - 1]
                 key(work.key) {
                     WenkuReflowItem(
                         key = work.key, order = rank - 1,
                         modifier = Modifier.weight(if (rank == 1) 1.31f else 1f)
-                            .padding(top = when (rank) { 1 -> 0.dp; 2 -> 23.dp; else -> 35.dp }),
+                            .padding(top = if (wide) 0.dp else when (rank) { 1 -> 0.dp; 2 -> 23.dp; else -> 35.dp }),
                     ) {
                         DiscoverMedallist(
                             work, rank, light, effects, source(work.book.sourceId), requests, resumeCount,
                             work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys },
-                            activeKey == work.key, onOpen, onFollow, onMenu,
+                            activeKey == work.key, onOpen, onFollow, onMenu, wide,
                         )
                     }
                 }
@@ -121,6 +122,7 @@ private fun DiscoverMedallist(
     requests: LruCache<String, ImageRequest>, resumeCount: Int, followed: Boolean, active: Boolean,
     onOpen: (DiscoverWork, CatalogAnchor) -> Unit, onFollow: (DiscoverWork, Boolean) -> Unit,
     onMenu: (DiscoverWork, Rect) -> Unit,
+    wide: Boolean = false,
 ) {
     val book = work.book
     val face = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
@@ -153,7 +155,7 @@ private fun DiscoverMedallist(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(.74f)
+            Modifier.fillMaxWidth().then(if (wide) Modifier.height(if (rank == 1) 144.dp else 116.dp) else Modifier.aspectRatio(.74f))
                 .drawWithCache {
                     val radius = maxOf(size.width * .92f, 1f)
                     val center = Offset(size.width * .5f, size.height * .5f)

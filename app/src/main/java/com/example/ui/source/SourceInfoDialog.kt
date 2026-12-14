@@ -1,5 +1,12 @@
 package com.example.ui.source
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.PullOutDropdownMenu
+
 import com.example.i18n.tr
 
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +24,12 @@ import com.example.ui.wenku.WenkuTextButton
 
 /** Describe declared capabilities separately from current enablement or reachability. */
 @Composable
-internal fun SourceInfoDialog(source: BookSource, enabled: Boolean, onDismiss: () -> Unit) {
+internal fun SourceInfoDialog(
+    source: BookSource, enabled: Boolean, onDismiss: () -> Unit,
+    anchor: Rect? = null, visible: Boolean = true,
+) {
     val caps = source.capabilities
-    WenkuActionSheet(source.name, onDismiss) {
+    val details: @Composable () -> Unit = {
         Text(source.id, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
         Text(tr("启用状态：%s").format(if (enabled) tr("已启用") else tr("已停用")))
         if (source is JsComicSource) {
@@ -38,4 +48,15 @@ internal fun SourceInfoDialog(source: BookSource, enabled: Boolean, onDismiss: (
         )
         WenkuTextButton(tr("知道啦"), paperDismiss {}, Modifier.fillMaxWidth(), selected = true, wenkuSymbol = WenkuSymbol.Check)
     }
+    if (anchor != null) {
+        PullOutDropdownMenu(visible, onDismiss, anchorInWindow = anchor) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(source.name, style = MaterialTheme.typography.titleMedium)
+                details()
+            }
+        }
+    } else if (visible) {
+        WenkuActionSheet(source.name, onDismiss) { details() }
+    }
+
 }

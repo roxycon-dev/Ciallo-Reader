@@ -61,6 +61,7 @@ import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuReaderProgressSlider
 import com.example.ui.wenku.WenkuSheetDialog
+import com.example.ui.wenku.rememberReaderPanelEdge
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -115,7 +116,8 @@ internal fun ReaderListeningPanel(
     val selected = preview ?: queued ?: paragraph
     val last = (count - 1).coerceAtLeast(0)
     LaunchedEffect(manager) { manager.prepare() }
-    WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true,
+        panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false) {
         Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState())
             .padding(start = 22.dp, end = 22.dp, bottom = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

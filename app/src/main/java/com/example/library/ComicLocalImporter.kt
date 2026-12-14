@@ -3,7 +3,6 @@ package com.example.library
 import com.example.i18n.tr
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.data.Book
 import com.example.data.BookDao
@@ -118,11 +117,11 @@ object ComicLocalImporter {
                 val stamp = File(chapterDir, "page_${index + 1}.url")
                 val identity = com.example.download.downloadSha256(url.toByteArray())
                 val filePrefix = String.format("img_%04d.", index + 1)
-                val existing = if (stamp.isFile && stamp.readText() == identity) {
-                    existingPageFiles[filePrefix.removeSuffix(".")]?.firstOrNull { file ->
-                        file.length() > 0 && hasImageBounds(file)
-                    }
-                } else null
+                val page = ComicDownloadPage(
+                    chapterDir, filePrefix, stamp, identity,
+                    existingPageFiles[filePrefix.removeSuffix(".")].orEmpty()
+                )
+                val existing = page.cached()
                 if (existing != null) {
                     reportPageDone()
                     return existing
@@ -135,24 +134,16 @@ object ComicLocalImporter {
                         fetchUrl = resolved
                     }
                 }
-                // The reader merges resolved headers even if the resolver returns
-                // the original URL (or no replacement). Keep downloads aligned.
+                // Some resolvers supply page-specific headers without replacing the URL.
                 fetchHeaders = fetchHeaders + resolveHeaders?.invoke(fetchUrl).orEmpty()
-                val rawExt = fetchUrl.substringAfterLast('.', "").substringBefore('?').lowercase()
-                val ext = if (rawExt.length in 3..4 && rawExt.all { it.isLetterOrDigit() }) rawExt else "jpg"
-                val pageFile = File(chapterDir, String.format("img_%04d.%s", index + 1, ext))
                 if (fetchUrl.startsWith("file:")) {
-                    val srcFile = java.io.File(java.net.URI.create(fetchUrl))
-                    if (srcFile.exists() && hasImageBounds(srcFile)) {
-                        require(srcFile.length() <= 32L * 1024 * 1024) { tr("图片过大") }
-                        srcFile.copyTo(pageFile, overwrite = true)
-                        existingPageFiles[filePrefix.removeSuffix(".")].orEmpty()
-                            .filter { it != pageFile }.forEach { check(it.delete() || !it.exists()) { "旧图片清理失败" } }
-                        stamp.writeText(identity)
-                        reportPageDone()
-                        return pageFile
-                    }
-                    throw IOException(tr("本地缓存图片无效，请重新打开章节后重试"))
+                    val srcFile = File(java.net.URI.create(fetchUrl))
+                    val size = srcFile.length()
+                    if (!srcFile.isFile || size <= 0) throw IOException(tr("本地缓存图片无效，请重新打开章节后重试"))
+                    require(size <= 32L * 1024 * 1024) { tr("图片过大") }
+                    val saved = page.save(size) { output -> srcFile.inputStream().use { it.copyTo(output) } }
+                    reportPageDone()
+                    return saved
                 }
                 val requestBuilder = Request.Builder()
                     .url(fetchUrl)
@@ -174,70 +165,55 @@ object ComicLocalImporter {
                 }
                 val request = requestBuilder.build()
                 // 跨章节全局页并发上限：总网络压力 ≤4
-                globalPageSemaphore.acquire()
-                try {
-                fetchWithRetry(client(context), request).use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("图片下载失败 HTTP ${response.code} (${url.take(80)})")
-                    }
-                    val raw = response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) } ?: throw IOException(tr("图片响应为空"))
-                    var bytes = ImageBytes.normalizeImage(raw, response.header("Content-Encoding"), response.request.url.toString())
-                    if (ImageBytes.isAvif(bytes) && !ImageBytes.decodeOk(bytes)) {
-                        for (candidate in ImageBytes.webpVariants(fetchUrl)) {
-                            try {
-                                val rb = request.newBuilder().url(candidate)
-                                    .header("Accept", "image/webp,image/jpeg,image/png,*/*;q=0.8")
-                                if (!com.example.source.js.ImportedComicSources.isImportedId(book.sourceId)) {
-                                    val cookie2 = JsCookieJar.cookieHeader(context, candidate)
-                                    if (cookie2.isNotBlank()) rb.header("Cookie", cookie2)
-                                }
-                                if (!referer.isNullOrBlank()) rb.header("Referer", referer)
-                                client(context).newCall(rb.build()).executeCancellable().use { r2 ->
-                                    if (r2.isSuccessful) {
-                                        val b2 = r2.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
-                                        if (b2 != null) {
-                                            val p2 = ImageBytes.normalizeImage(b2, r2.header("Content-Encoding"), r2.request.url.toString())
-                                            if (!ImageBytes.isAvif(p2) && ImageBytes.decodeOk(p2)) {
-                                                bytes = p2
-                                                return@use
+                val pageFile = globalPageSemaphore.withPermit {
+                    fetchWithRetry(client(context), request).use { response ->
+                        if (!response.isSuccessful) {
+                            throw IOException("图片下载失败 HTTP ${response.code} (${url.take(80)})")
+                        }
+                        val raw = response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) } ?: throw IOException(tr("图片响应为空"))
+                        var bytes = ImageBytes.normalizeImage(raw, response.header("Content-Encoding"), response.request.url.toString())
+                        if (ImageBytes.isAvif(bytes) && !ImageBytes.decodeOk(bytes)) {
+                            for (candidate in ImageBytes.webpVariants(fetchUrl)) {
+                                try {
+                                    val rb = request.newBuilder().url(candidate)
+                                        .header("Accept", "image/webp,image/jpeg,image/png,*/*;q=0.8")
+                                    if (!com.example.source.js.ImportedComicSources.isImportedId(book.sourceId)) {
+                                        val cookie2 = JsCookieJar.cookieHeader(context, candidate)
+                                        if (cookie2.isNotBlank()) rb.header("Cookie", cookie2)
+                                    }
+                                    if (!referer.isNullOrBlank()) rb.header("Referer", referer)
+                                    client(context).newCall(rb.build()).executeCancellable().use { r2 ->
+                                        if (r2.isSuccessful) {
+                                            val b2 = r2.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
+                                            if (b2 != null) {
+                                                val p2 = ImageBytes.normalizeImage(b2, r2.header("Content-Encoding"), r2.request.url.toString())
+                                                if (!ImageBytes.isAvif(p2) && ImageBytes.decodeOk(p2)) {
+                                                    bytes = p2
+                                                    return@use
+                                                }
                                             }
                                         }
                                     }
+                                    if (!ImageBytes.isAvif(bytes) && ImageBytes.decodeOk(bytes)) break
+                                } catch (e: Exception) {
+                                    coroutineContext.ensureActive()
+                                    // 尝试下一个候选
                                 }
-                                if (!ImageBytes.isAvif(bytes) && ImageBytes.decodeOk(bytes)) break
-                            } catch (e: Exception) {
-                                coroutineContext.ensureActive()
-                                // 尝试下一个候选
                             }
                         }
+                        bytes = if (MhttuImageDecryptor.isEncryptedHost(
+                                try { java.net.URL(fetchUrl).host } catch (e: Exception) { "" }
+                            )
+                        ) {
+                            MhttuImageDecryptor.decryptIfNeeded(bytes)
+                        } else {
+                            bytes
+                        }
+                        val imageScope = com.example.source.js.ImportedComicSources.mediaScope(
+                            request.header(com.example.source.js.ImportedComicSources.MEDIA_SCOPE_HEADER))
+                        bytes = JsImageProcessor.transform(fetchUrl, bytes, imageScope) ?: bytes
+                        page.save(bytes.size.toLong()) { it.write(bytes) }
                     }
-                    bytes = if (MhttuImageDecryptor.isEncryptedHost(
-                            try { java.net.URL(fetchUrl).host } catch (e: Exception) { "" }
-                        )
-                    ) {
-                        MhttuImageDecryptor.decryptIfNeeded(bytes)
-                    } else {
-                        bytes
-                    }
-                    val imageScope = com.example.source.js.ImportedComicSources.mediaScope(
-                        request.header(com.example.source.js.ImportedComicSources.MEDIA_SCOPE_HEADER))
-                    bytes = JsImageProcessor.transform(fetchUrl, bytes, imageScope) ?: bytes
-                    if (!hasImageBounds(bytes)) {
-                        throw IOException("图片不是可解码的图像 (${fetchUrl.take(80)})")
-                    }
-                    val part = File(chapterDir, "${pageFile.name}.part")
-                    require(chapterDir.usableSpace > bytes.size.toLong() + 16L * 1024 * 1024) { tr("磁盘空间不足") }
-                    part.outputStream().use { output -> output.write(bytes) }
-                    check(part.renameTo(pageFile)) { "图片保存失败" }
-                    // A changed image URL may also change the extension. Remove
-                    // the old page before stamping the new identity so a later
-                    // resume cannot select the obsolete file for this page.
-                    existingPageFiles[filePrefix.removeSuffix(".")].orEmpty()
-                        .filter { it != pageFile }.forEach { check(it.delete() || !it.exists()) { "旧图片清理失败" } }
-                    stamp.writeText(identity)
-                }
-                } finally {
-                    globalPageSemaphore.release()
                 }
                 reportPageDone()
                 return pageFile
@@ -329,18 +305,6 @@ object ComicLocalImporter {
             Result.failure(Exception(t.localizedMessage ?: "章节下载失败"))
         } finally { pendingCover?.delete() }
     }
-
-    private fun hasImageBounds(file: File): Boolean = try {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, options)
-        options.outWidth > 0 && options.outHeight > 0
-    } catch (_: Exception) { false }
-
-    private fun hasImageBounds(bytes: ByteArray): Boolean = try {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        options.outWidth > 0 && options.outHeight > 0
-    } catch (_: Exception) { false }
 
     internal suspend fun fetchWithRetry(client: OkHttpClient, request: Request): Response {
         var lastError: IOException? = null

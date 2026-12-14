@@ -170,7 +170,7 @@ internal fun AppUpdateDialog(
     // The mirror is offered only when the official release published a SHA-256
     // for the same-repository asset URL.
     val mirrorUrl = release.apk?.let { mirrorDownloadUrl(release.tag, it) }
-    WenkuSheetDialog(onDismissRequest = onDismiss) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, wideMaxWidth = 840.dp) {
         val close = LocalOverlayClose.current
         val title = when (state.stage) {
             AppUpdateStage.DOWNLOADING -> tr("正在下载更新")
@@ -192,83 +192,106 @@ internal fun AppUpdateDialog(
                 }
                 WenkuIconButton(Icons.Default.Close, "关闭更新窗口", onClick = { close {} })
             }
-            Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Ciallo Reader ${release.version}", style = MaterialTheme.typography.titleMedium)
-                if (state.transferring) {
-                    if (state.stage == AppUpdateStage.DOWNLOADING && state.total != null && state.total > 0) {
-                        val progress = (state.downloaded.toFloat() / state.total).coerceIn(0f, 1f)
-                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().testTag("update_progress"))
-                        Text("${(progress * 100).toInt()}% · ${updateBytes(state.downloaded)} / ${updateBytes(state.total)}")
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth().testTag("update_progress"))
-                        Text(if (state.stage == AppUpdateStage.VERIFYING) tr("校验完整性、版本和签名…") else "已下载 ${updateBytes(state.downloaded)}")
-                    }
-                    Text(
-                        if (state.source == AppUpdateSource.MIRROR)
-                            tr("正在通过 gh-proxy.com 镜像下载官方安装包；完成后仍校验大小、SHA-256、版本与签名。")
-                        else tr("可收起窗口继续使用。下载完成后，在前台自动打开安装页面。"),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
-                    release.apk?.size?.let { Text("安装包 ${updateBytes(it)}", style = MaterialTheme.typography.bodySmall) }
-                    state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (release.apk != null) {
-                        if (mirrorUrl == null) {
-                            Text("官方发布未提供可验证的 SHA-256，HTTPS 镜像下载已禁用。请使用 GitHub 下载。",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            @Composable fun releaseNotes(modifier: Modifier) {
+                Column(
+                    modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Ciallo Reader ${release.version}", style = MaterialTheme.typography.titleMedium)
+                    if (state.transferring) {
+                        if (state.stage == AppUpdateStage.DOWNLOADING && state.total != null && state.total > 0) {
+                            val progress = (state.downloaded.toFloat() / state.total).coerceIn(0f, 1f)
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().testTag("update_progress"))
+                            Text("${(progress * 100).toInt()}% · ${updateBytes(state.downloaded)} / ${updateBytes(state.total)}")
                         } else {
-                            Text("镜像仅加速官方安装包（gh-proxy.com），不提供版本信息；版本、大小、SHA-256、包名与签名仍以 GitHub 官方为准。",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LinearProgressIndicator(Modifier.fillMaxWidth().testTag("update_progress"))
+                            Text(if (state.stage == AppUpdateStage.VERIFYING) tr("校验完整性、版本和签名…") else "已下载 ${updateBytes(state.downloaded)}")
                         }
+                        Text(
+                            if (state.source == AppUpdateSource.MIRROR)
+                                tr("正在通过 gh-proxy.com 镜像下载官方安装包；完成后仍校验大小、SHA-256、版本与签名。")
+                            else tr("可收起窗口继续使用。下载完成后，在前台自动打开安装页面。"),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        release.apk?.size?.let { Text("安装包 ${updateBytes(it)}", style = MaterialTheme.typography.bodySmall) }
+                        state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        if (release.apk != null) {
+                            if (mirrorUrl == null) {
+                                Text("官方发布未提供可验证的 SHA-256，HTTPS 镜像下载已禁用。请使用 GitHub 下载。",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            } else {
+                                Text("镜像仅加速官方安装包（gh-proxy.com），不提供版本信息；版本、大小、SHA-256、包名与签名仍以 GitHub 官方为准。",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (state.stage == AppUpdateStage.AVAILABLE || state.stage == AppUpdateStage.FAILED) {
+                            Text(release.notes.ifBlank { "更新说明可在 GitHub 发布页查看。" }, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (state.hasPackage) {
+                            Text(tr("系统仍需你确认安装。升级成功后自动清理应用内安装包；导出的副本由你保留。"), style = MaterialTheme.typography.bodySmall)
+                            WenkuTextButton(if (exporting) tr("导出中…") else tr("导出安装包"), onExport, enabled = !exporting, wenkuSymbol = WenkuSymbol.Share)
+                        }
+                        WenkuTextButton(tr("浏览器下载"), onBrowser, wenkuSymbol = WenkuSymbol.Globe)
+                        WenkuTextButton(tr("查看完整更新说明"), onReleasePage, wenkuSymbol = WenkuSymbol.Document)
                     }
-                    if (state.stage == AppUpdateStage.AVAILABLE || state.stage == AppUpdateStage.FAILED) {
-                        Text(release.notes.ifBlank { "更新说明可在 GitHub 发布页查看。" }, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (state.hasPackage) {
-                        Text(tr("系统仍需你确认安装。升级成功后自动清理应用内安装包；导出的副本由你保留。"), style = MaterialTheme.typography.bodySmall)
-                        WenkuTextButton(if (exporting) tr("导出中…") else tr("导出安装包"), onExport, enabled = !exporting, wenkuSymbol = WenkuSymbol.Share)
-                    }
-                    WenkuTextButton(tr("浏览器下载"), onBrowser, wenkuSymbol = WenkuSymbol.Globe)
-                    WenkuTextButton(tr("查看完整更新说明"), onReleasePage, wenkuSymbol = WenkuSymbol.Document)
                 }
             }
-
-            val full = Modifier.fillMaxWidth()
-            when (state.stage) {
-                AppUpdateStage.DOWNLOADING, AppUpdateStage.VERIFYING ->
-                    WenkuTextButton(tr("收起"), { close {} }, full, selected = true, wenkuSymbol = WenkuSymbol.Down)
-                AppUpdateStage.NEED_PERMISSION ->
-                    WenkuTextButton(tr("允许安装"), onPermission, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Shield)
-                AppUpdateStage.READY, AppUpdateStage.INSTALLING ->
-                    WenkuTextButton(tr("安装"), onInstall, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Upload)
-                AppUpdateStage.AVAILABLE, AppUpdateStage.FAILED -> if (release.apk != null) {
-                    Column(full, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        WenkuTextButton(
-                            if (state.stage == AppUpdateStage.FAILED) tr("重新下载（GitHub）") else tr("GitHub 下载并安装"),
-                            onDownload, full, selected = true,
-                            wenkuSymbol = if (state.stage == AppUpdateStage.FAILED) WenkuSymbol.Refresh else WenkuSymbol.Download,
-                        )
-                        WenkuTextButton(
-                            tr("国内镜像下载（gh-proxy.com）"),
-                            onDownloadMirror, full,
-                            enabled = mirrorUrl != null && !exporting,
-                            wenkuSymbol = WenkuSymbol.Globe,
-                        )
+            @Composable fun actions() {
+                val full = Modifier.fillMaxWidth()
+                when (state.stage) {
+                    AppUpdateStage.DOWNLOADING, AppUpdateStage.VERIFYING ->
+                        WenkuTextButton(tr("收起"), { close {} }, full, selected = true, wenkuSymbol = WenkuSymbol.Down)
+                    AppUpdateStage.NEED_PERMISSION ->
+                        WenkuTextButton(tr("允许安装"), onPermission, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Shield)
+                    AppUpdateStage.READY, AppUpdateStage.INSTALLING ->
+                        WenkuTextButton(tr("安装"), onInstall, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Upload)
+                    AppUpdateStage.AVAILABLE, AppUpdateStage.FAILED -> if (release.apk != null) {
+                        Column(full, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WenkuTextButton(
+                                if (state.stage == AppUpdateStage.FAILED) tr("重新下载（GitHub）") else tr("GitHub 下载并安装"),
+                                onDownload, full, selected = true,
+                                wenkuSymbol = if (state.stage == AppUpdateStage.FAILED) WenkuSymbol.Refresh else WenkuSymbol.Download,
+                            )
+                            WenkuTextButton(
+                                tr("国内镜像下载（gh-proxy.com）"),
+                                onDownloadMirror, full,
+                                enabled = mirrorUrl != null && !exporting,
+                                wenkuSymbol = WenkuSymbol.Globe,
+                            )
+                        }
+                    } else {
+                        WenkuTextButton(tr("打开发布页"), onReleasePage, full, selected = true, wenkuSymbol = WenkuSymbol.External)
+                    }
+                }
+                WenkuTextButton(
+                    if (state.transferring) tr("取消下载") else tr("稍后"),
+                    onClick = if (state.transferring) onCancel else ({ close {} }),
+                    modifier = full.padding(bottom = 6.dp),
+                    enabled = !exporting,
+                    wenkuSymbol = if (state.transferring) WenkuSymbol.Close else null,
+                )
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                if (maxWidth >= 700.dp) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        releaseNotes(Modifier.weight(.56f))
+                        Column(Modifier.weight(.44f).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) { actions() }
+                    }
+                } else if (maxHeight < 260.dp) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        releaseNotes(Modifier.heightIn(max = 220.dp))
+                        actions()
                     }
                 } else {
-                    WenkuTextButton(tr("打开发布页"), onReleasePage, full, selected = true, wenkuSymbol = WenkuSymbol.External)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        releaseNotes(Modifier.fillMaxWidth().weight(1f, fill = false))
+                        actions()
+                    }
                 }
             }
-            WenkuTextButton(
-                if (state.transferring) tr("取消下载") else tr("稍后"),
-                onClick = if (state.transferring) onCancel else ({ close {} }),
-                modifier = full.padding(bottom = 6.dp),
-                enabled = !exporting,
-                wenkuSymbol = if (state.transferring) WenkuSymbol.Close else null,
-            )
         }
     }
 }

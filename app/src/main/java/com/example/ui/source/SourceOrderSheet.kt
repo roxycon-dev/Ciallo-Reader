@@ -93,13 +93,15 @@ internal fun SourceOrderSheet(
     onMode: (SourceSortMode) -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
+    val window = androidx.compose.ui.platform.LocalConfiguration.current
+    val orderListHeight = (window.screenHeightDp * .46f).dp.coerceIn(96.dp, 300.dp)
     var editing by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var closing by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
 
     WenkuActionSheet(tr("书源排序"), onDismiss = onDismiss, requestDismiss = closing,
-        dismissEnabled = !closing) {
+        dismissEnabled = !closing, scrollable = !editing) {
         BackHandler(enabled = editing && !closing) { editing = false }
         AnimatedContent(editing, modifier = Modifier.fillMaxWidth(), transitionSpec = {
             if (reduceMotion) (EnterTransition.None togetherWith ExitTransition.None).using(null)
@@ -141,7 +143,7 @@ internal fun SourceOrderSheet(
                     Text(tr("用箭头移动书源，保存后立即生效。"),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                        Modifier.fillMaxWidth().heightIn(max = orderListHeight),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         itemsIndexed(visible, key = { _, id -> id }) { index, id ->

@@ -2,7 +2,7 @@
 class Nineteen extends ComicSource {
     name = "19漫画";
     key = "nineteen";
-    version = "1.2.0";
+    version = "1.2.1";
     minAppVersion = "1.6.0";
     url = "https://m.sxchex.com";
     baseUrl = "https://m.sxchex.com";
@@ -15,6 +15,7 @@ class Nineteen extends ComicSource {
 
     abs(raw) {
         const value = String(raw || "").trim();
+        if (!value || /^(?:data|javascript|blob):/i.test(value)) return "";
         if (value.startsWith("//")) return "https:" + value;
         if (/^https?:\/\//.test(value)) return value;
         return this.baseUrl + (value.startsWith("/") ? value : "/" + value);
@@ -33,14 +34,21 @@ class Nineteen extends ComicSource {
         for (const origin of origins) {
             try {
                 const response = await Network.get(origin + path, this.headers);
+                if ([401,403,407,429,451].includes(response.status))
+                    throw new Error("19漫画站点访问受限：HTTP " + response.status);
                 if (response.status !== 200 || !response.body || !String(response.body).trim())
                     throw new Error("19漫画页面请求失败：HTTP " + response.status);
                 const body = String(response.body);
+                if (/<title[^>]*>\s*(?:Just a moment|Access denied|Forbidden)|\/cdn-cgi\/challenge-platform\//i.test(body))
+                    throw new Error("19漫画站点访问受限，请在源站确认");
                 if (path.startsWith("/api/")) JSON.parse(body);
                 else if (!/\bMcpath\s*=/.test(body)) throw new Error("19漫画返回了无效页面");
                 this.readOrigin = origin;
                 return body;
-            } catch (error) { lastError = error; }
+            } catch (error) {
+                if (/访问受限|验证|拦截|HTTP (?:401|403|407|429|451)/.test(String(error))) throw error;
+                lastError = error;
+            }
         }
         throw new Error("19漫画两个站点线路均不可用：" + String(lastError));
     }
@@ -64,12 +72,16 @@ class Nineteen extends ComicSource {
         const doc = new HtmlDocument(html);
         try {
             const comics = [], seen = new Set();
+            const canonical = href => {
+                const match = String(href || "").match(/^(?:https:\/\/(?:m|www)\.sxchex\.com)?(\/comic\/\d+)(?:[?#].*)?$/);
+                return match ? this.abs(match[1]) : "";
+            };
             // 新模板（2026-11）：ul.comic-sort > li.comic-item > a[href=/comic/N]
             for (const item of doc.querySelectorAll(".comic-item")) {
                 const link = item.querySelector("a[href]");
                 const href = link ? (link.attributes.href || "") : "";
-                if (!/^\/comic\/\d+$/.test(href)) continue;
-                const id = this.abs(href);
+                const id = canonical(href);
+                if (!id) continue;
                 if (seen.has(id)) continue;
                 const titleEl = item.querySelector("p.title");
                 const title = (titleEl ? titleEl.text : (link.attributes.title || "")).trim();
@@ -83,13 +95,13 @@ class Nineteen extends ComicSource {
             if (!comics.length) {
                 for (const item of doc.querySelectorAll(".common-comic-item")) {
                     const title = item.querySelector(".comic__title a"), image = item.querySelector("img");
-                    if (!title || !/^\/comic\/\d+$/.test(title.attributes.href || "")) continue;
-                    const id = this.abs(title.attributes.href);
+                    const id = title && canonical(title.attributes.href);
+                    if (!id || !title.text.trim()) continue;
                     if (seen.has(id)) continue;
                     seen.add(id);
                     const latest = item.querySelector(".comic-update a");
                     comics.push(new Comic({id, title: title.text.trim(),
-                        cover: image ? this.abs(image.attributes["data-original"] || image.attributes.src) : "",
+                        cover: this.coverFrom(image),
                         latestChapter: latest ? latest.text.trim() : null, tags: []}));
                 }
             }
@@ -137,6 +149,14 @@ class Nineteen extends ComicSource {
                         seen.add(route); rows.push({group:name, label, route});
                     }
                 });
+                // Older desktop layout groups links by field rather than display order.
+                for (const link of doc.querySelectorAll(".cate-col a[href]")) {
+                    const route = link.attributes.href || "", label = link.text.trim();
+                    const match = route.match(/^\/category\/(list|tags|city)\/\d+$/);
+                    if (!match || !label || seen.has(route)) continue;
+                    seen.add(route);
+                    rows.push({group:{list:"类型", tags:"标签", city:"地区"}[match[1]], label, route});
+                }
                 if (!rows.length) throw new Error("19漫画未返回源站分类，请稍后刷新");
                 this.browseCategories = {at:Date.now(), rows};
             } finally { doc.dispose(); }
@@ -145,7 +165,7 @@ class Nineteen extends ComicSource {
             target:{page:"category", attributes:{category:row.label, param:row.route}}}));
     }
 
-    category = {title:"19漫画分类", parts:["类型", "标签"]
+    category = {title:"19漫画分类", parts:["类型", "标签", "地区"]
         .map(name => ({name, type:"dynamic", loader:() => this.nativeCategories(name)}))};
 
     async browse(route, options, page) {
@@ -204,7 +224,7 @@ class Nineteen extends ComicSource {
                 description = description || doc.querySelector(".comic-intro .intro-total") || doc.querySelector(".comic-intro .intro");
                 if (!tags.length) tags = doc.querySelectorAll('.comic-status a[href*="/category/tags/"]').map(n => n.text.trim()).filter(Boolean);
             }
-            if (!title) throw new Error("19漫画作品已下架或详情页面无效");
+            if (!title || !title.text.trim()) throw new Error("19漫画作品已下架或详情页面无效");
             const descText = (description ? description.text.trim() : "").replace(/(全文|收起)$/, "").trim();
             return {id: book, title: title.text.trim(),
                 cover: cover ? this.coverFrom(cover) : "",
@@ -243,14 +263,18 @@ class Nineteen extends ComicSource {
         // 新模板（2026-11）：ul.comic-list > li.comic-page[data-index] > img.lazy[data-original]
         const doc = new HtmlDocument(html);
         try {
-            const pages = doc.querySelectorAll("li.comic-page");
+            const pages = doc.querySelectorAll("ul.comic-list li.comic-page");
             if (!pages.length) throw new Error("19漫画未返回章节图片（可能已下架或需要权限）");
             const seen = new Set();
             const images = [];
-            pages.forEach(node => {
-                const image = node.querySelector("img[data-original]");
-                const url = image ? (image.attributes["data-original"] || "") : "";
-                if (!/^https?:\/\//.test(url) || seen.has(url))
+            const indexed = pages.some(node => !!node.attributes["data-index"]);
+            const first = Number(pages[0].attributes["data-index"]);
+            if (indexed && first !== 0 && first !== 1) throw new Error("19漫画章节缺少起始页");
+            pages.forEach((node, index) => {
+                const image = node.querySelector("img");
+                const url = image ? this.abs(image.attributes["data-original"] || image.attributes["data-src"] || image.attributes.src) : "";
+                if ((indexed && Number(node.attributes["data-index"]) !== first + index) ||
+                    !/^https?:\/\/[^/?#\s]+\/[^?#\s]/i.test(url) || seen.has(url))
                     throw new Error("19漫画章节存在缺页或无效图片");
                 seen.add(url);
                 images.push(url);
@@ -264,7 +288,8 @@ class Nineteen extends ComicSource {
             const id = this.workId(book);
             const metadata = this.parseMetadata(await this.page("/comic/" + id), book);
             const rows = await this.catalog(id), chapters = {};
-            for (const row of rows) chapters[row.path] = row.title;
+            for (const row of rows) if (!row.locked) chapters[row.path] = row.title;
+            if (!Object.keys(chapters).length) throw new Error("该作品全部章节需要源站登录或购买");
             return new ComicDetails({...metadata, tags: {"作者": metadata.author ? [metadata.author] : [], "题材": metadata.tags},
                 chapters, url: this.baseUrl + "/comic/" + id});
         },

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
@@ -152,6 +154,8 @@ fun TabScreenHeader(
     leading: (@Composable RowScope.() -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     titleOpacity: () -> Float = { 1f },
+    maxWidth: Dp = 1280.dp,
+    keepVisible: Boolean = false,
     overlay: (@Composable androidx.compose.foundation.layout.BoxScope.(compactFraction: Float) -> Unit)? = null
 ) {
     // 折叠态在头部作用域内求值：lambda 版只让头部订阅，页面体零订阅。
@@ -163,7 +167,7 @@ fun TabScreenHeader(
     CollapsingTabScreenHeader(fractionSource = { if (collapsedNow) 1f else 0f }, focusDriven = true,
         modifier = modifier, title = title.orEmpty(), subtitle = subtitle, titleColor = titleColor,
         titleVisible = titleVisible && title != null, leading = leading, trailing = trailing,
-        titleOpacity = titleOpacity, overlay = overlay)
+        titleOpacity = titleOpacity, maxWidth = maxWidth, keepVisible = keepVisible, overlay = overlay)
 }
 
 /**
@@ -196,14 +200,20 @@ fun CollapsingTabScreenHeader(
     titleOpacity: () -> Float = { 1f },
     /** The IME already has a platform animation clock; never tween that clock a second time. */
     imeProgressSource: (() -> Float)? = null,
+    maxWidth: Dp = 1280.dp,
+    keepVisible: Boolean = false,
     overlay: (@Composable androidx.compose.foundation.layout.BoxScope.(compactFraction: Float) -> Unit)? = null
 ) {
     val scrollFraction = rememberHeaderProgress(fractionSource, focusDriven)
-    val fraction = if (imeProgressSource == null) scrollFraction else remember(scrollFraction, imeProgressSource) {
+    val effectiveFraction = if (imeProgressSource == null) scrollFraction else remember(scrollFraction, imeProgressSource) {
         derivedStateOf(structuralEqualityPolicy()) {
             maxOf(scrollFraction.value, imeProgressSource().coerceIn(0f, 1f))
         }
     }
+    // Standalone management routes keep their back button and only shrink the title.
+    val fraction = if (keepVisible) remember(effectiveFraction) {
+        derivedStateOf { effectiveFraction.value.coerceAtMost(.4f) }
+    } else effectiveFraction
     val compact by remember(fraction) {
         derivedStateOf(structuralEqualityPolicy()) { (fraction.value / .5f).coerceIn(0f, 1f) }
     }
@@ -219,7 +229,8 @@ fun CollapsingTabScreenHeader(
 
     GlassCard(
         modifier = modifier
-            .fillMaxWidth()
+            .fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = maxWidth).fillMaxWidth()
             .padding(horizontal = 20.dp)
             .headerHeight(
                 padding = { 4.dp * (1f - collapse) * (1f - collapse) },

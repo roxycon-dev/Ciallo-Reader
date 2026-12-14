@@ -1,5 +1,7 @@
 package com.example.ui.favorite
 
+import com.example.ui.adaptive.WindowPosture
+import com.example.ui.adaptive.rememberWindowPosture
 import androidx.compose.ui.layout.onGloballyPositioned
 
 import com.example.ui.components.paperOverscroll
@@ -296,6 +298,8 @@ fun FavoriteCard(
     source: com.example.source.BookSource? = null,
     onCoverImage: ((androidx.compose.ui.graphics.ImageBitmap?) -> Unit)? = null,
 ) {
+    val posture = rememberWindowPosture()
+    val tablet = posture == WindowPosture.TABLET_PORTRAIT || posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.FOLDABLE_HINGE
     val fav = item.favorite
     val flights = com.example.ui.components.LocalCatalogFlights.current
     val anchor = remember(fav.sourceId, fav.comicId, fav.localThumbPath, fav.coverUrl) {
@@ -357,7 +361,7 @@ fun FavoriteCard(
                 modifier = Modifier.fillMaxSize(),
             )
             // 更新角标
-            if (hasUpdate) {
+            if (hasUpdate && !multiSelecting) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -384,7 +388,7 @@ fun FavoriteCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(6.dp)
+                    .padding(start = 6.dp, end = 6.dp, bottom = if (item.downloadedChapters > 0) 26.dp else 6.dp)
                     .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             ) {
@@ -437,7 +441,7 @@ fun FavoriteCard(
         Text(
             text = fav.title,
             fontFamily = AppFonts.Serif,
-            fontSize = 12.sp,
+            fontSize = if (tablet) 13.5.sp else 12.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -450,7 +454,7 @@ fun FavoriteCard(
                 if (readNum > 0) append(if (latestLabel != null) " · 读到目录第 ${readNum} 项" else "读到目录第 ${readNum} 项")
                 if (isEmpty()) append(if (dead) tr("来源暂不可用") else tr("尚未开始阅读"))
             },
-            fontSize = 10.sp,
+            fontSize = if (tablet) 11.sp else 10.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

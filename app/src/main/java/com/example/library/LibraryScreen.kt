@@ -6,6 +6,7 @@
 
 package com.example.library
 
+import androidx.compose.ui.platform.testTag
 import com.example.ui.wenku.awaitPaneSelection
 import com.example.i18n.tr
 
@@ -28,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.Saver
@@ -36,6 +38,7 @@ import androidx.compose.runtime.*
 
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -397,6 +400,10 @@ fun LibraryScreen(
                     )
                 }
         ) {
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            var librarySplit by remember { mutableStateOf(false) }
+            var resultsWidth by remember { mutableStateOf(0.dp) }
+            val resultsDensity = androidx.compose.ui.platform.LocalDensity.current
             Column(modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 1200.dp).fillMaxSize()) {
     // 滚动渐进折叠头部（书库强化版）：fraction 连续驱动副标题淡出→标题缩小→整卡高度归零，
     // 完全收起后零垂直占用；回顶或搜索失焦后按同一路径平滑恢复。
@@ -406,7 +413,7 @@ fun LibraryScreen(
         fractionSource = headerFractionSource,
         imeProgressSource = searchIme,
         modifier = Modifier.statusBarsPadding(),
-        title = com.example.i18n.AppLocale.t("书库"),
+        title = com.example.i18n.AppLocale.t("书库"), maxWidth = 1200.dp, keepVisible = onBack != null,
         subtitle = "LIBRARY & SEARCH",
         titleColor = glassTitleColor(),
         leading = {
@@ -420,18 +427,20 @@ fun LibraryScreen(
             }
         },
                 trailing = {
-                    DownloadCenterEntry(viewModel, onOpenDownloads)
+                    if (!librarySplit) DownloadCenterEntry(viewModel, onOpenDownloads)
                 }
             )
             
             val toolsScroll = rememberScrollState()
             com.example.ui.adaptive.AdaptiveWorkspace(
-                // 内容实宽 >=960dp 才出侧栏，且侧栏 300dp，保证结果区 >=600dp。
-                splitAt = 960.dp,
-                sidebarWidth = 300.dp,
+                // The window already excludes the rail; use net content width.
+                splitAt = if (com.example.ui.adaptive.rememberWindowPosture().isCompactHeight) 2000.dp else 840.dp,
+                sidebarWidth = 340.dp,
                 landscapeOnly = true,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.imeAnimationTarget),
                 controls = { split ->
+                    // Observe the actual slot (including a physical fold), not a second width guess.
+                    androidx.compose.runtime.SideEffect { librarySplit = split }
                     Column(
                         Modifier.fillMaxWidth().then(
                             if (split) Modifier.paperOverscroll().verticalScroll(toolsScroll).padding(bottom = extraBottomPadding)
@@ -439,11 +448,11 @@ fun LibraryScreen(
                         )
                     ) {
                         if (split) WenkuSectionHeader(
-                            "01", "SEARCH / SOURCES", "搜索与书源",
+                            "01", "SEARCH / SOURCES", tr("搜索与书源"),
                             modifier = Modifier.padding(horizontal = DesignTokens.SpacePage, vertical = 6.dp),
                         )
                 // 一体化搜索组件：书源入口整合进搜索框左侧（任务书「删除独立书源区域+搜索框重新设计」）
-                Column(modifier = Modifier.padding(horizontal = DesignTokens.SpacePage)) {
+                Column(modifier = Modifier.padding(horizontal = if (split) 6.dp else DesignTokens.SpacePage)) {
                     UnifiedSearchField(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
@@ -458,6 +467,7 @@ fun LibraryScreen(
                             if (aggregateKind == "novel") com.example.i18n.AppLocale.t("全部小说") else com.example.i18n.AppLocale.t("全部漫画")
                         else currentSource?.name ?: com.example.i18n.AppLocale.t("书源"),
                         searchFocused = searchFieldFocused, split = split,
+                        splitActions = { DownloadCenterEntry(viewModel, onOpenDownloads) },
                         searching = isSearching || nativeSearching || aggResults?.running == true ||
                             (uiState as? LibraryUiState.SearchResults)?.loading == true,
                         modifier = Modifier.fillMaxWidth().wenkuPagePart(1)
@@ -507,6 +517,15 @@ fun LibraryScreen(
                     }
                 }
 
+                if (split && aggregateMode && uiState is LibraryUiState.AggregateResults) {
+                    val groups = (uiState as LibraryUiState.AggregateResults).groups
+                    val columns = aggregateTabletColumns(resultsWidth, aggregateKind == "novel", true)
+                    AggregateSidebarSources(
+                        groups, staggeredGridState, expandedGroups.toMap(), keywordPreviewCount, columns,
+                        onRetry = viewModel::retryAggregateSource,
+                    )
+                }
+
                 // 搜索历史：点击搜索框获得焦点、输入为空且历史非空时，以“窗帘”动画展开/收起
                 PullOutVisibility(
                     visible = historyPanelVisible) {
@@ -554,7 +573,9 @@ fun LibraryScreen(
                         results = agg, state = staggeredGridState, expandedGroups = expandedGroups,
                         query = submitted, searchRevision = searchRevision, keywordPreviewCount = keywordPreviewCount,
                         split = split, novels = aggregateKind == "novel", extraBottomPadding = extraBottomPadding,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged {
+                            resultsWidth = with(resultsDensity) { it.width.toDp() }
+                        },
                         preview = {
                             keywordSearchPreviewItem(keywordPreviewWords, keywordStatus, keywordOrigins, keywordDispatches,
                                 keywordProviders, retryKeywordLookup)
@@ -646,16 +667,24 @@ fun LibraryScreen(
                         }
                     }
                 } else {
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    val columns = if (maxWidth >= 700.dp) 2 else 1
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f).paperOverscroll(),
+                            .fillMaxSize().paperOverscroll(),
                         contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp + extraBottomPadding),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         keywordSearchPreviewItem(keywordPreviewWords, keywordStatus, keywordOrigins, keywordDispatches, keywordProviders, retryKeywordLookup)
-                        itemsIndexed(searchResults, key = { _, book -> book.id }) { index, book ->
+                        val rows = searchResults.chunked(columns)
+                        itemsIndexed(rows, key = { _, row -> row.first().id }) { rowIndex, row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            row.forEachIndexed { column, book ->
+                            val index = rowIndex * columns + column
+                            key(book.id) {
+                            Box(Modifier.weight(1f)) {
                             val st by remember(book.id) {
                                 derivedStateOf {
                                     downloadStatesState.value[com.example.download.DownloadManager.taskId(book.sourceId, book.id)] ?: DownloadState.Idle
@@ -671,8 +700,7 @@ fun LibraryScreen(
                                 book = dockCovers.search(book),
                                 downloadState = st,
                                 // 同上：输入法动画期间不做卡片位移动画，避免几十个动画器并发
-                                modifier = (if (searchFieldFocused) Modifier else Modifier.animateItemPlacement())
-                                    .wenkuReveal(index),
+                                modifier = Modifier.wenkuReveal(index),
                                 imageLoader = imageLoader,
                                 coverHeaders = if (previewOnly) emptyMap() else rememberCoverHeaders(book, availableSources),
                                 comicMode = currentSource?.capabilities?.supportComic == true ||
@@ -702,7 +730,19 @@ fun LibraryScreen(
                                 },
                                 onOpenDownloads = onOpenDownloads,
                             )
+                            }
+                            }
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
+                    }
+                    if (listState.firstVisibleItemIndex > 5) {
+                        SmallFloatingActionButton(
+                            onClick = { scope.launch { listState.scrollToItem(0) } },
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = extraBottomPadding + 16.dp),
+                        ) { Icon(Icons.Default.ArrowUpward, contentDescription = tr("回到顶部")) }
+                    }
                     }
                 }
 
@@ -726,6 +766,7 @@ LibraryLoginDialog(
             }
         }
 
+        }
         novelDetailBook?.let { book ->
             val id = com.example.download.DownloadManager.taskId(book.sourceId, book.id)
             val source = availableSources.firstOrNull { it.id == book.sourceId }

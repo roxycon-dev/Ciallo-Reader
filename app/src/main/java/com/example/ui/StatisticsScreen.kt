@@ -153,11 +153,12 @@ fun StatisticsScreen(
         // 滚动联动折叠头部：此前 LazyColumn 无 state 可挂，先补 state（代理B方案挂点）
         val statisticsListState = rememberLazyGridState()
         val statsHeaderCollapsedSource = rememberHeaderCollapsedSource(statisticsListState)
+        val calendarYear = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
                 TabScreenHeader(
-                    collapsedSource = statsHeaderCollapsedSource,
+                    collapsedSource = statsHeaderCollapsedSource, maxWidth = 1120.dp,
                     modifier = Modifier.statusBarsPadding(),
                     title = readerStringResource(R.string.reading_stats),
                     subtitle = "STATISTICS & INSIGHTS",
@@ -221,9 +222,10 @@ fun StatisticsScreen(
                     }
 
                     // ---------- 日历视图 ----------
-                    item(key = "stats_calendar") {
+                    item(key = "stats_calendar", span = { GridItemSpan(if (calendarYear.value) maxLineSpan else 1) }) {
                         Box(Modifier.fillMaxWidth().wenkuPagePart(2)) {
                             ReadingCalendarCard(
+                                yearState = calendarYear,
                                 dailyTotals = dailyTotals,
                                 onDayClick = { selectedDate = it }
                             )
@@ -231,7 +233,7 @@ fun StatisticsScreen(
                     }
 
                     // ---------- 趋势图表 ----------
-                    item(key = "stats_trend") {
+                    item(key = "stats_trend", span = { GridItemSpan(if (calendarYear.value) maxLineSpan else 1) }) {
                         Box(Modifier.fillMaxWidth().wenkuPagePart(3)) {
                             ReadingTrendCard(
                                 dailyTotals = dailyTotals,
@@ -439,141 +441,175 @@ private fun PeriodOverviewCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            WenkuSectionHeader("01", "READING OVERVIEW", com.example.i18n.AppLocale.t("阅读总览"), trailing = {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 672.dp && LocalDensity.current.fontScale <= 1.3f &&
+                com.example.ui.adaptive.rememberWindowPosture().isTablet
+            val periodControlWidth = (maxWidth * .27f).coerceIn(160.dp, 240.dp)
+            @Composable fun switchPeriod(modifier: Modifier) {
+                SegmentedPillSelector(
+                    options = listOf(0 to com.example.i18n.AppLocale.t("周"), 1 to com.example.i18n.AppLocale.t("月"), 2 to com.example.i18n.AppLocale.t("年")),
+                    selected = period,
+                    onSelect = { period = it },
+                    modifier = modifier
+                )
+            }
+            @Composable fun share() {
                 WenkuIconButton(
                     Icons.Filled.Share, tr("分享%s阅读报告").format(periodName), { preview = true },
                     wenkuSymbol = WenkuSymbol.Share,
                 )
-            })
-            Spacer(Modifier.height(6.dp))
-            SegmentedPillSelector(
-                options = listOf(0 to com.example.i18n.AppLocale.t("周"), 1 to com.example.i18n.AppLocale.t("月"), 2 to com.example.i18n.AppLocale.t("年")),
-                selected = period,
-                onSelect = { period = it },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(com.example.i18n.readDurationOf(periodName), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = formatReadDuration(animatedPeriodTotal.toLong()),
-                        fontSize = 30.sp,
-                        fontFamily = com.example.ui.theme.AppFonts.Serif,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    val avgDailyText = if (avgDaily in 1..59) com.example.i18n.AppLocale.t("不足1分钟") else formatShortDuration(avgDaily)
-                    val prevText = if (prevTotal <= 0 && periodTotal > 0) com.example.i18n.AppLocale.t("首次记录") else "$deltaPct%"
-                    val prevColor = when {
-                        prevTotal <= 0 && periodTotal > 0 -> MintGold
-                        deltaPct > 0 -> MintPrimary
-                        deltaPct < 0 -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MintGold
+            }
+            @Composable fun totals() {
+                if (wide) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(tr("阅读总览"), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f))
+                        switchPeriod(Modifier.width(periodControlWidth))
+                        share()
                     }
-                    Text(
-                        text = com.example.i18n.dailyAverage(avgDailyText, prevName, prevText),
-                        fontSize = 11.sp,
-                        color = prevColor,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                } else {
+                    WenkuSectionHeader("01", "READING OVERVIEW", tr("阅读总览"), trailing = { share() })
+                    Spacer(Modifier.height(6.dp))
+                    switchPeriod(Modifier.fillMaxWidth())
                 }
-                WenkuIcon(WenkuSymbol.Timer, size = 32.dp, tint = MintPrimary, entrance = false)
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-
-            ReadingGoalControl(dailyGoalMinutes, avgDaily, onGoalChange)
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                MiniStatCard(
-                    icon = { WenkuIcon(WenkuSymbol.Book, size = 18.dp, tint = MintSecondary, entrance = false) },
-                    label = if (period == 0) com.example.i18n.AppLocale.t("本周阅读天数") else com.example.i18n.AppLocale.t("周期阅读天数"),
-                    value = com.example.i18n.daysCount(daysRead),
-                    modifier = Modifier.weight(1f)
-                )
-                MiniStatCard(
-                    icon = { WenkuIcon(WenkuSymbol.CheckCircle, size = 18.dp, tint = MintGold, entrance = false) },
-                    label = com.example.i18n.AppLocale.t("当前连续"),
-                    value = com.example.i18n.daysCount(streak),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            if (period == 0) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(com.example.i18n.AppLocale.t("本周点亮"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    val today = rememberTodayCalendar()
-    val weekDates = remember(today) { weekDatesOf(today).map { dateStrOf(it) } }
-                    weekDates.forEach { date ->
-                        val lit = (dailyTotals[date] ?: 0L) > 0
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 2.dp)
-                                .size(16.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .then(
-                                    if (lit) Modifier.background(
-                                        Brush.linearGradient(listOf(MintPrimary, MintSecondary))
-                                    ) else Modifier
-                                )
-                                .background(
-                                    if (!lit) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else Color.Transparent
-                                )
-                                .then(
-                                    if (!lit) Modifier.border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                        RoundedCornerShape(5.dp)
-                                    ) else Modifier
-                                )
+                Spacer(Modifier.height(if (wide) 8.dp else 16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(com.example.i18n.readDurationOf(periodName), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = formatReadDuration(animatedPeriodTotal.toLong()),
+                            fontSize = 30.sp,
+                            fontFamily = com.example.ui.theme.AppFonts.Serif,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val avgDailyText = if (avgDaily in 1..59) com.example.i18n.AppLocale.t("不足1分钟") else formatShortDuration(avgDaily)
+                        val prevText = if (prevTotal <= 0 && periodTotal > 0) com.example.i18n.AppLocale.t("首次记录") else "$deltaPct%"
+                        val prevColor = when {
+                            prevTotal <= 0 && periodTotal > 0 -> MintGold
+                            deltaPct > 0 -> MintPrimary
+                            deltaPct < 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MintGold
+                        }
+                        Text(
+                            text = com.example.i18n.dailyAverage(avgDailyText, prevName, prevText),
+                            fontSize = 11.sp,
+                            color = prevColor,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(tr("%d 本藏书 · %d 本读完").format(books.size, finishedCount), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    WenkuIcon(WenkuSymbol.Timer, size = 32.dp, tint = MintPrimary, entrance = false)
                 }
+                if (!wide) Spacer(modifier = Modifier.height(12.dp))
             }
+            @Composable fun goals() {
+                ReadingGoalControl(dailyGoalMinutes, avgDaily, onGoalChange)
 
-            // 数据很少时给一点情感引导，避免页面空洞
-            if (periodTotal in 1 until 300) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MintPrimary.copy(alpha = 0.08f)
+                Spacer(modifier = Modifier.height(if (wide) 8.dp else 14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 16.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    MiniStatCard(
+                        icon = { WenkuIcon(WenkuSymbol.Book, size = 18.dp, tint = MintSecondary, entrance = false) },
+                        label = if (period == 0) com.example.i18n.AppLocale.t("本周阅读天数") else com.example.i18n.AppLocale.t("周期阅读天数"),
+                        value = com.example.i18n.daysCount(daysRead),
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniStatCard(
+                        icon = { WenkuIcon(WenkuSymbol.CheckCircle, size = 18.dp, tint = MintGold, entrance = false) },
+                        label = com.example.i18n.AppLocale.t("当前连续"),
+                        value = com.example.i18n.daysCount(streak),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            @Composable fun dayStrip() {
+                if (period == 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(com.example.i18n.AppLocale.t("本周点亮"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val today = rememberTodayCalendar()
+                        val weekDates = remember(today) { weekDatesOf(today).map { dateStrOf(it) } }
+                        weekDates.forEach { date ->
+                            val lit = (dailyTotals[date] ?: 0L) > 0
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .then(
+                                        if (lit) Modifier.background(
+                                            Brush.linearGradient(listOf(MintPrimary, MintSecondary))
+                                        ) else Modifier
+                                    )
+                                    .background(
+                                        if (!lit) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else Color.Transparent
+                                    )
+                                    .then(
+                                        if (!lit) Modifier.border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                            RoundedCornerShape(5.dp)
+                                        ) else Modifier
+                                    )
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(tr("%d 本藏书 · %d 本读完").format(books.size, finishedCount), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (wide) 12.dp else 20.dp)) {
+                if (wide) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(.55f)) { totals(); dayStrip() }
+                        Column(Modifier.weight(.45f)) { goals() }
+                    }
+                } else {
+                    totals()
+                    goals()
+                    dayStrip()
+                }
+
+                // 数据很少时给一点情感引导，避免页面空洞
+                if (periodTotal in 1 until 300) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MintPrimary.copy(alpha = 0.08f)
                     ) {
-                        Image(
-                            painter = painterResource(id = MascotSpriteSheet.readingDrawable),
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                com.example.i18n.periodReadOnly(periodName, formatShortDuration(periodTotal)),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MintPrimary
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                painter = painterResource(id = MascotSpriteSheet.readingDrawable),
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp)
                             )
-                            Text(
-                                tr("Roxy 捧着魔法书等你翻开第一页～"),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    com.example.i18n.periodReadOnly(periodName, formatShortDuration(periodTotal)),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MintPrimary
+                                )
+                                Text(
+                                    tr("Roxy 捧着魔法书等你翻开第一页～"),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -601,7 +637,7 @@ private fun MiniStatCard(
         shape = RoundedCornerShape(16.dp)
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(

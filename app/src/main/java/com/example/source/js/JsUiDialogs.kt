@@ -29,6 +29,34 @@ private fun AlertDialog.dismissAfterCancellation() {
     Handler(Looper.getMainLooper()).post { runCatching { dismiss() } }
 }
 
+/** JS dialogs use platform EditText/WebView input connections. Keep the native
+ * widgets, but size them against the host window (which survives rotation) instead
+ * of the physical display. Never replace the caller's OnDismissListener. */
+private fun AlertDialog.fitSourceWindow(activity: Activity, browser: Boolean) {
+    val dialogWindow = window ?: return
+    val owner = activity.window.decorView
+    val decor = dialogWindow.decorView
+    fun resize() {
+        val metrics = activity.resources.displayMetrics
+        val width = owner.width.takeIf { it > 0 } ?: metrics.widthPixels
+        val height = owner.height.takeIf { it > 0 } ?: metrics.heightPixels
+        val cap = ((if (browser) 720 else 520) * metrics.density).toInt()
+        val w = minOf(cap, (width * if (browser) .96f else .86f).toInt()).coerceAtLeast(1)
+        val h = if (browser) (height * .85f).toInt() else LayoutParams.WRAP_CONTENT
+        if (dialogWindow.attributes.width != w || dialogWindow.attributes.height != h) dialogWindow.setLayout(w, h)
+    }
+    val listener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resize() }
+    owner.addOnLayoutChangeListener(listener)
+    decor.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: android.view.View) = resize()
+        override fun onViewDetachedFromWindow(view: android.view.View) {
+            owner.removeOnLayoutChangeListener(listener)
+            view.removeOnAttachStateChangeListener(this)
+        }
+    })
+    resize()
+}
+
 /**
  * 追踪当前前台 Activity，供 JS 源的 UI 对话框使用。
  * 通过 applicationContext 注册生命周期回调，无需修改 Manifest。
@@ -100,13 +128,14 @@ suspend fun awaitJsInputDialog(
 
         val dialog = AlertDialog.Builder(activity)
             .setTitle(title)
-            .setView(container)
+            .setView(android.widget.ScrollView(activity).apply { addView(container) })
             .setPositiveButton("确定") { _, _ -> cont.resume(input.text.toString()) }
             .setNegativeButton("取消") { _, _ -> cont.resume("") }
             .setOnCancelListener { cont.resume("") }
             .create()
         cont.invokeOnCancellation { dialog.dismissAfterCancellation() }
         dialog.show()
+        dialog.fitSourceWindow(activity, browser = false)
         // 书源验证码键盘弹不出来的根因：AlertDialog 里只调 requestFocus() 并不会拉起软键盘，
         // 系统不会替程序化取得焦点的 EditText 自动 show IME，于是用户看得到输入框却打不了字。
         // 这里把窗口 IME 模式显式设为「弹出 + 随键盘调整高度」，并在控件挂载后主动 showSoftInput。
@@ -134,8 +163,8 @@ internal fun createWebsiteVerificationDialog(activity: Activity, browser: WebVie
                     // AlertDialog checks for a text editor before the WebView has a focused HTML field.
                     clearFlags(LayoutParams.FLAG_ALT_FOCUSABLE_IM)
                     setSoftInputMode(LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                    setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.85).toInt())
                 }
+                fitSourceWindow(activity, browser = true)
                 browser.layoutParams = browser.layoutParams.apply {
                     width = ViewGroup.LayoutParams.MATCH_PARENT
                     height = ViewGroup.LayoutParams.MATCH_PARENT

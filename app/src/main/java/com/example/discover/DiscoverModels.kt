@@ -40,14 +40,17 @@ data class DiscoverQuery(val dimension: DiscoverDimension, val range: String, va
     val cursor: String? = null, val offset: Int = 0, val feedId: String? = null, val categoryId: String? = null,
     val includeAdult: Boolean = true, val standardCategories: Set<String> = emptySet(),
     val categoryIds: List<String> = emptyList(), val status: String? = null)
-data class DiscoverFeed(val id: String, val label: String, val kind: String? = null)
+data class DiscoverFeed(val id: String, val label: String, val kind: String? = null,
+    val range: String? = null, val legacyId: String? = null)
 data class DiscoverNativeCategory(val id: String, val label: String, val group: String = "") {
     val standardIds: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { DiscoverTaxonomy.classifyNative(label, group) }
 }
 data class DiscoverCatalog(val feeds: List<DiscoverFeed> = emptyList(), val categories: List<DiscoverNativeCategory> = emptyList(),
     val dynamicCategories: Boolean = false, val explicit: Boolean = false,
     val declared: Boolean = false, val capabilities: Map<String, List<String>> = emptyMap(), val dated: Boolean = false,
-    val statuses: List<String> = emptyList()) {
+    val statuses: List<String> = emptyList(),
+    /** Non-null only when the source returned the first page of a grouped homepage. */
+    val refreshedParts: String? = null) {
     fun ranges(dimension: DiscoverDimension): List<String> {
         if (!declared) return dimension.ranges
         val ranges = capabilities[dimension.name.lowercase()].orEmpty()

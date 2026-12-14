@@ -159,6 +159,49 @@ class FoldReaderSurfaceTest {
         compose.waitForIdle()
     }
 
+    @Config(qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")
+    @Test fun ordinaryLandscapeTabletTurnsSpreadFromBothPhysicalEdges() {
+        open()
+        await { leaves().size == 2 }
+        val first = leafText()
+        val left = leaves().first().boundsInRoot
+        val right = leaves().last().boundsInRoot
+        assertTrue(left.right < viewport.width / 2f && right.left > viewport.width / 2f)
+        compose.onRoot().performTouchInput { click(Offset(width * .03f, height * .50f)) }
+        assertEquals(first, leafText())
+        compose.onRoot().performTouchInput { click(Offset(width * .97f, height * .50f)) }
+        await { offsets.last() > 0 && leafText() != first }
+        assertEquals(first.length, offsets.last())
+        compose.onRoot().performTouchInput { click(Offset(width * .03f, height * .50f)) }
+        await { leafText() == first }
+    }
+
+    @Config(qualifiers = "zh-rCN-w800dp-h1280dp-mdpi")
+    @Test fun portraitTabletKeepsOneLeafButTurnsOutsideTheTextColumn() {
+        open()
+        await { leaves().size == 1 }
+        val first = leafText()
+        assertTrue(leaves().single().boundsInRoot.left > 40f)
+        compose.onRoot().performTouchInput { click(Offset(width * .97f, height * .50f)) }
+        await { offsets.last() > 0 && leafText() != first }
+        assertEquals(first.length, offsets.last())
+    }
+
+    @Config(qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")
+    @Test fun tabletToolbarExposesSearchAndDictionaryAndSettingsOpenOnTheRight() {
+        open()
+        compose.onRoot().performTouchInput { click(Offset(width * .97f, height * .84f)) }
+        compose.onNodeWithContentDescription("全文搜索").assertHasClickAction()
+        compose.onNodeWithContentDescription("词典查词").assertHasClickAction()
+        compose.onNodeWithContentDescription("排版设置").performClick()
+        val settings = compose.onNode(androidx.compose.ui.test.hasTestTag("reading-settings-panel")).fetchSemanticsNode()
+        assertTrue("Settings start inside the right half", settings.boundsInRoot.left > viewport.width * .5f)
+        assertTrue("Settings leaves at least half the live page unobscured", settings.boundsInRoot.width <= 420f)
+        compose.onNodeWithText("始终单页").performClick()
+        compose.onNodeWithContentDescription("关闭阅读排版").performClick()
+        await { leaves().size == 1 }
+    }
+
     @Test fun onlineEndUsesTheRightLeafOnceAndLocalPositionKeepsTheLeftCharacter() {
         exerciseOnlineSpread(privateMode = false)
         assertEquals(listOf(Position(1, 4, false), Position(3, 4, true)), reports)

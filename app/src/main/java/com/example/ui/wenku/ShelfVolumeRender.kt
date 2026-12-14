@@ -176,10 +176,13 @@ internal object ShelfOpenTimeline {
         )
     }
 
-    /** 铺满 `viewport` 需要的缩放：用 `max`（裁切）而不是 `min`（留边），屏幕上不会露出底色。 */
-    fun fillScale(art: ShelfVolumeArt, viewportWidth: Float, viewportHeight: Float): Float {
+    /** Portrait fills the transition; landscape uses a centered, uncropped book-like target. */
+    fun fillScale(art: ShelfVolumeArt, viewportWidth: Float, viewportHeight: Float, bookLike: Boolean = false): Float {
         if (art.coverWidth <= 0f || art.body <= 0f) return 1f
-        return max(viewportWidth / art.coverWidth, viewportHeight / art.body)
+        val widthScale = viewportWidth / art.coverWidth
+        val heightScale = viewportHeight / art.body
+        return if (bookLike) min(widthScale, heightScale) * .90f
+        else max(widthScale, heightScale)
     }
 }
 

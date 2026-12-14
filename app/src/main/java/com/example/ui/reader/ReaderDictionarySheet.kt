@@ -44,6 +44,7 @@ import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.WenkuPillButton
 import com.example.ui.wenku.WenkuSheetDialog
+import com.example.ui.wenku.rememberReaderPanelEdge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -106,7 +107,8 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
         }
     }
 
-    WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true) {
+    WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true,
+        panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false) {
         BackHandler(enabled = pane != DictionaryPane.Lookup) { pane = DictionaryPane.Lookup }
         val keyboard = LocalSoftwareKeyboardController.current
         Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
@@ -183,7 +185,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                             }, primary = false, icon = Icons.Filled.Search)
                         }
                     }
-                    DictionaryPane.Select -> Column(Modifier.fillMaxWidth()) {
+                    DictionaryPane.Select -> Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                         Text(tr("长按文字，拖动选区手柄选择单词或短语。"),
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(selectedText, { selectedText = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp),

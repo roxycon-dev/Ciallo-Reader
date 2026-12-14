@@ -34,6 +34,7 @@ internal fun ContinuousNovelBody(
     searchStyle: SpanStyle, onChapter: ((Int) -> Unit)?,
     onImage: ((String) -> Unit)?, onSelect: ((ReaderTextSelection) -> Unit)?,
     modifier: Modifier = Modifier,
+    textLane: ReaderSpread? = null,
 ) {
     val active = window.active
     val rail = window.rail
@@ -55,6 +56,14 @@ internal fun ContinuousNovelBody(
     val density = LocalDensity.current
     BoxWithConstraints(modifier) {
         val viewport = constraints.maxHeight
+        val ltr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
+        val padding = if (textLane == null) PaddingValues(horizontal = readerColumnPadding(maxWidth, margin.dp))
+        else with(density) {
+            // Coordinates from the physical hinge are not layout-direction relative.
+            val left = (textLane.leftEnd - textLane.leafWidth).coerceAtLeast(0).toDp() + margin.dp
+            val right = (constraints.maxWidth - textLane.leftEnd).coerceAtLeast(0).toDp() + margin.dp
+            PaddingValues(start = if (ltr) left else right, end = if (ltr) right else left)
+        }
         LazyColumn(
             state = scroll.list, userScrollEnabled = interactive,
             modifier = Modifier.fillMaxSize()
@@ -64,7 +73,7 @@ internal fun ContinuousNovelBody(
                         value = { scroll.value.toFloat() }, maxValue = { scroll.maxValue.toFloat() })
                 }
                 .paperOverscroll(enabled = interactive, allowStart = active == 0, allowEnd = active == window.last),
-            contentPadding = PaddingValues(horizontal = margin.dp),
+            contentPadding = padding,
         ) {
             for (chapter in window.chapters) {
                 val section = chapter.section

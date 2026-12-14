@@ -1,5 +1,14 @@
 package com.example.ui.shelf
 
+import com.example.ui.adaptive.rememberWindowPosture
+import com.example.ui.adaptive.WindowPosture
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxWithConstraints
 import com.example.ui.components.paperOverscroll
 import com.example.ui.wenku.BookCoverFrame
 import com.example.ui.wenku.EditorialCover
@@ -20,9 +29,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -240,14 +246,20 @@ private fun ShelfSearchResults(
         if (favoritesLocked) emptyList()
         else favorites.filter { field.matches(searchTerm, it.favorite.title, it.favorite.author) }
     }
-    val list = rememberLazyListState()
+    val list = rememberLazyGridState()
     var resultKey by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(field, searchTerm) {
         val next = "${field.ordinal}:${searchTerm}"
         if (resultKey.isNotEmpty() && resultKey != next) list.scrollToItem(0)
         resultKey = next
     }
-    Column(Modifier.fillMaxSize().testTag("shelf_search_plane")) {
+    val posture = rememberWindowPosture()
+    val landscape = posture == WindowPosture.TABLET_LANDSCAPE
+    val tablet = posture == WindowPosture.TABLET_PORTRAIT || landscape || posture == WindowPosture.FOLDABLE_HINGE
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val columns = shelfSearchColumns((maxWidth - 40.dp).value, tablet, landscape)
+    Column(Modifier.widthIn(max = 1280.dp).fillMaxSize().testTag("shelf_search_plane"),
+        horizontalAlignment = Alignment.CenterHorizontally) {
         LiquidSegmentedSelector(
             options = shelfSearchOptions,
             selected = field.ordinal,
@@ -255,17 +267,19 @@ private fun ShelfSearchResults(
                 focusManager.clearFocus()
                 onFieldChange(ShelfSearchField.entries[it])
             },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            modifier = Modifier.widthIn(max = if (landscape) 720.dp else 640.dp).padding(horizontal = 20.dp, vertical = 4.dp)
         )
         WenkuLoadedContentSequence(contentKey = field to searchTerm) {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize().testTag("shelf_search_results").paperOverscroll(),
                 state = list,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (localResults.isEmpty() && favoriteResults.isEmpty()) {
-                    item(key = "empty") {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             if (searchTerm.isEmpty()) "暂无可搜索的书籍" else tr("没有找到匹配的书籍"),
                             Modifier.fillMaxWidth().padding(top = 20.dp),
@@ -274,7 +288,7 @@ private fun ShelfSearchResults(
                     }
                 }
                 if (localResults.isNotEmpty()) {
-                    item(key = "local_title") { SearchSectionTitle("我的书架", localResults.size) }
+                    item(key = "local_title", span = { GridItemSpan(maxLineSpan) }) { SearchSectionTitle("我的书架", localResults.size) }
                     itemsIndexed(localResults, key = { _, book -> "book-${book.id}" }) { index, book ->
                         SearchBookRow(
                             book.title, book.author, book.coverUri, index,
@@ -283,7 +297,7 @@ private fun ShelfSearchResults(
                     }
                 }
                 if (favoriteResults.isNotEmpty()) {
-                    item(key = "favorite_title") { SearchSectionTitle("我喜欢的", favoriteResults.size) }
+                    item(key = "favorite_title", span = { GridItemSpan(maxLineSpan) }) { SearchSectionTitle("我喜欢的", favoriteResults.size) }
                     itemsIndexed(favoriteResults, key = { _, item -> "favorite-${item.key}" }) { index, item ->
                         val favorite = item.favorite
                         SearchBookRow(
@@ -295,6 +309,8 @@ private fun ShelfSearchResults(
             }
         }
     }
+}
+
 }
 
 @Composable

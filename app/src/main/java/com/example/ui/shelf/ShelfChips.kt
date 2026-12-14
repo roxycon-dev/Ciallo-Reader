@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -156,6 +157,7 @@ fun CategoryPill(
                 }
                 onLongClick?.let { action -> semanticLongClick { action(); true } }
             }
+            .widthIn(min = 48.dp)
             .padding(vertical = 8.dp)
             .height(32.dp)
             .graphicsLayer {
@@ -277,7 +279,7 @@ fun AddCategoryPill(
 
     Row(
         modifier = modifier
-            .height(32.dp)
+            .height(48.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .drawBehind {
                 drawRoundRect(

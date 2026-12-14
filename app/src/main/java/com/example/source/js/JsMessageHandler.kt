@@ -268,11 +268,15 @@ class JsMessageHandler(
             "cookie" -> handleCookie(msg)
             "html" -> handleHtml(msg)
             "load_data" -> {
-                val key = dataKey(msg["data_key"])
-                loadStored(dataPrefs.getString(key, null))
+                // Older cached Picacg code asks for a plaintext account pair to replay after
+                // expiry. Do not read it. Explicit login and the session flag remain separate.
+                if (sourceKey == "picacg" && msg["data_key"] == "account") null
+                else loadStored(dataPrefs.getString(dataKey(msg["data_key"]), null))
             }
             "save_data" -> {
-                dataPrefs.edit().putString(dataKey(msg["data_key"]), encodeStored(msg["data"])).apply()
+                if (sourceKey != "picacg" || msg["data_key"] != "account") {
+                    dataPrefs.edit().putString(dataKey(msg["data_key"]), encodeStored(msg["data"])).apply()
+                }
                 null
             }
             "delete_data" -> {
@@ -384,6 +388,18 @@ class JsMessageHandler(
     // http
     // ------------------------------------------------------------------
 
+    // Authentication, access denial and throttling are terminal for this request, not
+    // transport errors. No automatic challenge handling, route retry, or response-body echo.
+    private fun refusal(status: Int, headers: Map<String, String>): String? {
+        val reason = when {
+            status == 401 || status == 403 || status == 429 || status == 451 -> "HTTP $status"
+            CfWebViewSolver.isChallengeResponse(status, headers) ->
+                "源站返回验证或拦截页面，请在书源管理完成站点验证或稍后重试"
+            else -> return null
+        }
+        return JSONObject().put("error", reason).toString()
+    }
+
     private fun handleHttp(msg: Map<*, *>): Any? {
         val url = msg["url"] as? String ?: return mapOf("error" to "缺少 url")
         val httpMethod = (msg["http_method"] as? String ?: "GET").uppercase()
@@ -458,45 +474,21 @@ class JsMessageHandler(
 
             val proxied = useProxyRoute(url)
             if (!userImported && !proxied && !AimanhuaTls.route(sourceKey, url) && !(sourceKey == "jm" && httpMethod == "GET")) {
-                // 走 Cronet（Chromium 网络栈）：浏览器级 TLS 指纹，绕过按 Java 客户端封禁的站点
-                var res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes,
+                val res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes,
                     timeoutMs = if (sourceKey == "jm") 10_000 else if (httpMethod == "GET" && !bytes) 20_000 else 60_000)
-                // Cloudflare 挑战：用无头 WebView 自动过盾一次（cf_clearance 会同步进共享
-                // Cookie 存储），刷新请求头里的 Cookie 后重试原请求
-                if (res.error == null && CfWebViewSolver.isChallengeResponse(res.status, res.headers)) {
-                    val solved = runCatching {
-                        CfWebViewSolver.solveAndSync(
-                            context, url,
-                            effectiveHeaders.entries.firstOrNull {
-                                it.key.equals("User-Agent", ignoreCase = true)
-                            }?.value.orEmpty(),
-                            effectiveHeaders
-                        )
-                    }.getOrDefault(false)
-                    if (solved) {
-                        val scriptCookie = sourceHeaders?.entries
-                            ?.firstOrNull { it.key.toString().equals("Cookie", ignoreCase = true) }
-                            ?.value?.toString()?.trim()
-                        val freshJar = getCookiesFor(url).trim()
-                        val merged = listOfNotNull(scriptCookie, freshJar)
-                            .filter { it.isNotBlank() }
-                            .joinToString("; ")
-                        if (merged.isNotBlank()) effectiveHeaders["Cookie"] = merged
-                        res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes)
-                        Log.i("JsSource[$sourceKey]", "cloudflare challenge solved; retry -> ${res.status}")
-                    }
-                }
+                refusal(res.status, res.headers)?.let { return it }
                 val systemProxy = com.example.source.zlibrary.network.SystemProxyResolver.resolve(context)
-                val retryViaProxy = systemProxy != null &&
-                    (res.error != null || res.status == 403 || res.status == 429 || res.status >= 500)
+                val retryViaProxy = systemProxy != null && httpMethod == "GET" &&
+                    (res.error != null || res.status >= 500)
                 val responseProblem = if (!bytes && httpMethod == "GET" && res.status == 200)
                     com.example.source.SourceResponse.problem(com.example.source.SourceResponse.text(res.body ?: ByteArray(0), res.headers),
                         sourceKey == "jm" || com.example.source.SourceResponse.expectsJson(effectiveHeaders) ||
                             res.headers.any { it.key.equals("Content-Type", true) && it.value.contains("json", true) })
                     else null
+                if (responseProblem != null && jsAccessDenied(responseProblem))
+                    return JSONObject().put("error", responseProblem).toString()
                 val retryViaHttp = httpMethod == "GET" && (responseProblem != null ||
-                    ((url.startsWith("https://") && !bytes && requestJob?.isActive != false && res.error != null) ||
-                        (sourceKey == "bilimanga" && res.status == 403)))
+                    (url.startsWith("https://") && !bytes && requestJob?.isActive != false && res.error != null))
                 if (res.error != null || retryViaProxy || retryViaHttp) {
                     if (!retryViaProxy && !retryViaHttp) {
                         return JSONObject().put("error", res.error).toString()
@@ -536,9 +528,10 @@ class JsMessageHandler(
                 else if (sourceKey == "jm" || (httpMethod == "GET" && !bytes)) client.newBuilder().connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS).callTimeout(if (sourceKey == "jm") 12 else 18, TimeUnit.SECONDS).build() else client
             val result = transport.newCall(request).executeWithCancellation(requestJob).use {
+                refusal(it.code, it.headers.names().associateWith { name -> it.header(name).orEmpty() })?.let { error -> return error }
                 if (httpMethod == "GET") {
                     if (it.isSuccessful) JsSourceProxy.rememberProxySuccess(context, url)
-                    else if (it.code == 403 || it.code == 429 || it.code >= 500) JsSourceProxy.forgetRoute(url)
+                    else if (it.code >= 500) JsSourceProxy.forgetRoute(url)
                 }
                 val respHeaders = LinkedHashMap<String, String>()
                 it.headers.forEach { pair -> respHeaders.putIfAbsent(pair.first, pair.second) }
@@ -595,7 +588,6 @@ class JsMessageHandler(
         val routeTimeoutSeconds = if (sourceKey == "nineteen") 8L else 18L
         var requestUrl = url
         var lastError = "源站连接失败"
-        var verificationRequired = false
         val requestHeaders = LinkedHashMap(headers)
         for (attempt in 0..(if (scopedDirectFirst) 2 else 1)) {
             requestJob?.ensureActive()
@@ -627,6 +619,7 @@ class JsMessageHandler(
                     boundedClient.newCall(Request.Builder().url(requestUrl).method(method, body).apply {
                         requestHeaders.forEach { (key, value) -> header(key, value) }
                     }.build()).executeWithCancellation(requestJob).use { result ->
+                        refusal(result.code, result.headers.names().associateWith { result.header(it).orEmpty() })?.let { return it }
                         val data = result.body?.byteStream()?.use { it.readImportBytes(16 * 1024 * 1024) }
                         saveCookies(result.request.url.toString(), result.headers("Set-Cookie"))
                         val responseHeaders = LinkedHashMap<String, String>()
@@ -637,28 +630,20 @@ class JsMessageHandler(
                 } else {
                     val payload = body?.let { requestBody -> okio.Buffer().also { requestBody.writeTo(it) }.readByteArray() }
                     val timeoutMs = minOf(15_000L, routeTimeoutSeconds * 1000)
-                    var result = cronetRequest(method, requestUrl, requestHeaders, payload, timeoutMs = timeoutMs)
-                    if (result.error == null && CfWebViewSolver.isChallengeResponse(result.status, result.headers)) {
-                        val solved = CfWebViewSolver.solveAndSync(context, requestUrl,
-                            requestHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty(), requestHeaders)
-                        if (solved) {
-                            getCookiesFor(requestUrl).takeIf(String::isNotBlank)?.let { requestHeaders["Cookie"] = it }
-                            result = cronetRequest(method, requestUrl, requestHeaders, payload, timeoutMs = timeoutMs)
-                        }
-                    }
-                    result
+                    cronetRequest(method, requestUrl, requestHeaders, payload, timeoutMs = timeoutMs)
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 CronetResult(-1, emptyMap(), null, e.message ?: e.javaClass.simpleName)
             }
+            refusal(response.status, response.headers)?.let { return it }
             val empty = response.status in 200..299 && response.body?.isNotEmpty() != true && !allowEmpty
             val pageProblem = if (!bytes && response.status in 200..299 && response.body != null && !allowEmpty)
                 com.example.source.SourceResponse.problem(decodeComicText(response.body, response.headers)) else null
-            val retryable = response.error != null || empty || pageProblem != null || response.status == 403 ||
-                response.status == 429 || response.status >= 500
+            if (pageProblem != null && jsAccessDenied(pageProblem))
+                return JSONObject().put("error", pageProblem).toString()
+            val retryable = response.error != null || empty || pageProblem != null || response.status >= 500
             if (retryable) {
-                if (sourceKey == "bilimanga" && response.status == 403) verificationRequired = true
                 if (directMirror) publicDirectRoutes.remove(host)
                 lastError = when {
                     pageProblem != null -> pageProblem
@@ -684,8 +669,6 @@ class JsMessageHandler(
                     if (bytes) Base64.encodeToString(body, Base64.NO_WRAP) else decodeComicText(body, response.headers)).toString()
         }
         JsSourceProxy.forgetRoute(url)
-        if (verificationRequired) return JSONObject().put("status", 403).put("url", url)
-            .put("headers", JSONObject()).put("body", "").toString()
         return JSONObject().put("error", "$lastError，请重试").toString()
     }
 

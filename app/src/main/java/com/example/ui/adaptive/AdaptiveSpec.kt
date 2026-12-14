@@ -22,56 +22,61 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 
+import com.example.ui.wenku.LocalFoldPosture
+
 /**
- * 全 App 统一的多设备自适应宽度规范（第十四轮 UI 一致性整改）。
- *
- * 背景：此前各弹窗/面板宽度策略各自为政——Acrylic 系用比例宽（0.86f/0.9f/0.92f）
- * 无上限钳制，平板上拉满整屏；漫画设置面板 560/840dp 但 TOC/预设面板固定 560dp；
- * M3 ModalBottomSheet 全是默认全宽。目标是手机观感不变，平板/横屏/折叠屏一律
- * 居中限宽，所有表面遵循同一套数值。
- *
- * 不引入 material3-window-size-class 依赖：MainActivity 已声明
- * configChanges 包含 orientation|screenSize，旋转不重建，LocalConfiguration
- * 实时反映当前窗口，BoxWithConstraints/Configuration 两条路径都能用。
- *
- * ══ 第十五轮（多形态屏幕体检）补充 ══
- *
- * 数值真源下沉到 res/dimen（values/dimens.xml + values-sw600dp/ + values-sw840dp/）：
- * [rememberAdaptiveSizing] 在组合期按当前 configuration 读取，sw 限定符目录可以
- * 按形态覆盖，不再需要改 Kotlin。[AdaptiveSpec] 常量保留两用：
- *  1) 非组合上下文（如 [adaptiveDialogWidth] 这类 Modifier 工厂）的编译期兜底；
- *  2) 资源缺失（理论上不会）时的回退值。
- * 两条路径数值必须一致，见 dimens.xml 顶部的同步纪律注释。
- *
- * 体检结论（详见 docs/adaptive-screen-audit.md）：五种形态（小屏 360dp / 基准
- * 393dp / 平板 960dp / 横屏 914dp / 分屏近似 411dp）实测断点数值本身无需调整，
- * 本轮只补机制与页面级容器助手，不改变任何观感。
+ * Window, not device, geometry. Height is the stable visible window height, never the
+ * transient IME: opening a keyboard must not switch tabs or discard a reading spread.
+ * A medium rectangular split or a square/unusually large portrait uses one main canvas.
  */
+@Immutable
+enum class WindowPosture {
+    PHONE_PORTRAIT, PHONE_LANDSCAPE, TABLET_PORTRAIT, TABLET_LANDSCAPE, FOLDABLE_HINGE;
+
+    val isTablet: Boolean get() = this == TABLET_PORTRAIT || this == TABLET_LANDSCAPE ||
+        this == FOLDABLE_HINGE
+    val isCompactHeight: Boolean get() = this == PHONE_LANDSCAPE
+}
+
+internal fun windowPosture(widthDp: Int, heightDp: Int, hasHinge: Boolean = false): WindowPosture = when {
+    hasHinge -> WindowPosture.FOLDABLE_HINGE
+    widthDp < 600 -> WindowPosture.PHONE_PORTRAIT
+    heightDp < 500 -> WindowPosture.PHONE_LANDSCAPE
+    widthDp >= 900 && widthDp > heightDp -> WindowPosture.TABLET_LANDSCAPE
+    else -> WindowPosture.TABLET_PORTRAIT
+}
+
+@Composable
+fun rememberWindowPosture(): WindowPosture {
+    val config = LocalConfiguration.current
+    return windowPosture(config.screenWidthDp, config.screenHeightDp, LocalFoldPosture.current.hinge != null)
+}
+
+/** Side navigation is also useful on a short landscape phone and never straddles a book fold. */
+internal fun usesNavigationRail(posture: WindowPosture, bookFold: Boolean) =
+    posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.PHONE_LANDSCAPE ||
+        (posture == WindowPosture.FOLDABLE_HINGE && bookFold)
 
 @Immutable
 enum class WindowWidthClass { COMPACT, MEDIUM, EXPANDED }
 
-/** 仿 M3 断点：<600dp 手机 / 600-839dp 折叠展开与小平板 / >=840dp 平板与横屏。 */
+/** Compatibility shim for existing controls. Prefer actual slot constraints for grid density. */
 @Composable
-fun rememberWindowWidthClass(): WindowWidthClass {
-    val configuration = LocalConfiguration.current
-    return remember(configuration.screenWidthDp) {
-        when {
-            configuration.screenWidthDp >= 840 -> WindowWidthClass.EXPANDED
-            configuration.screenWidthDp >= 600 -> WindowWidthClass.MEDIUM
-            else -> WindowWidthClass.COMPACT
-        }
-    }
+fun rememberWindowWidthClass(): WindowWidthClass = when (rememberWindowPosture()) {
+    WindowPosture.PHONE_PORTRAIT, WindowPosture.PHONE_LANDSCAPE -> WindowWidthClass.COMPACT
+    WindowPosture.TABLET_PORTRAIT -> WindowWidthClass.MEDIUM
+    WindowPosture.TABLET_LANDSCAPE -> WindowWidthClass.EXPANDED
+    WindowPosture.FOLDABLE_HINGE -> if (LocalConfiguration.current.screenWidthDp >= 840)
+        WindowWidthClass.EXPANDED else WindowWidthClass.MEDIUM
 }
 
 object AdaptiveSpec {
-    /** 居中弹窗最大宽（手机 0.86~0.92f 比例宽不受影响，平板钳到 560dp）。 */
-    val dialogMaxWidth: Dp = 560.dp
+    /** 居中弹窗最大宽（手机 0.86~0.92f 比例宽不受影响，平板钳到 520dp）。 */
+    val dialogMaxWidth: Dp = 520.dp
 
     /** 底部面板最大宽（竖屏/窄窗）；与漫画阅读器设置面板一致。 */
     val sheetMaxWidth: Dp = 560.dp
@@ -104,8 +109,8 @@ data class AdaptiveSizing(
 fun rememberAdaptiveSizing(): AdaptiveSizing {
     val configuration = LocalConfiguration.current
     val resources = LocalContext.current.resources
-    val density = LocalDensity.current.density
-    return remember(configuration, density, resources) {
+    val density = resources.displayMetrics.density
+    return remember(configuration.screenWidthDp, configuration.screenHeightDp, configuration.smallestScreenWidthDp, density, resources) {
         fun dimen(@DimenRes id: Int, fallback: Dp): Dp = runCatching {
             Dp(resources.getDimension(id) / density)
         }.getOrDefault(fallback)
@@ -125,11 +130,17 @@ fun rememberAdaptiveSizing(): AdaptiveSizing {
     }
 }
 
-/** 弹窗内容宽：保留调用方比例宽的手机观感，平板/横屏钳到 560dp 居中。 */
-fun Modifier.adaptiveDialogWidth(fraction: Float = 0.86f): Modifier =
-    fillMaxWidth(fraction).widthIn(max = AdaptiveSpec.dialogMaxWidth)
+/**
+ * Width = min(parent * fraction, cap). The outer cap is applied BEFORE fillMaxWidth
+ * introduces tight constraints. Dividing by the fraction avoids applying it twice.
+ */
+@Composable
+fun Modifier.adaptiveDialogWidth(fraction: Float = 0.86f): Modifier {
+    val share = fraction.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(1f) ?: .86f
+    return widthIn(max = rememberAdaptiveSizing().dialogMaxWidth / share).fillMaxWidth(share)
+}
 
-/** 贴底面板内容宽：竖屏 560dp、横屏 840dp（须挂在 BottomCenter 宿主内）。 */
+/** Content-width only: keep the scrim and any gesture plane full viewport. */
 @Composable
 fun Modifier.adaptiveSheetWidth(): Modifier {
     val configuration = LocalConfiguration.current
@@ -213,17 +224,18 @@ internal fun AdaptiveWorkspace(
         movableContentOf<Boolean> { split -> latestContent.value(split) }
     }
 
-    BoxWithConstraints(modifier) {
+    val (observeSpine, spine) = rememberWorkspaceSpine()
+    BoxWithConstraints(modifier.then(observeSpine)) {
         // Let standard layouts bound the remaining space during live resize.
         val boundedHeight = maxHeight.value.isFinite()
-        val split = maxWidth.value.isFinite() && maxWidth >= splitAt && maxWidth > sidebarWidth &&
-            (!landscapeOnly || maxWidth > maxHeight)
+        val split = spine != null || (maxWidth.value.isFinite() && maxWidth >= splitAt &&
+            maxWidth > sidebarWidth && (!landscapeOnly || maxWidth > maxHeight))
         if (split) {
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.width(sidebarWidth).fillMaxHeight()) {
+                Column(Modifier.width(spine?.startWidth ?: sidebarWidth).fillMaxHeight()) {
                     controlsSlot(true)
                 }
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(spine?.gap ?: 16.dp))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     contentSlot(true)
                 }
