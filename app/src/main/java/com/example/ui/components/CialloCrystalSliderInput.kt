@@ -29,7 +29,12 @@ internal class CialloSliderState(
     private val values = floatArrayOf(first, last)
     val startLens = CrystalLens(scale.fraction(first))
     val endLens = if (scale.ranged) CrystalLens(scale.fraction(last)) else null
+    val startBend = LiquidBendAxis(startLens, reverse)
+    val endBend = endLens?.let { LiquidBendAxis(it, reverse) }
+    private val visualGap = if (scale.ranged) scale.fraction(scale.lowerEnd(scale.low)) else 0f
+    private var tier = RenderQuality.HIGH
     private var reduced = false
+    private var heldY = 0f
     private var published = false
     private var lastTick = -100L
     private var edge = 0
@@ -48,12 +53,35 @@ internal class CialloSliderState(
     var onTick: () -> Unit = {}
 
     fun lens(thumb: Int) = if (thumb == 0) startLens else checkNotNull(endLens)
+    fun bend(thumb: Int) = if (thumb == 0) startBend else checkNotNull(endBend)
+
+    fun bendAtThumb(thumb: Int, lengthDp: Float): Float {
+        if (!tier.enhancedMotion) return 0f
+        val x = bend(thumb).x(lengthDp)
+        return startBend.offset(x, lengthDp) + (endBend?.offset(x, lengthDp) ?: 0f)
+    }
+
     fun value(thumb: Int) = values[thumb]
     fun bounds(thumb: Int) = scale.allowed(thumb, values[1 - thumb])
 
-    fun bind(first: Float, last: Float, reduceMotion: Boolean) {
-        val changed = reduced != reduceMotion
-        reduced = reduceMotion
+    fun bind(first: Float, last: Float, reduceMotion: Boolean, quality: RenderQuality = RenderQuality.HIGH) {
+        val nextTier = sliderTier(quality, reduceMotion)
+        val snap = reduceMotion || nextTier.minimal
+        val changed = reduced != snap || tier != nextTier
+        if (changed) {
+            if (!nextTier.enhancedMotion) {
+                startBend.clear()
+                endBend?.clear()
+            } else if (!tier.enhancedMotion && dragging >= 0) {
+                bend(dragging).follow(heldY, 0f)
+            }
+            if (!nextTier.decorativeEffects) {
+                startLens.pull.clear()
+                endLens?.pull?.clear()
+            }
+        }
+        tier = nextTier
+        reduced = snap
         if (dragging == -1 && (values[0] != first || values[1] != last)) {
             values[0] = first
             values[1] = last
@@ -71,6 +99,29 @@ internal class CialloSliderState(
         frameTick++
     }
 
+    private fun constrainRange() {
+        val last = endLens ?: return
+        if (last.position - startLens.position + .000001f >= visualGap) return
+        if (dragging == 1) {
+            last.constrainVisual(visualGap, 1f)
+            startLens.constrainVisual(0f, (last.position - visualGap).coerceAtLeast(0f))
+        } else {
+            startLens.constrainVisual(0f, 1f - visualGap)
+            last.constrainVisual((startLens.position + visualGap).coerceAtMost(1f), 1f)
+        }
+    }
+
+    internal fun advance(dt: Float): Boolean {
+        if (reduced) return false
+        val first = startLens.advance(dt)
+        val last = endLens?.advance(dt) == true
+        constrainRange()
+        val a = tier.enhancedMotion && startBend.advance(dt)
+        val b = tier.enhancedMotion && endBend?.advance(dt) == true
+        frameTick++
+        return first || last || a || b
+    }
+
     suspend fun runFrames() {
         while (true) {
             requests.receive()
@@ -82,10 +133,8 @@ internal class CialloSliderState(
                 if (reduced) break
                 val dt = if (previous == 0L) 1f / 120f else (now - previous) / 1e9f
                 previous = now
-                val a = startLens.advance(dt)
-                val b = endLens?.advance(dt) == true
-                frameTick++
-            } while (a || b)
+                val moving = advance(dt)
+            } while (moving)
         }
     }
 
@@ -94,7 +143,9 @@ internal class CialloSliderState(
         preview = values[thumb]
         published = false
         edge = 0
+        heldY = 0f
         lens(thumb).touch(true)
+        if (tier.enhancedMotion) bend(thumb).follow(0f, 0f)
         wake()
         onDragging?.invoke(true)
     }
@@ -115,11 +166,13 @@ internal class CialloSliderState(
         return true
     }
 
-    fun drag(raw: Float, track: CrystalTrack, density: Float, speed: Float, time: Long) {
+    fun drag(raw: Float, track: CrystalTrack, density: Float, speed: Float, time: Long, dyDp: Float = 0f) {
         val thumb = dragging
         val previous = values[thumb]
         val f = track.magnet(raw, scale.anchorFraction)
-        val next = (if (f == scale.anchorFraction) scale.anchor!! else scale.at(f)).coerceIn(bounds(thumb))
+        val allowed = bounds(thumb)
+        val detent = f == scale.anchorFraction
+        val next = (if (detent) scale.anchor!! else scale.at(f)).coerceIn(allowed)
         val limit = when {
             raw <= 0f -> -1
             raw >= 1f -> 1
@@ -129,19 +182,27 @@ internal class CialloSliderState(
             (previous != next && (scale.steps > 0 || next == scale.anchor))
         edge = limit
         val lens = lens(thumb)
-        lens.touch(true, speed, abs(raw - raw.coerceIn(0f, 1f)) * track.length / density)
+        heldY = dyDp
+        if (tier.enhancedMotion) bend(thumb).follow(dyDp, speed)
+        if (tier.decorativeEffects) {
+            lens.touch(true, speed, abs(raw - raw.coerceIn(0f, 1f)) * track.length / density)
+        } else lens.touch(true)
+        // Keep the pin under the hand between stops. Only legal values reach consumers;
+        // magnetic anchors retain their spring and both handles obey the same minGap.
+        val visual = if (detent) scale.fraction(next)
+            else f.coerceIn(scale.fraction(allowed.start), scale.fraction(allowed.endInclusive))
+        lens.moveTo(visual, immediate = reduced || !detent)
+        constrainRange()
         if (tick && time - lastTick >= 38L) {
             lastTick = time
-            lens.tick()
+            if (tier.enhancedMotion) bend(thumb).tick()
+            else if (tier == RenderQuality.MID) lens.tick()
             onTick()
         }
         if (previous != next) {
             values[thumb] = next
             preview = next
             published = true
-            // A detent publishes its exact value now, but does not teleport the lens.
-            // Keep ordinary swipes attached to the finger. Reduced motion still snaps.
-            lens.moveTo(scale.fraction(next), immediate = reduced || f != scale.anchorFraction)
             notify(thumb, next)
         }
         wake()
@@ -152,6 +213,9 @@ internal class CialloSliderState(
         val thumb = dragging
         if (thumb < 0) return
         lens(thumb).touch(false)
+        if (tier.enhancedMotion) bend(thumb).release()
+        // A short drag can stay inside one stop without publishing any change.
+        lens(thumb).moveTo(scale.fraction(values[thumb]), immediate = reduced)
         dragging = -1
         wake()
         onDragging?.invoke(false)
@@ -209,7 +273,10 @@ internal fun Modifier.crystalInput(state: CialloSliderState): Modifier {
                         val raw = if (grab) initial + track.delta(dx) else track.raw(change.position.x)
                         val dt = (change.uptimeMillis - previous.uptimeMillis).coerceAtLeast(1L)
                         val speed = (change.position.x - previous.position.x) * 1000f / (density * dt)
-                        state.drag(raw, track, density, speed, change.uptimeMillis)
+                        // Slop uses displacement from DOWN; only the locked rail follows
+                        // the finger's absolute height relative to the track's centre.
+                        val dyDp = (change.position.y - size.height * .5f) / density
+                        state.drag(raw, track, density, speed, change.uptimeMillis, dyDp)
                     } else if (!change.pressed) {
                         change.consume()
                         if (!grab) {

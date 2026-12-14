@@ -55,7 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
@@ -218,11 +218,9 @@ fun ArchiveShelf(
     }
     val volumes = remember(shelfBooks) { shelfBooks.mapIndexed { index, book -> ShelfVolume.of(index, book) } }
     val coverFonts = rememberShelfCoverFonts()
-    val covers = remember(coverFonts) { ShelfCoverStore() }
-    val scene = remember { ShelfScenePainter() }
-    // 封面贴图是画的时候才读的普通对象，画布不会自己去失效；
-    // 每光栅化一批就把它 +1，让绘制块重新跑一遍（否则新贴图要等到下次动效才显示）。
-    var coverGeneration by remember { mutableIntStateOf(0) }
+    val covers = remember(scopeKey, coverFonts) { ShelfCoverStore() }
+    val scene = remember(covers) { ShelfScenePainter() }
+    val paneVisible = LocalWenkuPaneVisible.current
     // 连点保护：飞行期间不再拿起第二本。
     var openingLocked by remember { mutableStateOf(false) }
 
@@ -283,7 +281,6 @@ fun ArchiveShelf(
         val farPixels = ShelfCoverPixels.forDisplay(metrics.coverPx, metrics.bodyPx, distant = true)
         // Only the focused book and its two neighbours on either side show a large cover face.
         // Keep a small texture for distant spines and promote it as it reaches the centre.
-        val generation = coverGeneration
         val targets = warm.mapIndexed { rank, index ->
             val book = shelfBooks[index]
             val pixels = if (rank < 5) nearPixels else farPixels
@@ -298,7 +295,10 @@ fun ArchiveShelf(
             }
             ShelfCoverTarget(book, source, pixels, drawable)
         }
-        LaunchedEffect(targets, generation, density.density, coverFonts) {
+        // Schedule work separately from draw invalidation. Finishing a texture
+        // must not cancel its neighbour's raster pass or wait for that pass to finish.
+        var rasterPass by remember(covers) { mutableIntStateOf(0) }
+        LaunchedEffect(targets, covers, rasterPass, density.density) {
             val portrait = Density(density.density)
             covers.retain(targets)
             var budget = COVER_RASTER_BUDGET
@@ -328,10 +328,8 @@ fun ArchiveShelf(
                 covers.put(book.id, source, prepared.first, prepared.second, prepared.third)
                 budget--
             }
-            if (budget < COVER_RASTER_BUDGET) {
-                withFrameNanos { }
-                coverGeneration++
-            }
+            // Release completed painters and pick up anything beyond this frame's budget.
+            if (budget < COVER_RASTER_BUDGET) rasterPass++
         }
 
         val center = metrics.startXPx + metrics.pullPx * METRICS_DEPTH_X
@@ -341,19 +339,23 @@ fun ArchiveShelf(
         // 「布局→重组→布局」死循环（R15 实测：切列表模式直接 ANR），这里只在点击时读。
         val sceneOrigin = remember { FloatArray(2) }
         if (fold != null) {
-            androidx.compose.runtime.DisposableEffect(fold, metrics, volumes, colors, generation) {
+            androidx.compose.runtime.DisposableEffect(fold, metrics, volumes, colors, covers) {
+                var lastGeneration = -1
                 var lastX = Float.NaN
                 var lastY = Float.NaN
                 var lastFocus = Float.NaN
                 var window = emptyList<ShelfFoldVolume>()
                 val capture: () -> List<ShelfFoldVolume> = sample@{
-                    // Alpha-zero layers skip drawWithCache during the first incoming frame.
-                    // Bind lazily on that frame as well; no extra image decode or raster pass.
+                    // Alpha-zero layers can skip the first draw. Sample the same live
+                    // revision as the rail, even when focus and position are unchanged.
                     val focus = logicalFocus.value
-                    if (lastX == sceneOrigin[0] && lastY == sceneOrigin[1] && lastFocus == focus) {
+                    val generation = covers.generation
+                    if (lastGeneration == generation && lastX == sceneOrigin[0] &&
+                        lastY == sceneOrigin[1] && lastFocus == focus) {
                         return@sample window
                     }
-                    scene.bind(metrics, volumes, covers, colors, generation)
+                    scene.bind(metrics, volumes, covers, colors)
+                    lastGeneration = generation
                     lastX = sceneOrigin[0]
                     lastY = sceneOrigin[1]
                     lastFocus = focus
@@ -380,6 +382,7 @@ fun ArchiveShelf(
          */
         fun launchVolume(book: Book, index: Int): Boolean {
             if (fold?.active == true) return false
+            scene.bind(metrics, volumes, covers, colors)
             val art = scene.artAt(index) ?: return false
             // 书架上的静止姿态（行内坐标）→ 换成 root 坐标，覆盖层拿到的第一帧和刚看到的一模一样。
             val restOx = slotOriginX(metrics, logicalFocus.value, shelfBooks.size, index) + sceneOrigin[0]
@@ -505,26 +508,24 @@ fun ArchiveShelf(
                             sceneOrigin[0] = origin.x
                             sceneOrigin[1] = origin.y
                         }
-                        .drawWithCache {
-                            // 读一次 coverGeneration：贴图补上后重新构建缓存块并重画，
-                            // 不然新光栅化的封面要等到下一次动效才出现。
-                            @Suppress("UNUSED_VARIABLE") val coversVersion = coverGeneration
-                            scene.bind(metrics, volumes, covers, colors, coverGeneration)
-                            onDrawBehind {
-                                // 在**绘制阶段**读飞行状态：进度每帧都变，读在组合里会让整个
-                                // 书架每帧重组；读在这里只会让这一块画布重绘。
-                                val flight = com.example.ui.wenku.WenkuVolumeFlightBridge.request
-                                val flyingFavorite = catalog?.request?.volume?.art?.id
-                                scene.draw(
-                                    scope = this,
-                                    logicalFocus = logicalFocus.value,
-                                    entrance = reveal.value,
-                                    frameNanos = frameNanos.value,
-                                    reduceMotion = a11y.reduceMotion,
-                                    flyingBookId = flight?.bookId ?: flyingFavorite,
-                                    flyingProgress = if (flyingFavorite != null) 1f else WenkuVolumeFlightBridge.progress
-                                )
-                            }
+                        .drawBehind {
+                            // Retained tabs stop drawing when hidden. On re-entry bind the
+                            // latest artwork even if no gesture or animation is running.
+                            if (!paneVisible) return@drawBehind
+                            scene.bind(metrics, volumes, covers, colors)
+                            // 在**绘制阶段**读飞行状态：进度每帧都变，读在组合里会让整个
+                            // 书架每帧重组；读在这里只会让这一块画布重绘。
+                            val flight = com.example.ui.wenku.WenkuVolumeFlightBridge.request
+                            val flyingFavorite = catalog?.request?.volume?.art?.id
+                            scene.draw(
+                                scope = this,
+                                logicalFocus = logicalFocus.value,
+                                entrance = reveal.value,
+                                frameNanos = frameNanos.value,
+                                reduceMotion = a11y.reduceMotion,
+                                flyingBookId = flight?.bookId ?: flyingFavorite,
+                                flyingProgress = if (flyingFavorite != null) 1f else WenkuVolumeFlightBridge.progress
+                            )
                         }
                 )
 
@@ -565,7 +566,7 @@ fun ArchiveShelf(
                         .fillMaxWidth()
                         .height(rowHeight)
                         .background(Color.Transparent)
-                        .pointerInput(shelfBooks, metrics, a11y.reduceMotion) {
+                        .pointerInput(shelfBooks, metrics, scene, a11y.reduceMotion) {
                             val touchSlop = viewConfiguration.touchSlop
                             val densityScale = density.density
                             awaitEachGesture {
@@ -1142,6 +1143,10 @@ private data class ShelfCoverTarget(
 private class ShelfCoverStore {
     private data class Entry(val source: ShelfCoverSource, val image: ImageBitmap, val tint: Int, val placeholder: Boolean)
     private val entries = HashMap<Int, Entry>()
+    // Main thread only. Publish alongside each mutation: another Coil result can
+    // cancel the producer at the next suspension after a successful put.
+    var generation by mutableIntStateOf(0)
+        private set
 
     fun get(bookId: Int): ImageBitmap? = entries[bookId]?.image
     fun tintOf(bookId: Int): Int? = entries[bookId]?.tint
@@ -1157,6 +1162,7 @@ private class ShelfCoverStore {
 
     fun retain(targets: List<ShelfCoverTarget>) {
         val visible = targets.associateBy { it.book.id }
+        val oldSize = entries.size
         val iterator = entries.iterator()
         while (iterator.hasNext()) {
             val (id, entry) = iterator.next()
@@ -1165,10 +1171,12 @@ private class ShelfCoverStore {
                 iterator.remove()
             }
         }
+        if (entries.size != oldSize) generation++
     }
 
     fun put(bookId: Int, source: ShelfCoverSource, image: ImageBitmap, tint: Int, placeholder: Boolean) {
         entries[bookId] = Entry(source, image, tint, placeholder)
+        generation++
     }
 }
 
@@ -1257,7 +1265,6 @@ private fun slotOriginY(metrics: ShelfMetrics, logicalFocus: Float, count: Int, 
 private class ShelfScenePainter {
     private var metrics: ShelfMetrics? = null
     private var volumes: List<ShelfVolume>? = null
-    private var covers: ShelfCoverStore? = null
     private var palette: ShelfPalette? = null
     private var paletteDark: Boolean? = null
     private var arts: List<ShelfVolumeArt> = emptyList()
@@ -1280,11 +1287,10 @@ private class ShelfScenePainter {
         volumes: List<ShelfVolume>,
         covers: ShelfCoverStore,
         colors: WenkuColors,
-        generation: Int
     ) {
+        val generation = covers.generation
         val sameGeometry = this.metrics === metrics
         val sameInk = this.paletteDark == colors.isDark
-        this.covers = covers
         if (sameGeometry && sameInk && this.volumes === volumes && this.artGeneration == generation) return
         this.metrics = metrics
         this.volumes = volumes

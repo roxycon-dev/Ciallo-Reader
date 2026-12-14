@@ -54,7 +54,7 @@ public fun PageCurl(
                         scope = scope,
                         startAllowed = updatedConfig.dragStartAllowed,
                         release = updatedConfig.dragRelease,
-                        onChange = { state.current = updatedCurrent + it }
+                        onChange = { state.landOn(updatedCurrent + it) }
                     )
 
             is PageCurlConfig.StartEndDragInteraction ->
@@ -67,7 +67,7 @@ public fun PageCurl(
                         scope = scope,
                         startAllowed = updatedConfig.dragStartAllowed,
                         release = updatedConfig.dragRelease,
-                        onChange = { state.current = updatedCurrent + it }
+                        onChange = { state.landOn(updatedCurrent + it) }
                     )
         }
 
@@ -82,20 +82,27 @@ public fun PageCurl(
                 )
         ) {
             // Page identity changes on commit, not on every pointer sample or spring frame.
-            key(updatedCurrent) {
-                if (updatedCurrent + 1 < state.max) {
-                    content(updatedCurrent + 1)
+            val drawn = updatedCurrent
+            key(drawn) {
+                if (drawn + 1 < state.max) {
+                    content(drawn + 1)
                 }
 
-                if (updatedCurrent < state.max) {
-                    Box(Modifier.drawCurl(updatedConfig) { internalState.forward.value }) {
-                        content(updatedCurrent)
+                if (drawn < state.max) {
+                    Box(Modifier.drawCurl(updatedConfig) {
+                        if (state.turnedFrom == drawn && state.current > drawn) internalState.leftEdge
+                        else internalState.forward.value
+                    }) {
+                        content(drawn)
                     }
                 }
 
-                if (updatedCurrent > 0) {
-                    Box(Modifier.drawCurl(updatedConfig) { internalState.backward.value }) {
-                        content(updatedCurrent - 1)
+                if (drawn > 0) {
+                    Box(Modifier.drawCurl(updatedConfig) {
+                        if (state.turnedFrom == drawn && state.current < drawn) internalState.rightEdge
+                        else internalState.backward.value
+                    }) {
+                        content(drawn - 1)
                     }
                 }
             }

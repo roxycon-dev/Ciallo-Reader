@@ -29,6 +29,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.7.3.1", "12-14", "修复滑块跟手、封面退场与小说翻页闪帧"),
     ReleaseSummary("1.7.3", "12-14", "发现画报、书库聚合轨、设置调校与晶体交互升级"),
     ReleaseSummary("1.7.2.1", "12-14", "区分搜索与词典图标，选段设置移至阅读器"),
     ReleaseSummary("1.7.2", "12-14", "长按正文选段、长按空白缩页与触发时长设置"),

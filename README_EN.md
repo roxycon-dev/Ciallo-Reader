@@ -18,7 +18,9 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
-[1.7.3 release notes (290)](docs/release-1.7.3-2026-12-14.md) · Discovery showcases, a live multi-source library rail, and interactive settings previews.
+[1.7.3.1 hotfix notes (291)](docs/release-1.7.3.1-2026-12-14.md) · Fix slider tracking, cover return transitions, and novel page-turn flashes.
+
+[1.7.3 release notes (290)](docs/release-1.7.3-2026-12-14.md)
 
 [1.7.1 release notes (287)](docs/release-1.7.1-2026-12-12.md) · Download one chapter or long-press to select several. If a chapter is unreadable, you can save the others and fill gaps later.
 

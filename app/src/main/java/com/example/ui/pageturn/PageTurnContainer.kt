@@ -34,9 +34,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
@@ -155,9 +153,11 @@ fun PageTurnContainer(
     val hold = com.example.ui.reader.LocalReaderHold.current
     val haptic = LocalHapticFeedback.current
 
-    // Stable animatables across page turns - never recreate/destroy on pageKey change
+    // Commit page text and the layer reset in the same composition. A draw callback
+    // can still see the previous slot during the final frame of the animation.
     val dragOffset = remember { Animatable(0f) }
     val dragOffsetY = remember { Animatable(0f) }
+    var landing by remember { mutableIntStateOf(0) }
     var touchDownY by remember { mutableFloatStateOf(0f) }
 
     // Always keep latest references to callbacks for pointerInput gesture loop
@@ -172,6 +172,24 @@ fun PageTurnContainer(
     val latestOnImageTapAt by rememberUpdatedState(onImageTapAt)
     var containerOffsetInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
+    // The committed page may be unchanged at a book boundary. Rebase once the
+    // reader has supplied the new slots, even if the key did not change. Cancelled
+    // animations must not rebase the next gesture that took ownership of the offset.
+    LaunchedEffect(pageKey, pageTurnMode, landing) {
+        dragOffset.snapTo(0f)
+        dragOffsetY.snapTo(0f)
+    }
+    fun commitTurn(forward: Boolean) {
+        if (forward) latestOnNextPage() else latestOnPrevPage()
+        landing++
+    }
+    suspend fun finishTurn(target: Float, velocity: Float? = null) {
+        val spec = if (velocity == null) tween<Float>(turnDurationMs)
+            else releasePageSpec(target - dragOffset.value, abs(target), velocity, turnDurationMs)
+        dragOffset.animateTo(target, spec, initialVelocity = velocity ?: 0f)
+        commitTurn(target < 0f)
+    }
+
     var zoneTurnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var zoneWidth by remember { mutableFloatStateOf(1f) }
     val animatedZoneModifier = Modifier.onGloballyPositioned { zoneWidth = it.size.width.toFloat(); touchOrigin = it.positionInWindow(); touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
@@ -179,20 +197,11 @@ fun PageTurnContainer(
             if (action == TouchAction.NEXT || action == TouchAction.PREVIOUS) {
                 zoneTurnJob?.cancel()
                 zoneTurnJob = coroutineScope.launch {
-                    try {
-                        dragOffset.animateTo(if (action == TouchAction.NEXT) -zoneWidth else zoneWidth, tween(turnDurationMs))
-                        if (action == TouchAction.NEXT) latestOnNextPage() else latestOnPrevPage()
-                    } finally { withContext(NonCancellable) { dragOffset.snapTo(0f); dragOffsetY.snapTo(0f) } }
+                    finishTurn(if (action == TouchAction.NEXT) -zoneWidth else zoneWidth)
                 }
             } else touchBinding.onAction(action)
         }, enabled = pageTurnMode != PageTurnType.SCROLL.id, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true }, onLongPress = onLongPressCenter, nativePageDrag = true,
             defaultTap = { point, width -> novelPageTap(point.x, width, .28f) })
-
-    // Reset offsets when pageKey changes (page turned)
-    LaunchedEffect(pageKey) {
-        dragOffset.snapTo(0f)
-        dragOffsetY.snapTo(0f)
-    }
 
     val mode = PageTurnType.entries.firstOrNull { it.id == pageTurnMode } ?: PageTurnType.SIMULATE
 
@@ -320,24 +329,8 @@ fun PageTurnContainer(
                             if (commit) {
                                 val forward = delta.x < 0f
                                 turnJob = coroutineScope.launch {
-                                    try {
-                                        val target = if (forward) -screenWidth else screenWidth
-                                        val remaining = target - dragOffset.value
-                                        val speed = release.x.takeIf { it.isFinite() } ?: 0f
-                                        dragOffset.animateTo(target,
-                                            releasePageSpec(remaining, screenWidth, speed, turnDurationMs),
-                                            initialVelocity = speed)
-                                        if (forward) {
-                                            latestOnNextPage()
-                                        } else {
-                                            latestOnPrevPage()
-                                        }
-                                    } finally {
-                                        withContext(NonCancellable) {
-                                            dragOffset.snapTo(0f)
-                                            dragOffsetY.snapTo(0f)
-                                        }
-                                    }
+                                    finishTurn(if (forward) -screenWidth else screenWidth,
+                                        release.x.takeIf { it.isFinite() } ?: 0f)
                                 }
                             } else {
                                 coroutineScope.launch {
@@ -366,19 +359,10 @@ fun PageTurnContainer(
                                 } else if (turnJob?.isActive == true) {
                                     // 上一次翻页动画未结束的快速连点：取消旧动画、即时翻页
                                     turnJob?.cancel()
-                                    latestOnPrevPage()
+                                    commitTurn(forward = false)
                                 } else {
                                     turnJob = coroutineScope.launch {
-                                        try {
-
-                                            dragOffset.animateTo(screenWidth, tween(turnDurationMs))
-                                            latestOnPrevPage()
-                                        } finally {
-                                            withContext(NonCancellable) {
-                                                dragOffset.snapTo(0f)
-                                                dragOffsetY.snapTo(0f)
-                                            }
-                                        }
+                                        finishTurn(screenWidth)
                                     }
                                 }
                             }
@@ -387,19 +371,10 @@ fun PageTurnContainer(
                                     latestOnClickRight()
                                 } else if (turnJob?.isActive == true) {
                                     turnJob?.cancel()
-                                    latestOnNextPage()
+                                    commitTurn(forward = true)
                                 } else {
                                     turnJob = coroutineScope.launch {
-                                        try {
-
-                                            dragOffset.animateTo(-screenWidth, tween(turnDurationMs))
-                                            latestOnNextPage()
-                                        } finally {
-                                            withContext(NonCancellable) {
-                                                dragOffset.snapTo(0f)
-                                                dragOffsetY.snapTo(0f)
-                                            }
-                                        }
+                                        finishTurn(-screenWidth)
                                     }
                                 }
                             }
@@ -411,32 +386,40 @@ fun PageTurnContainer(
             }
     ) {
         val widthPx = constraints.maxWidth.toFloat()
-        val direction by remember { derivedStateOf { dragOffset.value.compareTo(0f) } }
+        // A first large drag can reach the graphics layer before its neighbour has
+        // been composed. Only move into an existing slot, including reversals.
+        val direction = remember { derivedStateOf { dragOffset.value.compareTo(0f) } }.value
+        fun offsetPx() = when {
+            direction < 0 -> dragOffset.value.coerceIn(-widthPx, 0f)
+            direction > 0 -> dragOffset.value.coerceIn(0f, widthPx)
+            else -> 0f
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
                 if (mode == PageTurnType.SIMULATE && direction != 0) {
-                    CurlPageLayers(direction < 0, { dragOffset.value }, { dragOffsetY.value },
+                    CurlPageLayers(direction < 0, { offsetPx() }, { dragOffsetY.value },
                         touchDownY, paper, currentContent, nextContent, prevContent)
                 } else {
+                    // Cross-fade just the front layer. The back layer must stay opaque.
                     val fade = mode == PageTurnType.FADE
                     val slide = mode == PageTurnType.SLIDE
-                    fun progress() = (abs(dragOffset.value) / (widthPx * .5f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    fun progress() = (abs(offsetPx()) / (widthPx * .5f).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     if (direction < 0) Box(Modifier.fillMaxSize().graphicsLayer {
                         when {
-                            fade -> alpha = progress()
-                            slide -> translationX = widthPx + dragOffset.value
-                            else -> translationX = -.15f * (widthPx + dragOffset.value)
+                            fade -> alpha = 1f
+                            slide -> translationX = widthPx + offsetPx()
+                            else -> translationX = -.15f * (widthPx + offsetPx())
                         }
                     }) { nextContent() }
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         when {
-                            fade -> alpha = 1f - progress()
-                            slide || direction < 0 -> translationX = dragOffset.value
-                            direction > 0 -> translationX = dragOffset.value * .15f
+                            fade -> alpha = if (direction < 0) 1f - progress() else 1f
+                            slide || direction < 0 -> translationX = offsetPx()
+                            direction > 0 -> translationX = offsetPx() * .15f
                         }
                     }) { currentContent() }
                     if (direction > 0) Box(Modifier.fillMaxSize().graphicsLayer {
-                        if (fade) alpha = progress() else translationX = dragOffset.value - widthPx
+                        if (fade) alpha = progress() else translationX = offsetPx() - widthPx
                     }) { prevContent() }
                 }
         }

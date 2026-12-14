@@ -12,9 +12,9 @@ import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.onGloballyPositioned
 import coil.compose.AsyncImage
 import com.example.ui.components.CatalogAnchor
+import com.example.ui.components.catalogOrigin
 import com.example.ui.components.LocalCatalogFlights
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -184,7 +184,7 @@ fun LibraryBookCard(
                 .padding(12.dp)
         ) {
             BookCoverFrame(Modifier.width(80.dp).height(110.dp)
-                .onGloballyPositioned { anchor.coordinates = it }) {
+                .catalogOrigin(anchor, book.sourceId, book.id)) {
                 ResultCover(book, imageLoader, coverHeaders, anchor)
                 // ♡ 收藏入口：不进详情也能加入「我喜欢的」
                 SearchResultFavoriteButton(
@@ -475,7 +475,7 @@ internal fun StaggeredComicCard(
             )
     ) {
         BookCoverFrame(Modifier.fillMaxWidth().aspectRatio(coverRatio)
-            .onGloballyPositioned { anchor.coordinates = it }) {
+            .catalogOrigin(anchor, book.sourceId, book.id)) {
             if (ResultCover(book, imageLoader, coverHeaders, anchor, grid = true)) {
                 Box(
                     modifier = Modifier

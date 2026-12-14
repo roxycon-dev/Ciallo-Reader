@@ -3,10 +3,11 @@ package com.example.library
 import com.example.ui.wenku.BookCoverFrame
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.ui.components.CatalogAnchor
-import com.example.ui.components.CatalogDialogOverlay
+import com.example.ui.components.CatalogDialogMotion
 import com.example.ui.components.LocalCatalogDialogOverlay
 import com.example.ui.components.LocalCatalogFlights
-import com.example.ui.components.catalogCoverMotion
+import com.example.ui.components.catalogDialogCover
+import com.example.ui.components.catalogOrigin
 import com.example.ui.wenku.EditorialCover
 import com.example.ui.theme.AppFonts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -89,7 +90,7 @@ private fun NovelCover(
     anchor: CatalogAnchor? = null,
 ) {
     BookCoverFrame(
-        modifier.then(if (anchor == null) Modifier else Modifier.onGloballyPositioned { anchor.coordinates = it })
+        modifier.catalogOrigin(anchor, book.sourceId, book.id)
             .then(if (flightKey != null) Modifier.onGloballyPositioned {
                 com.example.ui.wenku.WenkuFlightSources.put(flightKey, it.boundsInRoot())
             } else Modifier)
@@ -211,7 +212,7 @@ fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageL
             }
             val cover: @Composable () -> Unit = {
                 NovelCover(book, imageLoader, Modifier.size(coverWidth, coverWidth * 1.4f).then(coverAction)
-                .catalogCoverMotion(book.sourceId, book.id, dialog = true), flightKey)
+                .catalogDialogCover(book.sourceId, book.id), flightKey)
             }
             val identity: @Composable (Modifier) -> Unit = { identityModifier ->
                 Column(identityModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,25 +334,26 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
     val context = LocalContext.current
     var previewBook by remember { mutableStateOf<SearchBook?>(null) }
     val flights = LocalCatalogFlights.current
-    val token = remember(book.sourceId, book.id) {
-        flights?.request?.takeIf { !it.returning && it.matches(book.sourceId, book.id) }?.token
+    val motion = remember(flights, book.sourceId, book.id) {
+        CatalogDialogMotion(flights?.request?.takeIf { !it.returning && it.matches(book.sourceId, book.id) }?.token)
     }
-    DisposableEffect(flights, token) {
-        onDispose { flights?.releaseDialog(token) }
+    DisposableEffect(flights, motion) {
+        flights?.claimDialog(motion)
+        onDispose { flights?.releaseDialog(motion.token) }
     }
-    var forwarding by remember(book.sourceId, book.id) { mutableStateOf(false) }
-    val overlay: (@Composable () -> Unit)? = if (token != null) {
-        { CatalogDialogOverlay(flights, token) }
-    } else null
-    CompositionLocalProvider(LocalCatalogDialogOverlay provides overlay) {
+    CompositionLocalProvider(LocalCatalogDialogOverlay provides motion) {
         PullOutBottomSheet(onDismissRequest = {
-            if (forwarding) flights?.discard(token) else flights?.reverse(book.sourceId, book.id, token)
+            flights?.releaseDialog(motion.token)
             onDismiss()
         }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             wideMaxWidth = 900.dp) {
             val close = com.example.ui.components.LocalOverlayClose.current
-            val forward: (() -> Unit) -> Unit = { action -> forwarding = true; close(action) }
+            val forward: (() -> Unit) -> Unit = { action ->
+                // Opening catalog/reader/downloads is not a return to the original card.
+                flights?.releaseDialog(motion.token)
+                close(action)
+            }
             val download = { onDownload(forward) }
             val read: () -> Unit = {
                 val bounds = flightKey?.let(com.example.ui.wenku.WenkuFlightSources::get)

@@ -77,15 +77,18 @@ class CrystalLegacySdkTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun lightAndDarkNativeSoftwareFramesKeepCentralAxisVisible() {
         var dark by mutableStateOf(false)
+        var tier by mutableStateOf(RenderQuality.MID)
         compose.setContent {
             MyApplicationTheme(darkTheme = dark) {
-                Box(Modifier.width(300.dp).background(if (dark) Color(0xFF151412) else Color.White)) {
-                    CialloCrystalSlider(value = .5f, onValueChange = {}, contentDescription = "亮度")
+                CompositionLocalProvider(LocalRenderQuality provides tier) {
+                    Box(Modifier.width(300.dp).background(if (dark) Color(0xFF151412) else Color.White)) {
+                        CialloCrystalSlider(value = .5f, onValueChange = {}, contentDescription = "亮度")
+                    }
                 }
             }
         }
-        for (night in listOf(false, true)) {
-            compose.runOnIdle { dark = night }
+        for (q in listOf(RenderQuality.MID, RenderQuality.MAX)) for (night in listOf(false, true)) {
+            compose.runOnIdle { dark = night; tier = q }
             val bounds = compose.onNodeWithContentDescription("亮度").assertIsDisplayed().fetchSemanticsNode().boundsInWindow
             val bitmap = compose.runOnIdle {
                 val root = compose.activity.window.decorView
@@ -93,7 +96,7 @@ class CrystalLegacySdkTest {
             }
             try {
                 val dir = File("build/reports/crystal-slider").apply { mkdirs() }
-                File(dir, "axis-" + Build.VERSION.SDK_INT + "-" + night + ".png").outputStream().use {
+                File(dir, "axis-" + Build.VERSION.SDK_INT + "-" + q + "-" + night + ".png").outputStream().use {
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
                 val mid = bounds.center.x.roundToInt()
@@ -104,9 +107,11 @@ class CrystalLegacySdkTest {
                     kotlin.math.abs(a.green - b.green) + kotlin.math.abs(a.blue - b.blue)
                 val center = color(mid, y)
                 val body = color(mid + 6, y)
-                assertTrue("axis and ceramic must differ on night=" + night, contrast(center, body) > .24f)
-                assertTrue("thumb edge must not disappear on night=" + night,
-                    (y-12..y-6).any { contrast(color(mid, it), color(mid, y-20)) > .12f })
+                assertTrue("centre and body must differ on $q night=$night", contrast(center, body) > .24f)
+                // Keep the old ceramic probe and exercise the larger 14dp glass rim on pre-T MAX.
+                val rim = if (q == RenderQuality.MID) y-12..y-6 else y-16..y-13
+                assertTrue("thumb edge must not disappear on $q night=$night",
+                    rim.any { contrast(color(mid, it), color(mid, y-20)) > .12f })
             } finally {
                 bitmap.recycle()
             }

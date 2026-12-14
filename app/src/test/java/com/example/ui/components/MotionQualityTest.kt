@@ -27,11 +27,17 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 class MotionQualityTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private fun nativeControls(view: View): Int =
-        (if (view is LiquidSegmentView) 1 else 0) +
-            (if (view is ViewGroup) (0 until view.childCount).sumOf { nativeControls(view.getChildAt(it)) } else 0)
+    // Count every AndroidView interop holder, not just a particular legacy widget type.
+    private fun nativeControls(view: View): Int {
+        var cls: Class<*>? = view.javaClass
+        while (cls != null) {
+            if (cls.name == "androidx.compose.ui.viewinterop.AndroidViewHolder") return 1
+            cls = cls.superclass
+        }
+        return if (view is ViewGroup) (0 until view.childCount).sumOf { nativeControls(view.getChildAt(it)) } else 0
+    }
 
-    @Test fun ordinaryTiersKeepControlActionsWithoutNativeLiquidViews() {
+    @Test fun allQualityTiersKeepControlActionsWithoutAndroidViews() {
         var quality by mutableStateOf(RenderQuality.MID)
         var selected by mutableIntStateOf(0)
         var value by mutableFloatStateOf(.25f)
@@ -47,7 +53,7 @@ class MotionQualityTest {
                 }
             }
         } }
-        for (tier in listOf(RenderQuality.MID, RenderQuality.LOW, RenderQuality.MINIMAL)) {
+        for (tier in RenderQuality.entries) {
             compose.runOnIdle { quality = tier }
             compose.waitForIdle()
             compose.runOnIdle { assertEquals(0, nativeControls(compose.activity.window.decorView)) }
@@ -58,7 +64,7 @@ class MotionQualityTest {
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(.75f) }
             compose.runOnIdle { assertEquals(1, selected); assertEquals(.75f, value, .001f) }
         }
-        assertEquals(3, clicks)
+        assertEquals(5, clicks)
         assertTrue(checked)
     }
 
@@ -75,11 +81,11 @@ class MotionQualityTest {
                 }
             }
         } }
-        for (tier in listOf(RenderQuality.HIGH, RenderQuality.MAX, RenderQuality.MID, RenderQuality.LOW, RenderQuality.HIGH)) {
+        for (tier in RenderQuality.entries.reversed() + RenderQuality.HIGH) {
             compose.runOnIdle { quality = tier }
             compose.waitForIdle()
             compose.runOnIdle {
-                assertEquals(if (tier.enhancedMotion) 1 else 0, nativeControls(compose.activity.window.decorView))
+                assertEquals(0, nativeControls(compose.activity.window.decorView))
                 assertEquals(.4f, value, 0f)
                 assertEquals(1, selected)
                 assertEquals(0, callbacks)

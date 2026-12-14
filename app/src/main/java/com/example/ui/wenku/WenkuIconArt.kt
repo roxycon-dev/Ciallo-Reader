@@ -117,7 +117,8 @@ enum class WenkuSymbol(val label: String, val group: String) {
     Crop("裁剪", "操作"),
     DirectionSwap("切换方向", "阅读"),
     Storage("存储", "文件"),
-    Album("相册", "文件");
+    Album("相册", "文件"),
+    FavoriteHeart("喜欢", "书架");
 }
 
 /**
@@ -1458,6 +1459,17 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
         WenkuSymbol.DirectionSwap -> a.directionSwap(p, q, r, active)
         WenkuSymbol.Storage -> a.storage(p, q, r, active)
         WenkuSymbol.Album -> a.album(p, q, r, active)
+        WenkuSymbol.FavoriteHeart -> {
+            val heart: WenkuTrace.() -> Unit = {
+                m(12f, 20.8f - r).c(9.8f, 18.9f, 2.8f, 14f, 2.8f, 8.8f)
+                    .c(2.8f, 3.6f - p, 8.5f, 1.7f - p, 12f, 6.8f)
+                    .c(15.5f, 1.7f - q, 21.2f, 3.6f - q, 21.2f, 8.8f)
+                    .c(21.2f, 14f, 14.2f, 18.9f, 12f, 20.8f - r).z()
+            }
+            a.path(fill = true, opacity = .18f + active * .54f, draw = heart)
+            a.path(draw = heart)
+            a.poly(xy(12f, 6.8f, 10.6f, 12.3f + r, 12f, 19.5f - r), opacity = .52f)
+        }
 
         // 变体符号必须先经 WenkuIconPoses.of 归一化，绘制层不直接处理它们。
         WenkuSymbol.Back,

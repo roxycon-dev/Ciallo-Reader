@@ -132,6 +132,17 @@ public class PageCurlState(
     public var current: Int by mutableStateOf(initialCurrent)
         internal set
 
+    // The edge can reset in the animation frame, before the new index has been
+    // composed. Keep the completed turn on its old layers only. A programmatic
+    // snap (notably the reader's three-slot re-centering) is not another turn.
+    internal var turnedFrom: Int? by mutableStateOf(null)
+        private set
+
+    internal fun landOn(index: Int) {
+        turnedFrom = current
+        current = index.coerceIn(0, max - 1)
+    }
+
     /**
      * The observable progress as page is turned.
      * When going forward it changes from 0 to 1, when going backward it is going from 0 to -1.
@@ -172,6 +183,7 @@ public class PageCurlState(
      * @param value The page to snap to.
      */
     public suspend fun snapTo(value: Int) {
+        turnedFrom = null
         current = value.coerceIn(0, max - 1)
         internalState?.reset()
     }
@@ -247,7 +259,8 @@ public class PageCurlState(
                             // 动画期间 current 被外部（三页窗口重置逻辑）改写后，
                             // 取消态的"僵尸 finally"会把 current 顶到错误页（max 边界钳制/±1 漂移），
                             // 造成快速连点后 prev() 有动画无翻页、next() 越界早退的卡死状态。
-                            snapTo(targetIndex)
+                            landOn(targetIndex)
+                            reset()
                         }
                     }
                 }

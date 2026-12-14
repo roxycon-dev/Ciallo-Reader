@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -98,8 +99,8 @@ fun CialloCrystalSlider(
         CialloSliderState(scale, reverse, interactive, first, last)
     }
     val quality = LocalRenderQuality.current
-    val reduce = LocalReduceMotion.current || !quality.enhancedMotion
-    val microLens = !reduce && quality == RenderQuality.MAX && android.os.Build.VERSION.SDK_INT >= 33
+    val reduce = LocalReduceMotion.current
+    val tier = sliderTier(quality, reduce)
     val haptics = rememberAppHaptics()
     SideEffect {
         state.onChange = onValueChange
@@ -108,7 +109,7 @@ fun CialloCrystalSlider(
         state.onFinished = onValueChangeFinished
         state.onCancelled = onValueChangeCancelled
         state.onTick = { haptics.perform(HapticKind.SELECTION) }
-        state.bind(first, last, reduce)
+        state.bind(first, last, reduce, tier)
     }
     LaunchedEffect(state) { state.runFrames() }
 
@@ -125,10 +126,17 @@ fun CialloCrystalSlider(
     Row(accessible, verticalAlignment = Alignment.CenterVertically) {
         val swapLabels = reverse != (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl)
         EndpointLabel(if (swapLabels) endLabel else startLabel)
-        val artwork = remember(state, style, ink, dark, microLens) {
-            Modifier.crystalInput(state).crystalDrawing(state, style, ink, dark, microLens)
+        // Changing quality replaces only the artwork, never the active pointer owner.
+        val input = remember(state) { Modifier.crystalInput(state) }
+        val artwork = remember(state, style, ink, dark, tier) {
+            when (tier) {
+                RenderQuality.HIGH, RenderQuality.MAX -> Modifier.graphicsLayer { clip = false }
+                    .liquidBendingSlider(state, ink, dark, rim = tier == RenderQuality.MAX)
+                RenderQuality.MID, RenderQuality.LOW, RenderQuality.MINIMAL ->
+                    Modifier.crystalDrawing(state, style, ink, dark, tier)
+            }
         }
-        Box(Modifier.weight(1f).fillMaxHeight().then(artwork)) {
+        Box(Modifier.weight(1f).fillMaxHeight().then(input).then(artwork)) {
             if (ranged) {
                 RangeTargets(state, first, last, contentDescription, formatLabel, Modifier.matchParentSize())
             }
@@ -202,6 +210,9 @@ private fun RangeTargets(
     }
 }
 
+internal fun sliderTier(quality: RenderQuality, reduceMotion: Boolean): RenderQuality =
+    if (reduceMotion && quality.enhancedMotion) RenderQuality.MID else quality
+
 /** The Android popup observes position reads; moving the thumb doesn't recompose its text. */
 internal class ThumbCalloutPositionProvider(
     val state: CialloSliderState, val thumb: Int, val density: Float,
@@ -214,8 +225,10 @@ internal class ThumbCalloutPositionProvider(
         val center = anchorBounds.left + track.x(state.lens(thumb).position)
         val left = (center - popupContentSize.width / 2f).roundToInt()
         val gap = (2f * density).roundToInt()
-        val above = anchorBounds.top - gap - popupContentSize.height
-        val below = anchorBounds.bottom + gap
+        // Match the glass centre (including the other handle's tail), not the raw finger.
+        val bend = (state.bendAtThumb(thumb, track.length / density) * density).roundToInt()
+        val above = anchorBounds.top + bend - gap - popupContentSize.height
+        val below = anchorBounds.bottom + bend + gap
         val top = if (above >= 0) above else below
         return IntOffset(
             left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),

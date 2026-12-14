@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToLong
+import kotlin.math.tanh
 
 /** Visual dimensions in dp. The interactive row always reserves a 48dp hit target. */
 enum class CrystalSliderVariant(
@@ -121,16 +122,63 @@ internal class CrystalTrack(width: Float, private val density: Float, private va
     }
 }
 
-/** Critically damped, analytical response. No timer and no per-frame allocations. */
+/**
+ * A captured drag has two independent components: a signed impulse in screen X and
+ * a bounded elastic pull in screen Y. Neither one changes the logical direction or
+ * the value. A still hand can hold a bend indefinitely without a running frame loop.
+ */
+internal class CrystalPull {
+    var direction = 0f
+        private set
+    var vertical = 0f
+        private set
+    private var returnVelocity = 0f
+
+    fun follow(speedDp: Float, displacementDp: Float) {
+        // Do not low-pass through a reversal: the leading edge switches on this event.
+        if (speedDp != 0f) direction = (speedDp / 1100f).coerceIn(-1f, 1f)
+        vertical = tanh(displacementDp / 15f)
+        returnVelocity = 0f
+    }
+
+    fun clear() {
+        direction = 0f
+        vertical = 0f
+        returnVelocity = 0f
+    }
+
+    fun advance(dt: Float, held: Boolean): Boolean {
+        direction *= exp(-14f * dt)
+        if (abs(direction) < .002f) direction = 0f
+        if (!held && (vertical != 0f || returnVelocity != 0f)) {
+            // A short underdamped return. Substep slow frames just like the two pill edges.
+            var remaining = dt
+            while (remaining > 0f) {
+                val step = min(remaining, 1f / 120f)
+                remaining -= step
+                returnVelocity += (-760f * vertical - 33f * returnVelocity) * step
+                vertical += returnVelocity * step
+            }
+            if (abs(vertical) < .002f && abs(returnVelocity) < .03f) {
+                vertical = 0f
+                returnVelocity = 0f
+            }
+        }
+        return direction != 0f || (!held && (vertical != 0f || returnVelocity != 0f))
+    }
+}
+
+/** Critically damped position response. No timer and no per-frame allocations. */
 internal class CrystalLens(initial: Float) {
     var position = initial
         private set
     private var target = initial
-    private var velocity = 0f
+    var velocity = 0f
+        private set
     var press = 0f
         private set
-    var stretch = 0f
-        private set
+    val pull = CrystalPull()
+    val stretch get() = abs(pull.direction)
     var edge = 0f
         private set
     var pulse = 0f
@@ -147,19 +195,29 @@ internal class CrystalLens(initial: Float) {
         }
     }
 
-    fun touch(pressed: Boolean, speedDpPerSecond: Float = 0f, overrunDp: Float = 0f) {
+    fun touch(pressed: Boolean, speedDpPerSecond: Float = 0f, overrunDp: Float = 0f, dyDp: Float = 0f) {
         active = pressed
         edgeTarget = if (pressed) (overrunDp / 24f).coerceIn(0f, 1f) else 0f
-        if (pressed) stretch = (abs(speedDpPerSecond) / 1900f).coerceIn(0f, 1f)
+        if (pressed) pull.follow(speedDpPerSecond, dyDp)
+    }
+
+    // An immediately grabbed handle can catch its neighbour while it is still settling.
+    // Move only the visible position; the published stop and destination stay untouched.
+    fun constrainVisual(low: Float, high: Float) {
+        val bounded = position.coerceIn(low, high)
+        if (bounded != position) {
+            position = bounded
+            velocity = 0f
+        }
     }
 
     fun tick() { pulse = 1f }
 
-    fun finishMotion() {
+    fun finishMotion(keepHold: Boolean = false) {
         position = target
         velocity = 0f
         press = if (active) 1f else 0f
-        stretch = 0f
+        if (!keepHold) pull.clear()
         edge = 0f
         pulse = 0f
     }
@@ -174,13 +232,13 @@ internal class CrystalLens(initial: Float) {
         velocity = (velocity - 34f * coefficient * dt) * damping
         val desired = if (active) 1f else 0f
         press += (desired - press) * (1f - exp(-27f * dt))
-        stretch *= exp(-19f * dt)
+        val pulling = pull.advance(dt, active)
         edge += (edgeTarget - edge) * (1f - exp(-30f * dt))
         pulse = (pulse - dt / .17f).coerceAtLeast(0f)
         if (abs(target - position) > .00005f || abs(velocity) > .001f ||
-            abs(desired - press) > .002f || stretch > .002f || abs(edgeTarget - edge) > .002f || pulse > 0f
+            abs(desired - press) > .002f || pulling || abs(edgeTarget - edge) > .002f || pulse > 0f
         ) return true
-        finishMotion()
+        finishMotion(keepHold = active)
         edge = edgeTarget
         return false
     }

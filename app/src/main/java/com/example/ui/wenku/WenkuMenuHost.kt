@@ -39,6 +39,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import com.example.ui.components.CatalogDialogOverlay
+import com.example.ui.components.LocalCatalogDialogFace
+import com.example.ui.components.LocalCatalogDialogOverlay
+import com.example.ui.components.catalogDialogPhase
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -432,6 +437,13 @@ fun WenkuSheetHost(
     var afterClose by remember(viewportPageKey) { mutableStateOf<(() -> Unit)?>(null) }
     val open = visible && !dismissing && !dismissRequested
     var panelHeight by remember { mutableFloatStateOf(0f) }
+    // Novel details are a shared element, not a second route. Drive the actual
+    // window and the cover from one reversible clock, including a predictive
+    // preview or a short drag that rebounds without ever calling onDismiss.
+    val coverMotion = LocalCatalogDialogOverlay.current?.takeIf { animated && !viewportContent }
+    val coverPhase = if (coverMotion == null) null else remember(clock, drag) {
+        derivedStateOf { catalogDialogPhase(clock.value, drag.distance, panelHeight) }
+    }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentPanelHeight by rememberUpdatedState(panelHeight)
 
@@ -476,7 +488,14 @@ fun WenkuSheetHost(
         } else if (mounted) {
             if (animated) {
                 val speed = drag.dismissVelocity
-                if (speed != null && (anchorBounds == null || viewportContent)) {
+                if (coverPhase != null) {
+                    // Preserve the actual gesture translation on commit. Sliding the
+                    // panel off-screen as well would move the take-off point twice.
+                    val remaining = if (currentPanelHeight > 0f)
+                        1f - (drag.distance / currentPanelHeight).coerceIn(0f, 1f) else 1f
+                    val duration = (WenkuMotion.EXIT_MS * clock.value * remaining).roundToInt()
+                    clock.animateTo(0f, tween(durationMillis = duration, easing = LinearEasing))
+                } else if (speed != null && (anchorBounds == null || viewportContent)) {
                     // Hold the entrance plane still; the released sheet continues straight down.
                     val start = drag.distance
                     val startDeparture = drag.departure
@@ -528,7 +547,8 @@ fun WenkuSheetHost(
                     val pull = if (viewportContent && currentPanelHeight > 0f)
                         (drag.distance / currentPanelHeight).coerceIn(0f, 1f) else 0f
                     val alpha = scrimAlpha.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: WenkuSheetBarrier.alpha
-                    drawRect(WenkuSheetBarrier.copy(alpha = alpha * progress * (1f - maxOf(drag.departure, pull))))
+                    val opacity = coverPhase?.value ?: (progress * (1f - maxOf(drag.departure, pull)))
+                    drawRect(WenkuSheetBarrier.copy(alpha = alpha * opacity))
                 }
                 .pointerInput(Unit) { detectTapGestures { if (gesturesAllowed && allowScrimTap) currentClose {} } }
         )
@@ -578,10 +598,12 @@ fun WenkuSheetHost(
                             val planeProgress = if (animated) {
                                 WenkuPlaneCurve.transform(clock.value.coerceIn(0f, 1f))
                             } else 1f
-                            val planeOffset = if (anchorBounds == null) {
+                            val planeOffset = if (anchorBounds == null && coverPhase == null) {
                                 (size.height + bottomClearancePx) * (1f - planeProgress)
                             } else 0f
-                            if (anchorBounds == null) {
+                            if (coverPhase != null) {
+                                alpha = coverPhase.value
+                            } else if (anchorBounds == null) {
                                 translationX = -18.dp.toPx() * (1f - planeProgress)
                             }
                             val distance = drag.distance
@@ -620,7 +642,9 @@ fun WenkuSheetHost(
                 ) {
                     CompositionLocalProvider(
                         com.example.ui.components.LocalOverlayClose provides close,
-                        com.example.ui.components.LocalPaperHandoff provides close
+                        com.example.ui.components.LocalPaperHandoff provides close,
+                        LocalCatalogDialogOverlay provides null,
+                        LocalCatalogDialogFace provides coverMotion
                     ) {
                         WenkuSheetSurface(grabber = grabber) { if (animated) WenkuContentClock(clock.asState(), content) else content() }
                     }
@@ -654,6 +678,7 @@ fun WenkuSheetHost(
                 placeable.place(left.roundToInt(), top.roundToInt())
             }
         }
+        if (coverMotion != null && coverPhase != null) CatalogDialogOverlay(coverMotion, coverPhase)
     }
 }
 
@@ -1271,11 +1296,7 @@ fun WenkuSheetDialog(
                 }
             }
         }
-        val coverOverlay = com.example.ui.components.LocalCatalogDialogOverlay.current
-        CompositionLocalProvider(
-            LocalSheetIme provides imeMotion,
-            com.example.ui.components.LocalCatalogDialogOverlay provides null
-        ) {
+        CompositionLocalProvider(LocalSheetIme provides imeMotion) {
             WenkuSheetHost(
                 visible = true,
                 anchorBounds = null,
@@ -1292,7 +1313,6 @@ fun WenkuSheetDialog(
             ) {
                 CompositionLocalProvider(androidx.compose.ui.platform.LocalHapticFeedback provides hapticFeedback, content = content)
             }
-            coverOverlay?.invoke()
         }
     }
 }

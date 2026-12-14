@@ -18,7 +18,9 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
-[1.7.3 更新说明（290）](docs/release-1.7.3-2026-12-14.md)：发现画报、书库聚合轨、设置调校与晶体交互升级。
+[1.7.3.1 热修说明（291）](docs/release-1.7.3.1-2026-12-14.md)：修复滑块跟手、封面退场与小说翻页闪帧。
+
+[1.7.3 更新说明（290）](docs/release-1.7.3-2026-12-14.md)
 
 [1.7.2 更新说明（288）](docs/release-1.7.2-2026-12-14.md)：小说长按选段、缩页分流，选段支持独立开关和时长设置。
 

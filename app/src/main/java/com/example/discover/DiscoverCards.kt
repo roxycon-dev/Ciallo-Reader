@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.ui.components.CatalogAnchor
+import com.example.ui.components.catalogOrigin
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Rect
@@ -229,7 +230,7 @@ internal fun Cover(
     val imageLoader = remember(context, book.sourceId) {
         if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else GenericCoverLoader.get(context)
     }
-    BookCoverFrame(modifier.onGloballyPositioned { coverAnchor?.coordinates = it }, reflected = Color(coverCloth(book.title))) {
+    BookCoverFrame(modifier.catalogOrigin(coverAnchor, book.sourceId, book.id), reflected = Color(coverCloth(book.title))) {
         Box(Modifier.fillMaxSize().then(artwork), contentAlignment = Alignment.Center) {
             // Keep the retry path cheap; only typeset a cover when there is no URL
             // or the final attempt has actually failed.

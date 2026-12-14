@@ -10,7 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -18,7 +17,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -31,6 +29,9 @@ import kotlinx.coroutines.delay
 internal class CatalogAnchor {
     var coordinates: LayoutCoordinates? = null
     var image: ImageBitmap? = null
+    var motion by mutableStateOf<CatalogDialogMotion?>(null)
+    var sourceId = ""
+    var bookId = ""
 }
 
 internal fun LayoutCoordinates.fullCoverBounds(): Rect? {
@@ -47,6 +48,7 @@ internal class CatalogFlights {
         val token: Long, val sourceId: String, val bookId: String,
         val source: WenkuCoverSource, val volume: ShelfFoldVolume? = null,
         val returning: Boolean = false,
+        val origin: java.lang.ref.WeakReference<CatalogAnchor>? = null,
     ) {
         var target by mutableStateOf<Rect?>(null)
         var dialog by mutableStateOf(false)
@@ -64,7 +66,8 @@ internal class CatalogFlights {
         private set
     var viewport: IntSize = IntSize.Zero
         private set
-    var rootOnScreen = Offset.Zero
+    var dialog by mutableStateOf<CatalogDialogMotion?>(null)
+        private set
 
     fun resize(size: IntSize) {
         if (viewport != IntSize.Zero && viewport != size) reset()
@@ -72,10 +75,11 @@ internal class CatalogFlights {
     }
 
     fun launch(sourceId: String, bookId: String, anchor: CatalogAnchor) =
-        launch(sourceId, bookId, anchor.coordinates?.fullCoverBounds(), anchor.image)
+        launch(sourceId, bookId, anchor.coordinates?.fullCoverBounds(), anchor.image, origin = anchor)
 
     fun launch(
         sourceId: String, bookId: String, bounds: Rect?, image: ImageBitmap?, volume: ShelfFoldVolume? = null,
+        origin: CatalogAnchor? = null,
     ) {
         request = null
         if (bounds == null || !bounds.isFinite || bounds.width <= 0 || bounds.height <= 0) return
@@ -83,12 +87,13 @@ internal class CatalogFlights {
         if (sourceId.isBlank() || bookId.isBlank()) return
         WenkuVolumeFlightBridge.cancel()
         WenkuFlightBridge.cancel()
-        request = Request(++serial, sourceId, bookId, WenkuCoverSource(bounds, pixels, 6.dp), volume)
+        request = Request(++serial, sourceId, bookId, WenkuCoverSource(bounds, pixels, 6.dp), volume,
+            origin = origin?.let { java.lang.ref.WeakReference(it) })
     }
 
     fun finish(current: Request) {
         if (request !== current) return
-        if (!current.returning && current.target != null) {
+        if (!current.dialog && !current.returning && current.target != null) {
             history[current.token] = current
             while (history.size > 3) history.remove(history.keys.first())
         }
@@ -97,13 +102,13 @@ internal class CatalogFlights {
 
     fun canReturn(sourceId: String, bookId: String, token: Long): Boolean =
         (request?.takeIf { it.token == token } ?: history[token])?.let {
-            !it.returning && it.matches(sourceId, bookId) && it.target != null
+            !it.dialog && !it.returning && it.matches(sourceId, bookId) && it.target != null
         } == true
 
     fun reverse(sourceId: String, bookId: String, token: Long?): Boolean {
         if (token == null) return false
         val previous = request?.takeIf { it.token == token } ?: history[token] ?: return false
-        if (previous.returning || !previous.matches(sourceId, bookId)) return false
+        if (previous.dialog || previous.returning || !previous.matches(sourceId, bookId)) return false
         history.remove(token)
         val target = previous.target
         if (target == null || previous.source.image.liveCover() == null) {
@@ -121,9 +126,22 @@ internal class CatalogFlights {
         if (request?.token == token) request = null
     }
 
+    // The dialog owns this request until it fades out. It must never enter the
+    // activity's navigation history or start another animation after dismissal.
+    fun claimDialog(motion: CatalogDialogMotion) {
+        val route = request?.takeIf { !it.returning && it.token == motion.token } ?: return
+        dialog?.clear()
+        route.dialog = true
+        dialog = motion
+        motion.claim(route)
+    }
+
     fun releaseDialog(token: Long?) {
-        // An external navigation can remove the dialog without invoking its dismissal callback.
-        // A committed reverse flight, however, belongs to the activity and must outlive the dialog.
+        if (token == null) return
+        if (dialog?.token == token) {
+            dialog?.clear()
+            dialog = null
+        }
         if (request?.let { it.token == token && it.returning } != true) discard(token)
     }
 
@@ -147,6 +165,8 @@ internal class CatalogFlights {
 
     fun reset() {
         generation++
+        dialog?.clear()
+        dialog = null
         request = null
         gallery = null
         history.clear()
@@ -180,9 +200,6 @@ internal class GalleryFlight(
 
 internal val LocalCatalogFlights = staticCompositionLocalOf<CatalogFlights?> { null }
 
-// Consumed once by *that* novel-detail window. Nested unrelated sheets get a null provider.
-internal val LocalCatalogDialogOverlay = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
-
 internal fun clearCoverFlights(host: CatalogFlights?) {
     host?.reset()
     WenkuVolumeFlightBridge.cancel()
@@ -204,8 +221,6 @@ internal fun CatalogCoverHost(content: @Composable () -> Unit) {
         onDispose { lifecycle.removeObserver(observer); clearCoverFlights(host) }
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned {
-        val origin = it.positionOnScreen()
-        if (origin.isSpecified && origin.x.isFinite() && origin.y.isFinite()) host.rootOnScreen = origin
         host.resize(it.size)
     }) {
         CompositionLocalProvider(LocalCatalogFlights provides if (reduced) null else host, content = content)
@@ -224,18 +239,7 @@ internal fun CatalogCoverHost(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun CatalogDialogOverlay(host: CatalogFlights?, token: Long?) {
-    val request = host?.request ?: return
-    if (request.token != token || !request.dialog) return
-    var offset by remember(request) { mutableStateOf(Offset.Zero) }
-    Box(Modifier.fillMaxSize().onGloballyPositioned {
-        val origin = it.positionOnScreen()
-        if (origin.isSpecified && origin.x.isFinite() && origin.y.isFinite()) offset = host.rootOnScreen - origin
-    }) { CatalogOverlay(host, request, offset) }
-}
-
-@Composable
-private fun CatalogOverlay(host: CatalogFlights, request: CatalogFlights.Request, offset: Offset = Offset.Zero) {
+private fun CatalogOverlay(host: CatalogFlights, request: CatalogFlights.Request) {
     val target = request.target ?: return
     key(request) {
         val volume = request.volume
@@ -253,8 +257,8 @@ private fun CatalogOverlay(host: CatalogFlights, request: CatalogFlights.Request
             }
         } else WenkuCoverFlight(
             visible = true,
-            source = request.source.copy(bounds = if (request.dialog) request.source.bounds.translate(offset) else request.source.bounds),
-            target = WenkuCoverTarget(target.translate(offset), request.source.image, 6.dp),
+            source = request.source,
+            target = WenkuCoverTarget(target, request.source.image, 6.dp),
             departing = !request.returning, seamless = true, coverOnly = true,
             onFinished = { host.finish(request) }
         )
@@ -286,26 +290,20 @@ private fun GalleryOverlay(host: CatalogFlights, flight: GalleryFlight) {
 /** Register the face itself, not its metadata. Avoid a second stationary copy under the moving one. */
 @Composable
 internal fun Modifier.catalogCoverMotion(
-    sourceId: String, bookId: String, anchor: CatalogAnchor? = null, dialog: Boolean = false,
+    sourceId: String, bookId: String, anchor: CatalogAnchor? = null,
 ): Modifier {
     val host = LocalCatalogFlights.current ?: return this
     return onGloballyPositioned { node ->
         anchor?.coordinates = node
         val current = host.request ?: return@onGloballyPositioned
         if (!current.returning && current.matches(sourceId, bookId)) {
-            current.dialog = dialog
-            node.fullCoverBounds()?.let {
-                val point = if (dialog) node.positionOnScreen() else Offset.Zero
-                current.target = if (dialog && point.isSpecified && point.x.isFinite() && point.y.isFinite()) {
-                    it.translate(point - host.rootOnScreen - it.topLeft)
-                } else it
-            }
+            node.fullCoverBounds()?.let { current.target = it }
         }
     }.drawWithContent {
         val incoming = host.request
         val returningGallery = host.gallery
         val moving = incoming != null && incoming.matches(sourceId, bookId) &&
-            incoming.target != null && !incoming.returning && incoming.dialog == dialog
+            incoming.target != null && !incoming.returning && !incoming.dialog
         val closing = returningGallery != null && returningGallery.returning &&
             returningGallery.sourceId == sourceId && returningGallery.bookId == bookId
         if (!moving && !closing) drawContent()

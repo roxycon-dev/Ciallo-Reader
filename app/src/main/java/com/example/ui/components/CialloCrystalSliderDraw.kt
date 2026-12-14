@@ -17,13 +17,13 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** All shaders have real pixel dimensions. No platform View, clipping path, or HW shadow. */
+/** Straight tiers share the exact same stops/hit geometry; only MID allocates ceramic brushes. */
 internal fun Modifier.crystalDrawing(
     state: CialloSliderState,
     style: CrystalSliderVariant,
     tint: Color,
     dark: Boolean,
-    microLens: Boolean,
+    tier: RenderQuality,
 ): Modifier = drawWithCache {
     val d = density
     val track = CrystalTrack(size.width, d, state.reverse)
@@ -36,19 +36,21 @@ internal fun Modifier.crystalDrawing(
     val inactive = if (dark) Color(0x42F4F3EF) else Color(0x282B3430)
     val groove = if (dark) Color(0x66060908) else Color(0x45362E23)
     val lip = if (dark) Color(0x47FFFFFF) else Color(0xB0FFFFFF)
-    val active = Brush.horizontalGradient(
+    val ceramic = tier == RenderQuality.MID
+    val active = if (!ceramic) null else Brush.horizontalGradient(
         listOf(lerp(ink, Color.Black, .12f), ink, lerp(ink, Color.White, .10f)),
         startX = track.inset, endX = track.inset + track.length
     )
     val marker = if (dark) Color(0xA8FFFFFF) else Color(0x8A27312F)
     val markerOnInk = if (ink.luminance() > .4f) Color(0xC21D332E) else Color(0xDDFFFFFF)
     val enabledAlpha = if (state.enabled) 1f else .55f
-    val paint = CrystalPaint(
-        d, style, ink, dark, enabledAlpha, min(centerY, style.visualHeight * d / 2f), track.inset,
-        if (microLens) CrystalMicroLens(ink, style, d) else null
-    )
+    val paint = if (ceramic) CrystalPaint(
+        d, style, ink, dark, enabledAlpha, min(centerY, style.visualHeight * d / 2f), track.inset
+    ) else null
+    val simple = if (ceramic) null else FlatCapsule(d, style, ink, dark, enabledAlpha, track.inset,
+        shadow = tier == RenderQuality.LOW)
     val anchor = state.scale.anchorFraction
-    val markers = state.scale.markerCount
+    val markers = if (ceramic) state.scale.markerCount else 0
     val x0 = track.inset
     val x1 = x0 + track.length
     val ticks = FloatArray(markers) { index -> x0 + track.length * index / (markers - 1) }
@@ -61,7 +63,7 @@ internal fun Modifier.crystalDrawing(
         if (size.width < 2f || size.height < 2f) return@onDrawBehind
         val first = state.startLens
         val last = state.endLens
-        val p = max(first.press, last?.press ?: 0f)
+        val p = if (tier.minimal) 0f else max(first.press, last?.press ?: 0f)
         val thickness = (style.track + (style.pressedTrack - style.track) * p) * d
         val radius = thickness * .5f
         val start = track.x(first.position)
@@ -72,13 +74,18 @@ internal fun Modifier.crystalDrawing(
         val bottom = centerY + radius - d * .375f
 
         drawLine(inactive, Offset(x0, centerY), Offset(x1, centerY), thickness, StrokeCap.Round, alpha = railAlpha)
-        drawLine(groove, Offset(x0, top), Offset(x1, top), .75f * d, StrokeCap.Round, alpha = railAlpha)
-        drawLine(lip, Offset(x0, bottom), Offset(x1, bottom), .75f * d, StrokeCap.Round, alpha = railAlpha)
-        if (hi - lo > .1f) {
-            drawLine(active, Offset(lo, centerY), Offset(hi, centerY), thickness, StrokeCap.Round, alpha = railAlpha)
-            drawLine(Color.White, Offset(lo, top), Offset(hi, top), .75f * d, StrokeCap.Round, alpha = .37f * railAlpha)
+        if (active != null) {
+            drawLine(groove, Offset(x0, top), Offset(x1, top), .75f * d, StrokeCap.Round, alpha = railAlpha)
+            drawLine(lip, Offset(x0, bottom), Offset(x1, bottom), .75f * d, StrokeCap.Round, alpha = railAlpha)
+            if (hi - lo > .1f) {
+                drawLine(active, Offset(lo, centerY), Offset(hi, centerY), thickness, StrokeCap.Round, alpha = railAlpha)
+                drawLine(Color.White, Offset(lo, top), Offset(hi, top), .75f * d, StrokeCap.Round, alpha = .37f * railAlpha)
+            }
+        } else if (hi - lo > .1f) {
+            drawLine(ink, Offset(lo, centerY), Offset(hi, centerY), thickness, StrokeCap.Round, alpha = railAlpha)
         }
         for (x in ticks) {
+            val y = centerY
             if (fineTicks) {
                 val pulse = when {
                     abs(start - x) <= d -> first.pulse
@@ -86,23 +93,54 @@ internal fun Modifier.crystalDrawing(
                     else -> 0f
                 }
                 drawCircle(if (x in lo..hi) markerOnInk else marker, d * (1f + .65f * pulse),
-                    Offset(x, centerY), alpha = railAlpha)
+                    Offset(x, y), alpha = railAlpha)
             } else {
                 val color = if (x in lo..hi) markerOnInk else marker
-                drawLine(color, Offset(x, centerY - radius), Offset(x, centerY + radius),
+                drawLine(color, Offset(x, y - radius), Offset(x, y + radius),
                     d, StrokeCap.Round, alpha = .29f * railAlpha)
             }
         }
         if (anchor != null) {
             val ax = track.x(anchor)
-            drawLine(ink, Offset(ax, centerY - 6f * d), Offset(ax, centerY + 6f * d),
+            val ay = centerY
+            drawLine(ink, Offset(ax, ay - 6f * d), Offset(ax, ay + 6f * d),
                 1.5f * d, StrokeCap.Round, alpha = .76f * railAlpha)
         }
         // Keep the active/focused thumb legible when range endpoints overlap.
         val firstOnTop = state.dragging == 0 || (state.dragging < 0 && state.focused == 0)
-        if (last != null && firstOnTop) paint.draw(this, last, end, centerY, state.focused == 1, start)
-        paint.draw(this, first, start, centerY, state.focused == 0, end)
-        if (last != null && !firstOnTop) paint.draw(this, last, end, centerY, state.focused == 1, start)
+        fun handle(lens: CrystalLens, x: Float, index: Int) {
+            val focused = state.focused == index
+            if (paint != null) paint.draw(this, lens, x, centerY, focused)
+            else simple!!.draw(this, lens, x, centerY, focused)
+        }
+        if (last != null && firstOnTop) handle(last, end, 1)
+        handle(first, start, 0)
+        if (last != null && !firstOnTop) handle(last, end, 1)
+    }
+}
+
+/** MINIMAL snaps to solid shapes. LOW adds a single contact shadow, never a velocity warp. */
+private class FlatCapsule(
+    val d: Float, val style: CrystalSliderVariant, val ink: Color, dark: Boolean,
+    val alpha: Float, val inset: Float, val shadow: Boolean,
+) {
+    private val contact = if (dark) Color(0x76000000) else Color(0x40262119)
+    private val focus = Stroke(1.5f * d)
+
+    fun draw(scope: DrawScope, lens: CrystalLens, x: Float, y: Float, focused: Boolean) = with(scope) {
+        val p = if (shadow) lens.press else 0f
+        val w = min((style.width + (style.pressedWidth - style.width) * p) * d, 2f * inset - d)
+        val h = min((style.height + (style.pressedHeight - style.height) * p) * d, size.height - d)
+        if (w <= 0f || h <= 0f) return@with
+        val corner = CornerRadius(min(w, h) * .5f)
+        val origin = Offset(x - w * .5f, y - h * .5f)
+        if (focused) {
+            val pad = 3f * d
+            drawRoundRect(ink, origin - Offset(pad, pad), Size(w + 2f * pad, h + 2f * pad),
+                CornerRadius(corner.x + pad), style = focus)
+        }
+        if (shadow) drawRoundRect(contact, origin + Offset(0f, 1.5f * d), Size(w, h), corner, alpha = alpha)
+        drawRoundRect(ink, origin, Size(w, h), corner, alpha = alpha)
     }
 }
 
@@ -114,7 +152,6 @@ private class CrystalPaint(
     val alpha: Float,
     val halfHeight: Float,
     val inset: Float,
-    val microLens: CrystalMicroLens?,
 ) {
     private val radius = style.width * .85f * d
     private val shadow = if (dark) Color(0xFF020808) else Color(0xFF2A2418)
@@ -151,9 +188,10 @@ private class CrystalPaint(
         }) { drawCircle(brush, radius, Offset.Zero, alpha = alpha) }
     }
 
-    fun draw(scope: DrawScope, lens: CrystalLens, x: Float, y: Float, focused: Boolean, toward: Float) = with(scope) {
+    fun draw(scope: DrawScope, lens: CrystalLens, x: Float, y: Float, focused: Boolean) = with(scope) {
         val p = lens.press
-        val sx = 1f + .16f * lens.stretch - .12f * lens.edge
+        val direction = lens.pull.direction * (1f - lens.edge)
+        val sx = 1f + .21f * abs(direction) - .12f * lens.edge
         val sy = 1f - .05f * lens.stretch + .10f * lens.edge
         val w = min((style.width + p * (style.pressedWidth - style.width)) * d * sx, 2f * inset - d)
         val h = min((style.height + p * (style.pressedHeight - style.height)) * d * sy, 2f * halfHeight - d)
@@ -161,25 +199,30 @@ private class CrystalPaint(
         val rx = w / 2f
         val ry = h / 2f
         val drop = 2.25f * d
-        shadow(ambient, x, y + drop, min(w * .85f, inset), min(h * .77f, halfHeight - drop))
-        shadow(contact, x, y + ry * .82f, min(w * .58f, inset), min(h * .36f, halfHeight - ry * .82f))
-        withTransform({ translate(x, y) }) {
-            val topLeft = Offset(-rx, -ry)
+        val free = min(y, size.height - y).coerceAtMost(halfHeight)
+        val lead = direction * min(w * .085f, (inset - rx - d).coerceAtLeast(0f))
+        shadow(ambient, x - lead, y + drop, min(w * .85f, inset - abs(lead)), min(h * .77f, free - drop))
+        shadow(contact, x, y + ry * .82f, min(w * .58f, inset), min(h * .36f, free - ry * .82f))
+        withTransform({
+            translate(x, y)
+            if (direction != 0f) rotate(direction * 7f, Offset.Zero)
+        }) {
+            // The ceramic stretches ahead of the pin, which stays at the actual touch coordinate.
+            val topLeft = Offset(lead - rx, -ry)
             val body = Size(w, h)
             val curve = CornerRadius(min(rx, ry))
             if (focused) {
                 val pad = 3f * d
-                drawRoundRect(ink, Offset(-rx - pad, -ry - pad), Size(w + pad * 2f, h + pad * 2f),
+                drawRoundRect(ink, Offset(lead - rx - pad, -ry - pad), Size(w + pad * 2f, h + pad * 2f),
                     CornerRadius(curve.x + pad), style = focus)
             }
-            if (lens.active && p > .01f && abs(toward - x) > rx) microLens?.draw(this, toward > x, p)
             drawRoundRect(ceramic, topLeft, body, curve, alpha = (1f - .16f * p) * alpha)
             drawRoundRect(outline, topLeft, body, curve, alpha = alpha, style = border)
             val pad = 1.15f * d
             if (rx > pad && ry > pad) {
-                drawRoundRect(bevel, Offset(-rx + pad, -ry + pad), Size(w - pad * 2f, h - pad * 2f),
+                drawRoundRect(bevel, Offset(lead - rx + pad, -ry + pad), Size(w - pad * 2f, h - pad * 2f),
                     CornerRadius(curve.x - pad), alpha = alpha, style = inner)
-                drawRoundRect(Color.White, Offset(-rx * .67f, -ry * .76f), Size(w * .67f, h * .31f),
+                drawRoundRect(Color.White, Offset(lead - rx * .67f, -ry * .76f), Size(w * .67f, h * .31f),
                     CornerRadius(h * .16f), alpha = .40f * alpha)
             }
             drawRoundRect(axis, Offset(-d, -h * .22f), Size(2f * d, h * .44f), CornerRadius(d), alpha = alpha)

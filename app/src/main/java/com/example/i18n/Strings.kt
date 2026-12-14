@@ -3012,6 +3012,7 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "数据包保存失败" to "Could not save the package",
     "设置保存失败" to "Could not save settings",
     // ── 版本记录（发布摘要） ────────────────────────────────────
+    "修复滑块跟手、封面退场与小说翻页闪帧" to "Fix slider tracking, cover return transitions, and novel page-turn flashes",
     "发现画报、书库聚合轨、设置调校与晶体交互升级" to "Discovery showcases, a live multi-source library rail, and interactive settings previews",
     "小说目录多选、单章下载与补下缺章" to "Select chapters, download individually and fill in missing chapters",
         "在线阅读器、小说目录搜索与换源" to "Online reader, chapter search and source switching",
