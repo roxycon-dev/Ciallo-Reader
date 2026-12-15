@@ -519,7 +519,7 @@ fun LibraryScreen(
 
                 if (split && aggregateMode && uiState is LibraryUiState.AggregateResults) {
                     val groups = (uiState as LibraryUiState.AggregateResults).groups
-                    val columns = aggregateTabletColumns(resultsWidth, aggregateKind == "novel", true)
+                    val columns = aggregateTabletColumns(resultsWidth, aggregateKind == "novel", true, resultsDensity.fontScale)
                     AggregateSidebarSources(
                         groups, staggeredGridState, expandedGroups.toMap(), keywordPreviewCount, columns,
                         onRetry = viewModel::retryAggregateSource,
@@ -668,7 +668,9 @@ fun LibraryScreen(
                     }
                 } else {
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                    val columns = if (maxWidth >= 700.dp) 2 else 1
+                    val columns = if (currentSource?.isNovelSource == true) {
+                        novelResultColumns(maxWidth, resultsDensity.fontScale)
+                    } else if (maxWidth >= 700.dp) 2 else 1
                     LazyColumn(
                         state = listState,
                         modifier = Modifier

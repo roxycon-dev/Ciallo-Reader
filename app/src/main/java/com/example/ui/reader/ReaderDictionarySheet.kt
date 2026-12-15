@@ -35,7 +35,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.example.data.DictionaryResult
+import com.example.data.MissingMdxCompanionException
 import com.example.data.OfflineDictionary
+import com.example.data.UnsupportedMdx
+import com.example.data.UnsupportedMdxException
 import com.example.data.ReaderDictionaryStore
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
@@ -76,8 +79,16 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                 dictionaries = action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                error = message
+            } catch (failure: Exception) {
+                error = when (failure) {
+                    is MissingMdxCompanionException -> "MDD 是配套资源，请同时选择同名的 MDX；目前只导入文字释义。"
+                    is UnsupportedMdxException -> when (failure.reason) {
+                        UnsupportedMdx.Version -> "此 MDX 版本不受支持，目前支持 MDict 1.x 和 2.x。"
+                        UnsupportedMdx.Encryption -> "此 MDX 使用不受支持的加密方式，请选择无需口令的词典。"
+                        UnsupportedMdx.Compression -> "此 MDX 使用不受支持的压缩方式，请换用未压缩或 zlib 版本。"
+                    }
+                    else -> message
+                }
             } finally {
                 busy = false
             }
@@ -200,7 +211,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                         }, enabled = !selectedText.selection.collapsed, icon = Icons.Filled.Search)
                     }
                     DictionaryPane.Manage -> Column(Modifier.fillMaxWidth()) {
-                        Text(tr("可选择 MDX、MOBI、ZIP，或同时选择同名的 StarDict .ifo、.idx 和 .dict 文件。"),
+                        Text(tr("可选 MDX、MOBI、PRC 或 ZIP；StarDict 请同时选择同名的 .ifo、.idx 和 .dict。MDX 可和配套 MDD 同选，但只导入文字释义。"),
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 8.dp))
                         PullOutTextButton(onClick = {

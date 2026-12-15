@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,9 +54,21 @@ private class SourceJump(val sourceId: String?)
 internal fun aggregatePreviewCount(columns: Int): Int =
     if (columns <= 2) AGGREGATE_PREVIEW_COUNT else if (columns == 3 || columns == 4) columns * 2 else columns
 
-internal fun aggregateTabletColumns(width: Dp, novels: Boolean, tablet: Boolean): Int =
-    if (!tablet) 2 else if (novels) (if (width >= 700.dp) 2 else 1)
-    else ((width.value - 22f) / 166f).toInt().coerceAtLeast(2)
+// Both single-source and aggregate results host horizontal NovelSearchCards.
+// The result pane may be much narrower than the window (split view / hinge).
+internal fun novelResultColumns(width: Dp, fontScale: Float): Int {
+    // Allow 16dp gutters and the larger of the two row gaps (12dp). Preserve
+    // the 700dp breakpoint but budget extra text space at large font sizes.
+    val lane = (width - 44.dp) / 2
+    return if (width >= 700.dp && lane >= NovelCardFixedWidth + 152.dp * fontScale) 2 else 1
+}
+
+internal fun aggregateTabletColumns(width: Dp, novels: Boolean, tablet: Boolean, fontScale: Float = 1f): Int =
+    when {
+        novels -> novelResultColumns(width, fontScale)
+        !tablet -> 2
+        else -> ((width.value - 22f) / 166f).toInt().coerceAtLeast(2)
+    }
 
 /** Keep the visible group's identity independent of how many previews each lane emits. */
 private data class AggregateViewportShape(val split: Boolean, val columns: Int, val skeletonCount: Int)
@@ -80,9 +93,9 @@ internal fun AggregateResultsPane(
 ) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
     val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
-    val columns = aggregateTabletColumns(maxWidth, novels, tablet)
+    val columns = aggregateTabletColumns(maxWidth, novels, tablet, LocalDensity.current.fontScale)
     val previewCount = aggregatePreviewCount(columns)
-    val skeletonCount = if (tablet) columns else 4
+    val skeletonCount = AGGREGATE_LOADING_COUNT
     val groups = results.groups
     val expanded = expandedGroups.toMap()
     val headers = remember(groups, expanded, keywordPreviewCount, previewCount, skeletonCount) {
@@ -256,11 +269,10 @@ internal fun AggregateResultsPane(
                             }
                         } else if (group.loading) {
                             items(
-                                4, key = { "skeleton:$id:$it" }, contentType = { "skeleton" },
-                                span = { if (novels && columns == 1 || novels && !tablet) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane },
+                                skeletonCount, key = { "skeleton:$id:$it" }, contentType = { "skeleton" },
                             ) { index ->
                                 WenkuReflowItem("skeleton:$id:$index", order = index) {
-                                    AggregateBookSkeleton(index, novels && columns == 1 || novels && !tablet)
+                                    AggregateBookSkeleton(index, novels)
                                 }
                             }
                         } else {

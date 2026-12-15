@@ -165,6 +165,7 @@ internal fun NovelReaderScreen(
         val text = page?.text.orEmpty()
         marks.filter { it.mark.start >= 0 && it.mark.end <= text.length &&
             it.mark.start < it.mark.end && text.regionMatches(it.mark.start, it.text, 0, it.text.length) }
+            .map { it.mark }
     }
     var followListening by remember(ttsManager) { mutableStateOf(ttsManager.followText) }
     var pendingNext by remember(listeningBookKey) { mutableStateOf<String?>(null) }
@@ -273,7 +274,7 @@ internal fun NovelReaderScreen(
                             motion = motion,
                             active = active,
                             highlighted = activeParagraph.takeIf { active },
-                            marks = visibleMarks.map { it.mark }.takeIf { active }.orEmpty(),
+                            marks = if (active) visibleMarks else emptyList(),
                             onSelect = if (active) ({ value: ReaderTextSelection -> selection = value }) else null,
                             blocks = readerBlocks,
                             onImageTap = if (active) ({ url, headers -> previewImage = url to headers }) else null,

@@ -79,29 +79,65 @@ internal fun localComicNeighbours(book: Book, library: List<Book>, byNumber: Boo
 }
 
 /** Keep a work within its shelf category, including when the same work spans locked categories. */
-internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComicShelfEntry> =
-    books.asSequence()
-        .mapNotNull { book ->
-            val sourceId = book.sourceId
-            val comicId = book.comicId
-            if (book.isComic && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank()) {
-                DownloadedComicShelfKey(book.category, sourceId, comicId) to book
-            } else null
+internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComicShelfEntry> {
+    val groups = LinkedHashMap<DownloadedComicShelfKey, MutableList<Book>>()
+    for (book in books) {
+        val sourceId = book.sourceId
+        val comicId = book.comicId
+        if (book.isComic && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank()) {
+            val key = DownloadedComicShelfKey(book.category, sourceId, comicId)
+            groups.getOrPut(key) { ArrayList() }.add(book)
         }
-        .groupBy({ it.first }, { it.second })
-        .map { (key, chapters) ->
-            val representative = chapters.minBy { it.id }
-            val cover = chapters.asSequence().filter { it.isCoverValid && !it.coverUri.isNullOrBlank() }
-                .minWithOrNull(compareBy<Book> { it.comicChapterIndex ?: Int.MAX_VALUE }.thenBy { it.id }) ?: representative
-            val card = representative.copy(
-                title = chapters.firstNotNullOfOrNull { it.comicWorkTitle?.takeIf(String::isNotBlank) }
-                    ?: representative.title.substringBefore(" · "),
-                coverUri = cover.coverUri,
-                totalChapters = chapters.size,
-                currentChapterIndex = chapters.count { it.isFinished },
-                isFinished = chapters.all { it.isFinished },
-                lastReadTime = chapters.maxOf { it.lastReadTime },
-                isCoverValid = cover.isCoverValid,
-            )
-            DownloadedComicShelfEntry(key, card, chapters)
+    }
+
+    return groups.map { (key, chapters) ->
+        var representative = chapters.first()
+        var cover: Book? = null
+        var coverIndex = Int.MAX_VALUE
+        var title: String? = null
+        var finished = 0
+        var lastReadTime = representative.lastReadTime
+        for (chapter in chapters) {
+            if (chapter.id < representative.id) representative = chapter
+            if (title == null) title = chapter.comicWorkTitle?.takeIf(String::isNotBlank)
+            if (chapter.isFinished) finished++
+            lastReadTime = maxOf(lastReadTime, chapter.lastReadTime)
+            if (chapter.isCoverValid && !chapter.coverUri.isNullOrBlank()) {
+                val index = chapter.comicChapterIndex ?: Int.MAX_VALUE
+                val previous = cover
+                if (previous == null || index < coverIndex || (index == coverIndex && chapter.id < previous.id)) {
+                    cover = chapter
+                    coverIndex = index
+                }
+            }
         }
+        val coverBook = cover ?: representative
+        val card = representative.copy(
+            title = title ?: representative.title.substringBefore(" · "),
+            coverUri = coverBook.coverUri,
+            totalChapters = chapters.size,
+            currentChapterIndex = finished,
+            isFinished = finished == chapters.size,
+            lastReadTime = lastReadTime,
+            isCoverValid = coverBook.isCoverValid,
+        )
+        DownloadedComicShelfEntry(key, card, chapters)
+    }
+}
+
+internal fun downloadedComicShelfCards(
+    books: List<Book>,
+    entries: Collection<DownloadedComicShelfEntry>,
+): List<Book> {
+    val cardsByChapterId = HashMap<Int, Book>()
+    for (entry in entries) {
+        for (chapter in entry.chapters) cardsByChapterId[chapter.id] = entry.card
+    }
+    val seen = HashSet<Int>()
+    return buildList {
+        for (book in books) {
+            val card = cardsByChapterId[book.id] ?: book
+            if (seen.add(card.id)) add(card)
+        }
+    }
+}

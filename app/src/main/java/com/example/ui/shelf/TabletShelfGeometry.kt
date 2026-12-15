@@ -7,14 +7,12 @@ internal fun adaptiveShelfColumns(netWidth: Float, landscape: Boolean, hinged: B
     return if (hinged) columns - columns % 2 else columns
 }
 
-internal fun shelfDisplayPitch(viewportDp: Float): Float {
-    val bays = when {
-        viewportDp >= 684f -> 9
-        viewportDp >= 568f -> 8
-        else -> 7
-    }
-    return viewportDp.coerceAtLeast(1f) / bays
-}
+/**
+ * Landscape split archive only. Keep its 18dp spines separated without spreading
+ * them out on larger windows or jumping between pitches as the split resizes.
+ */
+internal fun shelfDisplayPitch(viewportDp: Float): Float =
+    (viewportDp / 14f).coerceIn(50f, 58f)
 
 internal fun shelfSearchColumns(width: Float, tablet: Boolean, landscape: Boolean): Int =
     if (!tablet) 1 else if (landscape) ((width + 12f) / 352f).toInt().coerceIn(2, 3) else 2

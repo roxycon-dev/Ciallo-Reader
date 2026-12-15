@@ -1,5 +1,9 @@
 package com.example.discover
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
@@ -11,6 +15,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import coil.request.ImageRequest
 import com.example.i18n.AppLanguage
 import com.example.i18n.AppLocale
 import com.example.source.ComicInfo
@@ -46,13 +53,14 @@ class DiscoverW6SurfaceTest {
     private val calls = AtomicInteger()
     private val followed = mutableListOf<String>()
     private val opened = mutableListOf<String>()
+    private var coverUris = emptyMap<Int, String>()
     private val source = object : DiscoverUiTest.FixtureSource("local-gallery") {
         override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
             calls.incrementAndGet()
             return SourceResult.Success(DiscoverPage((1..18).map { n ->
                 DiscoverEntry(
                     SearchBook("work-$n", id, "风筝集 $n", "山河社",
-                        comicInfo = ComicInfo(tags = listOf("冒险"), status = "ongoing")),
+                        cover = coverUris[n], comicInfo = ComicInfo(tags = listOf("冒险"), status = "ongoing")),
                     updatedAt = System.currentTimeMillis() - 60_000L * n, rank = n,
                     latestChapter = "第 $n 话",
                 )
@@ -67,6 +75,21 @@ class DiscoverW6SurfaceTest {
             .putString("feed_aggregate", "").apply()
         val manager = SourceManager()
         runBlocking { manager.registerSource(source) }
+        if (coverUris.isNotEmpty()) {
+            // Keep the real Discover + Coil pipeline; opt the synthetic requests out of
+            // hardware bitmaps and wall-clock crossfade for deterministic native screenshots.
+            val model = ViewModelProvider(compose.activity, object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    DiscoverViewModel(manager, store, DiscoverPartition.COMIC) as T
+            })["discover_COMIC", DiscoverViewModel::class.java]
+            coverUris.values.forEach { uri ->
+                val cacheKey = "${source.id}|$uri"
+                model.coverRequests.put(cacheKey, ImageRequest.Builder(compose.activity.applicationContext)
+                    .data(uri).memoryCacheKey(cacheKey).diskCacheKey(cacheKey)
+                    .allowHardware(false).crossfade(false).build())
+            }
+        }
         compose.setContent {
             MyApplicationTheme(darkTheme = reduced) {
                 CompositionLocalProvider(
@@ -129,6 +152,77 @@ class DiscoverW6SurfaceTest {
         assertEquals(listOf("work-1", "work-2", "work-3"), opened)
         assertEquals(before, calls.get())
     }
+
+    private fun checkLandscapePodium(name: String) {
+        val dimensions = listOf(120 to 240, 120 to 168, 180 to 120)
+        coverUris = dimensions.mapIndexed { index, (w, h) ->
+            val fixture = File(compose.activity.cacheDir, "$name-face-${index + 1}.png")
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val colors = IntArray(w * h) { pixel ->
+                when (pixel / w) {
+                    in 0 until h / 5 -> AndroidColor.RED
+                    in (h * 4 / 5) until h -> AndroidColor.BLUE
+                    else -> AndroidColor.GREEN
+                }
+            }
+            bitmap.setPixels(colors, 0, w, 0, 0, w, h)
+            fixture.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            (index + 1) to Uri.fromFile(fixture).toString()
+        }.toMap()
+        mount(DiscoverLayout.GRID, ranking = true, reduced = true)
+        awaitPodiumArt()
+        val cells = (1..3).map { rank ->
+            compose.onNodeWithTag("discover_podium_$rank").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        assertTrue(cells.zipWithNext().all { (a, b) -> a.right <= b.left }) // landscape 01 / 02 / 03
+        for ((index, size) in dimensions.withIndex()) {
+            val rank = index + 1
+            val image = compose.onNodeWithContentDescription("风筝集 $rank", useUnmergedTree = true)
+            val card = compose.onNodeWithTag("discover_podium_$rank")
+            val expectedRatio = size.first.toFloat() / size.second
+            val output = File("build/reports/discover-w6", "$name-face-$rank.png")
+            output.parentFile!!.mkdirs()
+            try {
+                compose.waitUntil(12_000) {
+                    val bounds = image.fetchSemanticsNode().boundsInRoot
+                    bounds.height > 0 && kotlin.math.abs(bounds.width / bounds.height - expectedRatio) <= .035f
+                }
+            } finally {
+                // On failure still retain the face to distinguish decoding, placement and capture problems.
+                compose.onRoot().captureRoboImage(output.absolutePath,
+                    roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record))
+            }
+            val face = image.fetchSemanticsNode().boundsInRoot
+            val pixels = checkNotNull(BitmapFactory.decodeFile(output.absolutePath))
+            try {
+                val top = pixels.getPixel(face.center.x.toInt(), (face.top + face.height * .09f).toInt())
+                val bottom = pixels.getPixel(face.center.x.toInt(), (face.top + face.height * .91f).toInt())
+                val message = "rank=$rank screenshot=${pixels.width}x${pixels.height} top=${top.toUInt().toString(16)} bottom=${bottom.toUInt().toString(16)}"
+                assertTrue(message, AndroidColor.red(top) > 204 && AndroidColor.blue(top) < 51 && AndroidColor.green(top) < 51)
+                assertTrue(message, AndroidColor.blue(bottom) > 204 && AndroidColor.red(bottom) < 51 && AndroidColor.green(bottom) < 51)
+            } finally {
+                pixels.recycle()
+            }
+            assertEquals(expectedRatio, face.width / face.height, .035f)
+            assertTrue(cells[index].contains(face.topLeft) && cells[index].contains(face.center))
+            card.performClick()
+            compose.runOnIdle {
+                val flight = requireNotNull(flights.request)
+                assertTrue(flight.matches("local-gallery", "work-$rank"))
+                assertEquals(face.width, flight.source.bounds.width, 1f)
+                assertEquals(face.height, flight.source.bounds.height, 1f)
+            }
+        }
+        assertEquals(listOf("work-1", "work-2", "work-3"), opened)
+        shot(name)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-land-mdpi")
+    fun landscapeTabletShowsEveryCoverEdgeInTheActualRankingEntry() = checkLandscapePodium("podium-1280-fit")
+
+    @Test @Config(qualifiers = "zh-rCN-w900dp-h600dp-land-mdpi")
+    fun narrowLandscapeTabletKeepsTheSameFullFaces() = checkLandscapePodium("podium-900-fit")
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h690dp-mdpi")
     fun compactLargeTypePodiumKeepsFollowAndLongPressSeparateFromOpen() {

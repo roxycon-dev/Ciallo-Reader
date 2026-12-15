@@ -138,6 +138,33 @@ private fun NovelLabels(labels: List<String>, modifier: Modifier = Modifier) {
     }
 }
 
+// 14dp side padding, 86dp cover and a 14dp gap before the title.
+internal val NovelCardFixedWidth = (14 + 86 + 14 + 14).dp
+
+@Composable
+private fun NovelCardLayout(
+    book: SearchBook,
+    imageLoader: ImageLoader,
+    anchor: CatalogAnchor,
+    metadata: @Composable ColumnScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Very narrow panes and accessibility sizes can exhaust even a full row.
+        // Move text below the cover rather than leaving one character per line.
+        if (maxWidth < NovelCardFixedWidth + 112.dp * LocalDensity.current.fontScale) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                NovelCover(book, imageLoader, Modifier.size(64.dp, 92.dp), anchor = anchor)
+                metadata()
+            }
+        } else {
+            Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                NovelCover(book, imageLoader, Modifier.size(86.dp, 124.dp), anchor = anchor)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = metadata)
+            }
+        }
+    }
+}
+
 @Composable
 fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoader,
     state: DownloadState = DownloadState.Idle, downloaded: Boolean = false,
@@ -149,45 +176,42 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
         flights?.launch(book.sourceId, book.id, anchor)
         onClick()
     }) {
-        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            NovelCover(book, imageLoader, Modifier.width(86.dp).height(124.dp), anchor = anchor)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Text(book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        NovelCardLayout(book, imageLoader, anchor) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Text(listOfNotNull(book.author.takeIf(String::isNotBlank), sourceName).joinToString(" · "),
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NovelLabels(listOfNotNull(info?.status, info?.category, info?.translation ?: book.language, book.format.uppercase()))
+            info?.latestChapter?.takeIf(String::isNotBlank)?.let {
+                Text("最新 · $it", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            info?.synopsis?.takeIf(String::isNotBlank)?.let {
+                Text(it, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f))
+            }
+            val facts = listOfNotNull(info?.wordCount, info?.volumeCount?.let { "$it 卷" }, info?.chapterCount?.let { "$it 章" })
+            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val downloadLabel = when (state) {
+                is DownloadState.Success -> tr("已在书架 · 离线阅读")
+                is DownloadState.Downloading -> downloadStatusLabel(state)
+                is DownloadState.Pending -> tr("正在准备整本下载")
+                is DownloadState.Paused -> tr("整本下载已暂停")
+                is DownloadState.Error -> if (downloaded) tr("可读离线版本 · 更新下载失败") else tr("下载失败 · 点开重试")
+                else -> when {
+                    downloaded -> tr("已在书架 · 离线阅读")
+                    supportsDownload -> tr("查看详情 · 整本下载")
+                    else -> tr("查看详情 · 在线目录")
                 }
-                Text(listOfNotNull(book.author.takeIf(String::isNotBlank), sourceName).joinToString(" · "),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                NovelLabels(listOfNotNull(info?.status, info?.category, info?.translation ?: book.language, book.format.uppercase()))
-                info?.latestChapter?.takeIf(String::isNotBlank)?.let {
-                    Text("最新 · $it", fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state is DownloadState.Downloading || state is DownloadState.Paused || state is DownloadState.Pending) {
+                    val progress = state.libraryProgress() ?: if (state is DownloadState.Paused) 0f else null
+                    Spacer(Modifier.size(22.dp).downloadRing(progress, diameterDp = 18.dp))
                 }
-                info?.synopsis?.takeIf(String::isNotBlank)?.let {
-                    Text(it, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f))
-                }
-                val facts = listOfNotNull(info?.wordCount, info?.volumeCount?.let { "$it 卷" }, info?.chapterCount?.let { "$it 章" })
-                if (facts.isNotEmpty()) Text(facts.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val downloadLabel = when (state) {
-                    is DownloadState.Success -> tr("已在书架 · 离线阅读")
-                    is DownloadState.Downloading -> downloadStatusLabel(state)
-                    is DownloadState.Pending -> tr("正在准备整本下载")
-                    is DownloadState.Paused -> tr("整本下载已暂停")
-                    is DownloadState.Error -> if (downloaded) tr("可读离线版本 · 更新下载失败") else tr("下载失败 · 点开重试")
-                    else -> when {
-                        downloaded -> tr("已在书架 · 离线阅读")
-                        supportsDownload -> tr("查看详情 · 整本下载")
-                        else -> tr("查看详情 · 在线目录")
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state is DownloadState.Downloading || state is DownloadState.Paused || state is DownloadState.Pending) {
-                        val progress = state.libraryProgress() ?: if (state is DownloadState.Paused) 0f else null
-                        Spacer(Modifier.size(22.dp).downloadRing(progress, diameterDp = 18.dp))
-                    }
-                    Text(downloadLabel, fontSize = 11.sp, color = novelAccentColor(), fontWeight = FontWeight.Medium)
-                }
+                Text(downloadLabel, fontSize = 11.sp, color = novelAccentColor(), fontWeight = FontWeight.Medium)
             }
         }
     }

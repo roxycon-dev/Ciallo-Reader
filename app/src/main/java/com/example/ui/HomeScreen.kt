@@ -383,12 +383,7 @@ fun HomeScreen(
         )) ?: latest
     }
     val shelfCards = remember(books, downloadedComics) {
-        val cardsByChapterId = buildMap {
-            downloadedComics.values.forEach { entry ->
-                entry.chapters.forEach { chapter -> put(chapter.id, entry.card) }
-            }
-        }
-        books.map { cardsByChapterId[it.id] ?: it }.distinctBy { it.id }
+        com.example.ui.shelf.downloadedComicShelfCards(books, downloadedComics.values)
     }
     val filteredBooks = remember(shelfCards, selectedCategory, selectedCategoryLocked) {
         if (selectedCategoryLocked) emptyList() else shelfCards.filter { it.category == selectedCategory }

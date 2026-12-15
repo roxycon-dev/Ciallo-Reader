@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -64,7 +65,7 @@ class TabletShelfDeviceTest {
         }
         val drawing = HardwareRendererCompat.isDrawingEnabled()
         val density = compose.activity.resources.displayMetrics.density
-        var opened = 0
+        val opened = mutableListOf<Int>()
         lateinit var posture: WindowPosture
         lateinit var previousLabel: String
         lateinit var nextLabel: String
@@ -78,7 +79,7 @@ class TabletShelfDeviceTest {
                         nextLabel = LocalStrings.current.t("\u4e0b\u4e00\u672c")
                         Box(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background)
                             .safeDrawingPadding(), contentAlignment = Alignment.Center) {
-                            ArchiveShelf(books = books, onBookClick = { opened++ }, initialIndex = 0,
+                            ArchiveShelf(books = books, onBookClick = { opened += it.id }, initialIndex = 0,
                                 scopeKey = "tablet-fixture-$nominalWidth")
                         }
                     }
@@ -120,7 +121,13 @@ class TabletShelfDeviceTest {
             }
             volume(3).assertIsDisplayed().assertIsSelected()
             volume(1).assertDoesNotExist()
-            compose.runOnIdle { assertEquals(0, opened) }
+            compose.runOnIdle { assertTrue("Swiping must not open a book", opened.isEmpty()) }
+
+            // Use a physical tap at the visible cover rather than invoking its semantics action.
+            // A spacing change must keep the renderer and pointer hit test in agreement.
+            val selectedCover = volume(3).fetchSemanticsNode().boundsInRoot.center
+            compose.onRoot().performTouchInput { click(selectedCover) }
+            compose.runOnIdle { assertEquals(listOf(books[2].id), opened) }
 
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             instrumentation.waitForIdleSync()

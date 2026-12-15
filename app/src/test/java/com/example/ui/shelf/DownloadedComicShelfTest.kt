@@ -7,6 +7,37 @@ import org.junit.Test
 
 class DownloadedComicShelfTest {
     @Test
+    fun shelfAggregationMatchesOriginalWithMixedSizesAndMetadata() {
+        val rng = kotlin.random.Random(51941)
+        repeat(160) { n ->
+            val books = List(n * 4) { idx ->
+                chapter(idx + 1, "Chapter ${idx + 1}").copy(
+                    category = if (rng.nextBoolean()) "Private" else "Public",
+                    sourceId = listOf(null, "", "a", "b", "a")[rng.nextInt(5)],
+                    comicId = listOf(null, " ", "one", "one", "two")[rng.nextInt(5)],
+                    comicWorkTitle = listOf(null, " ", "Work A", "Work B")[rng.nextInt(4)],
+                    comicChapterIndex = listOf(null, -1, 0, 0, Int.MAX_VALUE)[rng.nextInt(5)],
+                    coverUri = listOf(null, " ", "cover-$idx")[rng.nextInt(3)],
+                    isCoverValid = rng.nextBoolean(),
+                    isFinished = rng.nextBoolean(),
+                    lastReadTime = rng.nextLong(-20, 20),
+                    contentType = if (rng.nextInt(5) == 0) "NOVEL" else "COMIC",
+                )
+            }.shuffled(rng)
+            val expected = originalEntries(books)
+            val actual = downloadedComicShelfEntries(books)
+            assertEquals(expected, actual)
+            val originalIndex = buildMap {
+                expected.forEach { entry -> entry.chapters.forEach { put(it.id, entry.card) } }
+            }
+            assertEquals(
+                books.map { originalIndex[it.id] ?: it }.distinctBy { it.id },
+                downloadedComicShelfCards(books, actual),
+            )
+        }
+    }
+
+    @Test
     fun downloadedChaptersFormOneCardAndOpenInNumericOrder() {
         val books = listOf(
             chapter(1, "第119章"),
@@ -121,3 +152,30 @@ class DownloadedComicShelfTest {
         lastReadTime = id.toLong(),
     )
 }
+
+private fun originalEntries(books: List<Book>): List<DownloadedComicShelfEntry> =
+    books.asSequence()
+        .mapNotNull { book ->
+            val sourceId = book.sourceId
+            val comicId = book.comicId
+            if (book.isComic && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank()) {
+                DownloadedComicShelfKey(book.category, sourceId, comicId) to book
+            } else null
+        }
+        .groupBy({ it.first }, { it.second })
+        .map { (key, chapters) ->
+            val representative = chapters.minBy { it.id }
+            val cover = chapters.asSequence().filter { it.isCoverValid && !it.coverUri.isNullOrBlank() }
+                .minWithOrNull(compareBy<Book> { it.comicChapterIndex ?: Int.MAX_VALUE }.thenBy { it.id }) ?: representative
+            val card = representative.copy(
+                title = chapters.firstNotNullOfOrNull { it.comicWorkTitle?.takeIf(String::isNotBlank) }
+                    ?: representative.title.substringBefore(" · "),
+                coverUri = cover.coverUri,
+                totalChapters = chapters.size,
+                currentChapterIndex = chapters.count { it.isFinished },
+                isFinished = chapters.all { it.isFinished },
+                lastReadTime = chapters.maxOf { it.lastReadTime },
+                isCoverValid = cover.isCoverValid,
+            )
+            DownloadedComicShelfEntry(key, card, chapters)
+        }

@@ -12,12 +12,25 @@ class TabletShelfGeometryTest {
         assertEquals(8, adaptiveShelfColumns(1440f - 84f - 32f, true, false))
     }
 
-    @Test fun wideArchiveShowsSevenToNineDistinctBaysAcrossTheDisplay() {
-        for (w in listOf(760f, 920f, 1120f, 1280f)) {
+    @Test fun landscapeArchiveTightensThePreviouslySupportedSplitWidths() {
+        for (w in listOf(760f, 920f, 1120f, 1280f, 1600f)) {
             val width = (w - 24f) * .62f
-            assertTrue(width / shelfDisplayPitch(width) in 6.99f..9.01f)
+            val previousBays = if (width >= 684f) 9 else if (width >= 568f) 8 else 7
+            val previousPitch = width / previousBays
+            val pitch = shelfDisplayPitch(width)
+            assertTrue(pitch in 50f..58f)
+            assertTrue(pitch <= previousPitch * .8f)
         }
-        assertEquals(9f, 778f / shelfDisplayPitch(778f), .01f)
+    }
+
+    @Test fun landscapePitchResizesContinuouslyAndStaysBounded() {
+        assertEquals(50f, shelfDisplayPitch(456f), .001f)
+        assertEquals(778f / 14f, shelfDisplayPitch(778f), .001f)
+        assertEquals(58f, shelfDisplayPitch(1400f), .001f)
+        for (width in 456..1400) {
+            val increase = shelfDisplayPitch(width + 1f) - shelfDisplayPitch(width.toFloat())
+            assertTrue(increase in 0f..0.072f)
+        }
     }
 
     @Test fun hingeCentersGutterAfterRailAndKeepsPairs() {

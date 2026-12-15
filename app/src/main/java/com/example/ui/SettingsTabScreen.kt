@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +57,8 @@ import com.example.ui.components.CollapsingTabScreenHeader
 import com.example.ui.wenku.PaperCrystal
 import com.example.ui.components.SegmentedPillSelector
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LocalGlassBackdrop
+import com.example.ui.components.LocalPreBlurredGlass
 import com.example.ui.components.AppSwitch
 import com.example.ui.components.PageTurnSelectorRow
 import com.example.ui.components.CustomMinutesDialog
@@ -1159,7 +1162,7 @@ fun SettingsTabScreen(
                         )
                         Spacer(Modifier.width(spine?.gap ?: 16.dp))
                     }
-                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                    SettingsDetailSurface(workspace, Modifier.weight(1f).fillMaxHeight()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(if (twoCards && !workspace) 2 else 1),
                             state = settingsListState,
@@ -1328,6 +1331,32 @@ private fun SettingsSectionHeader(text: String) {
         letterSpacing = 0.1.sp,
         color = adaptiveTitleColor().copy(alpha = 0.62f)
     )
+}
+
+@Composable
+private fun SettingsDetailSurface(
+    workspace: Boolean,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (!workspace) {
+        Box(modifier, contentAlignment = Alignment.TopCenter) { content() }
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    val hasWallpaper = LocalAppBackgroundActive.current
+    val panel = colors.background
+    Surface(modifier = modifier, color = panel, contentColor = colors.onSurface) {
+        // The split inspector is painted over the global wallpaper. Never use the
+        // wallpaper's mean tone for headings, or re-sample it through its cards.
+        CompositionLocalProvider(
+            LocalBackgroundTone provides panel.luminance(),
+            LocalGlassBackdrop provides if (hasWallpaper) null else LocalGlassBackdrop.current,
+            LocalPreBlurredGlass provides if (hasWallpaper) null else LocalPreBlurredGlass.current,
+        ) {
+            Box(contentAlignment = Alignment.TopCenter) { content() }
+        }
+    }
 }
 
 internal enum class SettingsWorkspaceGroup(val title: String, val englishTitle: String) {

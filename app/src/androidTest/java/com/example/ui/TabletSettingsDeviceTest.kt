@@ -4,7 +4,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -49,26 +55,55 @@ class TabletSettingsDeviceTest {
         }
     }
 
-    private fun screen(body: @Composable () -> Unit) {
+    private fun screen(dark: () -> Boolean = { false }, wallpaper: Boolean = false, body: @Composable () -> Unit) {
         compose.setContent {
-            MyApplicationTheme(darkTheme = false) {
+            MyApplicationTheme(darkTheme = dark(), colorPrimaryIndex = if (dark()) 0 else 2) {
                 CompositionLocalProvider(
                     LocalContext provides fixture,
                     LocalRenderQuality provides RenderQuality.MINIMAL,
                     LocalReduceMotion provides true,
                     LocalHapticsEnabled provides false,
-                ) { Surface(Modifier.fillMaxSize()) { body() } }
+                    LocalAppBackgroundActive provides wallpaper,
+                    LocalBackgroundTone provides if (dark()) 1f else 0f,
+                ) {
+                    if (wallpaper) {
+                        Box(Modifier.fillMaxSize().background(if (dark()) Color.White else Color.Black)) { body() }
+                    } else {
+                        Surface(Modifier.fillMaxSize()) { body() }
+                    }
+                }
             }
         }
     }
 
-    private fun capture(width: Int, height: Int) {
+    private fun capture(
+        width: Int,
+        height: Int,
+        suffix: String = "",
+        inspector: Rect? = null,
+        inspectorColor: Color = Color.Unspecified,
+    ) {
         compose.waitForIdle()
         val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "No display screenshot" }
         try {
             assertEquals("Configure the isolated AVD to a supported rotation", width, image.width)
             assertEquals(height, image.height)
-            val path = File(instrumentation.targetContext.cacheDir, "tablet-settings-$width.png")
+            if (inspector != null) {
+                val windowOffset = compose.runOnIdle {
+                    val screen = IntArray(2)
+                    val window = IntArray(2)
+                    val decor = compose.activity.window.decorView
+                    decor.getLocationOnScreen(screen)
+                    decor.getLocationInWindow(window)
+                    screen[0] - window[0] to screen[1] - window[1]
+                }
+                val actual = image.getPixel(
+                    inspector.left.toInt() + windowOffset.first + 4,
+                    inspector.top.toInt() + windowOffset.second + 4,
+                )
+                assertEquals("Inspector must paint its active theme color", inspectorColor.toArgb(), actual)
+            }
+            val path = File(instrumentation.targetContext.cacheDir, "tablet-settings-$width$suffix.png")
             path.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             assertTrue(path.length() > 1_024)
         } finally {
@@ -90,7 +125,10 @@ class TabletSettingsDeviceTest {
         val landscape = viewport.first > viewport.second
         val prefs = PreferencesManager(fixture)
         val network = mutableStateOf(false)
-        screen {
+        val dark = mutableStateOf(false)
+        var panelColor = Color.Unspecified
+        screen(dark = { dark.value }, wallpaper = landscape) {
+            panelColor = MaterialTheme.colorScheme.background
             if (!network.value) SettingsTabScreen(
                 prefs, categories = emptyList(), onBack = {},
                 onOpenThemePalette = {}, onOpenCardTweaks = {},
@@ -109,6 +147,13 @@ class TabletSettingsDeviceTest {
             directory.assertIsDisplayed()
             assertTrue(directory.fetchSemanticsNode().boundsInRoot.right <= detail.fetchSemanticsNode().boundsInRoot.left)
             networkEntry.assertDoesNotExist()
+            compose.onNodeWithTag("settings_group_Appearance").assertIsSelected()
+            for ((night, suffix) in listOf(false to "-appearance-day", true to "-appearance-night")) {
+                compose.runOnIdle { dark.value = night }
+                val bounds = detail.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+                capture(viewport.first, viewport.second, suffix, bounds, compose.runOnIdle { panelColor })
+            }
+            compose.runOnIdle { dark.value = false }
             val accounts = compose.onNodeWithTag("settings_group_Accounts")
             accounts.performClick().assertIsSelected()
             compose.onNodeWithTag("credential_vault_entry").assertIsDisplayed()

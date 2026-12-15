@@ -1,6 +1,17 @@
 package com.example.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.graphics.compositeOver
+import com.example.ui.theme.paperColorScheme
+import com.example.ui.theme.themeTextContrast
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -79,6 +90,67 @@ class TabletSettingsWorkspaceTest {
         settings.performScrollToNode(hasText("界面语言"))
         compose.onNodeWithText("界面语言").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回").assertIsDisplayed()
+    }
+
+    @Test fun appearanceInspectorUsesLiveThemeOverOppositeWallpaperAndKeepsPaletteClickable() {
+        val prefs = PreferencesManager(compose.activity)
+        val dark = mutableStateOf(false)
+        val primary = mutableStateOf(2)
+        var paletteOpens = 0
+        var expected = Color.Unspecified
+        compose.setContent {
+            MyApplicationTheme(darkTheme = dark.value, colorPrimaryIndex = primary.value) {
+                expected = MaterialTheme.colorScheme.background
+                val wallpaper = if (dark.value) Color.White else Color.Black
+                CompositionLocalProvider(
+                    LocalRenderQuality provides RenderQuality.MINIMAL,
+                    LocalReduceMotion provides true,
+                    LocalAppBackgroundActive provides true,
+                    LocalBackgroundTone provides if (dark.value) 1f else 0f,
+                ) {
+                    Box(Modifier.fillMaxSize().background(wallpaper)) {
+                        SettingsTabScreen(
+                            prefs, emptyList(), onBack = {},
+                            onOpenThemePalette = { paletteOpens++ },
+                        )
+                    }
+                }
+            }
+        }
+        fun assertPanelAndOpenPalette() {
+            val panel = compose.onNodeWithTag("settings_content").assertIsDisplayed()
+            // Deliberately select the inset before any section header or card.
+            val bounds = panel.fetchSemanticsNode().boundsInWindow
+            compose.runOnIdle {
+                val view = compose.activity.window.decorView
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(bitmap))
+                    assertEquals(expected.toArgb(), bitmap.getPixel(bounds.left.toInt() + 4, bounds.top.toInt() + 4))
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            compose.onNodeWithTag("settings_group_Appearance").assertIsSelected()
+            compose.onNodeWithText("主题配色方案").assertIsDisplayed().performClick()
+        }
+        assertPanelAndOpenPalette()
+        compose.runOnIdle { dark.value = true; primary.value = 0 }
+        assertPanelAndOpenPalette()
+        compose.runOnIdle { assertEquals(2, paletteOpens) }
+    }
+
+    @Test fun allThemePalettesKeepInspectorTextAtLeastFourPointFiveToOne() {
+        for (dark in listOf(false, true)) for (primary in 0..4) for (accent in 0..4) {
+            val colors = paperColorScheme(dark, primary, accent)
+            val ink = if (dark) Color.White else Color(0xFF1A1A1E)
+            val panel = colors.background
+            assertTrue(themeTextContrast(ink.copy(alpha = .62f).compositeOver(panel), panel) >= 4.5f)
+            for (paper in listOf(panel, colors.surface, colors.surfaceVariant)) {
+                assertTrue(themeTextContrast(colors.onSurface, paper) >= 4.5f)
+                assertTrue(themeTextContrast(colors.onSurfaceVariant, paper) >= 4.5f)
+            }
+        }
     }
 
     @Test fun landscapeProxyFieldsAreReachableWhileFocusLeavesTheRightInspectorUsable() {

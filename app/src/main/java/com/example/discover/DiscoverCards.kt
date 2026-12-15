@@ -197,6 +197,7 @@ internal fun Cover(
     coverAnchor: CatalogAnchor? = null,
     artwork: Modifier = Modifier,
     onPixels: ((android.graphics.Bitmap?) -> Unit)? = null,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
     val context = LocalContext.current.applicationContext
     val url = book.cover?.takeIf(String::isNotBlank)
@@ -268,7 +269,7 @@ internal fun Cover(
                     imageLoader = imageLoader,
                     contentDescription = book.title,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
+                    contentScale = contentScale,
                     onSuccess = {
                         val bitmap = (it.result.drawable as? android.graphics.drawable.BitmapDrawable)
                             ?.bitmap?.takeUnless { pixels -> pixels.isRecycled }

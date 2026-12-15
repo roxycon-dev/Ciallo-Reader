@@ -20,6 +20,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal class MissingMdxCompanionException : IllegalArgumentException()
+
 internal data class OfflineDictionary(val id: String, val name: String, val enabled: Boolean)
 internal data class DictionaryResult(val dictionary: String, val word: String, val definition: String)
 
@@ -87,43 +89,108 @@ internal class ReaderDictionaryStore(context: Context) {
 
     suspend fun import(uris: List<Uri>): List<OfflineDictionary> = onDisk {
         if (uris.isEmpty()) return@onDisk dictionaries()
-        require(dictionaries().size < 20)
-        val inputs = uris.map { it to displayName(it) }
-        root.mkdirs()
-        val id = UUID.randomUUID().toString()
-        val stage = File(root, ".import-$id").apply { mkdir() }
-        try {
-            if (inputs.size == 1 && inputs.first().second.endsWith(".zip", true)) {
-                val archive = File(stage, "source.zip")
-                open(inputs.first().first).use { copyBounded(it, archive, MAX_DATA) }
-                ZipFile(archive).use { zip ->
-                    val records = zip.entries().asSequence()
-                        .filter { !it.isDirectory && it.name.substringAfterLast('/').isNotBlank() }
-                        .take(2049).toList()
-                    require(records.size <= 2048)
-                    val standalone = records.singleOrNull { isStandaloneDictionary(it.name) }
-                    if (standalone != null && records.none { it.name.endsWith(".ifo", true) }) {
-                        zip.getInputStream(standalone).use { installStandalone(stage, standalone.name.substringAfterLast('/'), it) }
-                        return@use
-                    }
-                    val info = records.single { it.name.endsWith(".ifo", true) }
-                    val sources = records.filter { it.name.substringBeforeLast('/', "") == info.name.substringBeforeLast('/', "") }
-                        .associate { entry -> entry.name.substringAfterLast('/') to { zip.getInputStream(entry) } }
-                    install(stage, sources)
-                }
-                archive.delete()
-            } else if (inputs.size == 1 && isStandaloneDictionary(inputs.first().second)) {
-                val (uri, name) = inputs.first()
-                open(uri).use { installStandalone(stage, name, it) }
+        val remaining = MAX_DICTIONARIES - dictionaries().size
+        require(remaining > 0 && uris.size <= MAX_SELECTED_FILES) { "Dictionary import limit exceeded" }
+        val inputs = uris.map { uri -> ImportInput(displayName(uri)) { open(uri) } }
+        check(root.isDirectory || root.mkdirs())
+        val staged = mutableListOf<Pair<File, File>>()
+        val committed = mutableListOf<File>()
+
+        fun installGroup(group: List<ImportInput>) {
+            require(staged.size < remaining) { "Dictionary import limit exceeded" }
+            val id = UUID.randomUUID().toString()
+            val stage = File(root, ".import-$id")
+            check(stage.mkdir())
+            staged.add(stage to File(root, id))
+            val primary = group.first()
+            if (isStandaloneDictionary(primary.name)) {
+                primary.open().use { installStandalone(stage, primary.name, it) }
             } else {
-                require(inputs.size <= 6 && inputs.map { it.second }.distinct().size == inputs.size)
-                install(stage, inputs.associate { (uri, name) -> name to { open(uri) } })
+                install(stage, primary.name, group.associate { it.name.lowercase(Locale.ROOT) to it.open })
             }
-            check(stage.renameTo(File(root, id)))
+        }
+
+        try {
+            for (group in importGroups(inputs)) {
+                val primary = group.first()
+                if (!primary.name.endsWith(".zip", true)) {
+                    installGroup(group)
+                    continue
+                }
+                val archive = File.createTempFile(".import-archive-", ".zip", root)
+                try {
+                    primary.open().use { copyBounded(it, archive, MAX_DATA) }
+                    ZipFile(archive).use { zip ->
+                        val records = zip.entries().asSequence()
+                            .filter { !it.isDirectory && it.name.substringAfterLast('/').isNotBlank() }
+                            .take(MAX_ARCHIVE_FILES + 1).toList()
+                        require(records.size <= MAX_ARCHIVE_FILES)
+                        val groups = records.groupBy { it.name.substringBeforeLast('/', "") }.values.flatMap { entries ->
+                            importGroups(entries.map { entry ->
+                                ImportInput(entry.name.substringAfterLast('/')) { zip.getInputStream(entry) }
+                            }, inArchive = true)
+                        }
+                        require(groups.isNotEmpty()) { "No supported dictionary in archive" }
+                        groups.forEach(::installGroup)
+                    }
+                } finally {
+                    archive.delete()
+                }
+            }
+            for ((stage, destination) in staged) {
+                check(stage.renameTo(destination))
+                committed.add(destination)
+            }
+        } catch (failure: Exception) {
+            committed.forEach { it.deleteRecursively() }
+            throw failure
         } finally {
-            stage.deleteRecursively()
+            staged.forEach { (stage, _) -> stage.deleteRecursively() }
         }
         dictionaries()
+    }
+
+    private data class ImportInput(val name: String, val open: () -> InputStream)
+
+    private fun importGroups(inputs: List<ImportInput>, inArchive: Boolean = false): List<List<ImportInput>> {
+        val groups = mutableListOf<List<ImportInput>>()
+        val name: (ImportInput) -> String = { it.name.lowercase(Locale.ROOT) }
+        val used = mutableSetOf<ImportInput>()
+        for (input in inputs) {
+            val file = name(input)
+            when {
+                isStandaloneDictionary(file) || (!inArchive && file.endsWith(".zip")) -> {
+                    groups.add(listOf(input))
+                    used.add(input)
+                }
+                file.endsWith(".ifo") -> {
+                    val stem = file.removeSuffix(".ifo")
+                    val siblings = inputs.filter { sibling ->
+                        name(sibling) in setOf("$stem.idx", "$stem.idx.gz", "$stem.dict", "$stem.dict.dz", "$stem.syn")
+                    }
+                    require(siblings.map(name).distinct().size == siblings.size) { "Duplicate StarDict component" }
+                    groups.add(listOf(input) + siblings)
+                    used.add(input)
+                    used.addAll(siblings)
+                }
+            }
+        }
+        val mdxStems = inputs.map(name).filter { it.endsWith(".mdx") }.map { it.removeSuffix(".mdx") }
+        // MDD holds optional media; the reader currently indexes and displays text, not MDD assets.
+        val isCompanion: (ImportInput) -> Boolean = { input ->
+            val file = name(input)
+            file.endsWith(".mdd") && mdxStems.any { stem ->
+                val base = file.removeSuffix(".mdd")
+                base == stem || (base.startsWith("$stem.") &&
+                    base.removePrefix("$stem.").let { it.isNotEmpty() && it.all(Char::isDigit) })
+            }
+        }
+        if (!inArchive) {
+            if (inputs.any { name(it).endsWith(".mdd") && !isCompanion(it) }) throw MissingMdxCompanionException()
+            require(inputs.all { it in used || isCompanion(it) })
+            require(groups.isNotEmpty()) { "No supported dictionary selected" }
+        }
+        return groups
     }
 
     private fun isStandaloneDictionary(name: String): Boolean =
@@ -172,8 +239,8 @@ internal class ReaderDictionaryStore(context: Context) {
         temporary.delete()
     }
 
-    private fun install(stage: File, sources: Map<String, () -> InputStream>) {
-        val infoName = sources.keys.single { it.endsWith(".ifo", true) }
+    private fun install(stage: File, displayName: String, sources: Map<String, () -> InputStream>) {
+        val infoName = displayName.lowercase(Locale.ROOT)
         val stem = infoName.dropLast(4)
         val metadata = sources.getValue(infoName).invoke().use {
             val file = File(stage, "info")
@@ -243,7 +310,7 @@ internal class ReaderDictionaryStore(context: Context) {
             }
         }
         File(stage, "type").writeText(type)
-        File(stage, "name").writeText(metadata["bookname"]?.take(160)?.ifBlank { stem } ?: stem)
+        File(stage, "name").writeText(metadata["bookname"]?.take(160)?.ifBlank { displayName.dropLast(4) } ?: displayName.dropLast(4))
     }
 
     private fun asset(sources: Map<String, () -> InputStream>, plain: String, compressed: String): InputStream {
@@ -275,6 +342,9 @@ internal class ReaderDictionaryStore(context: Context) {
 
     private companion object {
         private val diskLock = Mutex()
+        private const val MAX_DICTIONARIES = 20
+        private const val MAX_SELECTED_FILES = 64
+        private const val MAX_ARCHIVE_FILES = 2048
         private const val MAX_DATA = 256L * 1024 * 1024
         private const val MAX_ENTRIES = 1_000_000
         private const val MAX_RESULTS = 40

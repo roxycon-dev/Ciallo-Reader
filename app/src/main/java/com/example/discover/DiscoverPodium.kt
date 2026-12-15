@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -166,8 +167,16 @@ private fun DiscoverMedallist(
                 .godFoil(light, FoilSurface.Jacket, reduceMotion = !effects)
                 .clip(shape).background(metal).padding(if (rank == 1) 2.5.dp else 1.8.dp),
         ) {
-            Cover(book, Modifier.fillMaxSize().clip(RoundedCornerShape(7.dp)), null, false,
-                null, null, source, requests, resumeCount, coverAnchor = face, onPixels = { pixels = it })
+            // Landscape cells are wide but intentionally short. Size the registered
+            // face from the decoded artwork, not from the medal cell, so the same
+            // whole face is used for display and for the detail transition.
+            val artworkRatio = pixels?.let { it.width.toFloat() / it.height } ?: .74f
+            val artwork = if (wide) {
+                Modifier.align(Alignment.Center).aspectRatio(artworkRatio, matchHeightConstraintsFirst = true)
+            } else Modifier.fillMaxSize()
+            Cover(book, artwork.clip(RoundedCornerShape(7.dp)), null, false,
+                null, null, source, requests, resumeCount, coverAnchor = face, onPixels = { pixels = it },
+                contentScale = if (wide) ContentScale.Fit else ContentScale.Crop)
             FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) {
                 onFollow(work, !followed)
             }

@@ -56,6 +56,8 @@ import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
 import kotlin.math.max
 
+internal const val AGGREGATE_LOADING_COUNT = 4
+
 /** Keep the search input, live state and jump targets in the same pane.
  * The offset calculation must use the result width, never the window width. */
 @Composable
@@ -69,7 +71,7 @@ internal fun AggregateSidebarSources(
 ) {
     val scope = rememberCoroutineScope()
     val headers = remember(groups, expanded, previewRows, columns) {
-        aggregateHeaderOffsets(groups, expanded, previewRows, aggregatePreviewCount(columns), columns)
+        aggregateHeaderOffsets(groups, expanded, previewRows, aggregatePreviewCount(columns), AGGREGATE_LOADING_COUNT)
     }
     val active by remember(headers, grid) {
         derivedStateOf { aggregateViewportGroup(headers, grid.firstVisibleItemIndex) }

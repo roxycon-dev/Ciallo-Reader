@@ -160,6 +160,28 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
     private var scene: ComicScene = initialScene
     private var spawned = false
 
+    // The stop positions depend on the same simulated viewport height used by
+    // the original draw calls, never on time. Retain both brushes and their
+    // lazily created shaders rather than rebuilding them on every frame.
+    private var skyHeight = Float.NaN
+    private var oceanSky: Brush? = null
+    private var nightSky: Brush? = null
+
+    private fun skyBrush(ocean: Boolean): Brush {
+        if (skyHeight != h) {
+            skyHeight = h
+            oceanSky = null
+            nightSky = null
+        }
+        return if (ocean) oceanSky ?: Brush.verticalGradient(
+            listOf(Color(0xFF0A0E27).copy(alpha = 0.16f), Color(0xFF2E3A67).copy(alpha = 0.05f), Color.Transparent),
+            startY = 0f, endY = h * 0.80f,
+        ).also { oceanSky = it } else nightSky ?: Brush.verticalGradient(
+            listOf(Color(0xFF070B1E).copy(alpha = 0.18f), Color(0xFF101B3A).copy(alpha = 0.06f), Color.Transparent),
+            startY = 0f, endY = h * 0.7f,
+        ).also { nightSky = it }
+    }
+
     private val path = Path()
     private val tongues = intArrayOf(0xFFE25822.toInt(), 0xFFF77622.toInt(), 0xFFFFC53D.toInt())
     private fun halo(color: Color) = Brush.radialGradient(listOf(color, Color.Transparent), Offset.Zero, 1f)
@@ -516,13 +538,7 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
     private fun DrawScope.drawOcean() {
         val waveTop = h * 0.80f
         // 天空氛围（flux：黄昏渐变，克制 α 不盖阅读内容）
-        drawRect(
-            brush = Brush.verticalGradient(
-                listOf(Color(0xFF0A0E27).copy(alpha = 0.16f), Color(0xFF2E3A67).copy(alpha = 0.05f), Color.Transparent),
-                startY = 0f, endY = waveTop,
-            ),
-            size = size,
-        )
+        drawRect(brush = skyBrush(ocean = true), size = size)
         // 水面（skydoves Wave Field：4 层 + 频率/振幅/相位爬升视差 + 二次谐波）
         val baseline0 = h * 0.97f
         val stepPx = 6f
@@ -556,13 +572,7 @@ private class ComicSceneFxEngine(initialScene: ComicScene) {
     /** 夏夜：星光层次（呼吸闪烁）+ 萤火点缀 + 薄云漂移（flux 分层构图） */
     private fun DrawScope.drawNight() {
         // 夜幕氛围（顶部深蓝，克制 α）
-        drawRect(
-            brush = Brush.verticalGradient(
-                listOf(Color(0xFF070B1E).copy(alpha = 0.18f), Color(0xFF101B3A).copy(alpha = 0.06f), Color.Transparent),
-                startY = 0f, endY = h * 0.7f,
-            ),
-            size = size,
-        )
+        drawRect(brush = skyBrush(ocean = false), size = size)
         for (p in particles) {
             val twinkle = 0.5f + 0.5f * sin(time * (0.8f + p.seed * 2.6f) + p.seed * 40f)
             val layerBright = 0.25f + 0.6f * p.depth

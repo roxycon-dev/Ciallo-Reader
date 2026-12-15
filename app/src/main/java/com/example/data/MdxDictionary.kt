@@ -12,6 +12,10 @@ import java.util.zip.InflaterInputStream
 import org.bouncycastle.crypto.digests.RIPEMD128Digest
 import org.jsoup.parser.Parser
 
+internal enum class UnsupportedMdx { Version, Encryption, Compression }
+
+internal class UnsupportedMdxException(val reason: UnsupportedMdx) : IllegalArgumentException(reason.name)
+
 private const val MAX_BLOCK = 16 * 1024 * 1024
 private const val MAX_KEYS = 1_000_000
 private const val MAX_EXPANDED = 256L * 1024 * 1024
@@ -26,10 +30,10 @@ internal fun extractMdxEntries(source: File, temporary: File, emit: (String, Str
         val attributes = Regex("""([\w-]+)\s*=\s*"([^"]*)"""").findAll(header)
             .associate { it.groupValues[1] to Parser.unescapeEntities(it.groupValues[2], true) }
         val version = attributes["GeneratedByEngineVersion"]?.toDoubleOrNull() ?: error("Missing MDict version")
-        require(version >= 1 && version < 3)
+        if (!(version >= 1 && version < 3)) throw UnsupportedMdxException(UnsupportedMdx.Version)
         val modern = version >= 2
         val encryption = attributes["Encrypted"]?.let { if (it.equals("No", true)) 0 else it.toIntOrNull() ?: 1 } ?: 0
-        require(encryption == 0 || modern && encryption == 2)
+        if (encryption != 0 && !(modern && encryption == 2)) throw UnsupportedMdxException(UnsupportedMdx.Encryption)
         val encoding = attributes["Encoding"].orEmpty().uppercase(java.util.Locale.ROOT)
         val charset = when (encoding) {
             "UTF-16", "UTF-16LE" -> Charsets.UTF_16LE
@@ -141,7 +145,7 @@ private fun unpackMdx(block: ByteArray, expanded: Int): ByteArray {
         0x02000000 -> InflaterInputStream(ByteArrayInputStream(block, 8, block.size - 8)).use {
             it.readImportBytes(expanded.coerceAtLeast(1))
         }
-        else -> error("Unsupported MDict compression")
+        else -> throw UnsupportedMdxException(UnsupportedMdx.Compression)
     }
     require(decoded.size == expanded && ByteBuffer.wrap(block, 4, 4).int == adler(decoded))
     return decoded

@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 292
-    versionName = "1.7.4"
+    versionCode = 293
+    versionName = "1.7.5"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -173,7 +173,15 @@ android {
       excludes += setOf(
         "META-INF/README.md",
         "kotlin-tooling-metadata.json",
-        "google/protobuf/*.proto"
+        "google/protobuf/*.proto",
+        // MDX uses RIPEMD128 directly, not the Picnic signature implementation.
+        // R8 removes the Picnic code, but these dependency data files survive packaging.
+        "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+        "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+        "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+        // R8 keeps RIPEMD128 for MDX, not BC's legacy X.509 certificate reviewer.
+        "org/bouncycastle/x509/CertPathReviewerMessages.properties",
+        "org/bouncycastle/x509/CertPathReviewerMessages_de.properties"
       )
     }
     // 2026-09-21 瘦身：YOLO 气泡分割模型（4.0MB，压缩后约 2.3MB）不再打进 APK。

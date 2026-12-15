@@ -2651,7 +2651,14 @@ private fun PagePlaceholder(state: PageBitmapState, onRetry: () -> Unit, enhance
 @Composable
 internal fun ComicLoadingFeedback(ref: ComicPageRef?, onRetry: (() -> Unit)? = null) {
     var elapsed by remember(ref?.id) { mutableIntStateOf(0) }
-    LaunchedEffect(ref?.id) { while (true) { delay(1000); elapsed++ } }
+    LaunchedEffect(ref?.id) {
+        // Only the 5s message and 8s retry thresholds are observable by the UI.
+        // Keep the same one-second delay cadence without publishing intermediate ticks.
+        for (tick in 1..8) {
+            delay(1000)
+            if (tick == 5 || tick == 8) elapsed = tick
+        }
+    }
     val transfer = if (ref is ComicPageRef.Remote) {
         val flow = remember(ref.url) { ComicTransfers.state(ref.url) }
         val progress by flow.collectAsStateWithLifecycle()
