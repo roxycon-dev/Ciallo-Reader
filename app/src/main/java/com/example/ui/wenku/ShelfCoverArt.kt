@@ -113,7 +113,7 @@ internal fun rasterizeShelfCover(
 internal fun Book.shelfFormat(): String = when {
     isComic -> "COMIC"
     else -> filePath.substringBefore('?').substringAfterLast('.', "").uppercase()
-        .takeIf { it in setOf("TXT", "EPUB", "MD", "PDF", "MOBI", "AZW3", "FB2") } ?: "TXT"
+        .takeIf { it in setOf("TXT", "EPUB", "MD", "PDF", "MOBI", "AZW3", "FB2", "DOCX") } ?: "TXT"
 }
 
 // Indigo, pine, ochre, walnut, moss, cinnabar, plum, slate and teal.

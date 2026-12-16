@@ -20,7 +20,8 @@ internal class BookBodyFingerprint(private val context: Context, private val por
                 while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
                 digest.digest().hex()
             } else {
-                val raw = path.removePrefix("file://")
+                val raw = if (path.startsWith("file://") && !path.startsWith("file://@FILES@/"))
+                    Uri.parse(path).path ?: return null else path.removePrefix("file://")
                 val resolved = if (raw.startsWith("@FILES@/") && portableFiles != null)
                     File(portableFiles, raw.removePrefix("@FILES@/")) else File(raw)
                 resolved.takeIf { it.isFile }?.let(::fileHash)
@@ -36,8 +37,11 @@ internal class BookBodyFingerprint(private val context: Context, private val por
             return resourceHash(body.trim())?.let { sha256("[IMG:sha256:$it]".toByteArray()) }
         var complete = true
         val normalized = Regex("\\[IMG:([^]]+)]").replace(body) { match ->
-            val path = match.groupValues[1]
-            val hash = resourceHash(path)
+            val path = match.groupValues[1].substringBefore('|')
+            val hash = if (path.startsWith("epzip:") && '!' in path) {
+                val spec = path.removePrefix("epzip:")
+                resourceHash(spec.substringBefore('!'))?.let { it + "!" + spec.substringAfter('!') }
+            } else resourceHash(path)
             if (hash == null) complete = false
             "[IMG:sha256:$hash]"
         }

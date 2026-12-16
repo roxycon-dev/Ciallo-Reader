@@ -7,6 +7,10 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.example.data.AppDatabase
 import com.example.data.ArchiveBudget
+import com.example.data.IncomingArtwork
+import com.example.data.archiveArtwork
+import com.example.data.customCoverFile
+import com.example.data.isArtworkColumn
 import com.example.data.PrivacyManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,6 +26,51 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 internal object PortableArchive {
+    private val imageDirs = setOf("epub_images", "mobi_images", "fb2_images", "docx_images")
+
+    /** Inline tokens carry dimensions after the path; these are metadata, never part of the filename.
+     * Only a parser-owned file for this book can be exported as an illustration. */
+    private fun exportImage(files: File, token: String, bookId: Int, original: String?, portable: String?,
+                            resources: MutableMap<String, File>): String {
+        val path = token.substringBefore('|')
+        val dimensions = token.substring(path.length)
+        if (path.startsWith("https://") || path.startsWith("http://")) return "[IMG:$token]"
+        if (path.startsWith("epzip:")) {
+            val spec = path.removePrefix("epzip:")
+            val location = spec.substringBefore('!')
+            if (original != location || portable.isNullOrBlank() || '!' !in spec) return ""
+            return "[IMG:epzip:$portable!${spec.substringAfter('!')}$dimensions]"
+        }
+        val image = File(path.removePrefix("file://"))
+        if (!image.isAbsolute) return ""
+        val file = image.canonicalFile
+        val parent = file.parentFile ?: return ""
+        val family = parent.parentFile ?: return ""
+        val relative = when {
+            parent == files.canonicalFile && dimensions.isEmpty() && file.extension.lowercase() in
+                setOf("jpg", "jpeg", "png", "webp", "gif") -> file.name // Legacy flat illustrations.
+            family.name !in imageDirs -> return ""
+            family.name == "docx_images" && parent.name == "0" ->
+                return "[IMG:@FILES@/docx_images/0/${file.name}$dimensions]"
+            parent.name != bookId.toString() -> return ""
+            else -> {
+                val prefix = family.parentFile ?: return ""
+                if (prefix != files.canonicalFile) {
+                    val source = if (prefix.name == "inline") prefix.parentFile ?: return "" else prefix
+                    val stage = source.parentFile ?: return ""
+                    if (source.name != "files" || stage.parentFile != files.canonicalFile ||
+                        !stage.name.matches(Regex("(received|restored)_[a-f0-9-]+"))) return ""
+                    val location = original?.let { if (it.startsWith("file://")) Uri.parse(it).path else it } ?: return ""
+                    if (!File(location).canonicalPath.startsWith(source.path + File.separator)) return ""
+                }
+                "${family.name}/$bookId/${file.name}"
+            }
+        }
+        if (!file.isFile) return ""
+        resources["files/$relative"] = file
+        return "[IMG:@FILES@/$relative$dimensions]"
+    }
+
     suspend fun estimate(context:Context,selection:ExportSelection):TransferEstimate=withContext(Dispatchers.IO) {
         val sql=AppDatabase.getDatabase(context).openHelper.writableDatabase
         val hidden=if(selection.protectedAuthorized)emptySet()else ArchiveRows.all(sql,"categories","isProtected=1").map {it.getString("name")}.toSet()
@@ -29,15 +78,27 @@ internal object PortableArchive {
         val paths=linkedSetOf<String>();var bytes=0L;val warnings=mutableListOf<String>()
         for(book in books) {
             currentCoroutineContext().ensureActive()
+            customCoverFile(context.filesDir, book.stringOrNull("customCoverUri"))?.let { paths.add(it.absolutePath) }
             listOf("filePath","coverUri").mapNotNull(book::stringOrNull).filter {it.isNotBlank()}.forEach(paths::add)
             sql.query("SELECT content FROM chapters WHERE bookId=?",arrayOf(book.getInt("id"))).use {c ->while(c.moveToNext()){
                 val body=c.getString(0);bytes+=body.toByteArray().size
-                Regex("\\[IMG:([^]]+)]").findAll(body).forEach {paths.add(it.groupValues[1])}
+                Regex("\\[IMG:([^]]+)]").findAll(body).forEach {
+                    val image = it.groupValues[1].substringBefore('|')
+                    if (!image.startsWith("epzip:")) paths.add(image)
+                }
             }}
         }
         if(TransferCategory.RESOURCES in selection.categories)context.getSharedPreferences("novel_reader_prefs",0).let {prefs ->
             for(key in listOf("custom_splash_poster_uri","custom_app_background_uri","custom_font_path"))prefs.getString(key,null)?.takeIf {it.isNotBlank()}?.let(paths::add)
         }
+        val protectedFavorites=context.getSharedPreferences("novel_reader_prefs",0).getBoolean("favorites_protected",false)
+        val favorites=if(TransferCategory.FAVORITES in selection.categories && (!protectedFavorites || selection.protectedAuthorized))
+            sql.query("SELECT customCoverPath FROM favorites").use { c ->
+                while (c.moveToNext()) if (!c.isNull(0)) {
+                    customCoverFile(context.filesDir, c.getString(0))?.let { paths.add(it.absolutePath) }
+                }
+                c.count
+            } else 0
         for(path in paths) {
             if(path.startsWith("content://"))try {context.contentResolver.openAssetFileDescriptor(Uri.parse(path),"r")?.use { if(it.length>=0)bytes+=it.length else warnings.add(tr("部分外部资源体积将在打包时确认")) }?:warnings.add(tr("部分外部资源暂时无法读取"))}
             catch(_:Exception){warnings.add(tr("部分外部资源暂时无法读取"))}
@@ -47,9 +108,6 @@ internal object PortableArchive {
                 else warnings.add(tr("部分原文件或封面已缺失，将在发送前列出"))
             }
         }
-        val protectedFavorites=context.getSharedPreferences("novel_reader_prefs",0).getBoolean("favorites_protected",false)
-        val favorites=if(TransferCategory.FAVORITES in selection.categories && (!protectedFavorites || selection.protectedAuthorized))
-            sql.query("SELECT COUNT(*) FROM favorites").use {it.moveToFirst();it.getInt(0)}else 0
         TransferEstimate(books.size,favorites,bytes,warnings.distinct())
     }
     private val tableCategory = mapOf("books" to TransferCategory.BOOKS, "chapters" to TransferCategory.BOOKS,
@@ -70,6 +128,8 @@ internal object PortableArchive {
         val selectedBooks = allBooks.filter { selection.protectedAuthorized || it.getString("category") !in protectedNames }
         val hiddenKeys = allBooks.filter { !selection.protectedAuthorized && it.getString("category") in protectedNames }
             .flatMap { listOfNotNull(it.getString("id"), it.stringOrNull("sourceId")?.let { source -> "$source::${it.getString("comicId")}" }) }.toSet()
+        val originals = selectedBooks.associate { it.getInt("id") to it.stringOrNull("filePath") }
+        val payloads = mutableMapOf<Int, String>()
         val bookIds = selectedBooks.map { it.getInt("id") }.toSet()
         val selectedKeys = selectedBooks.map { it.stringOrNull("sourceId")?.let { source -> "$source::${it.getString("comicId")}" } ?: it.getString("id") }.toSet()
         val favoritesProtected = context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)
@@ -90,24 +150,37 @@ internal object PortableArchive {
                 } catch(e: Exception) { if(e is kotlinx.coroutines.CancellationException) throw e
                     warnings.add("外部资源无法读取：${Uri.parse(path).lastPathSegment ?: "未命名资源"}"); "" }
             }
-            val raw = path.removePrefix("file://")
+            val raw = if (path.startsWith("file://")) Uri.parse(path).path ?: return "" else path
             val file = File(raw)
             if(!file.isAbsolute) return path
             if(!file.exists()) { warnings.add("资源已缺失：${file.name}"); return "" }
             val canonical = file.canonicalPath
+            // Only a selected book/favorite may export custom artwork (never an embedded path).
+            if (canonical == "$root/custom_covers" || canonical.startsWith("$root/custom_covers/")) return ""
             val relative = if(canonical.startsWith("$root${File.separator}")) file.canonicalFile.relativeTo(context.filesDir.canonicalFile).invariantSeparatorsPath
                 else "external/${sha256(canonical.toByteArray())}/${file.name}"
             if(file.isDirectory) file.walkTopDown().filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".tmp") }.forEach {
                 require(it.canonicalPath.startsWith("$canonical${File.separator}")) { tr("资源路径越界") }
-                resources["files/$relative/${it.relativeTo(file).invariantSeparatorsPath}"] = it
+                if (!it.canonicalPath.startsWith("$root/custom_covers/"))
+                    resources["files/$relative/${it.relativeTo(file).invariantSeparatorsPath}"] = it
             } else resources["files/$relative"] = file
             return (if(path.startsWith("file://")) "file://" else "") + "@FILES@/$relative"
         }
         fun portable(row: JSONObject, includeResources: Boolean): JSONObject {
             row.keys().asSequence().toList().forEach { key -> val value = row.opt(key)
                 if(value is String) {
+                    if (isArtworkColumn(key)) {
+                        val path = if (includeResources) archiveArtwork(context.filesDir, value, resources) else null
+                        row.put(key, path ?: JSONObject.NULL)
+                        if (includeResources && path == null) warnings.add(tr("部分自定义书封缺失，将使用默认封面"))
+                        return@forEach
+                    }
                     val converted = if(key in setOf("filePath", "coverUri", "localThumbPath", "coverPath") && includeResources) resource(value)
-                        else if(key == "content" && includeResources) Regex("\\[IMG:([^]]+)]").replace(value) { "[IMG:${resource(it.groupValues[1])}]" }
+                        else if(key == "content" && includeResources && row.has("bookId")) Regex("\\[IMG:([^]]+)]").replace(value) {
+                            val bookId = row.getInt("bookId")
+                            exportImage(context.filesDir, it.groupValues[1], bookId, originals[bookId],
+                                payloads[bookId], resources)
+                        }
                         else value
                     row.put(key, converted.replace(root, "@FILES@"))
                 }
@@ -151,6 +224,7 @@ internal object PortableArchive {
                             if(parent && table == "books") row.put("filePath", "").put("coverUri", JSONObject.NULL)
                             if(parent && table == "chapters") row.put("content", "")
                             portable(row, !parent)
+                            if (table == "books") payloads[row.getInt("id")] = row.optString("filePath")
                             val envelope = JSONObject().put("table",table).put("row",row)
                             if(table == "books") envelope.put("identity", fingerprints.getValue(row.getInt("id"))).put("parentOnly", parent)
                                 .put("bodyVersion",chapterVersion(sql,row.getInt("id")))
@@ -290,6 +364,7 @@ internal object PortableArchive {
                 schema.forEach { (key,type) -> val value=row.opt(key) ?: JSONObject.NULL
                     require(value!=JSONObject.NULL || !type.second) { tr("必填数据为空") }
                     require(value==JSONObject.NULL || when(type.first) { "TEXT" -> value is String; "INTEGER" -> value is Int || value is Long; "REAL" -> value is Number && value.toDouble().isFinite(); else -> false })
+                    if (value is String && isArtworkColumn(key)) IncomingArtwork.checkedName(value)
                     if(value is String && "@FILES@" in value) {
                         // Literal portable paths are checked again after relocation.
                         require(!value.contains("@FILES@/../") && !value.contains("@FILES@\\..\\")) { tr("资源路径越界") }

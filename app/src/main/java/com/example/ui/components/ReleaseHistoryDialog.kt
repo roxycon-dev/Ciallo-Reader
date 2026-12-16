@@ -29,6 +29,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.7.7", "12-16", "书架和收藏支持自定义封面、2D/3D 预览与备份"),
     ReleaseSummary("1.7.6", "12-16", "修复 ECDICT 等大型 StarDict 离线词典导入失败"),
     ReleaseSummary("1.7.5", "12-16", "修复书库小说搜索卡片、离线词典导入和横屏布局"),
     ReleaseSummary("1.7.4", "12-15", "平板与折叠屏适配、漫画源与离线阅读修复、纯净模式启动修正"),

@@ -80,8 +80,8 @@ internal class ShelfFold(initialArchive: Boolean) {
     }
 
     @Composable
-    fun face(id: Int): Face {
-        val node = remember(this, id) { Face() }
+    fun face(id: Int, source: String? = null): Face {
+        val node = remember(this, id, source) { Face() }
         DisposableEffect(this, id, node) {
             grid[id] = node
             onDispose { if (grid[id] === node) grid.remove(id) }
@@ -91,7 +91,20 @@ internal class ShelfFold(initialArchive: Boolean) {
 
     fun origin(id: Int): Face? = grid[id]
 
-    fun retainVisible(ids: Set<Int>) {
+    private var versions: Map<Int, String?> = emptyMap()
+
+    fun retainVisible(sources: Map<Int, String?>) {
+        if (sources === versions) return
+        val previous = versions
+        versions = sources
+        val ids = sources.keys
+        // The old image may be frozen on either side of a fold when a cover is reset.
+        // End that transition instead of drawing a stale raster over the new destination.
+        if (active && (captured.any { previous[it.art.id] != sources[it.art.id] } ||
+                frozen.keys.any { previous[it] != sources[it] })) {
+            reset()
+            return
+        }
         // A book can move into a protected category mid-fold even without a new lock event.
         if (captured.any { it.art.id !in ids }) captured = captured.filter { it.art.id in ids }
         if (frozen.keys.any { it !in ids }) {
@@ -205,8 +218,8 @@ internal fun rememberShelfFold(
 ): ShelfFold {
     // Leaving a category or locking it discards all captured images in that same composition.
     val fold = remember(scope, locked) { ShelfFold(archive) }
-    val visibleIds = remember(books) { books.take(60).mapTo(hashSetOf()) { it.id } }
-    SideEffect { fold.retainVisible(visibleIds) }
+    val sources = remember(books) { books.take(60).associateBy(Book::id, Book::effectiveCoverUri) }
+    SideEffect { fold.retainVisible(sources) }
     LaunchedEffect(fold, archive, reduce) {
         fold.change(archive, reduce || locked, state, scope, books, section, keyOf)
     }

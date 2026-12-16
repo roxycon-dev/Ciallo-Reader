@@ -279,7 +279,53 @@ fun rememberStrings(): StringTable = LocalStrings.current
  * 英文文案。长度控制得比中文短——中文 4 字在 12sp 的药丸按钮里刚好，
  * 换成 "Continue Reading" 就会把按钮撑破，所以这里统一用短词。
  */
-private val EN by lazy { englishDictionary() }
+private val EN by lazy { englishDictionary() + coverEnglishDictionary() }
+
+// Keep these out of the large English mapping method (JVM bytecode size limit).
+private fun coverEnglishDictionary(): Map<String, String> = mapOf(
+    "更换封面" to "Change cover",
+    "选择封面应用位置" to "Choose where to apply",
+    "微调当前封面" to "Adjust current cover",
+    "从相册选择图片" to "Choose a photo",
+    "从书内插图选取" to "Choose an illustration",
+    "从漫画页选取" to "Choose a comic page",
+    "查看插图" to "View illustration",
+    "选择章节" to "Choose a chapter",
+    "没有可用的图片" to "No images available",
+    "将当前页设为封面" to "Use this page as cover",
+    "设为书架封面" to "Use as shelf cover",
+    "无法打开图片选择器" to "Cannot open the photo picker",
+    "无法打开封面，请重试" to "Could not open this cover. Try again.",
+    "图片无法解析，请更换其他图片" to "Cannot read this image. Choose another.",
+    "2D 书卡预览" to "2D cover",
+    "3D 书脊预览" to "3D spine",
+    "封面预览" to "Cover preview",
+    "书脊色预览" to "Spine color",
+    "自定义封面" to "Custom",
+    "原书自带" to "Original",
+    "自动排版封面" to "Generated",
+    "同时更新「我喜欢的」封面" to "Also update Favorites",
+    "同时更新「我的书架」封面" to "Also update My shelf",
+    "氛围留白" to "Soft frame",
+    "满版裁剪" to "Full bleed",
+    "水平镜像" to "Flip horizontally",
+    "重置构图" to "Reset crop",
+    "横图推荐使用氛围留白" to "Try Soft frame for wide images",
+    "封面已更新" to "Cover updated",
+    "恢复默认封面" to "Restore default cover",
+    "已恢复默认封面" to "Default cover restored",
+    "封面已变更，无法撤销" to "Cover changed. Cannot undo.",
+    "恢复失败，请重试" to "Could not restore. Try again.",
+    "自定义书封" to "Custom covers",
+    "书架与收藏的自定义封面，不随缓存清理" to "Shelf and favorite covers are kept when clearing the cache.",
+    "将移除书架和收藏的全部自定义封面并恢复默认封面。此操作无法撤销。" to "Remove all custom covers from your shelf and favorites and restore defaults? This cannot be undone.",
+    "%d 张" to "Images: %d",
+    "清理失败，请确认已解锁相关分类和收藏后重试" to "Unlock the affected categories and favorites, then try again.",
+    "无法恢复自定义书封" to "Could not restore custom covers",
+    "无法恢复书内插图" to "Could not restore illustrations",
+    "部分自定义书封缺失，将使用默认封面" to "Some custom covers are missing. Their defaults will be used.",
+)
+
 
 private fun englishDictionary(): Map<String, String> = mapOf(
     // Tablet and foldable reading controls

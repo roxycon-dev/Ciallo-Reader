@@ -67,7 +67,12 @@ data class FavoriteEntity(
     val categoryName: String = FAV_DEFAULT_CATEGORY,
     val favoritedAt: Long = System.currentTimeMillis(),
     val sortOrder: Int = 0,
-)
+    val customCoverPath: String? = null,
+) {
+    val hasCustomCover: Boolean get() = !customCoverPath.isNullOrBlank()
+    val effectiveCoverPath: String? get() = customCoverPath?.takeIf { it.isNotBlank() }
+        ?: localThumbPath?.takeIf { it.isNotBlank() } ?: coverUrl
+}
 
 /** 漫画级阅读进度：与是否收藏、是否下载无关。 */
 @Entity(

@@ -27,6 +27,22 @@ class StorageAccountingTest {
         assertEquals(0f, storageBreakdown(emptyList()).fraction(0L), 0f)
     }
 
+    @Test fun artworkIsCountedOnceAsPersonalDataNotCacheOrTemporaryFiles() = runBlocking {
+        val root = tmp.newFolder("files")
+        val covers = File(root, "custom_covers").apply { mkdirs() }
+        File(covers, "book_24_ab282808.jpg").writeBytes(ByteArray(100))
+        File(covers, "work_0123456789ab_0123abcd.jpg").writeBytes(ByteArray(80))
+        File(covers, ".tmp_1").writeBytes(ByteArray(60))
+        File(covers, "unknown.jpg").writeBytes(ByteArray(80))
+        val row = customCoverStorage(root)
+        assertEquals(1, row.zone)
+        assertNotNull(row.confirmTip)
+        assertTrue(row.countLabel!!.contains("2"))
+        val total = storageBreakdown(listOf(row))
+        assertEquals(180L, total.user)
+        assertEquals(0L, total.cache)
+    }
+
     @Test fun nestedScansAreCancellableAndDoNotReuseSizesAfterEviction() = runBlocking {
         val root = tmp.newFolder("scan")
         val first = File(root, "first").apply { writeBytes(ByteArray(99)) }

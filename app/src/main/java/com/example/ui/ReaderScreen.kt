@@ -505,14 +505,18 @@ fun ReaderScreen(
     }
 
     // 小说内嵌图片：当前全屏查看的图片路径
-    var fullscreenNovelImage by remember { mutableStateOf<String?>(null) }
+    val illustrationArchive = book?.filePath?.takeIf { it.startsWith("file:") || it.startsWith('/') }
+    var fullscreenNovelImage by remember(book?.id, onlineBookKey) { mutableStateOf<String?>(null) }
 
     // 全屏查看器（Dialog 自带独立窗口，覆盖在阅读器之上）
     fullscreenNovelImage?.let { imgPath ->
         NovelImageFullscreenViewer(
-            path = imgPath,
+            path = com.example.ui.reader.illustrationPath(imgPath, illustrationArchive),
             onDismiss = { fullscreenNovelImage = null },
-            request = com.example.ui.reader.onlineImageRequest(imgPath)
+            request = com.example.ui.reader.onlineImageRequest(imgPath),
+            book = book.takeIf { onlineBookKey == null },
+            sourceId = book?.sourceId,
+            comicId = book?.comicId,
         )
     }
 
@@ -1453,7 +1457,9 @@ fun ReaderScreen(
                         NovelInlineImages.TOKEN_REGEX.findAll(p).map { m -> m.groupValues[1] }
                     }
 
-                    NovelInlineImages.NovelImageCache.prewarm(upcoming)
+                    NovelInlineImages.NovelImageCache.prewarm(upcoming.map {
+                        com.example.ui.reader.illustrationPath(it, illustrationArchive)
+                    })
 
                 }
 
@@ -1617,7 +1623,7 @@ fun ReaderScreen(
                     manager = ttsManager,
                     bookKey = listeningBookKey,
                     chapter = listeningChapter,
-                    coverUri = book?.coverUri?.takeIf {
+                    coverUri = book?.effectiveCoverUri?.takeIf {
                         !it.startsWith("http", ignoreCase = true) && (book.isCoverValid || it.startsWith("content://"))
                     },
                     prefs = prefs,
@@ -2196,6 +2202,7 @@ fun ReaderScreen(
 
 
                                     androidx.compose.runtime.CompositionLocalProvider(
+                                        com.example.ui.reader.LocalIllustrationArchive provides illustrationArchive,
                                         com.example.ui.reader.LocalReaderHold provides
                                             com.example.ui.reader.rememberReaderHold(prefs, currentChapterIndex, book?.id)
                                     ) {

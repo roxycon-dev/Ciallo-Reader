@@ -605,6 +605,7 @@ class MainActivity : ComponentActivity() {
                     fun coverInFlight() = catalogFlights?.request != null || catalogFlights?.gallery?.moving == true ||
                         com.example.ui.wenku.WenkuVolumeFlightBridge.suppressRouteMotion ||
                         com.example.ui.wenku.WenkuFlightBridge.request != null
+                    com.example.ui.cover.BookCoverHost(viewModel, libraryViewModel.sourceManager) {
                     NavHost(
                         navController = navController,
                         startDestination = initialRoute,
@@ -1090,6 +1091,10 @@ class MainActivity : ComponentActivity() {
                                                     .collectAsStateWithLifecycle(initialValue = true)
                                                 val recordCovers by libraryViewModel.recordCovers.collectAsStateWithLifecycle()
                                                 StatisticsScreen(
+                                                    visibleFavorites = remember(favoriteItems, dockPrivacy.favoritesProtected, dockCovers) {
+                                                        if (dockPrivacy.favoritesProtected) emptyList()
+                                                        else dockCovers.favorites(favoriteItems).map { it.favorite }
+                                                    },
                                                     books = remember(books, dockCovers) { dockCovers.shelf(books) },
                                                     plateCategories = categories,
                                                     plateIncognito = viewModel.incognitoBrowsingEnabled.collectAsStateWithLifecycle().value,
@@ -1385,6 +1390,17 @@ class MainActivity : ComponentActivity() {
 
                             val currentShelf by viewModel.allBooks.collectAsStateWithLifecycle()
                             val revisedBook = currentShelf.firstOrNull { it.id == selectedBook?.id }
+                            // Keep the session's reading position, but follow cover changes immediately.
+                            val displayBook = selectedBook?.let { opened ->
+                                val live = revisedBook?.takeIf {
+                                    it.addedTime == opened.addedTime && it.filePath == opened.filePath &&
+                                        it.category == opened.category
+                                }
+                                if (live == null) opened else opened.copy(
+                                    coverUri = live.coverUri, customCoverUri = live.customCoverUri,
+                                    isCoverValid = live.isCoverValid,
+                                )
+                            }
                             LaunchedEffect(revisedBook?.filePath) {
                                 if (selectedBook != null && com.example.source.WholeBookNovelSources.contains(selectedBook?.sourceId) &&
                                     revisedBook != null && revisedBook.filePath != selectedBook?.filePath) viewModel.retrySelectedBook()
@@ -1431,7 +1447,7 @@ class MainActivity : ComponentActivity() {
                                 closing = closingReader, onBack = closeReader
                             ) {
                                 ReaderScreen(
-                                    book = selectedBook,
+                                    book = displayBook,
                                     bookTitle = selectedBook?.title ?: "本地阅读",
                                     chapters = chapters,
                                     readerLoading = readerLoading,
@@ -1910,6 +1926,8 @@ class MainActivity : ComponentActivity() {
                             val nextChapter = chapterNavigation.next
 
                             OnlineComicReaderScreen(
+                                sourceId = comicBook?.sourceId,
+                                comicId = comicBook?.id,
                                 title = activeChapter?.title ?: comicBook?.title ?: "在线漫画",
                                 imageUrls = images,
                                 loading = loading,
@@ -2093,7 +2111,13 @@ class MainActivity : ComponentActivity() {
                         }
 
                         paperComposable("cache_management", navController, revealContent = true) {
-                            com.example.ui.CacheManagementScreen(onBack = { navController.dismissPaperPage() })
+                            com.example.ui.CacheManagementScreen(
+                                onBack = { navController.dismissPaperPage() },
+                                onClearCustomCovers = {
+                                    viewModel.clearAllCustomCovers()
+                                    com.example.ui.components.clearCoverFlights(catalogFlights)
+                                },
+                            )
                         }
 
                         paperComposable("credential_vault", navController, revealContent = true) {
@@ -2157,6 +2181,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                     }
+                    } // BookCoverHost
                 }
                         com.example.ui.reader.GlobalListeningMiniPill(
                             miniPlacement, listeningDock, navBarBottom,

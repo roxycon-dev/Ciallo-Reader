@@ -6,6 +6,9 @@ import android.content.Context
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.AppDatabase
+import com.example.data.IncomingArtwork
+import com.example.data.isArtworkColumn
+import com.example.data.validCustomCover
 import com.example.data.PrivacyManager
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +23,7 @@ internal object ArchiveImporter {
         val extracted=PortableArchive.extract(context,archive)
         val stage=extracted.directory; val preview=extracted.preview
         val db=AppDatabase.getDatabase(context); val sql=db.openHelper.writableDatabase
+        val artwork = IncomingArtwork(context.filesDir, File(stage, "files"))
         var prepared=false; var finished=false
         var chapterIndex:IncomingChapterIndex?=null
         try {
@@ -56,15 +60,67 @@ internal object ArchiveImporter {
                     }
                     fun portablePath(path:String):Boolean = path.startsWith("http://") || path.startsWith("https://") || path.isBlank() ||
                         runCatching {File(path.removePrefix("file://")).canonicalPath.startsWith(File(files).canonicalPath+File.separator)}.getOrDefault(false)
+                    val payloads = mutableMapOf<Int, String>()
+                    val relocatedImages = mutableMapOf<String, File>()
+                    fun moveImage(token: String, original: Int): String {
+                        val spec = token.substringBefore('|')
+                        val dimensions = token.substring(spec.length)
+                        if (spec.startsWith("https://") || spec.startsWith("http://")) return "[IMG:$token]"
+                        if (spec.startsWith("epzip:")) {
+                            val location = spec.removePrefix("epzip:").substringBefore('!')
+                            if (location != payloads[original] || !portablePath(location) || '!' !in spec) return ""
+                            return "[IMG:$token]"
+                        }
+                        if (!portablePath(spec)) return ""
+                        val image = File(spec.removePrefix("file://"))
+                        val dir = image.parentFile ?: return ""
+                        val family = dir.parentFile ?: return ""
+                        if (family.name !in setOf("epub_images", "docx_images", "mobi_images", "fb2_images"))
+                            return if (image.parentFile == File(files) && dimensions.isEmpty()) "[IMG:$token]" else ""
+                        if (family.parentFile != File(files)) return ""
+                        if (family.name == "docx_images" && dir.name == "0") return "[IMG:$token]"
+                        if (dir.name != original.toString()) return ""
+                        val mapped = bookIds[original] ?: return ""
+                        val next = relocatedImages.getOrPut(image.path) {
+                            if (!image.isFile) return ""
+                            // Use a distinct tree so remapping 2→3 never clobbers incoming book 3.
+                            val target = File(files, "inline/${family.name}/$mapped/${image.name}")
+                            check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+                            check(!target.exists() && image.renameTo(target)) { tr("无法恢复书内插图") }
+                            target
+                        }
+                        return "[IMG:${next.absolutePath}$dimensions]"
+                    }
                     fun relocated(row: JSONObject): JSONObject {
                         row.keys().asSequence().toList().forEach { key -> (row.opt(key) as? String)?.let { text ->
+                            // Install only for accepted rows, after merge conflict resolution.
+                            if (isArtworkColumn(key)) return@let
                             var value=text.replace("@FILES@",files)
                             if(key in setOf("filePath","coverUri","localThumbPath","coverPath") && !portablePath(value))value=""
-                            if(key=="content")value=Regex("\\[IMG:([^]]+)]").replace(value){if(portablePath(it.groupValues[1]))it.value else ""}
+                            if(key=="content" && row.has("bookId"))
+                                value = Regex("\\[IMG:([^]]+)]").replace(value) { moveImage(it.groupValues[1], row.getInt("bookId")) }
                             row.put(key,value)
                         } }; return row
                     }
                     fun same(table: String, where: String, args: Array<out Any?>): JSONObject? = ArchiveRows.all(sql,table,where,args).firstOrNull()
+                    fun bookArtwork(row: JSONObject, old: JSONObject?): String? {
+                        val local = old?.let { validCustomCover(context.filesDir, it.stringOrNull("customCoverUri")) }
+                        if (local != null) return local
+                        val category = row.getString("category")
+                        if (old != null && category != old.getString("category")) return null
+                        if (mode == ImportMode.MERGE && online(row) && row.getString("contentType") == "COMIC") {
+                            // An incoming chapter joins the local work, not a second cover group.
+                            val args = arrayOf(category, row.getString("sourceId"), row.getString("comicId"))
+                            val where = "category=? AND sourceId=? AND comicId=? AND contentType='COMIC'"
+                            sql.query("SELECT customCoverUri FROM books WHERE $where AND customCoverUri IS NOT NULL ORDER BY addedTime DESC, id DESC", args).use { c ->
+                                while (c.moveToNext()) validCustomCover(context.filesDir, c.getString(0))?.let { return it }
+                            }
+                            val incoming = artwork.install(row.stringOrNull("customCoverUri")) ?: return null
+                            sql.execSQL("UPDATE books SET customCoverUri=? WHERE $where", arrayOf(incoming, *args))
+                            return incoming
+                        }
+                        return artwork.install(row.stringOrNull("customCoverUri"))
+                    }
                     fun putIdentity(key: String,id: String) = ArchiveRows.insert(sql,"transfer_identities",JSONObject().put("localKey",key).put("stableId",id),true)
                     fun dayKey(row:JSONObject)=listOf(row.stringOrNull("bookId")?:"null",row.getString("bookTitle"),row.getString("dateStr"))
                     val localDaily=ArchiveRows.all(sql,"reading_records").groupBy(::dayKey).mapValues { it.value.sumOf { row -> row.getLong("durationSeconds") } }
@@ -116,11 +172,17 @@ internal object ArchiveImporter {
                                 }
                                 if(old!=null) {
                                     val id=old.getInt("id"); bookIds[original]=id
+                                    if (!envelope.optBoolean("parentOnly") && TransferCategory.BOOKS in preview.categories) {
+                                        val cover = bookArtwork(row, old)
+                                        if (cover != null && cover != old.stringOrNull("customCoverUri"))
+                                            sql.execSQL("UPDATE books SET customCoverUri=? WHERE id=?", arrayOf(cover, id))
+                                    }
                                     if(TransferCategory.HISTORY in preview.categories && row.getLong("lastReadTime")>old.getLong("lastReadTime"))
                                         sql.execSQL("UPDATE books SET currentChapterIndex=?,scrollOffset=?,lastReadTime=?,isFinished=? WHERE id=? AND lastReadTime<?",arrayOf(row.getInt("currentChapterIndex"),row.getInt("scrollOffset"),row.getLong("lastReadTime"),row.getInt("isFinished"),id,row.getLong("lastReadTime")))
                                     merged++
                                 } else {
                                     row.remove("id")
+                                    row.put("customCoverUri", bookArtwork(row, null) ?: JSONObject.NULL)
                                     val id=ArchiveRows.insert(sql,table,row).toInt()
                                     bookIds[original]=id;added++
                                     // Later rows in this same package must see books inserted before chapters are copied.
@@ -131,6 +193,7 @@ internal object ArchiveImporter {
                                     originalFile?.let {existingFingerprints.getOrPut(it){mutableListOf()}.add(inserted)}
                                     localBodies[id]=incomingBody;localOriginals[id]=originalFile
                                 }
+                                payloads[original] = row.optString("filePath")
                                 bookIdentities[original]=identity
                                 putIdentity("books:${bookIds.getValue(original)}",identity)
                             }
@@ -149,6 +212,17 @@ internal object ArchiveImporter {
                             "favorites","comic_progress","comic_chapter_read" -> {
                                 val columns=if(table=="comic_chapter_read") listOf("sourceId","comicId","chapterId") else listOf("sourceId","comicId")
                                 val old=same(table,columns.joinToString(" AND ") { "$it=?" },columns.map { row.getString(it) }.toTypedArray())
+                                if (table == "favorites") {
+                                    val local = validCustomCover(context.filesDir, old?.stringOrNull("customCoverPath"))
+                                    val cover = local ?: artwork.install(row.stringOrNull("customCoverPath"))
+                                    if (old != null && local == null && cover != null) {
+                                        sql.execSQL("UPDATE favorites SET customCoverPath=? WHERE sourceId=? AND comicId=?",
+                                            arrayOf(cover, row.getString("sourceId"), row.getString("comicId")))
+                                        merged++
+                                        return@forEach
+                                    }
+                                    row.put("customCoverPath", cover ?: JSONObject.NULL)
+                                }
                                 val newer=old!=null && when(table) { "comic_progress" -> row.getLong("lastReadAt")>old.getLong("lastReadAt"); "comic_chapter_read" -> row.getLong("updatedAt")>old.getLong("updatedAt"); else -> false }
                                 if(old==null || newer) { ArchiveRows.insert(sql,table,row,true); if(old==null) added++ else merged++ } else skipped++
                             }
@@ -217,7 +291,7 @@ internal object ArchiveImporter {
         } catch(e: Exception) {
             if(prepared && !finished) withContext(NonCancellable) { ImportJournal.recover(context,sql); db.invalidationTracker.refreshVersionsAsync() }
             throw e
-        } finally { chapterIndex?.close();if(!finished) stage.deleteRecursively() else {
+        } finally { artwork.finish(finished); chapterIndex?.close();if(!finished) stage.deleteRecursively() else {
             File(stage,"database.rows").delete(); File(stage,"settings.json").delete(); File(stage,"manifest.json").delete()
         } }
     }

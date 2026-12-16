@@ -17,6 +17,10 @@ import androidx.compose.ui.graphics.Color
 import com.example.data.Book
 import com.example.data.Chapter
 import com.example.data.ReadingSession
+import com.example.ui.cover.CoverSource
+import com.example.ui.cover.LocalBookCoverEditor
+import com.example.ui.cover.artworkSource
+import com.example.data.CoverTarget
 import com.example.ui.comic.ComicPageRef
 import com.example.ui.comic.ComicReaderCore
 
@@ -100,6 +104,8 @@ fun ComicReaderScreen(
     )
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val editor = LocalBookCoverEditor.current
+    val target = CoverTarget.Shelf(book)
     val series = !book.sourceId.isNullOrBlank() && !book.comicId.isNullOrBlank()
     val (prevBook, nextBook) = remember(book.id, book.category, libraryBooks) {
         val byNumber = series && com.example.source.DownloadChapterOrder.byNumber(
@@ -134,6 +140,14 @@ fun ComicReaderScreen(
             },
             onExit = onBack,
             onGodMoment = godBinding.onOpenCurrent,
+            onPageCover = if (book.id > 0 && editor.canOpen(target)) ({ raw ->
+                val page = chapters.getOrNull(raw)
+                if (page != null && page.bookId == book.id && editor.canOpen(target)) {
+                    editor.open(target, CoverSource.image { edge ->
+                        artworkSource(context.filesDir, book, page.content)?.read?.invoke(context, edge)
+                    })
+                }
+            }) else null,
         )
     }
 

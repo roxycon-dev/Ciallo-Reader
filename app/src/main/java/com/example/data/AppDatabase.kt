@@ -47,6 +47,38 @@ interface BookDao {
     @Update
     suspend fun updateBook(book: Book)
 
+    @Query("UPDATE books SET category = :category WHERE id = :id AND filePath = :path AND addedTime = :added")
+    suspend fun moveBookCategory(id: Int, path: String, added: Long, category: String): Int
+
+    @Query("SELECT * FROM categories")
+    suspend fun coverCategories(): List<CategoryEntity>
+
+    @Query("UPDATE books SET customCoverUri = :path WHERE id IN (:ids)")
+    suspend fun setCustomCovers(ids: List<Int>, path: String?): Int
+
+    @Query("SELECT * FROM books WHERE customCoverUri IS NOT NULL")
+    suspend fun booksWithCustomCover(): List<Book>
+
+    @Query("UPDATE books SET customCoverUri = NULL WHERE customCoverUri IS NOT NULL")
+    suspend fun clearCustomCovers()
+
+    @Query("""SELECT customCoverUri FROM books
+        WHERE contentType = 'COMIC' AND category = :category AND sourceId = :sourceId AND comicId = :comicId
+        AND customCoverUri IS NOT NULL ORDER BY addedTime DESC, id DESC""")
+    suspend fun downloadedCoverCandidates(category: String, sourceId: String, comicId: String): List<String>
+
+    @Query("""SELECT customCoverUri FROM books WHERE customCoverUri IS NOT NULL
+        UNION ALL SELECT customCoverPath FROM favorites WHERE customCoverPath IS NOT NULL""")
+    suspend fun referencedCustomCovers(): List<String>
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM books WHERE customCoverUri = :path)
+        OR EXISTS(SELECT 1 FROM favorites WHERE customCoverPath = :path)""")
+    suspend fun referencesCustomCover(path: String): Boolean
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM books WHERE coverUri IN (:raw, :path, :uri))
+        OR EXISTS(SELECT 1 FROM favorites WHERE localThumbPath IN (:raw, :path, :uri))""")
+    suspend fun referencesOriginalCover(raw: String, path: String, uri: String): Boolean
+
     @Query("UPDATE books SET coverUri = :cover WHERE id = :id AND filePath = :filePath")
     suspend fun updateDownloadedCover(id: Int, filePath: String, cover: String): Int
 
@@ -274,7 +306,7 @@ data class AniListTitleEntity(
 
 @Database(
     entities = [Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
-    version = 16,
+    version = 17,
     exportSchema = true
 )
 @TypeConverters(com.example.download.DownloadTypeConverters::class)
@@ -288,6 +320,13 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN customCoverUri TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE favorites ADD COLUMN customCoverPath TEXT DEFAULT NULL")
+            }
+        }
 
         val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -605,7 +644,7 @@ abstract class AppDatabase : RoomDatabase() {
                         LegacyDatabaseMigration(3), LegacyDatabaseMigration(4),
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                         MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17
                     )
                     
                     .addCallback(object : RoomDatabase.Callback() {

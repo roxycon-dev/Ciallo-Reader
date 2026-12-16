@@ -80,7 +80,7 @@ fun DuplicateComicSheet(
                         BookCoverFrame(Modifier.size(56.dp, 78.dp)) {
                             FavoriteCover(
                                 favorite.localThumbPath, favorite.coverUrl, favorite.sourceId, null,
-                                favorite.title, Modifier.matchParentSize(), author = favorite.author,
+                                favorite.title, Modifier.matchParentSize(), author = favorite.author, custom = favorite.customCoverPath,
                             )
                         }
                         Spacer(Modifier.width(12.dp))

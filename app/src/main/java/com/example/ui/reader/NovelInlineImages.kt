@@ -3,6 +3,15 @@ package com.example.ui.reader
 import com.example.i18n.tr
 
 import com.example.ui.components.pullOutClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.rememberUpdatedState
+import com.example.ui.feedback.HapticKind
+import com.example.ui.feedback.rememberAppHaptics
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -348,13 +357,61 @@ internal fun onlineImageRequest(path: String): coil.request.ImageRequest? {
     }
 }
 
+/** Claim only a stationary hold. Taps and drags still belong to the current page engine. */
+@Composable
+internal fun Modifier.illustrationHold(path: String, onOpen: () -> Unit): Modifier {
+    val hold = LocalReaderHold.current
+    val open by rememberUpdatedState(onOpen)
+    val haptics = rememberAppHaptics()
+    return semantics { onLongClick(tr("查看插图")) { open(); true } }.pointerInput(path, hold) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.isConsumed) return@awaitEachGesture
+            val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (!change.pressed || change.isConsumed || change.id != down.id ||
+                        (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                }
+                true
+            }
+            if (cancelled == null && hold?.claim(down) != false) {
+                haptics.perform(HapticKind.SELECTION)
+                open()
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+            }
+        }
+    }
+}
+
+internal val LocalIllustrationArchive = androidx.compose.runtime.staticCompositionLocalOf<String?> { null }
+
+/** Old DOCX chapters all used folder 0. Avoid showing, saving or caching the
+ * last imported document's image for a different book. Do not alter text offsets. */
+internal fun illustrationPath(path: String, archive: String?): String {
+    if (!path.contains("/docx_images/0/")) return path
+    val name = path.substringAfterLast('/')
+    if (archive.isNullOrEmpty() || name.isBlank() || name == ".." || name == ".") return ""
+    return "epzip:$archive!word/media/$name"
+}
+
 @Composable
 fun NovelInlineImage(path: String, onTap: () -> Unit, enabled: Boolean = true) {
+    RenderInlineImage(illustrationPath(path, LocalIllustrationArchive.current), onTap, enabled)
+}
+
+@Composable
+private fun RenderInlineImage(path: String, onTap: () -> Unit, enabled: Boolean) {
+    val actions = if (enabled) Modifier.illustrationHold(path, onTap).pullOutClickable { onTap() } else Modifier
     val remote = onlineImageRequest(path)
     if (remote != null) {
         coil.compose.SubcomposeAsyncImage(
             model = remote, contentDescription = tr("章节插图"), contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().then(if (enabled) Modifier.pullOutClickable { onTap() } else Modifier),
+            modifier = Modifier.fillMaxSize().then(actions),
             loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator() } },
             error = { Text(tr("图片加载失败")) },
         )
@@ -385,7 +442,7 @@ fun NovelInlineImage(path: String, onTap: () -> Unit, enabled: Boolean = true) {
             .background(Color.Black.copy(alpha = 0.04f))
             // prev/next 层同屏叠放且在命中链上；非当前页彻底不安装 clickable，
             // 让点击穿透到阅读器的菜单/翻页手势宿主。
-            .then(if (enabled) Modifier.pullOutClickable { onTap() } else Modifier),
+            .then(actions),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap

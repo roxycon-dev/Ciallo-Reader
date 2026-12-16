@@ -1,6 +1,11 @@
 package com.example.ui.reader
 
 import com.example.i18n.tr
+import com.example.data.Book
+import com.example.data.CoverTarget
+import com.example.ui.cover.CoverSource
+import com.example.ui.cover.LocalBookCoverEditor
+import com.example.ui.cover.artworkSource
 
 import android.content.ContentValues
 import android.content.Context
@@ -132,7 +137,14 @@ internal fun NavGraphBuilder.coverGalleryDestination(navController: NavControlle
 }
 
 @Composable
-fun NovelImageFullscreenViewer(path: String, onDismiss: () -> Unit, request: ImageRequest? = null) {
+fun NovelImageFullscreenViewer(
+    path: String,
+    onDismiss: () -> Unit,
+    request: ImageRequest? = null,
+    book: Book? = null,
+    sourceId: String? = null,
+    comicId: String? = null,
+) {
     val context = LocalContext.current
     val imageLoader = LocalContext.current.imageLoader
     var bitmap by remember(path, request) { mutableStateOf<Bitmap?>(null) }
@@ -160,12 +172,40 @@ fun NovelImageFullscreenViewer(path: String, onDismiss: () -> Unit, request: Ima
         loading = false
     }
 
+    val editor = LocalBookCoverEditor.current
+    val target = book?.takeIf { it.id > 0 }?.let { CoverTarget.Shelf(it) }
+    val remote = request?.data?.toString()?.let { Uri.parse(it).scheme in setOf("https", "http") } == true
+    val authorized = target != null && request == null && editor.canOpen(target)
+    val source by com.example.ui.components.rememberKeyedAsyncState<CoverSource?>(
+        null, path, book?.id, book?.filePath, authorized,
+    ) {
+        if (book != null && authorized) {
+            value = withContext(Dispatchers.IO) { artworkSource(context.filesDir, book, path) }
+        }
+    }
+    val local = source
+    val displayed = bitmap
+    val applyCover: (() -> Unit)? = when {
+        displayed == null -> null
+        local != null && target != null && editor.canOpen(target) -> ({
+            onDismiss()
+            editor.open(target, local)
+        })
+        remote && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank() &&
+            editor.canOpenOnline(sourceId, comicId) -> ({
+            // Keep the already decoded illustration; do not issue a second authenticated request.
+            onDismiss()
+            editor.openOnline(sourceId, comicId, CoverSource.image { displayed })
+        })
+        else -> null
+    }
     ImageGalleryDialog(onDismiss) { close ->
         ArchiveImageGallery(
             title = tr("章节插图"),
             bitmap = bitmap,
             loading = loading,
             onBack = close,
+            onSetCover = applyCover,
             onRetry = { retry++ },
             onSave = {
                 if (request != null) {
@@ -254,6 +294,7 @@ private fun ArchiveImageGallery(
     loading: Boolean,
     onBack: () -> Unit,
     onSave: suspend () -> Boolean,
+    onSetCover: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     cover: Boolean = false,
     gallery: GalleryFlight? = null,
@@ -265,6 +306,16 @@ private fun ArchiveImageGallery(
     var showTools by remember { mutableStateOf(true) }
     Scaffold(
         containerColor = colors.paper,
+        bottomBar = {
+            if (showTools && onSetCover != null) {
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), contentAlignment = Alignment.Center) {
+                    WenkuTextButton(
+                        tr("设为书架封面"), onSetCover, enabled = !saving,
+                        wenkuSymbol = WenkuSymbol.Book,
+                    )
+                }
+            }
+        },
         topBar = {
             if (showTools) CenterAlignedTopAppBar(
                 expandedHeight = 52.dp,

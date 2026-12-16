@@ -244,6 +244,7 @@ fun ComicReaderChrome(
     onPairEarlier: (() -> Unit)? = null,
     onPairLater: (() -> Unit)? = null,
     onImageSettings: (() -> Unit)? = null,
+    onPageCover: (() -> Unit)? = null,
 ) {
     val landscape = rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE ||
         com.example.ui.wenku.LocalFoldPosture.current.isBook
@@ -303,6 +304,7 @@ fun ComicReaderChrome(
             onTranslate = { onConfigChange(config.copy(translationEnabled = !config.translationEnabled)) },
             onImageSettings = onImageSettings ?: { onPanelChange(ComicPanel.SETTINGS) },
             onGodMoment = onGodMoment,
+            onPageCover = onPageCover,
             onOpenPanel = { onPanelChange(it) },
             // 新反馈条目6：三点菜单"旋转本页 90°"入口已移除（按用户要求）；
             // 旋转能力本体保留在设置面板·图像 Tab（"整本旋转/旋转本页 +90°"），
@@ -471,6 +473,7 @@ private fun ComicTopBar(
     canToggleMerge: Boolean,
     onToggleMerge: () -> Unit,
     onGodMoment: (() -> Unit)?,
+    onPageCover: (() -> Unit)?,
     landscape: Boolean,
     onTranslate: () -> Unit,
     onImageSettings: () -> Unit,
@@ -533,6 +536,13 @@ private fun ComicTopBar(
                         enabled = canToggleMerge,
                         onClick = com.example.ui.components.paperDismiss(onToggleMerge)
                     )
+                    if (onPageCover != null) {
+                        PullOutDropdownMenuItem(
+                            text = { Text(tr("将当前页设为封面"), color = TextPrimary) },
+                            leadingIcon = { WenkuIcon(WenkuSymbol.Book, size = 24.dp, tint = TextSecondary, entrance = false) },
+                            onClick = com.example.ui.components.paperOpen { menuOpen = false; onPageCover() },
+                        )
+                    }
                     PullOutDropdownMenuItem(
                         text = { Text(tr("手动裁边"), color = TextPrimary) },
                         leadingIcon = { WenkuIcon(WenkuSymbol.Crop, size = 24.dp, tint = TextSecondary, entrance = false) },

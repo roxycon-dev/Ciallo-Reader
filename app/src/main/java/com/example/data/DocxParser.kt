@@ -33,9 +33,17 @@ object DocxParser {
         bookDao: BookDao,
         targetBookId: Int? = null
     ): Result<Book> = withContext(Dispatchers.IO) {
+        // Reserve the book's own media namespace before extracting word/media.
+        // The surrounding repository transaction publishes only the completed book.
+        var pending: Book? = null
+        val extracted = mutableListOf<File>()
         try {
             Log.d(TAG, "[DocxParser] Starting DOCX import for $fileName")
-            val docx = readDocxContent(context, uri, 0)
+            val draft = Book(title = fileName, filePath = uri.toString())
+            val bookId = targetBookId ?: bookDao.insertBook(draft).toInt().also {
+                pending = draft.copy(id = it)
+            }
+            val docx = readDocxContent(context, uri, bookId, extracted)
                 ?: return@withContext Result.failure(Exception(tr("无法读取 DOCX 文件（缺少 word/document.xml）")))
             val paragraphs = docxParagraphs(docx.documentXml, docx.stylesXml, docx.numberingXml, docx.relTargets)
             if (paragraphs.isEmpty()) {
@@ -53,8 +61,6 @@ object DocxParser {
                 contentType = "NOVEL",
                 totalChapters = 0
             )
-            // targetBookId 非空 = 老书补图片迁移：不新建书、失败不删书（调用方事务收尾）
-            val bookId = targetBookId ?: bookDao.insertBook(initialBook).toInt()
 
             val chapters = mutableListOf<Chapter>()
             var order = 0
@@ -87,7 +93,6 @@ object DocxParser {
             }
 
             if (chapters.isEmpty()) {
-                if (targetBookId == null) bookDao.deleteBook(initialBook.copy(id = bookId))
                 return@withContext Result.failure(Exception(tr("DOCX 文件中未找到有效正文内容")))
             }
 
@@ -97,12 +102,23 @@ object DocxParser {
                 totalChapters = chapters.size
             )
             bookDao.updateBook(finalBook)
+            pending = null
             Log.d(TAG, "[DocxParser] Successfully imported '${finalBook.title}' with ${chapters.size} chapters.")
             Result.success(finalBook)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.e(TAG, "[DocxParser] Error during DOCX import", t)
             Result.failure(Exception(t.localizedMessage ?: "DOCX 解析失败"))
+        } finally {
+            pending?.let { failed ->
+                // A migration always works on an existing book, never a pending one.
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    bookDao.deleteChaptersForBook(failed.id)
+                    bookDao.deleteBook(failed)
+                    extracted.forEach { it.delete() }
+                    extracted.firstOrNull()?.parentFile?.delete()
+                }
+            }
         }
     }
 
@@ -114,12 +130,13 @@ object DocxParser {
         val relTargets: Map<String, String>
     )
 
-    private fun readDocxContent(context: Context, uri: Uri, bookId: Int): DocxContent? {
+    private fun readDocxContent(context: Context, uri: Uri, bookId: Int, extracted: MutableList<File>): DocxContent? {
         val input = context.contentResolver.openInputStream(uri) ?: return null
         var documentXml: String? = null
         var stylesXml = ""
         var numberingXml = ""
         val rels = mutableMapOf<String, String>()
+        val media = mutableMapOf<String, String>()
         val imageDir = File(context.filesDir, "docx_images/$bookId")
 
         val budget = ArchiveBudget(16L * 1024 * 1024)
@@ -155,8 +172,10 @@ object DocxParser {
                         !entry.isDirectory && entry.name.startsWith("word/media/") -> {
                             if (!imageDir.exists()) imageDir.mkdirs()
                             val f = File(imageDir, entry.name.substringAfterLast('/'))
+                            require(f.canonicalFile == File(context.filesDir.canonicalFile, "docx_images/$bookId/" + f.name))
+                            if (!f.exists()) extracted.add(f)
                             FileOutputStream(f).use { budget.copyEntry(zip, it) }
-                            rels["__file__" + entry.name] = f.absolutePath
+                            media[entry.name] = f.absolutePath
                         }
                         else -> budget.copyEntry(zip)
                     }
@@ -169,10 +188,9 @@ object DocxParser {
         // rId -> 落盘图片路径
         val resolved = mutableMapOf<String, String>()
         for ((rid, target) in rels) {
-            if (rid.startsWith("__file__")) continue
-            val name = target.substringAfterLast('/')
-            val local = File(imageDir, name)
-            if (local.exists()) resolved[rid] = local.absolutePath
+            // Never accept a stale file from a different import or a relationship
+            // that did not actually have media in this document.
+            media["word/$target"]?.let { resolved[rid] = it }
         }
         return DocxContent(documentXml, stylesXml, numberingXml, resolved)
     }

@@ -158,6 +158,17 @@ class ShelfTopologyTest {
         assertFalse(host.reverse("orion", "2", sheet.token))
     }
 
+    @Test fun coverFlightNeverReusesAnotherVersionOfTheSameCard() {
+        val image = requireNotNull(art().cover)
+        WenkuCoverSnapshots.put("5", image, "original.jpg")
+        assertEquals(image, WenkuCoverSnapshots.get("5", "original.jpg"))
+        assertNull(WenkuCoverSnapshots.get("5", "custom.jpg"))
+        WenkuCoverSnapshots.put("5", image, "custom.jpg")
+        assertNull(WenkuCoverSnapshots.get("5", "original.jpg"))
+        assertNull(WenkuCoverSnapshots.get("5", null))
+        assertEquals(image, WenkuCoverSnapshots.get("5", "custom.jpg"))
+    }
+
     @Test fun privacyLockPurgesInFlightHistoryDelayedSnapshotAndReturnKeys() {
         val host = CatalogFlights()
         val source = art()

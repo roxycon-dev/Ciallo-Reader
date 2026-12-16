@@ -49,6 +49,67 @@ class PortableArchiveTest {
         return db.bookDao().insertBookWithChapters(Book(title=title,filePath="",category=category,totalChapters=1),
             listOf(Chapter(bookId=0,chapterOrder=0,title="第一章",content=body))).id
     }
+    @Test fun customCoversRejectUnownedOrUnselectedPaths() = runBlocking {
+        val id = book()
+        val dir = File(context.filesDir, "custom_covers").apply { mkdirs() }
+        val cover = File(dir, "book_${id}_0123abcd.jpg").apply { writeText("jpg") }
+        db.bookDao().setCustomCovers(listOf(id), cover.path)
+        val archive = file()
+        PortableArchive.export(context, archive, ExportSelection(setOf(TransferCategory.HISTORY))) {}
+        java.util.zip.ZipFile(archive).use { zip ->
+            assertNull(zip.getEntry("files/custom_covers/${cover.name}"))
+            val rows = zip.getInputStream(zip.getEntry("database.rows")).bufferedReader().use { it.readText() }
+            assertFalse(rows.contains(cover.name))
+        }
+        val resources = mutableMapOf<String, File>()
+        assertNull(com.example.data.archiveArtwork(context.filesDir, "content://gallery/item", resources))
+        assertNull(com.example.data.archiveArtwork(context.filesDir, File(context.filesDir, cover.name).path, resources))
+        assertTrue(resources.isEmpty())
+        for (path in listOf(cover.path, "@FILES@/custom_covers/../${cover.name}",
+            "@FILES@/custom_covers/.tmp_job", "@FILES@/imports/${cover.name}", "https://invalid/${cover.name}")) {
+            assertTrue(runCatching { com.example.data.IncomingArtwork.checkedName(path) }.isFailure)
+        }
+    }
+
+    @Test fun embeddedArtworkKeepsDimensionsAndRebindsToTheReceivedBookOnly() = runBlocking {
+        val id = book()
+        val novel = File(context.filesDir, "book.epub").apply { writeText("archive") }
+        val picture = File(context.filesDir, "epub_images/$id/photo.jpg").apply {
+            parentFile!!.mkdirs(); writeText("embedded")
+        }
+        val foreign = File(context.filesDir, "epub_images/${id + 1}/other.jpg").apply {
+            parentFile!!.mkdirs(); writeText("private")
+        }
+        val body = "[IMG:${picture.path}|640|900][IMG:${foreign.path}|100|100][IMG:epzip:${novel.path}!chapter.jpg|720|800]"
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("UPDATE books SET filePath=? WHERE id=?", arrayOf(novel.path, id))
+        sql.execSQL("UPDATE chapters SET content=? WHERE bookId=?", arrayOf(body, id))
+        val archive = file()
+        val selection = ExportSelection(setOf(TransferCategory.BOOKS))
+        PortableArchive.export(context, archive, selection) {}
+        java.util.zip.ZipFile(archive).use { zip ->
+            assertNotNull(zip.getEntry("files/epub_images/$id/photo.jpg"))
+            assertNull(zip.getEntry("files/epub_images/${id + 1}/other.jpg"))
+        }
+        sql.execSQL("DELETE FROM chapters")
+        sql.execSQL("DELETE FROM books")
+        ArchiveImporter.import(context, archive, ImportMode.MERGE) {}
+        val target = db.bookDao().getAllBooksSync().single()
+        assertNotEquals(id, target.id)
+        val content = db.bookDao().getChaptersListForBook(target.id).single().content
+        val moved = File(content.substringAfter("[IMG:").substringBefore('|'))
+        assertEquals("embedded", moved.readText())
+        assertEquals(target.id.toString(), moved.parentFile!!.name)
+        assertTrue(content.contains("|640|900]"))
+        assertTrue(content.contains("[IMG:epzip:${target.filePath}!chapter.jpg|720|800]"))
+        assertFalse(content.contains("other.jpg"))
+        val again = file()
+        PortableArchive.export(context, again, selection) {}
+        java.util.zip.ZipFile(again).use { zip ->
+            assertNotNull(zip.getEntry("files/epub_images/${target.id}/photo.jpg"))
+        }
+    }
+
     @Test fun versionTwoRoundTripAndRepeatedMergeAreIdempotent()=runBlocking {
         book(); val archive=file(); PortableArchive.export(context,archive,ExportSelection()){}
         val preview=PortableArchive.inspect(context,archive)

@@ -22,7 +22,7 @@ internal object BackupArchive {
         "reading_records", "reading_sessions", "favorites", "comic_progress", "comic_chapter_read",
         "favorite_categories", "god_moments")
     private val ownedNames = setOf("imports", "epub_images", "docx_images", "fb2_images", "mobi_images",
-        "epub_covers", "fb2_covers", "mobi_covers", "comic_covers", "download_covers", "god_covers", "sample_comic", "chapter_catalogs")
+        "custom_covers", "epub_covers", "fb2_covers", "mobi_covers", "comic_covers", "download_covers", "god_covers", "sample_comic", "chapter_catalogs")
     private fun owned(name: String) = name in ownedNames || name.startsWith("comics_") || name.startsWith("restored_") || name.startsWith("custom_poster_") || name.startsWith("custom_background_") || name.startsWith("custom_app_bg_") || name.startsWith("custom_font_")
     internal fun safeSetting(key: String): Boolean = !Regex("(?i)(cookie|token|password|credential|secret|api.?key|pin_|salt|auth)").containsMatchIn(key)
     private val settingTypes = buildMap<String, String> {
@@ -46,6 +46,7 @@ internal object BackupArchive {
         try {
             target.parentFile?.mkdirs()
             val root = context.filesDir.canonicalPath
+            val artwork = linkedMapOf<String, File>()
             db.withTransaction {
                 stage.bufferedWriter().use { out ->
                     out.appendLine(JSONObject().put("version", 1).put("schema", 12).toString())
@@ -58,7 +59,9 @@ internal object BackupArchive {
                                     Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
                                     Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
                                     Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
-                                    Cursor.FIELD_TYPE_STRING -> c.getString(i).replace(root, "@FILES@")
+                                    Cursor.FIELD_TYPE_STRING -> if (isArtworkColumn(c.getColumnName(i))) {
+                                        archiveArtwork(context.filesDir, c.getString(i), artwork) ?: JSONObject.NULL
+                                    } else c.getString(i).replace(root, "@FILES@")
                                     else -> error("Unsupported backup column")
                                 })
                                 out.appendLine(JSONObject().put("table", table).put("row", row).toString())
@@ -82,10 +85,12 @@ internal object BackupArchive {
                 context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE).all
                     .filterKeys(::safeSetting).forEach { (key, value) -> settings.put(key, encode(if (value is String) value.replace(root, "@FILES@") else value)) }
                 zip.putNextEntry(ZipEntry("settings.json")); zip.write(settings.toString().toByteArray()); zip.closeEntry()
-                context.filesDir.listFiles().orEmpty().filter { owned(it.name) }.forEach { dir ->
-                    dir.walkTopDown().filter { it.isFile }.forEach { file ->
+                artwork.forEach { (path, file) -> entry(path, file) }
+                context.filesDir.listFiles().orEmpty().filter { owned(it.name) && it.name != "custom_covers" }.forEach { dir ->
+                    dir.walkTopDown().filter { it.isFile }.forEach resource@ { file ->
                         currentCoroutineContext().ensureActive()
                         require(file.canonicalPath.startsWith(context.filesDir.canonicalPath+File.separator))
+                        if ("/custom_covers/" in file.canonicalPath) return@resource
                         if (!file.name.endsWith(".part") && !file.name.endsWith(".tmp")) entry("files/" + file.relativeTo(context.filesDir).invariantSeparatorsPath, file)
                     }
                 }
@@ -96,6 +101,7 @@ internal object BackupArchive {
     }
     suspend fun restore(context: Context, archive: File): Boolean = withContext(Dispatchers.IO) {
         val stage = File(context.filesDir, "restored_${UUID.randomUUID()}").apply { mkdirs() }
+        val artwork = IncomingArtwork(context.filesDir, File(stage, "files"))
         var committed = false
         try {
             val budget = ArchiveBudget(512L * 1024 * 1024, 4L * 1024 * 1024 * 1024, 50_000)
@@ -176,7 +182,8 @@ internal object BackupArchive {
                             require(value==JSONObject.NULL || when(type) { "TEXT" -> value is String; "INTEGER" -> value is Int || value is Long; "REAL" -> value is Number && value.toDouble().isFinite(); else -> false }) { tr("备份数据库字段类型错误") }
                             when (value) {
                                 JSONObject.NULL -> null
-                                is String -> value.replace("@FILES@", root)
+                                is String -> if (isArtworkColumn(name)) artwork.install(value)
+                                    else value.replace("@FILES@", root)
                                 is Number -> value
                                 else -> error("无效备份字段")
                             }
@@ -193,7 +200,10 @@ internal object BackupArchive {
             check(editor.commit()) { "设置恢复失败，书籍数据已恢复" }
             rows.delete(); settingsFile.delete()
             true
-        } finally { if (!committed) stage.deleteRecursively() }
+        } finally {
+            artwork.finish(committed)
+            if (!committed) stage.deleteRecursively()
+        }
     }
     private fun readBoundedLine(reader: java.io.Reader): String? {
         val line = StringBuilder()
@@ -203,6 +213,59 @@ internal object BackupArchive {
             if (ch == 10) return line.toString()
             require(line.length < 512 * 1024) { tr("备份行过大") }
             line.append(ch.toChar())
+        }
+    }
+}
+
+internal fun isArtworkColumn(key: String) = key == "customCoverUri" || key == "customCoverPath"
+
+/** A selected row owns one finished JPEG. Never export a directory, an undo file or an arbitrary URI. */
+internal fun archiveArtwork(files: File, path: String, resources: MutableMap<String, File>): String? {
+    val file = customCoverFile(files, path)?.takeIf { it.isFile && it.length() > 0 } ?: return null
+    val relative = "custom_covers/${file.name}"
+    resources["files/$relative"] = file
+    return "@FILES@/$relative"
+}
+
+/** Received trees are not a valid cover store. Install each referenced image exactly once
+ * into the private root under a fresh immutable name, never clobbering local/undo artwork. */
+internal class IncomingArtwork(private val files: File, private val unpacked: File) {
+    private val installed = mutableMapOf<String, File?>()
+
+    fun install(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        if (installed.containsKey(path)) return installed[path]?.absolutePath
+        val name = checkedName(path)
+        val source = File(unpacked, "custom_covers/$name")
+        val dest = if (validArtwork(source)) {
+            val dir = File(files, "custom_covers")
+            check(dir.isDirectory || dir.mkdirs())
+            val next = name.substringBeforeLast('_') + "_" + UUID.randomUUID().toString().take(8) + ".jpg"
+            val file = checkNotNull(customCoverFile(files, File(dir, next).absolutePath))
+            check(!file.exists() && source.renameTo(file)) { tr("无法恢复自定义书封") }
+            file
+        } else null
+        installed[path] = dest
+        return dest?.absolutePath
+    }
+
+    fun finish(committed: Boolean) {
+        if (!committed) installed.values.forEach { it?.delete() }
+        File(unpacked, "custom_covers").deleteRecursively()
+    }
+
+    companion object {
+        fun checkedName(path: String): String {
+            val name = path.removePrefix("@FILES@/custom_covers/")
+            require(name != path && isCustomCoverName(name)) { tr("资源路径越界") }
+            return name
+        }
+
+        private fun validArtwork(file: File): Boolean {
+            if (!file.isFile || file.length() !in 1L..4_194_304L) return false
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.path, bounds)
+            return bounds.outMimeType == "image/jpeg" && bounds.outWidth == 720 && bounds.outHeight == 1008
         }
     }
 }

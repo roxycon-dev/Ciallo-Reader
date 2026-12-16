@@ -25,15 +25,16 @@ object WenkuCoverSnapshots {
     @Volatile internal var generation = 0L
         private set
 
-    private val entries = LinkedHashMap<String, ImageBitmap>(16, .75f, true)
+    private class Entry(val source: String?, val image: ImageBitmap)
+    private val entries = LinkedHashMap<String, Entry>(16, .75f, true)
 
     @Synchronized
-    fun put(key: String, image: ImageBitmap?) {
+    fun put(key: String, image: ImageBitmap?, source: String? = null) {
         if (image == null) {
             entries.remove(key)
             return
         }
-        entries[key] = image
+        entries[key] = Entry(source, image)
         while (entries.size > MAX_ENTRIES) {
             val iterator = entries.entries.iterator()
             if (!iterator.hasNext()) break
@@ -43,7 +44,12 @@ object WenkuCoverSnapshots {
     }
 
     @Synchronized
-    fun get(key: String): ImageBitmap? = entries[key]
+    fun get(key: String): ImageBitmap? = entries[key]?.image
+
+    /** Book ids survive both custom cover edits and restores. Never fly a previous version. */
+    @Synchronized
+    internal fun get(key: String, source: String?): ImageBitmap? =
+        entries[key]?.takeIf { it.source == source }?.image
 
     @Synchronized
     fun clear() {
@@ -53,8 +59,8 @@ object WenkuCoverSnapshots {
 
     /** A lock, resize or stop can occur between a Coil result and its delayed opaque pass. */
     @Synchronized
-    internal fun putIfCurrent(epoch: Long, key: String, image: ImageBitmap?) {
-        if (generation == epoch) put(key, image)
+    internal fun putIfCurrent(epoch: Long, key: String, image: ImageBitmap?, source: String? = null) {
+        if (generation == epoch) put(key, image, source)
     }
 }
 
@@ -95,23 +101,24 @@ object WenkuFlightSources {
 fun WenkuCoverSnapshot(
     key: Any?,
     painter: Painter,
-    maxEdgePx: Int = 1080
+    maxEdgePx: Int = 1080,
+    source: String? = null,
 ) {
     val result = ((painter as? AsyncImagePainter)?.state as? AsyncImagePainter.State.Success)?.result
-    LaunchedEffect(key, result) {
+    LaunchedEffect(key, source, result) {
         if (key == null || result == null) return@LaunchedEffect
         val drawable = result.drawable ?: return@LaunchedEffect
         val id = key.toString()
         val epoch = WenkuCoverSnapshots.generation
         val first = runCatching { rasterizeWenkuCover(drawable, maxEdgePx) }.getOrNull()
-        WenkuCoverSnapshots.putIfCurrent(epoch, id, first)
+        WenkuCoverSnapshots.putIfCurrent(epoch, id, first, source)
         // Coil 的 `.crossfade(true)` 会把 drawable 包进 CrossfadeDrawable：Success 那一刻
         // 还停在淡入起点，整张接近全透明（R14 实测：纸飞起来是半透明、能透出下面的目录）。
         // 等淡入跑完再光栅化一次，用这一张覆盖掉；失败就保留第一次的结果。
         kotlinx.coroutines.delay(420)
         if (epoch != WenkuCoverSnapshots.generation) return@LaunchedEffect
         runCatching { rasterizeWenkuCover(drawable, maxEdgePx) }.getOrNull()?.let { opaque ->
-            WenkuCoverSnapshots.putIfCurrent(epoch, id, opaque)
+            WenkuCoverSnapshots.putIfCurrent(epoch, id, opaque, source)
         }
     }
 }

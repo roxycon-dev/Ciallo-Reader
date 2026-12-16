@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.Book
 import com.example.data.CategoryEntity
 import com.example.data.favorite.ComicReadingLogic
 import com.example.data.favorite.FavoriteItem
@@ -77,6 +78,20 @@ import com.example.data.favorite.FAV_DEFAULT_CATEGORY
 import com.example.ui.components.MascotEmptyState
 import com.example.ui.mascot.MascotSpriteSheet
 import com.example.ui.theme.MintPrimary
+
+/** Presentation only: a favorite never becomes a persisted or editable shelf row. */
+internal fun FavoriteItem.asShelfBook(id: Int = key.hashCode() or Int.MIN_VALUE): Book = Book(
+    id = id,
+    title = favorite.title,
+    author = favorite.author.ifBlank { tr("未知作者") },
+    filePath = "",
+    coverUri = favorite.localThumbPath?.takeIf { it.isNotBlank() } ?: favorite.coverUrl,
+    customCoverUri = favorite.customCoverPath,
+    contentType = "COMIC",
+    totalChapters = downloadedChapters,
+    lastReadTime = progress?.lastReadAt ?: favorite.favoritedAt,
+    isCoverValid = favorite.hasCustomCover || !favorite.localThumbPath.isNullOrBlank(),
+)
 
 /** 「我喜欢的」排序方式。 */
 enum class FavoriteSort(val label: String) {
@@ -302,7 +317,7 @@ fun FavoriteCard(
     val tablet = posture == WindowPosture.TABLET_PORTRAIT || posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.FOLDABLE_HINGE
     val fav = item.favorite
     val flights = com.example.ui.components.LocalCatalogFlights.current
-    val anchor = remember(fav.sourceId, fav.comicId, fav.localThumbPath, fav.coverUrl) {
+    val anchor = remember(fav.sourceId, fav.comicId, fav.effectiveCoverPath) {
         com.example.ui.components.CatalogAnchor()
     }
     val cardAlpha by animateFloatAsState(
@@ -355,7 +370,7 @@ fun FavoriteCard(
                 .onGloballyPositioned { anchor.coordinates = it },
         ) {
             FavoriteCover(
-                local = fav.localThumbPath, remote = fav.coverUrl,
+                local = fav.localThumbPath, remote = fav.coverUrl, custom = fav.customCoverPath,
                 sourceId = fav.sourceId, source = source, title = fav.title, author = fav.author,
                 onImage = { anchor.image = it; onCoverImage?.invoke(it) },
                 modifier = Modifier.fillMaxSize(),

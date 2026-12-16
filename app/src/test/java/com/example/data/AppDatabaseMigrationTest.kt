@@ -29,7 +29,7 @@ class AppDatabaseMigrationTest {
             restoreDownloadTableV13(sql)
             sql.version = 12
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val book=upgraded.bookDao().getAllBooksSync().single()
@@ -82,7 +82,7 @@ class AppDatabaseMigrationTest {
 
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
+                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -125,7 +125,7 @@ class AppDatabaseMigrationTest {
             sql.version = 15
             seed.close()
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_15_16)
+                .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val saved = upgraded.bookDao().downloadedComicChapters("s", "w").associateBy { it.filePath }
@@ -142,7 +142,48 @@ class AppDatabaseMigrationTest {
         } finally { context.deleteDatabase(name) }
     }
 
+    @Test
+    fun versionSixteenKeepsOriginalCoversAndAcceptsOnlyKnownOptionalColumns() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "m16-${System.nanoTime()}.db"
+        fun builder() = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries()
+        try {
+            val seed = builder().build()
+            seed.bookDao().insertBook(Book(title = "旧书", filePath = "book", coverUri = "original", scrollOffset = 43))
+            val sql = seed.openHelper.writableDatabase
+            restoreBooksV15(sql)
+            AppDatabase.MIGRATION_15_16.migrate(sql)
+            sql.execSQL("""INSERT INTO favorites VALUES
+                ('s','w','旧收藏','a','remote','thumb','unknown',NULL,NULL,0,0,1,'默认',123,0)""")
+            sql.version = 16
+            seed.close()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_16_17).build()
+            try {
+                val book = upgraded.bookDao().getAllBooksSync().single()
+                val fav = upgraded.favoriteDao().allFavoritesSync().single()
+                assertEquals("original", book.effectiveCoverUri)
+                assertEquals(43, book.scrollOffset)
+                assertFalse(book.hasCustomCover)
+                assertEquals("thumb", fav.effectiveCoverPath)
+                assertEquals("remote", fav.coverUrl)
+                assertFalse(fav.hasCustomCover)
+                for ((table, optional) in listOf("books" to "customCoverUri", "favorites" to "customCoverPath")) {
+                    val expected = upgraded.openHelper.readableDatabase.query("SELECT * FROM $table LIMIT 0")
+                        .use { it.columnNames.toSet() }
+                    val old = expected - optional
+                    assertEquals(true, compatibleReaderColumns(table, old, expected))
+                    assertFalse(compatibleReaderColumns(table, old - "title", expected))
+                    assertFalse(compatibleReaderColumns(table, old + "unexpected", expected))
+                }
+            } finally { upgraded.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
     private fun restoreBooksV15(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        // These fixtures predate custom artwork. Recreate the empty v9-v16 favorite table too.
+        db.execSQL("DROP TABLE favorites")
+        AppDatabase.MIGRATION_8_9.migrate(db)
         db.execSQL("ALTER TABLE books RENAME TO new_books")
         db.execSQL("""CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL,
             author TEXT NOT NULL, filePath TEXT NOT NULL, coverUri TEXT, category TEXT NOT NULL,
@@ -188,7 +229,7 @@ class AppDatabaseMigrationTest {
             restoreDownloadTableV13(sql)
             sql.version = 13
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 assertEquals(.5f,upgraded.downloadTaskDao().getTaskById("active")!!.progress)

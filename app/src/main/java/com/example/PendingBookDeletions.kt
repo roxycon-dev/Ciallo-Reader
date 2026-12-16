@@ -27,12 +27,17 @@ internal class PendingBookDeletions(
     private val committingBatches = MutableStateFlow<Map<String, Set<Int>>>(emptyMap())
     private val scheduledJobs = mutableMapOf<String, Job>()
 
-    val hiddenBookIds: Flow<Set<Int>> = combine(pendingBatches, committingBatches) { pending, committing ->
+    private fun hidden(pending: Map<String, List<Book>>, committing: Map<String, Set<Int>>) =
         buildSet {
             pending.values.forEach { list -> list.forEach { add(it.id) } }
             committing.values.forEach { addAll(it) }
         }
-    }.distinctUntilChanged()
+
+    val hiddenBookIds: Flow<Set<Int>> = combine(pendingBatches, committingBatches, ::hidden)
+        .distinctUntilChanged()
+
+    /** A write cannot rely on a collected UI projection catching up with this batch. */
+    fun hiddenSnapshot(): Set<Int> = synchronized(lock) { hidden(pendingBatches.value, committingBatches.value) }
 
     fun schedule(books: List<Book>, token: String) {
         if (books.isEmpty()) return

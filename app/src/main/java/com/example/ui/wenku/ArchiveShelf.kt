@@ -295,7 +295,7 @@ fun ArchiveShelf(
         val targets = warm.mapIndexed { rank, index ->
             val book = shelfBooks[index]
             val pixels = if (rank < 5) nearPixels else farPixels
-            val source = ShelfCoverSource(book.coverUri, book.isCoverValid, book.title, book.author, colors.isDark)
+            val source = ShelfCoverSource(book.effectiveCoverUri, book.isCoverValid, book.title, book.author, colors.isDark)
             val painter = androidx.compose.runtime.key(book.id, source, pixels) {
                 if (covers.ready(book.id, source, pixels)) null else rememberShelfPainter(book, context, pixels)
             }
@@ -865,8 +865,8 @@ private fun ShelfStepButton(
 
 @Composable
 private fun rememberShelfPainter(book: Book, context: android.content.Context, pixels: ShelfCoverPixels): AsyncImagePainter? {
-    val model = remember(book.coverUri, book.isCoverValid) {
-        val uri = book.coverUri
+    val model = remember(book.effectiveCoverUri, book.isCoverValid) {
+        val uri = book.effectiveCoverUri
         when {
             uri.isNullOrBlank() -> null
             uri.startsWith("content://") -> android.net.Uri.parse(uri)
@@ -1131,11 +1131,12 @@ private fun archiveSpineRuns(title: String): List<SpineRun> {
     return runs
 }
 
-private class ShelfVolume private constructor(
+internal class ShelfVolume private constructor(
     val id: Int,
     val title: String,
     val number: String,
     val coverCode: String,
+    val coverUri: String?,
     val fileCode: String,
     val runs: List<SpineRun>,
     val truncated: Boolean,
@@ -1154,6 +1155,7 @@ private class ShelfVolume private constructor(
                 title = book.title,
                 number = ordinal.toString().padStart(2, '0'),
                 coverCode = "NO." + ordinal.toString().padStart(3, '0'),
+                coverUri = book.effectiveCoverUri,
                 // 负 id = 「我喜欢的」映射条目（见 HomeScreen 的 favShelfBooks），书脊编号用 FAV-。
             fileCode = (if (book.id < 0) "FAV-" else "WK-") + kotlin.math.abs(book.id).toString().padStart(5, '0'),
                 runs = runs,
@@ -1189,7 +1191,12 @@ private class ShelfCoverStore {
         private set
 
     fun get(bookId: Int): ImageBitmap? = entries[bookId]?.image
-    fun tintOf(bookId: Int): Int? = entries[bookId]?.tint
+    // A tap or draw can race the asynchronous retain/decode pass after a Room update.
+    // Never offer the preceding version's image or spine, even for that first frame.
+    fun imageOf(volume: ShelfVolume): ImageBitmap? =
+        entries[volume.id]?.takeIf { it.source.uri == volume.coverUri }?.image
+    fun tintOf(volume: ShelfVolume): Int? =
+        entries[volume.id]?.takeIf { it.source.uri == volume.coverUri }?.tint
 
     fun ready(id: Int, source: ShelfCoverSource, pixels: ShelfCoverPixels): Boolean {
         val entry = entries[id] ?: return false
@@ -1361,9 +1368,9 @@ private class ShelfScenePainter {
             body = metrics.bodyPx * heightScale,
             thickness = volumeThicknessPx(volume.chapters, volume.id, metrics.density),
             topInset = metrics.bodyPx * (heightScale - 1f),
-            tint = covers.tintOf(volume.id) ?: fallbackTint(volume),
+            tint = covers.tintOf(volume) ?: fallbackTint(volume),
             material = volumeMaterial(volume.id, volume.title.length),
-            cover = covers.get(volume.id),
+            cover = covers.imageOf(volume),
             number = volume.number,
             fileCode = volume.fileCode,
             runs = volume.runs,

@@ -2,10 +2,10 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-12 · 1.7.1 / 287，目录操作和分章补缺见第 112 章，正式版见第 113 章。作品编号、整本下载、目录顺序、长图分屏及封面清晰度见第 108 章。网络工具箱见第 106–107 章。
-> `app` 模块含 **533 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **248 文件 / 1495 项定义**，设备测试 **92 文件 / 309 项定义**。定义数与本轮实际执行数分开统计。
+> **校准基准** 2026-12-16 · 1.7.7 / 295。自定义书封的功能入口、数据契约、验证与边界见第 114 章。历史 1.7.1 发布见 112–113 章。
+> `app` 模块含 **658 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **381 文件 / 2190 项定义**，设备测试 **121 文件 / 363 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **944 个 Kotlin / Java 文件**，含测试及调试代码。第 4.37 节补齐本轮新增文件及此前未列名的条目。第 4 章保留 6 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1233 个 Kotlin / Java 文件**（1223 个不同文件名），含测试及调试代码。4.38 节列本轮路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
 
 ***
 
@@ -27,21 +27,13 @@
 **更新方法（最短路径，约 5 分钟）**：
 
 ```bash
-# 1. 拿到每个文件的真实行数与顶层声明（脚本已在仓库里，直接跑）
-python novel-reader/.workbuddy/scan_decl.py     # → .workbuddy/_scan_main.txt
-
-# 2. 拿到本次真实改动量（⚠️ 必须带 --ignore-cr-at-eol，否则 CRLF 归一化会淹没 diff）
-git -C novel-reader status --porcelain
-git -C novel-reader diff --numstat --ignore-cr-at-eol
-
-# 3. 核对覆盖度：列出磁盘上有、但本文档没点名的文件（应为 0）
-python novel-reader/.workbuddy/coverage_check.py
-
-# 4. 反向核对：本文档第 4 章提到、但磁盘上已不存在的文件（应为 0，或只有显式标注"已删除"的）
-python novel-reader/.workbuddy/stale_check.py
+# 在含 gradlew 的仓库根目录运行。脚本自行定位本仓库，不引用父目录副本。
+git status --porcelain
+git diff --numstat --ignore-cr-at-eol
+python tools/check_project_guide.py --check-lines
 ```
 
-**两个脚本都跑出 0（或只有显式标注"已删除"的条目）才算合格。**
+**文件缺漏与未标注失效项均须为 0。** 校验器只读扫描四模块，不含生成目录；正向沿用文件名语义（区分同名时以完整路径为准），反向只检查第 4 章，允许显式标注已删除的历史文件。新的包表统一用“源码目录 / 文件 / 行数 / 职责”列，`--check-lines` 检查同路径最新行数是否漂移超过 20%。
 
 **不要动的部分**：第 8–14 章是历史执行记录，属于归档，**只增不改**（除非发现明确的事实错误，
 那就在原处加一行"勘误"，不要删原文）。
@@ -56,10 +48,10 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.1 / 287**，本版改动与发布记录见第 112–113 章 |
+| 当前版本 | **1.7.7 / 295**，自定义书封见第 114 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
-| 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen |
+| 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |
 | 架构 | MVVM + StateFlow + Repository；单 Activity + Navigation Compose |
 | 构建 | Gradle Kotlin DSL，4 模块工程 |
 | APK | 当前 1.6.12 / 274（`dist/Ciallo-Reader-v1.6.12.apk`）；签名、升级与发布回执见第 95 章 |
@@ -112,7 +104,7 @@ python novel-reader/.workbuddy/stale_check.py
 
 | 模块 | 类型 | 职责 |
 | --- | --- | --- |
-| `:app` | application | 全部业务逻辑 + UI（核心） |
+| `:app` | application | 全部业务逻辑 + UI；自定义书封使用 `androidx.exifinterface:exifinterface:1.3.7` 读取 8 种 EXIF 方向，不引入第三方裁剪器 |
 | `:backdrop` | Kotlin Multiplatform library | 背景采样 / 模糊 / 阴影 / 高光的底层实现（vendored 自 KMPLiquidGlass） |
 | `:liquidglass-core` | library | 液态玻璃渲染核心（Shader、数学、Uniform、形状打包） |
 | `:liquidglass-compose` | library | 液态玻璃的 Compose 封装 |
@@ -1572,7 +1564,150 @@ python novel-reader/.workbuddy/stale_check.py
 
 </details>
 
+### 4.38 2026-12-16 自定义书封与装帧
+
+用户从书架/收藏“更多”、下载章节面板、漫画当前页或小说插图打开；选图、裁剪、提交由同一宿主管理，数据库与备份契约见第 114 章。下表为当前工作区行数，优先于前文的分阶段快照。
+
+| 源码目录 | 文件 | 行数 | 本轮职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/ui` | `ReadingPlateArt.kt` | 288 | 私有路径白名单与铭牌原图加载。 |
+| `app/src/main/java/com/example/data` | `FormattedBookText.kt` | 266 | 保留内嵌图定位及尺寸信息，避免把宽高误作路径。 |
+| `app/src/main/java/com/example/god` | `GodCoverEngine.kt` | 501 | 暴露复用的图源、裁切、氛围合成能力。 |
+| `app/src/main/java/com/example/i18n` | `Strings.kt` | 3452 | 自定义封面中英对照与操作反馈。 |
+| `app/src/main/java/com/example/ui/wenku` | `ArchiveShelf.kt` | 1546 | 贴图、书脊色版本检查和切换时重采样。 |
+| `app/src/main/java/com/example/ui/wenku` | `ShelfCoverArt.kt` | 316 | 原书生成封面和装帧预览均显示 DOCX 格式。 |
+| `app/src/main/java/com/example/data/favorite` | `FavoriteRepository.kt` | 531 | 收藏元数据刷新时保留用户资产，取消收藏时复核引用。 |
+| `app/src/main/java/com/example/ui/favorite` | `FavoriteCover.kt` | 123 | 自定义、缩略、远程、排版图逐级回退。 |
+| `app/src/main/java/com/example/data` | `Book.kt` | 146 | 分离原始和自定义封面，运行时可用性不持久化。 |
+| `app/src/main/java/com/example/data` | `DocxParser.kt` | 198 | 新插图按书籍 ID 隔离，不再用共用的 0 号目录。 |
+| `app/src/main/java/com/example/data/favorite` | `FavoriteModels.kt` | 163 | 收藏自定义路径与缩略图、在线原图优先级。 |
+| `app/src/main/java/com/example/data` | `CustomCoverRepository.kt` | 358 | 目标解析、可见性复核、原子存盘、整组更新、撤销与租约。 |
+| `app/src/main/java/com/example/ui/comic` | `ComicReaderChrome.kt` | 1105 | 阅读菜单的当前页操作。 |
+| `app/src/main/java/com/example/ui/favorite` | `DuplicateComicSheet.kt` | 136 | 避免将自定义私有图写回原始封面元数据。 |
+| `app/src/main/java/com/example/ui/cover` | `BookArtworkPickerSheet.kt` | 156 | 有序切章、三列缩略图和并发限制。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverCropScreen.kt` | 325 | 双模式工作台、输入锁、横竖屏、书脊色预览。 |
+| `app/src/main/java/com/example/ui` | `NovelReaderScreen.kt` | 692 | 在线小说插图入口与目标检查。 |
+| `app/src/main/java/com/example/ui/comic` | `ComicReaderCore.kt` | 2698 | 分页、双页、长图模式定位可用的当前原图。 |
+| `app/src/main/java/com/example/ui` | `CacheManagementScreen.kt` | 916 | 自定义书封独立放在用户数据，清理前二次确认。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverSheet.kt` | 154 | 相册、内插图、微调、恢复、可选跨板块同步。 |
+| `app/src/main/java/com/example` | `MainViewModel.kt` | 1302 | 提供数据仓库、隐私快照、缺图降级、分类定向更新。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverEditor.kt` | 261 | 共享入口、在线目标选择、授权撤回与 4 秒撤销。 |
+| `app/src/main/java/com/example/ui/reader` | `NovelImageFullscreen.kt` | 608 | 全屏查看插图时可设置书封。 |
+| `app/src/main/java/com/example/data` | `AppDatabase.kt` | 739 | v17、窄列写入、分组查询、双表引用与删除体积估算。 |
+| `app/src/main/java/com/example/ui/reader` | `NovelInlineImages.kt` | 537 | 正文插图保留长按入口。 |
+| `app/src/main/java/com/example/library` | `ReadingRecordMetadata.kt` | 52 | 阅读记录封面按当前数据解析，不污染线上来源。 |
+| `app/src/main/java/com/example/transfer` | `BookBodyFingerprint.kt` | 76 | 基于插图实际内容识别同一本书，不受迁移路径影响。 |
+| `app/src/main/java/com/example/library` | `ComicLocalImporter.kt` | 353 | 同分类、同源、同作品的新章节继承自定义图。 |
+| `app/src/main/java/com/example/transfer` | `PortableArchive.kt` | 392 | 正式备份/传输路径，跨设备重定位及受控资源复制。 |
+| `app/src/main/java/com/example/data` | `BackupArchive.kt` | 271 | 旧表缺列和自定义资产白名单、旧档读取兼容。 |
+| `app/src/main/java/com/example/ui` | `OnlineComicReaderScreen.kt` | 463 | 在线漫画源及作品身份、当前页图源。 |
+| `app/src/main/java/com/example/ui/shelf` | `DownloadedComicShelf.kt` | 153 | 同一作品选择最近有效自定义图，与原书封面分列。 |
+| `app/src/main/java/com/example/ui/wenku` | `WenkuCoverSnapshots.kt` | 166 | 快照版本更新与延迟提交防串图。 |
+| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 585 | 纵向排版传递插图操作。 |
+| `app/src/main/java/com/example/ui` | `ReadingPlateData.kt` | 197 | 只对可见记录投影自定义封面。 |
+| `app/src/main/java/com/example/ui/favorite` | `FavoritesPanel.kt` | 531 | 2D 收藏及 3D 收藏映射共用独立自定义列。 |
+| `app/src/main/java/com/example/ui/components` | `WeeklyReadingChart.kt` | 607 | 周图与阅读历史保持最新可见封面。 |
+| `app/src/main/java/com/example/data` | `BookRepository.kt` | 939 | 删除引用检查、换源保留、7 天未引用文件清理。 |
+| `app/src/main/java/com/example/ui/reader` | `ListeningDestination.kt` | 160 | 听书与迷你入口展示当前本地图。 |
+| `app/src/main/java/com/example/transfer` | `ArchiveImporter.kt` | 299 | 合并/替换时重定位封面及插图，保护现有数据。 |
+| `app/src/main/java/com/example` | `MainActivity.kt` | 2199 | 根导航编辑宿主、统计与存储接线，阅读中同步新封面。 |
+| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4048 | 本地阅读、插图及听书显示同步。 |
+| `app/src/main/java/com/example/ui` | `ComicReaderScreen.kt` | 161 | 本地漫画当前页接入共享编辑器。 |
+| `app/src/main/java/com/example/ui/shelf` | `ShelfSearch.kt` | 395 | 搜索结果回退与当前封面优先级。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverPreview.kt` | 195 | 真实书卡、实体书渲染器及原书/自动/自定义状态。 |
+| `app/src/main/java/com/example/ui/cover` | `CustomCoverEngine.kt` | 240 | 单次读取、EXIF、受限解码、旋转、镜像与 JPEG 合成。 |
+| `app/src/main/java/com/example/ui/components` | `DockPrivacy.kt` | 134 | 后台隐私遮罩与本地图、在线封面过滤。 |
+| `app/src/main/java/com/example/ui/cover` | `CoverCropStage.kt` | 281 | 神回与书封共享的缩放、平移、框选和构图辅助。 |
+| `app/src/main/java/com/example/god` | `GodCoverCropScreen.kt` | 118 | 神回编辑器改走通用裁剪舞台。 |
+| `app/src/main/java/com/example/ui/wenku` | `ShelfFold.kt` | 252 | 收展交接拒绝与新版本不符的冻结贴图。 |
+| `app/src/main/java/com/example/transfer` | `ImportJournal.kt` | 107 | 恢复操作可撤销期间保留旧图引用。 |
+| `app/src/main/java/com/example/ui` | `HomeScreen.kt` | 2720 | 书架与收藏单选、更多菜单、下载章节快捷入口。 |
+| `app/src/main/java/com/example/ui` | `StorageAccounting.kt` | 96 | 独立统计自定义书封张数、占用与清理归属。 |
+| `app/src/main/java/com/example/ui/cover` | `BookArtwork.kt` | 182 | 校验记录与目录归属，解析漫画页、正文图、旧 DOCX 和恢复目录。 |
+| `app/src/main/java/com/example/ui` | `StatisticsScreen.kt` | 831 | 可见收藏与书架实时覆盖阅读记录元数据。 |
+| `app/src/main/java/com/example/data/favorite` | `FavoriteDao.kt` | 289 | 收藏自定义列的保留、定向更新与引用查询。 |
+| `app/src/main/java/com/example` | `PendingBookDeletions.kt` | 100 | 同步获取待删除或正在提交的不可见书籍 ID。 |
+| `app/src/main/java/com/example/ui` | `ReaderPageContent.kt` | 206 | 分页正文传递插图操作。 |
+| `app/src/test/java/com/example/ui` | `StorageAccountingTest.kt` | 64 | 普通缓存与用户书封统计隔离。 |
+| `app/src/test/java/com/example/ui/favorite` | `FavoriteCoverTest.kt` | 132 | 收藏路径降级、3D 映射与原图独立。 |
+| `app/src/test/java/com/example/ui/shelf` | `DownloadedComicShelfTest.kt` | 213 | 章节分组、顺序与合集封面优先级。 |
+| `app/src/test/java/com/example/ui/wenku` | `ShelfTopologyTest.kt` | 240 | 同 ID 不同版本的贴图及交接一致性。 |
+| `app/src/test/java/com/example/data` | `AppDatabaseMigrationTest.kt` | 242 | 迁移和历史备份列兼容。 |
+| `app/src/test/java/com/example/ui/cover` | `CustomCoverEngineTest.kt` | 176 | 受限解码、EXIF、透明纸底、留白与书脊颜色。 |
+| `app/src/test/java/com/example/ui/cover` | `BookArtworkEntryTest.kt` | 220 | 长按、漫画页、章节切换和授权的真实组件入口。 |
+| `app/src/test/java/com/example/transfer` | `PortableArchiveTest.kt` | 363 | 协议兼容、重定位和内嵌图归属。 |
+| `app/src/test/java/com/example/ui/shelf` | `ShelfCustomCoverEntryTest.kt` | 192 | 2D 和 3D 选中、更多、章节、收藏与多选限制。 |
+| `app/src/test/java/com/example/data` | `CustomCoverRepositoryTest.kt` | 198 | 下载继承、引用计数、隐私、撤销和孤儿回收。 |
+| `app/src/test/java/com/example/ui/cover` | `BookArtworkTest.kt` | 167 | 格式解析、隔离、旧 DOCX 文件及跨设备图源边界。 |
+| `app/src/test/java/com/example/ui/components` | `DockPrivacyTest.kt` | 213 | 未访问页面与隐私状态下的封面准入。 |
+| `app/src/androidTest/java/com/example/transfer` | `CustomCoverArchiveDeviceTest.kt` | 112 | 两个独立私有目录和 Room 库，备份、导入、跨设备重定位和铭牌。 |
+| `app/src/androidTest/java/com/example/ui/cover` | `BookCoverFlowDeviceTest.kt` | 160 | HomeScreen 真入口、双态预览、调整、写库、恢复及撤销。 |
+| `app/src/androidTest/java/com/example/ui/cover` | `BookCoverCropDeviceTest.kt` | 113 | content URI、手势、EXIF、单次提交锁与挂起时取消。 |
+| `app/src/androidTest/java/com/example/ui/shelf` | `ShelfCustomCoverDeviceTest.kt` | 190 | 同书 ID 换图、2D/Hero、静止 3D 书脊与起飞像素采样。 |
+| `app/src/androidTest/java/com/example/ui` | `CustomCoverStorageDeviceTest.kt` | 98 | 一键清理、用户数据取消与二次确认。 |
+| `app/src/androidTest/java/com/example/data` | `CustomCoverLifecycleDeviceTest.kt` | 72 | 授权失效、跨分组同步、真实 5 秒延迟删除及撤销。 |
+
+<details>
+<summary>既有版本遗漏的文件名索引（本轮不表示逐项修改或实测）</summary>
+
+- `androidTest/library`：`AggregateNovelCardsDeviceTest.kt`（120 行）、`ComicSourceRoundTripDeviceTest.kt`（197 行）、`TabletCatalogDeviceTest.kt`（109 行）
+- `androidTest/source/js`：`JsMangaContractDeviceTest.kt`（146 行）
+- `androidTest/ui`：`PureModeLaunchDeviceTest.kt`（88 行）、`ReaderBudgetDeviceTest.kt`（221 行）、`ReaderDictionaryImportDeviceTest.kt`（279 行）、`ReadingPlateProviderInstrumentedTest.kt`（79 行）、`TabletSettingsDeviceTest.kt`（194 行）、`W5ThemeDeviceTest.kt`（170 行）、`W6OpticalFlowsDeviceTest.kt`（229 行）
+- `androidTest/ui/adaptive`：`TabletShellDeviceTest.kt`（108 行）
+- `androidTest/ui/comic`：`ComicLoadingFeedbackTimingDeviceTest.kt`（52 行）、`TabletComicDeviceTest.kt`（216 行）、`W5ComicDeviceTest.kt`（341 行）
+- `androidTest/ui/components`：`TabletShelfDeviceTest.kt`（145 行）、`W5DockDeviceTest.kt`（217 行）、`W5ShelfDeviceTest.kt`（133 行）、`W5StatisticsDeviceTest.kt`（207 行）
+- `androidTest/ui/reader`：`InlineSelectionDeviceTest.kt`（203 行）、`ReaderRailDeviceTest.kt`（192 行）、`TabletNovelDeviceTest.kt`（180 行）、`W5ReaderDeviceTest.kt`（128 行）
+- `debug/library`：`SourceSmokeTest.kt`（236 行）
+- `main/data`：`PublicationIndex.kt`（87 行）、`ReaderProgressBuffer.kt`（70 行）
+- `main/discover`：`DiscoverComicRoutes.kt`（116 行）、`DiscoverFocus.kt`（124 行）、`DiscoverMotionRail.kt`（254 行）、`DiscoverOptics.kt`（61 行）、`DiscoverPodium.kt`（200 行）
+- `main/god`：`GodFoil.kt`（133 行）、`GodRankingAccess.kt`（113 行）、`GodTiltSensor.kt`（138 行）
+- `main/i18n`：`ReaderLanguage.kt`（31 行）、`ReaderResources.kt`（44 行）
+- `main/java/com/example`：`MainNavigationEffects.kt`（114 行）
+- `main/library`：`AggregateLiveSourceRail.kt`（234 行）、`AggregateResultsPane.kt`（321 行）、`AggregateRetry.kt`（59 行）、`AggregateSearchControls.kt`（473 行）、`ComicChapterPrefetch.kt`（84 行）、`ComicDownloadPage.kt`（151 行）、`LibraryResultCards.kt`（532 行）、`LibrarySearchControls.kt`（505 行）、`LibrarySearchOptics.kt`（195 行）、`LibrarySurfaces.kt`（243 行）、`SourcePickerSheet.kt`（233 行）
+- `main/mangatranslate`：`InferenceSessions.kt`（50 行）
+- `main/source/js`：`JsChapterImageCache.kt`（57 行）
+- `main/transfer`：`TransferImportDecision.kt`（43 行）
+- `main/ui`：`AppearanceImage.kt`（97 行）、`CardOpticsPreview.kt`（148 行）、`CatalogTopGlass.kt`（65 行）、`ReaderAppearanceControls.kt`（191 行）、`ReaderChapterLayout.kt`（51 行）、`ReaderPlayback.kt`（37 行）、`ReadingPlatePreview.kt`（358 行）、`SettingsSpecimens.kt`（139 行）
+- `main/ui/adaptive`：`WorkspaceSpine.kt`（54 行）
+- `main/ui/comic`：`ComicCropGeometry.kt`（39 行）、`ComicEdgePull.kt`（47 行）、`ComicFilmStrip.kt`（423 行）、`ComicLeafMotion.kt`（161 行）、`ComicPairCorrection.kt`（53 行）、`ComicPanelCruise.kt`（164 行）、`ComicPanelProjection.kt`（92 行）、`ComicPanelSpotlight.kt`（138 行）、`ComicReaderAccess.kt`（143 行）、`ComicSpreadGeometry.kt`（147 行）、`ComicStripeRunner.kt`（67 行）、`ComicTabletLayout.kt`（62 行）
+- `main/ui/components`：`ButtonSpace.kt`（44 行）、`CatalogDialogMotion.kt`（198 行）、`CialloCrystalSlider.kt`（258 行）、`CialloCrystalSliderDraw.kt`（231 行）、`CialloCrystalSliderInput.kt`（306 行）、`CialloCrystalSliderLens.kt`（86 行）、`CialloCrystalSliderMath.kt`（245 行）、`CialloSegmentedDraw.kt`（245 行）、`CialloSegmentedInput.kt`（190 行）、`CialloSegmentedMath.kt`（229 行）、`CialloSegmentedSelector.kt`（138 行）、`CoverNavigation.kt`（74 行）、`DockLens.kt`（139 行）、`DockLensDynamics.kt`（77 行）、`DockLensOptics.kt`（97 行）、`LiquidBendingSlider.kt`（415 行）、`PaperOverscroll.kt`（223 行）、`ReadingGoalDial.kt`（258 行）、`ReadingInkMorph.kt`（118 行）
+- `main/ui/feedback`：`GestureTravel.kt`（100 行）、`ThresholdLatch.kt`（29 行）
+- `main/ui/pageturn`：`CurlPageLayers.kt`（115 行）、`ScrubberFeedback.kt`（51 行）
+- `main/ui/reader`：`ContinuousChapter.kt`（229 行）、`ContinuousNovelBody.kt`（159 行）、`ContinuousScrollState.kt`（158 行）、`GlobalListeningMiniPill.kt`（327 行）、`NovelPaper.kt`（99 行）、`PaperTextures.kt`（57 行）、`PendingListeningJump.kt`（75 行）、`ReaderBookmarkRibbon.kt`（192 行）、`ReaderBoundaryPull.kt`（139 行）、`ReaderChapterOpening.kt`（145 行）、`ReaderFoldLayout.kt`（226 行）、`ReaderFolio.kt`（95 行）、`ReaderHold.kt`（57 行）、`ReaderInkTrace.kt`（88 行）、`ReaderInlineSelection.kt`（387 行）、`ReaderPaperScope.kt`（54 行）、`ReaderPeekFooter.kt`（261 行）、`ReaderProgressDock.kt`（145 行）、`ReaderRail.kt`（104 行）、`ReaderSelectionControls.kt`（85 行）、`ReaderSwitchPage.kt`（99 行）、`ReaderTabletLayout.kt`（48 行）、`ReaderTabletop.kt`（156 行）、`ReaderTypography.kt`（52 行）、`ReadingScrollClock.kt`（36 行）、`ScrollBlockText.kt`（46 行）、`SelectionLoupe.kt`（55 行）、`SelectionStops.kt`（78 行）、`VoiceSourceDialog.kt`（57 行）
+- `main/ui/shelf`：`ShelfEdgeAutoscroll.kt`（58 行）、`TabletShelfGeometry.kt`（34 行）
+- `main/ui/theme`：`ThemeReveal.kt`（252 行）
+- `main/ui/wenku`：`BookCoverFrame.kt`（126 行）、`CoverAtmosphereCache.kt`（98 行）、`CoverAtmosphereSurfaces.kt`（232 行）、`CrystalSurface.kt`（115 行）、`FoldPosture.kt`（111 行）、`PaperCrystal.kt`（80 行）、`PredictiveCard.kt`（36 行）、`ReaderPredictiveBack.kt`（124 行）、`SheetColumns.kt`（42 行）、`SheetEdge.kt`（26 行）、`SheetIme.kt`（129 行）、`WenkuPlaneDrag.kt`（176 行）
+- `release/library`：`SourceSmokeTest.kt`（4 行）
+- `test/data`：`ReaderProgressBufferTest.kt`（74 行）、`ShelfReadStatusTest.kt`（42 行）
+- `test/discover`：`DiscoverAtomicPageTest.kt`（89 行）、`DiscoverComicRoutesTest.kt`（127 行）、`DiscoverComicSourceNavigationTest.kt`（121 行）、`DiscoverNavigationTest.kt`（194 行）、`DiscoverW6GeometryTest.kt`（87 行）、`DiscoverW6SurfaceTest.kt`（480 行）
+- `test/god`：`GodCoverTransactionTest.kt`（96 行）、`GodDraftBackTest.kt`（60 行）、`GodFoilEntryTest.kt`（153 行）、`GodFoilSensorTest.kt`（135 行）、`GodFoilVisibilityTest.kt`（195 行）、`GodVinylMotionTest.kt`（93 行）
+- `test/i18n`：`DictionaryTest.kt`（18 行）、`TabletStringsTest.kt`（32 行）
+- `test/java/com/example`：`MainNavigationEffectsTest.kt`（67 行）
+- `test/java/me/trishiraj/shadowglow`：`GlowRecordingKeyTest.kt`（20 行）
+- `test/library`：`AggregateNovelColumnsTest.kt`（52 行）、`ComicOfflineRoundTripTest.kt`（447 行）、`ComicReadingSessionTest.kt`（121 行）、`LibraryCardsW6EntryTest.kt`（254 行）、`LibraryCardsW6HostTest.kt`（43 行）、`LibraryRailW6ComposeTest.kt`（422 行）、`LibraryRailW6MathTest.kt`（60 行）、`LibraryW6FlowTest.kt`（163 行）、`TabletAggregateRetryTest.kt`（105 行）、`TabletCatalogComposeTest.kt`（107 行）
+- `test/mangatranslate`：`InferenceSessionsTest.kt`（86 行）
+- `test/source`：`ComicRepositoryActivationTest.kt`（112 行）
+- `test/source/impl`：`MangaDexNativeFlowTest.kt`（216 行）
+- `test/source/js`：`JsMangaContractTest.kt`（128 行）、`JsRepositorySnapshotTest.kt`（142 行）
+- `test/transfer`：`TransferImportDecisionTest.kt`（60 行）
+- `test/ui`：`AppearanceImportsTest.kt`（121 行）、`AppGeometryFlowTest.kt`（438 行）、`ArchivePolishTest.kt`（267 行）、`GestureBookmarkTest.kt`（146 行）、`GodRankingAccessTest.kt`（121 行）、`ListeningMiniPillTest.kt`（262 行）、`ListeningMotionTest.kt`（182 行）、`PaperEditorialTest.kt`（195 行）、`PaperNoticeTest.kt`（166 行）、`PublicationIndexTest.kt`（87 行）、`ReaderLocaleSwitchTest.kt`（54 行）、`ReaderStageTwoTest.kt`（103 行）、`ReaderW5TypeTest.kt`（106 行）、`ReadingInkTest.kt`（72 行）、`ReadingPlateExportTest.kt`（445 行）、`ReadingTrendCacheTest.kt`（117 行）、`SettingsServicesW6GeometryTest.kt`（49 行）、`SettingsServicesW6UiTest.kt`（456 行）、`StatisticsPlateEntryTest.kt`（59 行）、`TabletSettingsWorkspaceTest.kt`（194 行）、`W6SettingsOpticsTest.kt`（376 行）
+- `test/ui/adaptive`：`TabletSurfaceTest.kt`（228 行）、`TabletWindowPolicyTest.kt`（73 行）
+- `test/ui/comic`：`ComicCrystalEntryTest.kt`（72 行）、`ComicCrystalSpreadTest.kt`（210 行）、`ComicFilmStripTest.kt`（237 行）、`ComicInteractionW5Test.kt`（263 行）、`ComicLargeVolumeTest.kt`（62 行）、`ComicMotionW5Test.kt`（275 行）、`ComicOpticsW5Test.kt`（146 行）、`ComicPanelEntryTest.kt`（645 行）、`ComicReaderAccessW5Test.kt`（270 行）、`ComicSmartPanelTest.kt`（60 行）、`ComicTabletReaderTest.kt`（227 行）、`ComicWorkerSafetyTest.kt`（75 行）、`CrystalEdgeGestureTest.kt`（168 行）、`ProcessedCachePublicationTest.kt`（53 行）
+- `test/ui/components`：`BackdropW6ShaderTest.kt`（104 行）、`ButtonContractTest.kt`（114 行）、`CalendarAndGlassBudgetTest.kt`（87 行）、`CialloCrystalSliderLensTest.kt`（101 行）、`CialloCrystalSliderMathTest.kt`（110 行）、`CialloSegmentedMathTest.kt`（219 行）、`CoverEntryTest.kt`（439 行）、`CrystalDirectManipulationTest.kt`（263 行）、`CrystalDragDirectionTest.kt`（91 行）、`CrystalLegacySdkTest.kt`（120 行）、`DockPlaneGeometryTest.kt`（103 行）、`DrivenDockTest.kt`（257 行）、`HomeDockBackdropTest.kt`（297 行）、`LiquidBendingSliderTest.kt`（375 行）、`NovelCoverReturnTest.kt`（406 行）、`PaperCrystalTest.kt`（183 行）、`PaperOverscrollEntryTest.kt`（93 行）、`PaperOverscrollTest.kt`（120 行）、`ReadingCalendarMotionTest.kt`（112 行）、`ReadingDayTest.kt`（89 行）、`ReadingGoalDialTest.kt`（126 行）、`ReadingInkMorphTest.kt`（149 行）、`SoftwareBackdropTest.kt`（93 行）
+- `test/ui/feedback`：`SharedAppHapticsTest.kt`（70 行）、`ThresholdLatchTest.kt`（71 行）
+- `test/ui/pageturn`：`PageScrubberEntryTest.kt`（179 行）、`ReaderTurnFrameTest.kt`（234 行）、`ScrubberFeedbackTest.kt`（39 行）
+- `test/ui/reader`：`FoldPostureTest.kt`（159 行）、`FoldReaderSurfaceTest.kt`（339 行）、`InlineSelectionTest.kt`（645 行）、`ReaderBookDesignTest.kt`（237 行）、`ReaderContinuityTest.kt`（425 行）、`ReaderFrameUiTest.kt`（152 行）、`ReaderHoldTest.kt`（280 行）、`ReaderPeekFooterTest.kt`（200 行）、`ReaderRailTest.kt`（95 行）、`ReaderW5EntryTest.kt`（250 行）、`ReaderW5RibbonTest.kt`（107 行）、`ReadingScrollClockTest.kt`（58 行）、`SelectionStopsTest.kt`（153 行）、`TabletNovelLayoutTest.kt`（54 行）、`VoiceSourceDialogTest.kt`（101 行）
+- `test/ui/shelf`：`ShelfEdgeAutoscrollTest.kt`（76 行）、`TabletShelfGeometryTest.kt`（61 行）、`TabletShelfSearchComposeTest.kt`（81 行）
+- `test/ui/theme`：`CrystalTypographyTest.kt`（124 行）
+- `test/ui/wenku`：`CoverAtmosphereCacheTest.kt`（68 行）、`CoverAtmosphereSurfaceTest.kt`（133 行）、`CrystalEditorialGlyphsTest.kt`（175 行）、`FlightHandoffTest.kt`（132 行）、`PredictiveSurfaceTest.kt`（242 行）、`ShelfCoverReturnTest.kt`（274 行）、`WallpaperPageBackTest.kt`（226 行）
+
+早期章节中的以下文件已删除，仅保留历史记录：`FluidSlider.kt`、`FluidSliderCompose.kt`、`LiquidSegmentShader.kt`、`LiquidSegmentView.kt`、`LiquidSlider.kt`。当前滑动控件与分段选择器不基于这些旧入口。
+
+</details>
+
 ## 5. 关键算法清单汇总
+
+- **自定义书封（第 114 章）**：按书籍 ID，或分类 + 来源 + 作品 ID 定位章节；收藏默认独立。EXIF 纠偏后有界采样，在归一化选区执行 5:7 满版或自由构图留白，书脊色取左侧 16%。同目录临时文件写完同步、重命名后，Room 事务重查身份/权限并只更新独立列。换图不覆写旧文件，4 秒内可撤销恢复默认，延迟 5 秒重新检查双表与导入撤销引用。详情见 4.38。
 
 - 1.4.12：HardwarePaperSurface 按行计算昂贵函数、复用顶点与颜色数组，原生硬件 drawBitmapMesh 直接提交缓存纹理；弹簧按实际帧时推进，单一生命周期驱动绘制、遮罩与关闭动作。fastPageCommit 仅在速度模长 ≥850dp/s 且配置了距离时按二维位移覆写完成判定，慢速保持原生。
 
@@ -1855,6 +1990,9 @@ adb logcat -b crash
 - **改提示文案**：统一走 `AppToast`（不要再用 `Toast.makeText`）；错误语义用 `AppSnackKind.ERROR`，其余中性。
 
 ### 6.4 工程约定与已知陷阱（**改代码前必读**）
+
+- **封面所有权**：`coverUri` / `coverUrl` 是原图，私有自定义图绝不能写回远端元数据。单章删除、书架和收藏不同步、恢复撤销时需双表引用复核。严禁把 `custom_covers` 放入一键缓存；路径必须取自应用私有白名单，不能信任旧档绝对路径或公用 `docx_images/0`。
+- **Compose/D8**：此项目编译链下，`key { return@key }` 可能通过 Kotlin 编译但在 dex 阶段产生非法 `NON_LOCAL_RETURN` 标记。条件提前退出放在独立 Composable 中，或使用 if/else；交付前还需验证组装，不能只看 Kotlin 编译结果。
 
 - 下载目录索引用于断点。若跳过不可读章节，写入 EPUB 时按实际保存顺序连续编号，目录、书脊和来源清单必须一致。书源直供文件没有本地来源清单，不能凭标题拼接。
 
@@ -5745,3 +5883,28 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 
 - 同批选章共用一个后台任务。发布说明需区分整批暂停、单章内容异常和网络中断，避免把保留可读章节理解成整本已经下载完成。
+
+## 114. 第一百二十轮执行（2026-12-16：书架与收藏自定义封面）
+
+### 已落地
+
+- 2D 长按或 3D 管理单本，点「更多 → 更换封面」；多选不提供批量换图。收藏底栏为移动、分享、取消喜欢、更多，单本打开保留在更多中。下载章节面板另有直达入口。
+- 面板复用书卡、氛围色和实体书渲染器，可在 2D 与 3D 间切换；从系统相册、漫画页、小说内嵌图或现有封面开始。阅读器可直接用当前页或正文插图。在线对象仅对已有可见收藏或本地下载开放，不按书名猜测。
+- 与神回共用裁剪舞台；裁剪器处理 EXIF、平移缩放、双击复位、旋转镜像、5:7 满版或留白、三分线与书脊安全区。最终 JPEG 为 720×1008，系统选图无长期存储授权。低动态模式不依赖动效完成操作。
+- Room v16→17 仅新增 `books.customCoverUri` 与 `favorites.customCoverPath` 两个可空 TEXT 字段。单书按 ID，下载漫画按 `category/sourceId/comicId`，新章节继承；跨收藏与书架默认关闭，只有存在另一端可见记录才可选择同步。私有不可变路径随书架、收藏、搜索、封面交接、阅读记录和铭牌更新。
+- 备份/迁移重定位私有图片，旧档缺图回退。常规清理只收 7 天前未引用资产，存储页将用户书封独立计量并要求二次确认，拒绝未经解锁的全量清除。测试范围见本节末。
+
+### 未做
+
+- 未改写 EPUB 元数据、原书文件或源站封面；不支持批量套用同一张图。无实机结论。
+
+### 踩到的坑
+
+- DOCX 的历史共享 0 号目录会让同名图片串书。新导入先取 ID，老数据按本书 ZIP 单独解析；迁移需拆开内嵌图路径与 `|宽|高`。书封写库提交时若发生取消，不能无条件删除新文件，应检查数据库实际引用。
+- 仅按 ID 缓存会让静止 3D、折叠或开启阅读时闪旧图；应以路径/版本判定快照是否还能交接。Kotlin 编译通过不代表 dex 通过，见 6.4。
+
+### 本轮验收
+
+- 本地 Debug 与 Android 测试包均已构建；定向 17 个 JVM/Robolectric 测试类共 110 项通过，无跳过。覆盖旧库迁移和旧档读取、跨表共享/撤销/孤儿清理、EXIF/透明底/横图/坏图/降采样、书架/收藏入口及插图归属。文档覆盖检查：四模块 1,233 份 Kotlin/Java 源文件、76 行路径表，缺漏和未注明删除项均为 0。
+- Android 15（API 35）离线模拟器：6 个设备测试类、8 项通过。覆盖书架单本长按 → 更多 → 更换封面 → 2D/3D 预览 → 微调保存 → 恢复默认与撤销；另测 2D、Hero、静止 3D 书脊和开书交接像素、相册 URI、裁剪取消、延迟回收、ZIP 导出到独立清空环境后还原、用户书封不随一键清缓存删除。
+- 另由系统文件选择器实际导入合成 EPUB，检查书内插图选择与返回，使用 Android 系统照片选择器选取合成 PNG、切换氛围留白并保存，在 2D 与 3D 书架确认新图。此为本地合成样本与模拟器验证，不代表所有实体机、系统相册供应商或线上漫画源；未进行整仓全量回归。

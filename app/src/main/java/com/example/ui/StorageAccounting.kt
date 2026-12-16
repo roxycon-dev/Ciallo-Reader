@@ -26,6 +26,27 @@ internal data class StorageRow(
     val confirmTip: String? get() = rawConfirmTip?.let { com.example.i18n.tr(it) }
 }
 
+/** Never expose this directory to the generic file-by-file delete dialog. */
+internal const val CUSTOM_COVER_ROW = "custom_covers"
+
+internal suspend fun customCoverStorage(filesDir: File): StorageRow {
+    val context = currentCoroutineContext()
+    var count = 0
+    var bytes = 0L
+    for (file in File(filesDir, CUSTOM_COVER_ROW).listFiles().orEmpty()) {
+        context.ensureActive()
+        if (!file.isFile || com.example.data.customCoverFile(filesDir, file.absolutePath) == null) continue
+        bytes += file.length()
+        count++
+    }
+    return StorageRow(
+        CUSTOM_COVER_ROW, "自定义书封", "书架与收藏的自定义封面，不随缓存清理",
+        bytes, zone = 1, deletable = true,
+        rawConfirmTip = "将移除书架和收藏的全部自定义封面并恢复默认封面。此操作无法撤销。",
+        countLabel = com.example.i18n.tr("%d 张").format(count),
+    )
+}
+
 /** One snapshot drives the legend, overall size, cleanup button and bar. */
 internal data class StorageBreakdown(
     val cache: Long,

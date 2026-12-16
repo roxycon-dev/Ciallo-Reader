@@ -69,6 +69,7 @@ import com.example.ui.reader.readerTextLongPress
 import com.example.ui.reader.addReaderMarks
 import com.example.ui.reader.OnlineNovelMarks
 import com.example.ui.reader.NovelImageFullscreenViewer
+import com.example.ui.reader.illustrationHold
 import androidx.compose.ui.text.buildAnnotatedString
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
@@ -379,7 +380,10 @@ internal fun NovelReaderScreen(
             val request = remember(url, headers) {
                 ImageRequest.Builder(context).data(url).apply { headers.forEach { (key, value) -> addHeader(key, value) } }.build()
             }
-            NovelImageFullscreenViewer(url, { previewImage = null }, request)
+            NovelImageFullscreenViewer(
+                url, { previewImage = null }, request,
+                sourceId = listeningWork?.sourceId, comicId = listeningWork?.id,
+            )
         }
         if (showListening) {
             ReaderListeningPanel(ttsManager,
@@ -578,7 +582,7 @@ private fun OnlineNovelBlockImage(
     val modifier = (if (motion) Modifier.wenkuReveal(revealIndex) else Modifier)
         .fillMaxWidth()
         .clip(RoundedCornerShape(8.dp))
-        .then(if (enabled) Modifier.clickable(onClick = onTap) else Modifier)
+        .then(if (enabled) Modifier.illustrationHold(url, onTap).clickable(onClick = onTap) else Modifier)
     SubcomposeAsyncImage(
         model = request,
         contentDescription = tr("章节插图"),

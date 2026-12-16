@@ -142,6 +142,38 @@ class DownloadedComicShelfTest {
         assertEquals(first, series(read.copy(isFinished = true)).readingTarget(true))
     }
 
+    @Test fun workKeepsTheNewestCustomVersionAndItsIndependentOriginal() {
+        val first = chapter(1, "第1话").copy(coverUri = "original", isCoverValid = true, comicChapterIndex = 0)
+        val older = chapter(6, "第2话").copy(customCoverUri = "older", addedTime = 10, lastReadTime = 999)
+        val tied = chapter(2, "第3话").copy(customCoverUri = "other", addedTime = 20)
+        val newest = chapter(3, "第4话").copy(customCoverUri = "new", addedTime = 20)
+        val blank = chapter(4, "第5话").copy(customCoverUri = " ", addedTime = 30)
+        val hidden = chapter(5, "第6话").copy(category = "Private", customCoverUri = "hidden", addedTime = 40)
+        val books = listOf(first, older, newest, tied, blank, hidden)
+        for (rows in listOf(books, books.reversed())) {
+            val entries = downloadedComicShelfEntries(rows)
+            val cards = downloadedComicShelfCards(rows, entries)
+            val card = cards.single { it.id == first.id }
+            assertEquals(2, cards.size)
+            assertEquals("new", card.effectiveCoverUri)
+            assertEquals("original", card.coverUri)
+            assertEquals("original", card.copy(customCoverUri = null).effectiveCoverUri)
+            assertEquals("hidden", cards.single { it.id == hidden.id }.effectiveCoverUri)
+        }
+    }
+
+    @Test fun workWithoutAnyBuiltInCoverUsesCustomArtFromAnotherChapter() {
+        val first = chapter(1, "第1话")
+        val painted = chapter(2, "第2话").copy(customCoverUri = "custom")
+        val local = painted.copy(id = 3, sourceId = null, customCoverUri = "local")
+        val books = listOf(first, painted, local)
+        val cards = downloadedComicShelfCards(books, downloadedComicShelfEntries(books))
+        assertEquals("custom", cards.first().effectiveCoverUri)
+        assertEquals(true, cards.first().isCoverValid)
+        assertEquals(local, cards.last())
+        assertFalse(first.hasCustomCover)
+    }
+
     private fun chapter(id: Int, title: String) = Book(
         id = id,
         title = "漫画名 · $title",

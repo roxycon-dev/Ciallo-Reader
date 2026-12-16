@@ -475,7 +475,7 @@ private fun DayCoverCard(
     var showDetail by remember { mutableStateOf(false) }
     val cardCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
-    val remoteCover = recordBook?.cover ?: recordCovers[record.id]
+    val remoteCover = recordCovers[record.id] ?: recordBook?.cover
     Column(
         modifier = Modifier
             .width(84.dp)
@@ -495,20 +495,13 @@ private fun DayCoverCard(
             )
     ) {
         BookCoverFrame(Modifier.width(84.dp).height(112.dp)) {
-            val coverData = remember(book?.coverUri, book?.isCoverValid, remoteCover) {
-                if (book == null || book.coverUri.isNullOrEmpty()) {
-                    remoteCover
-                } else if (book.coverUri!!.startsWith("content://")) {
-                    android.net.Uri.parse(book.coverUri!!)
-                } else if (book.isCoverValid) {
-                    val p = if (book.coverUri!!.startsWith("file://")) {
-                        book.coverUri!!.substring(7)
-                    } else {
-                        book.coverUri!!
-                    }
-                    java.io.File(p)
-                } else {
-                    null
+            val path = book?.effectiveCoverUri
+            val coverData = remember(path, book?.isCoverValid, remoteCover) {
+                when {
+                    path.isNullOrBlank() -> remoteCover
+                    path.startsWith("content://") -> android.net.Uri.parse(path)
+                    book?.isCoverValid == true -> java.io.File(path.removePrefix("file://"))
+                    else -> null
                 }
             }
             if (coverData != null) {

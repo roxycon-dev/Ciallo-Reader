@@ -65,8 +65,10 @@ internal fun VerticalNovelBody(
     tabletMeasure: Boolean = false,
     textLane: ReaderSpread? = null,
 ) {
-    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure) {
-        verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure)
+    val archive = LocalIllustrationArchive.current
+    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure, archive) {
+        val page = verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure)
+        VerticalDocument(page.html, page.images.map { illustrationPath(it, archive) }, page.text)
     }
     AndroidView(
         factory = { VerticalTextView(it) },
@@ -180,6 +182,18 @@ private class VerticalTextView(context: Context) : WebView(context) {
         settings.useWideViewPort = false
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+        setOnLongClickListener {
+            val hit = hitTestResult ?: return@setOnLongClickListener false
+            if (!loaded || hit.type !in setOf(HitTestResult.IMAGE_TYPE, HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) {
+                return@setOnLongClickListener false
+            }
+            val uri = android.net.Uri.parse(hit.extra ?: return@setOnLongClickListener false)
+            if (uri.host != "reader.ciallo.invalid") return@setOnLongClickListener false
+            val index = uri.lastPathSegment?.toIntOrNull() ?: return@setOnLongClickListener false
+            val image = document?.images?.getOrNull(index) ?: return@setOnLongClickListener false
+            onImage(image)
+            true
+        }
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
         // The bridge receives only an offset from the generated reader document.

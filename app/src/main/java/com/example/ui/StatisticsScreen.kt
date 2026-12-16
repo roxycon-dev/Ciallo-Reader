@@ -116,10 +116,40 @@ fun StatisticsScreen(
     onDeleteGodMoment: (com.example.god.GodMomentEntity) -> Unit = {},
     plateCategories: List<com.example.data.CategoryEntity> = emptyList(),
     plateIncognito: Boolean = true,
+    visibleFavorites: List<com.example.data.favorite.FavoriteEntity> = emptyList(),
     plateEligibleIds: kotlinx.coroutines.flow.Flow<Set<Int>>? = null,
 ) {
     val totalReadTimeSeconds by totalReadTimeSecondsFlow.collectAsStateWithLifecycle()
     val finishedCount = books.count { it.isFinished }
+
+    // Statistics is not an unlock surface. Never expose a private custom image
+    // while Room is loading categories or after the shelf has been relocked.
+    val recordShelf = remember(books, plateCategories) {
+        if (books.none { it.hasCustomCover }) books else {
+            val publicNames = publicPlateCategories(plateCategories)
+            books.map { book ->
+                if (book.hasCustomCover && book.category !in publicNames) book.copy(customCoverUri = null) else book
+            }
+        }
+    }
+
+    // Keep custom artwork out of persisted history and remote detail requests.
+    // Only an exact, currently visible favorite may override an online record.
+    val shownCovers = remember(visibleFavorites, recordBooks, recordCovers, readingRecords) {
+        val artwork = visibleFavorites.mapNotNull { favorite ->
+            favorite.customCoverPath?.takeIf { it.isNotBlank() }?.let {
+                (favorite.sourceId to favorite.comicId) to it
+            }
+        }.toMap()
+        if (artwork.isEmpty()) recordCovers else recordCovers.toMutableMap().apply {
+            for (record in readingRecords) {
+                if (record.bookId != null) continue
+                val work = recordBooks[record.id] ?: continue
+                val id = work.comicId?.takeIf(String::isNotBlank) ?: work.id
+                artwork[work.sourceId to id]?.let { put(record.id, it) }
+            }
+        }
+    }
 
     // 已删除书籍的封面补抓
     val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -310,8 +340,8 @@ fun StatisticsScreen(
                             bookTitlesPerDay = booksList,
                             todayIndex = todayIdx,
                             dayRecords = dayRecords,
-                            books = books,
-                            recordCovers = recordCovers,
+                            books = recordShelf,
+                            recordCovers = shownCovers,
                             recordBooks = recordBooks,
                             recordCoverHeaders = recordCoverHeaders,
                             onDeleteRecord = onDeleteRecord,
@@ -332,10 +362,10 @@ fun StatisticsScreen(
             totalSeconds = dailyTotals[date] ?: 0L,
             records = readingRecords.filter { it.dateStr == date }.let { mergeDuplicateReadingRecords(it) },
             sessions = readingSessions.filter { it.dateStr == date }.sortedBy { it.startTimeMs },
-            recordCovers = recordCovers,
+            recordCovers = shownCovers,
             recordBooks = recordBooks,
             recordCoverHeaders = recordCoverHeaders,
-            books = books,
+            books = recordShelf,
             onOpenRecordDetail = onOpenRecordDetail,
             onOpenBook = onOpenBook,
             onDeleteRecord = onDeleteRecord,
@@ -711,7 +741,7 @@ private fun DayDetailSheet(
                         },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val cover = localBook?.coverUri?.takeIf(String::isNotBlank) ?: recordCovers[record.id]
+                    val cover = localBook?.effectiveCoverUri?.takeIf(String::isNotBlank) ?: recordCovers[record.id]
                     val author = localBook?.author ?: recordBook?.author.orEmpty()
                     com.example.ui.wenku.BookCoverFrame(
                         modifier = Modifier.size(40.dp, 54.dp),

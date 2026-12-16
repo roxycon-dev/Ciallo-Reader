@@ -93,6 +93,7 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
     return groups.map { (key, chapters) ->
         var representative = chapters.first()
         var cover: Book? = null
+        var custom: Book? = null
         var coverIndex = Int.MAX_VALUE
         var title: String? = null
         var finished = 0
@@ -102,6 +103,14 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
             if (title == null) title = chapter.comicWorkTitle?.takeIf(String::isNotBlank)
             if (chapter.isFinished) finished++
             lastReadTime = maxOf(lastReadTime, chapter.lastReadTime)
+            // Keep the original artwork independent for reset. In a merged category
+            // prefer the same custom version a subsequent download would inherit.
+            val previousCustom = custom
+            if (chapter.hasCustomCover && (previousCustom == null ||
+                    chapter.addedTime > previousCustom.addedTime ||
+                    (chapter.addedTime == previousCustom.addedTime && chapter.id > previousCustom.id))) {
+                custom = chapter
+            }
             if (chapter.isCoverValid && !chapter.coverUri.isNullOrBlank()) {
                 val index = chapter.comicChapterIndex ?: Int.MAX_VALUE
                 val previous = cover
@@ -115,11 +124,12 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
         val card = representative.copy(
             title = title ?: representative.title.substringBefore(" · "),
             coverUri = coverBook.coverUri,
+            customCoverUri = custom?.customCoverUri,
             totalChapters = chapters.size,
             currentChapterIndex = finished,
             isFinished = finished == chapters.size,
             lastReadTime = lastReadTime,
-            isCoverValid = coverBook.isCoverValid,
+            isCoverValid = custom != null || coverBook.isCoverValid,
         )
         DownloadedComicShelfEntry(key, card, chapters)
     }

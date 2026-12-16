@@ -41,6 +41,7 @@ import com.example.ui.reader.addBookSpans
 import com.example.ui.reader.addListeningHighlight
 import com.example.ui.reader.addReaderMarks
 import com.example.ui.reader.readerTextLongPress
+import com.example.ui.reader.illustrationHold
 import java.util.*
 
 /** 首行缩进格式化（与旧逻辑一致）。 */
@@ -160,6 +161,7 @@ internal fun RenderSinglePage(
                                                 .fillMaxWidth()
                                                 .height(with(blockDensity) { block.heightPx.toDp() })
                                                 .clipToBounds()
+                                                .illustrationHold(block.path) { onImageClick(block.path) }
                                                 .onGloballyPositioned { coords ->
                                                     NovelInlineImages.ImageHitRegistry.register(
                                                         regId, block.path, coords.boundsInWindow(), hitKey

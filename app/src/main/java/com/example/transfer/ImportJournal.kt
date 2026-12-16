@@ -9,6 +9,22 @@ import java.io.File
 
 /** A private undo log, recovered by Room.onOpen before readers can see a partial import. */
 internal object ImportJournal {
+    // A replaced book can be absent from both live tables for longer than the
+    // orphan grace period. Index only the paths (never copy the image bytes).
+    private data class UndoIndex(val path: File, val modified: Long, val bytes: Long, val paths: Set<String>)
+    @Volatile private var undoIndex: UndoIndex? = null
+
+    fun undoArtwork(root: File): Set<String> {
+        val file = File(root, "transfer_undo/artwork.paths")
+        if (!file.isFile) return emptySet()
+        val modified = file.lastModified()
+        val bytes = file.length()
+        undoIndex?.let { if (it.path == file && it.modified == modified && it.bytes == bytes) return it.paths }
+        val paths = file.useLines { it.toSet() }
+        undoIndex = UndoIndex(file, modified, bytes, paths)
+        return paths
+    }
+
     private fun directory(context: Context) = File(context.filesDir, "transfer_journal")
     private fun atomic(file: File, value: String) {
         val target = AtomicFile(file); val stream = target.startWrite()
@@ -21,6 +37,15 @@ internal object ImportJournal {
         if(dir.exists())check(dir.deleteRecursively()) { com.example.i18n.tr("无法清理上次未开始提交的临时快照") }
         dir.mkdirs()
         ArchiveRows.snapshot(db, File(dir, "database.rows"))
+        if (keepUndo) {
+            File(dir, "artwork.paths").bufferedWriter().use { out ->
+                db.query("SELECT customCoverUri FROM books WHERE customCoverUri IS NOT NULL UNION " +
+                    "SELECT customCoverPath FROM favorites WHERE customCoverPath IS NOT NULL").use { c ->
+                    while (c.moveToNext()) com.example.data.customCoverFile(context.filesDir, c.getString(0))
+                        ?.let { out.appendLine(it.absolutePath) }
+                }
+            }
+        }
         val prefs = JSONObject()
         PortableSettings.stores.forEach { prefs.put(it, PortableSettings.encode(context.getSharedPreferences(it, 0).all)) }
         prefs.put("god", com.example.god.GodMomentSettingsStore(context).exportPortable())
@@ -46,6 +71,7 @@ internal object ImportJournal {
             val undo = File(context.filesDir, "transfer_undo")
             undo.deleteRecursively()
             check(dir.renameTo(undo)) { com.example.i18n.tr("无法保留迁移回退快照") }
+            undoIndex = null
             File(undo, "pending.json").delete(); File(undo, "committed").delete()
         } else dir.deleteRecursively()
     }
@@ -75,6 +101,7 @@ internal object ImportJournal {
         check(hasUndo(context)) { com.example.i18n.tr("没有可用的回退快照") }
         val dir = directory(context); check(!File(dir,"pending.json").exists())
         dir.deleteRecursively(); check(undo.renameTo(dir))
+        undoIndex = null
         atomic(File(dir, "pending.json"), JSONObject().put("stage", "").put("keep", false).toString())
     }
 }

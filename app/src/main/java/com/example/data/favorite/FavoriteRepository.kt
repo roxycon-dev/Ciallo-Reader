@@ -1,6 +1,11 @@
 package com.example.data.favorite
 
+import com.example.data.ContentMutationGate
+import com.example.data.CustomCoverFiles
+import com.example.data.validatedCover
 import com.example.i18n.tr
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.withLock
 
 import com.example.source.ComicChapter
 import com.example.source.ComicSource
@@ -42,12 +47,14 @@ class FavoriteRepository(
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val repoScope = scope
-    var catalogContext: android.content.Context? = null
+    @Volatile var catalogContext: android.content.Context? = null
     private val catalogMutex = kotlinx.coroutines.sync.Mutex()
 
     /* ───────────── 收藏 ───────────── */
 
     val favorites: StateFlow<List<FavoriteEntity>> = dao.allFavorites()
+        .map { rows -> validated(rows) }
+        .flowOn(Dispatchers.IO)
         .stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
     /** 收藏主键集合（书架卡片右下角小心形用；Room Flow 全量订阅，不做 N 次单查） */
@@ -95,7 +102,14 @@ class FavoriteRepository(
     suspend fun isFavorite(sourceId: String, comicId: String): Boolean =
         dao.favorite(sourceId, comicId) != null
 
-    suspend fun favoritesSnapshot(): List<FavoriteEntity> = dao.allFavoritesSync()
+    private fun validated(rows: List<FavoriteEntity>): List<FavoriteEntity> {
+        val root = catalogContext?.filesDir ?: return rows
+        return rows.map { it.validatedCover(root) }
+    }
+
+    suspend fun favoritesSnapshot(): List<FavoriteEntity> = withContext(Dispatchers.IO) {
+        validated(dao.allFavoritesSync())
+    }
 
     suspend fun replaceFavorite(
         from: ComicKey,
@@ -137,6 +151,8 @@ class FavoriteRepository(
 
     fun favoriteFlow(sourceId: String, comicId: String): Flow<FavoriteEntity?> =
         dao.favoriteFlow(sourceId, comicId)
+            .map { row -> catalogContext?.let { row?.validatedCover(it.filesDir) } ?: row }
+            .flowOn(Dispatchers.IO)
 
     /** 加入收藏（幂等：已存在则只更新分类与快照）。 */
     suspend fun add(
@@ -150,7 +166,7 @@ class FavoriteRepository(
         val useCategory = if (existing != null) existing.categoryName else category
         // 分类行必须存在（收藏可以指向任意分类名，但 chip 栏只认 favorite_categories 里的行）
         ensureFavoriteCategory(useCategory)
-        dao.insertFavorite(
+        dao.addOrRefresh(
             (existing ?: FavoriteEntity(
                 sourceId = book.sourceId,
                 comicId = book.id,
@@ -177,10 +193,25 @@ class FavoriteRepository(
         return valid.size
     }
 
-    suspend fun remove(sourceId: String, comicId: String) =
-        dao.deleteFavorite(sourceId, comicId)
+    suspend fun remove(sourceId: String, comicId: String): Unit = withContext(Dispatchers.IO) {
+        ContentMutationGate.mutex.withLock {
+            val path = dao.favorite(sourceId, comicId)?.customCoverPath
+            dao.deleteFavorite(sourceId, comicId)
+            catalogContext?.let { CustomCoverFiles.deleteUnused(it.filesDir, path, dao::referencesCustomCover) }
+        }
+    }
 
-    suspend fun removeByKeys(keys: List<String>) = dao.deleteFavoritesByKeys(keys)
+    suspend fun removeByKeys(keys: List<String>) = withContext(Dispatchers.IO) {
+        ContentMutationGate.mutex.withLock {
+            keys.chunked(800).forEach { batch ->
+                val paths = dao.coversByKeys(batch).toSet()
+                dao.deleteFavoritesByKeys(batch)
+                catalogContext?.let { context ->
+                    paths.forEach { CustomCoverFiles.deleteUnused(context.filesDir, it, dao::referencesCustomCover) }
+                }
+            }
+        }
+    }
 
     suspend fun moveToCategory(keys: List<String>, category: String) {
         ensureFavoriteCategory(category)
@@ -442,22 +473,11 @@ class FavoriteRepository(
                             val changed = ComicReadingLogic.isNewChapterObserved(
                                 fav.latestChapterId, fav.latestChapterTitle, top,
                             )
-                            dao.insertFavorite(
-                                fresh.copy(
-                                    latestChapterId = top?.chapter?.id ?: fresh.latestChapterId,
-                                    latestChapterTitle = top?.chapter?.title ?: fresh.latestChapterTitle,
-                                    // ⚠️ 只有真的观察到新话才推进「更新时间」：以前每次检查
-                                    // 都盖 now —— 「最近更新」排序实际是「最近检查过」，
-                                    // 每 30 分钟自动检查后所有收藏都排到最前（用户实测排序乱跳）
-                                    latestChapterUpdateAt = if (changed) {
-                                        System.currentTimeMillis()
-                                    } else {
-                                        fresh.latestChapterUpdateAt
-                                    },
-                                    lastCheckedAt = System.currentTimeMillis(),
-                                    sourceAlive = true,
-                                )
-                            )
+                            val now = System.currentTimeMillis()
+                            dao.updateChapterSnapshot(fresh.sourceId, fresh.comicId, fresh.favoritedAt,
+                                top?.chapter?.id ?: fresh.latestChapterId,
+                                top?.chapter?.title ?: fresh.latestChapterTitle,
+                                if (changed) now else fresh.latestChapterUpdateAt, now)
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -493,20 +513,11 @@ class FavoriteRepository(
                 val changed = ComicReadingLogic.isNewChapterObserved(
                     fresh.latestChapterId, fresh.latestChapterTitle, top,
                 )
-                dao.insertFavorite(
-                    fresh.copy(
-                        latestChapterId = top?.chapter?.id ?: fresh.latestChapterId,
-                        latestChapterTitle = top?.chapter?.title ?: fresh.latestChapterTitle,
-                        latestChapterUpdateAt = if (changed) {
-                            System.currentTimeMillis()
-                        } else {
-                            fresh.latestChapterUpdateAt
-                        },
-                        lastCheckedAt = System.currentTimeMillis(),
-                        sourceAlive = true,
-                    )
-                )
-                true
+                val now = System.currentTimeMillis()
+                dao.updateChapterSnapshot(fresh.sourceId, fresh.comicId, fresh.favoritedAt,
+                    top?.chapter?.id ?: fresh.latestChapterId,
+                    top?.chapter?.title ?: fresh.latestChapterTitle,
+                    if (changed) now else fresh.latestChapterUpdateAt, now) == 1
             }.getOrDefault(false)
         }
     }

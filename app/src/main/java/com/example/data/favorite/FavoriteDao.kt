@@ -34,6 +34,36 @@ interface FavoriteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFavorite(entity: FavoriteEntity)
 
+    @Query("UPDATE favorites SET customCoverPath = :path WHERE sourceId = :sourceId AND comicId = :comicId")
+    suspend fun setCustomCover(sourceId: String, comicId: String, path: String?): Int
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM books WHERE customCoverUri = :path)
+        OR EXISTS(SELECT 1 FROM favorites WHERE customCoverPath = :path)""")
+    suspend fun referencesCustomCover(path: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE customCoverPath IS NOT NULL)")
+    suspend fun hasCustomCovers(): Boolean
+
+    @Query("UPDATE favorites SET customCoverPath = NULL WHERE customCoverPath IS NOT NULL")
+    suspend fun clearCustomCovers()
+
+    @Query("SELECT customCoverPath FROM favorites WHERE customCoverPath IS NOT NULL AND sourceId || '::' || comicId IN (:keys)")
+    suspend fun coversByKeys(keys: List<String>): List<String>
+
+    @Transaction
+    suspend fun addOrRefresh(entity: FavoriteEntity) {
+        val current = favorite(entity.sourceId, entity.comicId)
+        insertFavorite(entity.copy(customCoverPath = current?.customCoverPath,
+            categoryName = current?.categoryName ?: entity.categoryName))
+    }
+
+    // The network can finish after a cover edit, a category move or a removal.
+    @Query("""UPDATE favorites SET latestChapterId = :id, latestChapterTitle = :title,
+        latestChapterUpdateAt = :updatedAt, lastCheckedAt = :checkedAt, sourceAlive = 1
+        WHERE sourceId = :source AND comicId = :comic AND favoritedAt = :added""")
+    suspend fun updateChapterSnapshot(source: String, comic: String, added: Long, id: String?,
+        title: String?, updatedAt: Long, checkedAt: Long): Int
+
     @Update
     suspend fun updateFavorite(entity: FavoriteEntity)
 
@@ -161,7 +191,9 @@ interface FavoriteDao {
         val fav = favorite(fromSourceId, fromComicId)
         if (fav != null) {
             deleteFavorite(fromSourceId, fromComicId)
-            insertFavorite(fav.copy(sourceId = toSourceId, comicId = toComicId))
+            val destination = favorite(toSourceId, toComicId)
+            insertFavorite(fav.copy(sourceId = toSourceId, comicId = toComicId,
+                customCoverPath = destination?.customCoverPath ?: fav.customCoverPath))
         }
         val prog = progress(fromSourceId, fromComicId)
         if (prog != null) {
@@ -188,7 +220,12 @@ interface FavoriteDao {
     suspend fun migrateResolved(from:ComicKey,to:ComicKey,states:List<ChapterReadEntity>,progress:ComicProgressEntity?,favorite:FavoriteEntity?,clearOld:Boolean) {
         if(states.isNotEmpty()) upsertChapterStates(states)
         if(progress!=null) upsertProgress(progress)
-        if(favorite!=null) insertFavorite(favorite)
+        if (favorite != null) {
+            val origin = this.favorite(from.sourceId, from.comicId)
+            val destination = this.favorite(to.sourceId, to.comicId)
+            if (origin != null) insertFavorite(favorite.copy(
+                customCoverPath = destination?.customCoverPath ?: origin.customCoverPath))
+        }
         if(clearOld) {
             clearChapterStates(from.sourceId,from.comicId)
             deleteProgress(from.sourceId,from.comicId)
@@ -239,6 +276,7 @@ interface FavoriteDao {
         if (mapped.isNotEmpty()) upsertChapterStates(mapped)
         val targetFavorite = favorite(replacement.sourceId, replacement.comicId)
         insertFavorite(replacement.copy(
+            customCoverPath = targetFavorite?.customCoverPath ?: oldFavorite.customCoverPath,
             categoryName = targetFavorite?.categoryName ?: oldFavorite.categoryName,
             favoritedAt = targetFavorite?.favoritedAt ?: oldFavorite.favoritedAt,
             sortOrder = targetFavorite?.sortOrder ?: oldFavorite.sortOrder,

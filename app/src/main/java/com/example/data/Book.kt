@@ -44,6 +44,7 @@ data class Book @androidx.room.Ignore constructor(
     val comicChapterTitle: String? = null,
     val comicWorkTitle: String? = null,
     @field:androidx.room.Ignore val isCoverValid: Boolean = false,
+    val customCoverUri: String? = null,
 ) {
     // Cover availability is derived on the IO dispatcher, never persisted in Room.
     constructor(
@@ -53,14 +54,17 @@ data class Book @androidx.room.Ignore constructor(
         totalChapters: Int, contentType: String, addedTime: Long,
         lastReadTime: Long, sourceId: String?, comicId: String?,
         comicChapterId: String?, comicChapterIndex: Int?, comicVolume: String?,
-        comicChapterTitle: String?, comicWorkTitle: String?,
+        comicChapterTitle: String?, comicWorkTitle: String?, customCoverUri: String?,
     ) : this(
         id, title, author, filePath, coverUri,
         category, currentChapterIndex, scrollOffset, isFinished, totalChapters,
         contentType, addedTime, lastReadTime, sourceId, comicId,
         comicChapterId, comicChapterIndex, comicVolume, comicChapterTitle, comicWorkTitle,
-        isCoverValid = false,
+        isCoverValid = false, customCoverUri = customCoverUri,
     )
+    val hasCustomCover: Boolean get() = !customCoverUri.isNullOrBlank()
+    val effectiveCoverUri: String? get() = customCoverUri?.takeIf { it.isNotBlank() } ?: coverUri
+
     val isComic: Boolean
         get() = contentType == "COMIC"
 

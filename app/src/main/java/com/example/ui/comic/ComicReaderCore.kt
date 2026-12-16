@@ -238,6 +238,7 @@ fun ComicReaderCore(
     previousChapterTitle: String? = null,
     nextChapterTitle: String? = null,
     synchronousChapterSelection: Boolean = false,
+    onPageCover: ((rawPage: Int) -> Unit)? = null,
     onExit: () -> Unit,
 ) {
     var touchWindowOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -1087,6 +1088,12 @@ fun ComicReaderCore(
         onJumpToChapter = onJumpToChapter,
         onPrevChapter = onPrevChapter?.let { { navigateChapter(next = false); Unit } },
         onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
+        // Resolve from the visible spread, not the debounced persisted progress.
+        onPageCover = onPageCover?.let { pick ->
+            currentSpreadData?.firstRawIndex?.takeIf { it in pages.indices }?.let { raw ->
+                { autoRead = false; controlsVisible = false; pick(raw) }
+            }
+        },
         onGodMoment = onGodMoment?.let { open -> { autoRead = false; controlsVisible = false; open() } },
         chapterNavLabel = chapterNavLabel,
         pages = pages,

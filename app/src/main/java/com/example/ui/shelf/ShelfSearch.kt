@@ -291,7 +291,7 @@ private fun ShelfSearchResults(
                     item(key = "local_title", span = { GridItemSpan(maxLineSpan) }) { SearchSectionTitle("我的书架", localResults.size) }
                     itemsIndexed(localResults, key = { _, book -> "book-${book.id}" }) { index, book ->
                         SearchBookRow(
-                            book.title, book.author, book.coverUri, index,
+                            book.title, book.author, book.effectiveCoverUri, index,
                             flightKey = book.id.toString().takeUnless { book.id in downloadedComics }
                         ) { onBookClick(book) }
                     }
@@ -301,7 +301,7 @@ private fun ShelfSearchResults(
                     itemsIndexed(favoriteResults, key = { _, item -> "favorite-${item.key}" }) { index, item ->
                         val favorite = item.favorite
                         SearchBookRow(
-                            favorite.title, favorite.author, favorite.localThumbPath ?: favorite.coverUrl,
+                            favorite.title, favorite.author, favorite.effectiveCoverPath,
                             index + localResults.size, catalog = favorite.sourceId to favorite.comicId
                         ) { onFavoriteClick(item) }
                     }

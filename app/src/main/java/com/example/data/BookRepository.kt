@@ -140,6 +140,8 @@ class BookRepository(
 
         runCatching {
             val restored = (database ?: AppDatabase.getDatabase(context)).withTransaction {
+                val current = checkNotNull(bookDao.getBookById(book.id))
+                check(current.filePath == book.filePath && current.addedTime == book.addedTime)
                 val oldMetadata = bookDao.getChaptersMetadataList(book.id)
                 bookDao.deleteChaptersForBook(book.id)
                 val result = when (kind) {
@@ -156,12 +158,12 @@ class BookRepository(
                 require(oldMetadata.map { it.title } == newMetadata.map { it.title }) {
                     "章节结构发生变化，保留原有阅读位置"
                 }
-                val restored = book.copy(
-                totalChapters = result.totalChapters,
-                currentChapterIndex = book.currentChapterIndex
-                    .coerceIn(0, (result.totalChapters - 1).coerceAtLeast(0)),
-                filePath = filePathOverride ?: book.filePath
-            )
+                val restored = current.copy(
+                    totalChapters = result.totalChapters,
+                    currentChapterIndex = current.currentChapterIndex
+                        .coerceIn(0, (result.totalChapters - 1).coerceAtLeast(0)),
+                    filePath = filePathOverride ?: current.filePath
+                )
                 bookDao.updateBook(restored)
                 restored
             }
@@ -628,7 +630,7 @@ class BookRepository(
 
     suspend fun deleteBook(book: Book) = withContext(Dispatchers.IO) {
         com.example.download.DownloadManager.withControlLock {
-        com.example.library.ComicDownloadManager.withControlLock {
+        com.example.library.ComicDownloadManager.withControlLock deletion@ {
         val tasks = (database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync()
             .filter { matchesBookDownload(book, it) }
         for(task in tasks) {
@@ -641,7 +643,9 @@ class BookRepository(
         try {
         val db=database ?: AppDatabase.getDatabase(context)
         var godCovers=emptyList<String>()
-        db.withTransaction {
+        val deleted = db.withTransaction {
+            val current = bookDao.getBookById(book.id) ?: return@withTransaction null
+            if (current.filePath != book.filePath || current.addedTime != book.addedTime) return@withTransaction null
             val local="local_${book.id}"
             godCovers=db.godMomentDao().forBookSync(local).mapNotNull { it.coverPath }
             db.godMomentDao().deleteForBook(local)
@@ -651,13 +655,15 @@ class BookRepository(
             bookDao.deleteHighlightsForBook(book.id)
             bookDao.deleteChaptersForBook(book.id)
             // Download history is retained independently of shelf files.
-            bookDao.deleteBook(book)
-        }
+            bookDao.deleteBook(current)
+            current
+        } ?: return@deletion
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            CustomCoverFiles.deleteUnused(context.filesDir, bookDao, deleted.customCoverUri)
             godCovers.forEach { com.example.god.GodCoverEngine.deleteQuietly(it) }
             val secrets=EncryptedSecretStore(context)
             tasks.forEach { secrets.remove("download:${it.id}") }
-            deleteBookFiles(book,tasks)
+            deleteBookFiles(deleted,tasks)
         }
         } finally { ContentMutationGate.mutex.unlock() }
         }
@@ -675,7 +681,7 @@ class BookRepository(
      * 漫画的 filePath 是整章目录，需递归统计；同一路径只计一次。
      */
     suspend fun booksDiskBytes(books: List<Book>): Long = withContext(Dispatchers.IO) {
-        val taskDao = AppDatabase.getDatabase(context).downloadTaskDao()
+        val taskDao = (database ?: AppDatabase.getDatabase(context)).downloadTaskDao()
         val downloadsDir = File(context.filesDir, "downloads")
         val countedPaths = HashSet<String>()
         var total = 0L
@@ -688,6 +694,15 @@ class BookRepository(
         }
         runCatching {
             val tasks = taskDao.getAllTasksSync()
+            // A shared JPEG frees space only if every owner is part of this deletion.
+            val selected = books.distinctBy { it.id }.mapNotNull { it.customCoverUri }.groupingBy { it }.eachCount()
+            if (selected.isNotEmpty()) {
+                val references = bookDao.referencedCustomCovers().groupingBy { it }.eachCount()
+                val undo = com.example.transfer.ImportJournal.undoArtwork(context.filesDir)
+                selected.forEach { (path, count) ->
+                    if (count == references[path] && path !in undo) customCoverFile(context.filesDir, path)?.let(::addFile)
+                }
+            }
             for (book in books) {
                 addFile(File(book.filePath.removePrefix("file://")))
                 book.coverUri?.let { addFile(File(it.removePrefix("file://"))) }
@@ -748,6 +763,7 @@ class BookRepository(
             val uri=Uri.parse(raw)
             File(if(uri.scheme=="file") uri.path ?: raw else raw).canonicalPath
         }.getOrDefault(raw)
+        CustomCoverFiles.clean(context.filesDir, bookDao.referencedCustomCovers().toSet(), cutoff)
         val owned=books.map { path(it.filePath) }.toSet()
         val ownedCovers = books.mapNotNull { it.coverUri?.let(::path) }.toSet()
         File(root, "download_covers").listFiles().orEmpty()
@@ -785,7 +801,10 @@ class BookRepository(
     private suspend fun deleteBookFiles(book: Book,tasksForDeletion:List<com.example.download.DownloadTaskEntity>) {
         fun ownedFile(raw:String):File? {
             val file=resolveLocalBookUri(raw)?.path?.let { File(it).canonicalFile } ?: return null
-            return file.takeIf { it.canonicalPath.startsWith(context.filesDir.canonicalPath+File.separator) }
+            val privateRoot = context.filesDir.canonicalFile
+            val custom = File(privateRoot, "custom_covers")
+            return file.takeIf { it.path.startsWith(privateRoot.path + File.separator) &&
+                it != custom && !it.path.startsWith(custom.path + File.separator) }
         }
         // 0) EPUB 内嵌图片目录（[IMG:...] 占位符引用的本地图片）
         runCatching {
@@ -802,7 +821,7 @@ class BookRepository(
         book.coverUri?.let {
             runCatching {
                 val cf = ownedFile(it) ?: return@runCatching
-                if (cf.exists()) cf.delete()
+                if (cf.isFile && !bookDao.referencesOriginalCover(it, cf.path, Uri.fromFile(cf).toString())) cf.delete()
             }
         }
         // 3) 对应的下载任务记录 + downloads 目录文件

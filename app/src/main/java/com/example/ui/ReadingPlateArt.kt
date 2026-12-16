@@ -259,7 +259,7 @@ private fun Canvas.roxyStamp(context: Context, fonts: ShelfCoverFonts) {
     restore()
 }
 
-private val coverRoots = setOf("comic_covers", "epub_covers", "fb2_covers", "mobi_covers", "download_covers")
+private val coverRoots = setOf("comic_covers", "epub_covers", "fb2_covers", "mobi_covers", "download_covers", "custom_covers")
 
 /** Only decode regular artwork copied by our importers. Never open a history URL,
  * content provider, arbitrary absolute path, or an oversized decompression target. */
@@ -270,6 +270,8 @@ internal fun privatePlateCover(context: Context, path: String?): Bitmap? {
         val parent = file.parentFile ?: return null
         if (parent.parentFile != context.filesDir.canonicalFile || parent.name !in coverRoots ||
             !file.isFile || file.length() !in 1L..32_000_000L) return null
+        if (parent.name == "custom_covers" &&
+            com.example.data.customCoverFile(context.filesDir, path)?.canonicalFile != file) return null
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, options)
         if (options.outWidth <= 0 || options.outHeight <= 0) return null

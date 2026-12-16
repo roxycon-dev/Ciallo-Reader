@@ -62,6 +62,38 @@ class FavoriteCoverTest {
         assertNull(favoriteCoverData("", ""))
     }
 
+    @Test fun archiveFavoriteProjectionKeepsItsOriginalAndIndependentIdentity() {
+        val row = com.example.data.favorite.FavoriteEntity(
+            "source", "series", "Work", author = "Author", coverUrl = "https://example.test/original",
+            localThumbPath = "/thumb.jpg", customCoverPath = "/my.jpg",
+        )
+        val item = com.example.data.favorite.FavoriteItem(row, downloadedChapters = 3)
+        val card = item.asShelfBook()
+        assertTrue(card.id < 0)
+        assertEquals(3, card.totalChapters)
+        assertEquals("/my.jpg", card.effectiveCoverUri)
+        assertEquals("/thumb.jpg", card.coverUri)
+        assertEquals(card.id, item.copy(favorite = row.copy(customCoverPath = null)).asShelfBook().id)
+        assertEquals("/thumb.jpg", item.copy(favorite = row.copy(customCoverPath = null)).asShelfBook().effectiveCoverUri)
+    }
+
+    @Test fun customPathPrecedesThumbnailAndFallsBackWithoutDroppingTheOriginal() {
+        val thumb = File.createTempFile("thumb", ".jpg", context.cacheDir)
+        val custom = File.createTempFile("custom", ".jpg", context.cacheDir)
+        val remote = "https://example.test/source.jpg"
+        try {
+            thumb.writeBytes(byteArrayOf(1))
+            assertEquals(thumb.path, favoriteCoverData(thumb.path, remote, custom = custom.path))
+            custom.writeBytes(byteArrayOf(2))
+            assertEquals(custom.path, favoriteCoverData(thumb.path, remote, custom = custom.path))
+            assertEquals(thumb.path, favoriteCoverData(thumb.path, remote))
+        } finally {
+            custom.delete()
+            thumb.delete()
+        }
+        assertEquals(remote, favoriteCoverData(thumb.path, remote, custom = custom.path))
+    }
+
     @Test fun sourceHeadersReachTheActualCoverImageRequest() = imageLoad {
         val source = object : ComicSource, BookSource by MockBookSource(context) {
             override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<com.example.source.ComicChapter>())

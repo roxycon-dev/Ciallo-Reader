@@ -19,7 +19,9 @@ internal object ReadingRecordMetadata {
             put("title", book.title)
             put("sourceId", book.sourceId)
             put("comicId", book.comicId?.takeIf { it.isNotBlank() } ?: book.id)
-            put("cover", book.cover.orEmpty())
+            // A custom image belongs to the live book/favorite, not to this cache:
+            // restore, relock, delete and undo must never leave a stale artwork URL.
+            put("cover", book.cover?.takeUnless { "/custom_covers/" in it }.orEmpty())
             put("author", book.author)
         }.toString()
         preferences(context).edit().apply {

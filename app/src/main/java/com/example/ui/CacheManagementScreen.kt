@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,7 +113,8 @@ private val COVER_DIRS = listOf("comic_covers", "epub_covers", "fb2_covers", "mo
  */
 @Composable
 fun CacheManagementScreen(
-    onBack: () -> Unit
+    onClearCustomCovers: (suspend () -> Unit)? = null,
+    onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -191,7 +193,7 @@ fun CacheManagementScreen(
         "appdata" -> listOf("databases", "shared_prefs", "no_backup").map { File(context.dataDir, it) }
         "other" -> {
             val knownDirs = setOf("downloads", "imports", "epub_images", "mobi_images", "fb2_images",
-                "docx_images", "js_sources", "manga_translate_models", "mangajanai") + COVER_DIRS
+                "docx_images", "js_sources", "manga_translate_models", "mangajanai", CUSTOM_COVER_ROW) + COVER_DIRS
             val fileRemainder = context.filesDir.listFiles()?.filter { f ->
                 f.name !in knownDirs && !f.name.startsWith("comics_") &&
                     f.name != "custom_font.ttf" && f.name != "novel_reader_backup.json" &&
@@ -214,6 +216,7 @@ fun CacheManagementScreen(
     // share_temp 保留 15 分钟内的文件（分享面板里停留或目标应用冷启动都可能超过几分钟）；
     // epub_* 解压目录内最近 2 分钟仍有文件更新的说明可能正在导入
     fun clearTargets(key: String) {
+        require(key != CUSTOM_COVER_ROW)
         val now = System.currentTimeMillis()
         when (key) {
             "temp" -> context.cacheDir.listFiles()?.forEach { f ->
@@ -240,6 +243,11 @@ fun CacheManagementScreen(
                 val freed = withContext(Dispatchers.IO) {
                     // 快照可能过期，删除前现场复核；-1 表示因下载进行中放弃本次删除
                     if (hasActiveWrite(key)) return@withContext -1L
+                    if (key == CUSTOM_COVER_ROW) {
+                        val before = customCoverStorage(context.filesDir).size
+                        withContext(Dispatchers.Main.immediate) { checkNotNull(onClearCustomCovers).invoke() }
+                        return@withContext (before - customCoverStorage(context.filesDir).size).coerceAtLeast(0L)
+                    }
                     val before = targetsFor(key).sumOf { measuredStorageBytes(it) }
                     runCatching { clearTargets(key) }
                     val after = targetsFor(key).sumOf { measuredStorageBytes(it) }
@@ -252,6 +260,12 @@ fun CacheManagementScreen(
                     else -> tr("没有可释放的内容")
                 }
                 if (msg.isNotEmpty()) AppToast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                scanTrigger++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (key != CUSTOM_COVER_ROW) throw failure
+                AppToast.makeText(context, tr("清理失败，请确认已解锁相关分类和收藏后重试"), Toast.LENGTH_SHORT).show()
                 scanTrigger++
             } finally {
                 isClearing = false
@@ -328,7 +342,7 @@ fun CacheManagementScreen(
 
                 // filesDir 中未归类的杂项（历史遗留示例数据等），归入「其他」让总数自洽
                 filesDir.listFiles()?.forEach { f ->
-                    val known = (f.isDirectory && (f.name == "downloads" || f.name == "imports" || f.name in setOf("epub_images", "mobi_images", "fb2_images", "docx_images") || f.name.startsWith("comics_") || f.name in COVER_DIRS || f.name == "js_sources" || (f.name == "manga_translate_models" || f.name == "mangajanai"))) ||
+                    val known = (f.isDirectory && (f.name == "downloads" || f.name == "imports" || f.name in setOf("epub_images", "mobi_images", "fb2_images", "docx_images") || f.name.startsWith("comics_") || f.name in COVER_DIRS || f.name == CUSTOM_COVER_ROW || f.name == "js_sources" || (f.name == "manga_translate_models" || f.name == "mangajanai"))) ||
                         (f.isFile && (f.name == "custom_font.ttf" || f.name == "novel_reader_backup.json" || f.name.startsWith("custom_poster_") || f.name.startsWith("custom_app_bg_")))
                     if (!known) other += measuredStorageBytes(f)
                 }
@@ -390,6 +404,7 @@ fun CacheManagementScreen(
                 rows += StorageRow("comics", "离线漫画", "已下载的漫画页面与封面，属于你的离线内容", comicsSize, 1, true,
                     tr("已下载的漫画页会被删除，之后无法离线阅读。") + activeComicTip,
                     if (comicDirs.isNotEmpty()) tr("共 %d 个目录").format(comicDirs.size) else null)
+                rows += customCoverStorage(filesDir).copy(deletable = onClearCustomCovers != null)
                 rows += StorageRow("covers", "封面图片", "书籍与漫画的封面图，删除后无法自动恢复", coversSize, 1, true,
                     "书架封面将显示为空白，重新导入对应书籍后才能恢复。")
                 rows += StorageRow("webview", "网页浏览数据", "网页书源的浏览器数据，删除后需重新登录书源网站", webviewSize, 1, true,
@@ -499,7 +514,7 @@ fun CacheManagementScreen(
                             clearLabel,
                             onClick = { clearAllCache() },
                             enabled = !isScanning && !isClearing && cacheTotal > 0,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("storage-clear-cache"),
                             selected = true,
                             wenkuSymbol = WenkuSymbol.Delete,
                         )
@@ -523,7 +538,7 @@ fun CacheManagementScreen(
             val columns = if (maxWidth >= 720.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
             LazyVerticalGrid(
                 columns = GridCells.Fixed(if (split && maxWidth < 1024.dp) 1 else columns),
-                modifier = Modifier.widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize().paperOverscroll(),
+                modifier = Modifier.testTag("storage-grid").widthIn(max = if (columns == 2) 1120.dp else AdaptiveSpec.pageContentMaxWidth).fillMaxSize().paperOverscroll(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 24.dp)
@@ -559,7 +574,11 @@ fun CacheManagementScreen(
                                 modifier = Modifier.fillMaxWidth().wenkuPagePart(headerIndex + 1 + index)
                                     .then(if (reduceMotion) Modifier else Modifier.animateContentSize(
                                         spring(stiffness = Spring.StiffnessMediumLow))),
-                                onClick = if (hasDetails) ({ detailRow = row }) else null,
+                                onClick = when {
+                                    row.key == CUSTOM_COVER_ROW && row.deletable && !isScanning && !isClearing -> ({ confirmRow = row })
+                                    hasDetails -> ({ detailRow = row })
+                                    else -> null
+                                },
                             ) {
                                 Row(
                                     Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 9.dp),
@@ -567,7 +586,7 @@ fun CacheManagementScreen(
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            row.name,
+                                            if (row.key == CUSTOM_COVER_ROW) "${row.name} · ${row.countLabel}" else row.name,
                                             fontWeight = FontWeight.SemiBold, fontSize = 15.sp
                                         )
                                         Text(row.desc, fontSize = 12.sp, maxLines = 1,

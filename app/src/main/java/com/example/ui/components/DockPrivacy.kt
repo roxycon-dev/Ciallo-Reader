@@ -77,16 +77,23 @@ internal enum class DockCovers {
         if (allowed(book.cover)) book else book.copy(cover = null)
 
     fun shelf(books: List<Book>): List<Book> =
-        if (this == Normal || books.all { allowed(it.coverUri) }) books
-        else books.map { if (allowed(it.coverUri)) it else it.copy(coverUri = null) }
+        if (this == Normal || books.all { allowed(it.coverUri) && allowed(it.customCoverUri) }) books
+        else books.map { book ->
+            if (allowed(book.coverUri) && allowed(book.customCoverUri)) book
+            else book.copy(
+                coverUri = book.coverUri?.takeIf(::allowed),
+                customCoverUri = book.customCoverUri?.takeIf(::allowed),
+            )
+        }
 
     fun favorites(items: List<FavoriteItem>): List<FavoriteItem> =
         if (this == Normal) items else items.map { item ->
             val entry = item.favorite
-            if (allowed(entry.coverUrl) && allowed(entry.localThumbPath)) item
+            if (allowed(entry.coverUrl) && allowed(entry.localThumbPath) && allowed(entry.customCoverPath)) item
             else item.copy(favorite = entry.copy(
                 coverUrl = entry.coverUrl?.takeIf(::allowed),
                 localThumbPath = entry.localThumbPath?.takeIf(::allowed),
+                customCoverPath = entry.customCoverPath?.takeIf(::allowed),
             ))
         }
 

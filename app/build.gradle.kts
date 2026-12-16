@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 294
-    versionName = "1.7.6"
+    versionCode = 295
+    versionName = "1.7.7"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -274,6 +274,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation("androidx.exifinterface:exifinterface:1.3.7")
   implementation(libs.jsoup)
   implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
   implementation("org.commonmark:commonmark:0.24.0")

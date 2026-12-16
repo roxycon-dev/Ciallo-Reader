@@ -76,7 +76,7 @@ internal fun readingPlate(
 
 internal data class PlateCover(val bookId: Int, val title: String, val path: String?)
 
-private fun publicPlateCategories(categories: List<CategoryEntity>): Set<String> {
+internal fun publicPlateCategories(categories: List<CategoryEntity>): Set<String> {
     val ids = categories.groupingBy { it.id }.eachCount()
     return categories.groupBy { it.name }.filterValues { group ->
         group.singleOrNull()?.let {
@@ -105,7 +105,7 @@ internal fun livePlateEligibility(model: MainViewModel, shown: List<Book>): Flow
                 val old = prior[book.id]?.singleOrNull() ?: continue
                 if (book.id !in kept || counts[book.id] != 1 || book.category !in groups) continue
                 if (old.category != book.category || old.title != book.title) continue
-                if (old.coverUri != null && old.coverUri != book.coverUri) continue
+                if (old.effectiveCoverUri != null && old.effectiveCoverUri != book.effectiveCoverUri) continue
                 add(book.id)
             }
         }
@@ -130,7 +130,7 @@ internal fun plateCoverChoices(
     }
     return seconds.entries.sortedByDescending { it.value }.take(5).map { (id, _) ->
         val book = byId.getValue(id).single()
-        PlateCover(id, book.title, book.coverUri)
+        PlateCover(id, book.title, book.effectiveCoverUri)
     }
 }
 

@@ -31,6 +31,8 @@ import com.example.source.js.JsCookieJar
 import com.example.source.js.JsImageProcessor
 import com.example.ui.components.AppLiquidButton
 import com.example.ui.components.ChasingDots
+import com.example.ui.cover.CoverSource
+import com.example.ui.cover.LocalBookCoverEditor
 import com.example.ui.comic.ComicPageRef
 import com.example.ui.comic.ComicReaderCore
 import com.example.ui.comic.ComicTocEntry
@@ -80,6 +82,8 @@ fun OnlineComicReaderScreen(
     /** 神回上下文（null = 该场景不启用神回；由 MainActivity 用 sourceId::comicId 组装） */
     godContext: com.example.god.GodMomentContext? = null,
     onGodMomentSaved: ((com.example.god.GodMomentEntity) -> Unit)? = null,
+    sourceId: String? = null,
+    comicId: String? = null,
 ) {
     // 在线阅读计时：只在 App 前台 + 屏幕亮着时累计
     ReadingTimerEffect(
@@ -197,6 +201,7 @@ fun OnlineComicReaderScreen(
                         )
                     }
                 }
+                val editor = LocalBookCoverEditor.current
                 val godBinding = com.example.god.rememberGodMomentBinding(
                     ctx = godContext?.copy(remoteLoader = imageLoader),
                     pages = godPages,
@@ -223,6 +228,17 @@ fun OnlineComicReaderScreen(
                             onPageChanged(currentPageIndex, pages.size, unread)
                         },
                         onGodMoment = godBinding.onOpenCurrent,
+                        onPageCover = if (!sourceId.isNullOrBlank() && !comicId.isNullOrBlank() &&
+                            editor.canOpenOnline(sourceId, comicId)) ({ raw ->
+                            val page = godPages.getOrNull(raw)
+                            if (page != null && editor.canOpenOnline(sourceId, comicId)) {
+                                // Use the same Referer, source headers, decoder and cache as the reader.
+                                editor.openOnline(sourceId, comicId, CoverSource.image { edge ->
+                                    if (android.net.Uri.parse(page.source).scheme !in setOf("https", "http")) null
+                                    else com.example.god.GodCoverEngine.loadPage(context, page, edge, imageLoader)
+                                })
+                            }
+                        }) else null,
                     )
                 }
                 com.example.god.GodMomentHost(

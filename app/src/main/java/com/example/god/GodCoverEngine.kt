@@ -16,6 +16,8 @@ import coil.request.ImageRequest
 import coil.request.CachePolicy
 import coil.request.SuccessResult
 import com.example.ui.comic.ComicLoadLocks
+import com.example.ui.cover.CustomCoverEngine
+import com.example.ui.cover.CoverSource as PickerSource
 import com.example.ui.comic.ComicStreamPreview
 import com.example.ui.comic.comicRemoteCacheKey
 import kotlinx.coroutines.CancellationException
@@ -123,24 +125,7 @@ object GodCoverEngine {
         context: Context,
         uri: Uri,
         maxEdge: Int = DECODE_MAX_EDGE,
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        try {
-            val resolver = context.contentResolver
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            ensureActive()
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxEdge)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-    }
+    ): Bitmap? = CustomCoverEngine.load(context, PickerSource.uri(uri), maxEdge)
 
     private fun decodeLocal(path: String, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -297,10 +282,11 @@ object GodCoverEngine {
         cropped: Bitmap,
         outW: Int = COVER_W,
         outH: Int = COVER_H,
+        backgroundPaper: Int? = null,
     ): Bitmap = withContext(Dispatchers.Default) {
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         try {
-            renderCover(Canvas(out), cropped, outW, outH)
+            renderCover(Canvas(out), cropped, outW, outH, backgroundPaper)
             ensureActive()
             out
         } catch (failure: Throwable) {
@@ -309,14 +295,19 @@ object GodCoverEngine {
         }
     }
 
-    private fun renderCover(canvas: Canvas, cropped: Bitmap, outW: Int, outH: Int) {
+    private fun renderCover(canvas: Canvas, cropped: Bitmap, outW: Int, outH: Int, backgroundPaper: Int?) {
         // createBitmap/createScaledBitmap may return their input unchanged. A
         // borrowed reader/Coil bitmap must never be recycled as temporary scratch.
         val bg = centerCrop(cropped, outW, outH)
         val blurred = try {
             val smallW = max(2, outW / BLUR_DOWNSCALE)
             val smallH = max(2, outH / BLUR_DOWNSCALE)
-            val small = Bitmap.createScaledBitmap(bg, smallW, smallH, true)
+            val small = if (backgroundPaper == null) Bitmap.createScaledBitmap(bg, smallW, smallH, true)
+            else Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888).also { paper ->
+                paper.eraseColor(backgroundPaper)
+                Canvas(paper).drawBitmap(bg, null, RectF(0f, 0f, smallW.toFloat(), smallH.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG))
+            }
             try {
                 val radius = max(2, (min(outW, outH) * BLUR_RADIUS_RATIO / BLUR_DOWNSCALE).roundToInt())
                 fastBlur(small, radius)
@@ -349,15 +340,22 @@ object GodCoverEngine {
         )
         val corner = min(outW, outH) * CORNER_RATIO
 
-        // 阴影层：先画一个带 shadowLayer 的圆角矩形打底（随后被图片完全覆盖）
+        val path = Path().apply { addRoundRect(dst, corner, corner, Path.Direction.CW) }
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.TRANSPARENT
-            setShadowLayer(SHADOW_BLUR, 0f, SHADOW_DY, Color.argb((SHADOW_ALPHA * 255).roundToInt(), 0, 0, 0))
+            color = if (backgroundPaper == null) Color.TRANSPARENT else Color.BLACK
+            val factor = if (backgroundPaper == null) 1f else outW.toFloat() / COVER_W
+            setShadowLayer(SHADOW_BLUR * factor, 0f, SHADOW_DY * factor,
+                Color.argb((SHADOW_ALPHA * 255).roundToInt(), 0, 0, 0))
+        }
+        canvas.save()
+        // Custom covers can be transparent PNGs: shadow the outside of the frame only.
+        // DIFFERENCE works from API 24 and leaves the blurred background visible inside.
+        if (backgroundPaper != null) {
+            @Suppress("DEPRECATION")
+            canvas.clipPath(path, android.graphics.Region.Op.DIFFERENCE)
         }
         canvas.drawRoundRect(dst, corner, corner, shadowPaint)
-        shadowPaint.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-
-        val path = Path().apply { addRoundRect(dst, corner, corner, Path.Direction.CW) }
+        canvas.restore()
         canvas.save()
         canvas.clipPath(path)
         canvas.drawBitmap(cropped, null, dst, Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true })

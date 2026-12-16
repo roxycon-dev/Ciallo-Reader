@@ -26,12 +26,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** A removed thumbnail must not hide a still usable online cover. */
-internal fun favoriteCoverData(local: String?, remote: String?, skipLocal: Boolean = false): String? {
-    if (!skipLocal && !local.isNullOrBlank()) {
-        if (local.startsWith("content://")) return local
-        val file = File(local.removePrefix("file://"))
-        if (file.isFile && file.canRead() && file.length() > 0) return local
+internal fun favoriteCoverData(
+    local: String?, remote: String?, skipLocal: Boolean = false, custom: String? = null,
+): String? {
+    fun usable(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        if (path.startsWith("content://")) return true
+        val file = File(path.removePrefix("file://"))
+        return file.isFile && file.canRead() && file.length() > 0
     }
+    if (usable(custom)) return custom
+    if (!skipLocal && usable(local)) return local
     return remote?.takeIf { it.isNotBlank() }
 }
 
@@ -54,16 +59,20 @@ internal fun FavoriteCover(
     local: String?, remote: String?, sourceId: String, source: BookSource?,
     title: String, modifier: Modifier, author: String = "",
     onImage: ((androidx.compose.ui.graphics.ImageBitmap?) -> Unit)? = null,
-) {
+    custom: String? = null,
+) = androidx.compose.runtime.key(custom, local, remote, source) {
     val context = LocalContext.current
-    var skipLocal by remember(local, remote) { mutableStateOf(false) }
-    var attempt by remember(local, remote, source) { mutableStateOf(0) }
-    var failed by remember(local, remote, source) { mutableStateOf(false) }
-    var request by remember(local, remote, source) { mutableStateOf<ImageRequest?>(null) }
-    var missing by remember(local, remote, source) { mutableStateOf(false) }
+    var skipCustom by remember { mutableStateOf(false) }
+    var skipLocal by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    var request by remember { mutableStateOf<ImageRequest?>(null) }
+    var missing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(local, remote, source, skipLocal, attempt) {
-        val data = withContext(Dispatchers.IO) { favoriteCoverData(local, remote, skipLocal) }
+    LaunchedEffect(skipCustom, skipLocal, attempt) {
+        val data = withContext(Dispatchers.IO) {
+            favoriteCoverData(local, remote, skipLocal, custom.takeUnless { skipCustom })
+        }
         request = data?.let {
             try {
                 favoriteCoverRequest(context, it, source, attempt)
@@ -79,33 +88,36 @@ internal fun FavoriteCover(
     LaunchedEffect(failed) {
         if (!failed) return@LaunchedEffect
         val data = request?.data?.toString().orEmpty()
-        if (!data.startsWith("http://") && !data.startsWith("https://")) {
+        if (data == custom && !skipCustom) {
+            skipCustom = true
+        } else if (!data.startsWith("http://") && !data.startsWith("https://")) {
             skipLocal = true
         } else if (attempt < 2) {
             delay(500L * (attempt + 1))
             attempt++
         } else {
-             missing = true
-         }
+            missing = true
+        }
         failed = false
     }
     if (missing) {
         Box(modifier) { EditorialCover(title, author, "BOOK", onImage) }
-        return
+    } else {
+        if (request == null) androidx.compose.runtime.SideEffect { onImage?.invoke(null) }
+        request?.let {
+            AsyncImage(
+                model = it,
+                imageLoader = if (sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else GenericCoverLoader.get(context),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = modifier,
+                onSuccess = { result ->
+                    onImage?.invoke((result.result.drawable as? android.graphics.drawable.BitmapDrawable)
+                        ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap())
+                },
+                onError = { onImage?.invoke(null); failed = true },
+            )
+        }
     }
-    if (request == null) androidx.compose.runtime.SideEffect { onImage?.invoke(null) }
-    request?.let {
-        AsyncImage(
-            model = it,
-            imageLoader = if (sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else GenericCoverLoader.get(context),
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
-            modifier = modifier,
-            onSuccess = { result ->
-                onImage?.invoke((result.result.drawable as? android.graphics.drawable.BitmapDrawable)
-                    ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap())
-            },
-            onError = { onImage?.invoke(null); failed = true },
-        )
-    }
+    Unit
 }

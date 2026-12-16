@@ -529,12 +529,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (hiddenIds.isEmpty()) books else books.filter { it.id !in hiddenIds }
     }
         .map { books ->
+            // Paths are immutable, but a deleted/replaced backup must not leave a
+            // permanent positive hit. A whole comic shares one stat per emission.
+            val custom = HashMap<String, Boolean>()
             books.map { book ->
-                val key = book.coverUri
-                val valid = !key.isNullOrEmpty() && coverValidCache.getOrPut(key) {
-                    java.io.File(key.removePrefix("file://")).exists()
+                val path = book.customCoverUri?.takeIf { key ->
+                    custom.getOrPut(key) {
+                        customCoverFile(application.filesDir, key)?.let { it.isFile && it.length() > 0L } == true
+                    }
                 }
-                if (valid == book.isCoverValid) book else book.copy(isCoverValid = valid)
+                val key = book.coverUri
+                val valid = path != null || (!key.isNullOrBlank() && coverValidCache.getOrPut(key) {
+                    java.io.File(key.removePrefix("file://")).exists()
+                })
+                if (valid == book.isCoverValid && path == book.customCoverUri) book
+                else book.copy(customCoverUri = path, isCoverValid = valid)
             }
         }
         .flowOn(kotlinx.coroutines.Dispatchers.IO)
@@ -833,8 +842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveBookToCategory(book: Book, newCategory: String) {
         viewModelScope.launch {
-            val updated = book.copy(category = newCategory)
-            database.bookDao().updateBook(updated)
+            database.bookDao().moveBookCategory(book.id, book.filePath, book.addedTime, newCategory)
         }
     }
 
@@ -863,7 +871,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         reportName(name)
                         val book = repository.importBookFromUri(uri, name).getOrThrow()
                         if (normalizedCategory != book.category) {
-                            database.bookDao().updateBook(book.copy(category = normalizedCategory))
+                            database.bookDao().moveBookCategory(book.id, book.filePath, book.addedTime, normalizedCategory)
                         }
                     }
                 }
@@ -1181,6 +1189,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _favoritesProtected = MutableStateFlow(prefs.favoritesProtected)
     val favoritesProtected: StateFlow<Boolean> = _favoritesProtected.asStateFlow()
+
+    internal val customCovers by lazy {
+        CustomCoverRepository(application, database) {
+            CoverAccess(
+                privacyEnabled = privacyModeEnabled.value,
+                unlockedCategoryIds = unlockedCategoryIds.value,
+                favoritesLocked = privacyModeEnabled.value && favoritesProtected.value && !favoritesUnlocked.value,
+                hiddenBookIds = pendingBookDeletions.hiddenSnapshot(),
+            )
+        }
+    }
+
+    internal suspend fun clearAllCustomCovers() {
+        customCovers.clearAll()
+        coverValidCache.clear()
+    }
 
     fun setFavoritesProtected(enabled: Boolean) {
         _favoritesUnlocked.value = false

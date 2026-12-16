@@ -255,7 +255,8 @@ internal class StyledTextBuilder {
 
 internal fun compatibleReaderColumns(table: String, actual: Set<String>, expected: Set<String>): Boolean {
     val optional = when (table) {
-        "books" -> setOf("comicChapterId", "comicChapterIndex", "comicVolume", "comicChapterTitle", "comicWorkTitle")
+        "books" -> setOf("comicChapterId", "comicChapterIndex", "comicVolume", "comicChapterTitle", "comicWorkTitle", "customCoverUri")
+        "favorites" -> setOf("customCoverPath")
         "chapters" -> setOf("formatting", "writingMode")
         "highlights" -> setOf("startOffset", "endOffset", "markStyle")
         else -> emptySet()

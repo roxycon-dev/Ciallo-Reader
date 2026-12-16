@@ -71,7 +71,7 @@ internal fun visibleListeningTarget(
     val id = session.key.removePrefix("local:").toIntOrNull() ?: return null
     val book = books.firstOrNull { it.id == id && !it.isComic } ?: return null
     if (privacy && publication?.allowsLocal(id, comic = false) != true) return null
-    return ListeningTarget(session.key, book.title, book.author, book.coverUri.takeIf { book.isCoverValid }, local = book)
+    return ListeningTarget(session.key, book.title, book.author, book.effectiveCoverUri.takeIf { book.isCoverValid }, local = book)
 }
 
 internal fun miniRouteAllowed(route: String?): Boolean = when (route) {
