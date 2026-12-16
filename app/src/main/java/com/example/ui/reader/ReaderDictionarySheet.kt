@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.example.data.DictionaryResult
 import com.example.data.MissingMdxCompanionException
+import com.example.data.StarDictIndexTooLargeException
 import com.example.data.OfflineDictionary
 import com.example.data.UnsupportedMdx
 import com.example.data.UnsupportedMdxException
@@ -81,6 +82,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                 throw cancelled
             } catch (failure: Exception) {
                 error = when (failure) {
+                    is StarDictIndexTooLargeException -> "StarDict 主词条最多 400 万条，单个索引解压后不能超过 256 MiB。"
                     is MissingMdxCompanionException -> "MDD 是配套资源，请同时选择同名的 MDX；目前只导入文字释义。"
                     is UnsupportedMdxException -> when (failure.reason) {
                         UnsupportedMdx.Version -> "此 MDX 版本不受支持，目前支持 MDict 1.x 和 2.x。"

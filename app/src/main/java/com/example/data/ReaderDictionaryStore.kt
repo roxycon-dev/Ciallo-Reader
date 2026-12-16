@@ -15,11 +15,14 @@ import java.util.Locale
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal class StarDictIndexTooLargeException : IllegalArgumentException()
 internal class MissingMdxCompanionException : IllegalArgumentException()
 
 internal data class OfflineDictionary(val id: String, val name: String, val enabled: Boolean)
@@ -137,6 +140,7 @@ internal class ReaderDictionaryStore(context: Context) {
                     archive.delete()
                 }
             }
+            ensureActive()
             for ((stage, destination) in staged) {
                 check(stage.renameTo(destination))
                 committed.add(destination)
@@ -196,7 +200,7 @@ internal class ReaderDictionaryStore(context: Context) {
     private fun isStandaloneDictionary(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("mdx", "mobi", "prc")
 
-    private fun installStandalone(stage: File, name: String, input: InputStream) {
+    private fun CoroutineScope.installStandalone(stage: File, name: String, input: InputStream) {
         val source = File(stage, "source").also { copyBounded(input, it, MAX_DATA) }
         val temporary = File(stage, "decoded")
         var title = ""
@@ -239,7 +243,7 @@ internal class ReaderDictionaryStore(context: Context) {
         temporary.delete()
     }
 
-    private fun install(stage: File, displayName: String, sources: Map<String, () -> InputStream>) {
+    private fun CoroutineScope.install(stage: File, displayName: String, sources: Map<String, () -> InputStream>) {
         val infoName = displayName.lowercase(Locale.ROOT)
         val stem = infoName.dropLast(4)
         val metadata = sources.getValue(infoName).invoke().use {
@@ -257,7 +261,10 @@ internal class ReaderDictionaryStore(context: Context) {
         val offsetBits = metadata["idxoffsetbits"]?.toInt() ?: 32
         require(offsetBits == 32 || offsetBits == 64)
         val expected = metadata.getValue("wordcount").toInt()
-        require(expected in 1..MAX_ENTRIES)
+        require(expected > 0)
+        if (expected > MAX_STARDICT_ENTRIES) throw StarDictIndexTooLargeException()
+        val aliases = metadata["synwordcount"]?.toInt() ?: 0
+        require(aliases in 0..MAX_ENTRIES)
         val type = metadata["sametypesequence"].orEmpty()
         require(type.length <= 32 && type.all { it in 'A'..'Z' || it in 'a'..'z' })
         val data = File(stage, "definitions")
@@ -266,32 +273,21 @@ internal class ReaderDictionaryStore(context: Context) {
             db.beginTransaction()
             try {
                 db.execSQL("CREATE TABLE entries (id INTEGER PRIMARY KEY, lemma TEXT NOT NULL, word TEXT NOT NULL, offset INTEGER NOT NULL, length INTEGER NOT NULL)")
-                db.compileStatement("INSERT INTO entries VALUES (?, ?, ?, ?, ?)").use { add ->
-                    asset(sources, "$stem.idx", "$stem.idx.gz").use { stream ->
-                        DataInputStream(stream.buffered()).use { index ->
-                            repeat(expected) { id ->
-                                val word = readWord(index)
-                                val offset = if (offsetBits == 64) index.readLong() else index.readInt().toLong() and 0xffffffffL
-                                val length = index.readInt()
-                                require(offset >= 0 && length in 1..MAX_DEFINITION && offset <= data.length() - length)
-                                add.bindLong(1, id.toLong())
-                                add.bindString(2, dictionaryKey(word))
-                                add.bindString(3, word)
-                                add.bindLong(4, offset)
-                                add.bindLong(5, length.toLong())
-                                add.executeInsert()
-                            }
-                            require(index.read() == -1)
-                        }
+                // Index incrementally: a final sort of millions of lemmas can exhaust temporary storage.
+                db.execSQL("CREATE INDEX lemma_index ON entries (lemma)")
+                val dataSize = data.length()
+                asset(sources, "$stem.idx", "$stem.idx.gz").use { stream ->
+                    DataInputStream(stream.buffered()).use { index ->
+                        insertStarDictEntries(db, index, expected, offsetBits, dataSize)
                     }
                 }
-                val aliases = metadata["synwordcount"]?.toInt() ?: 0
-                require(aliases in 0..MAX_ENTRIES)
                 if (aliases > 0) {
                     db.compileStatement("INSERT INTO entries (lemma, word, offset, length) SELECT ?, ?, offset, length FROM entries WHERE id = ?").use { add ->
                         DataInputStream(requireNotNull(sources["$stem.syn"]).invoke().buffered()).use { index ->
+                            val words = StarDictWords(index, 4)
                             repeat(aliases) {
-                                val word = readWord(index)
+                                ensureActive()
+                                val word = words.next()
                                 val id = index.readInt()
                                 require(id in 0 until expected)
                                 add.bindString(1, dictionaryKey(word))
@@ -303,7 +299,7 @@ internal class ReaderDictionaryStore(context: Context) {
                         }
                     }
                 }
-                db.execSQL("CREATE INDEX lemma_index ON entries (lemma)")
+                ensureActive()
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -311,6 +307,38 @@ internal class ReaderDictionaryStore(context: Context) {
         }
         File(stage, "type").writeText(type)
         File(stage, "name").writeText(metadata["bookname"]?.take(160)?.ifBlank { displayName.dropLast(4) } ?: displayName.dropLast(4))
+    }
+
+    private fun CoroutineScope.insertStarDictEntries(
+        db: SQLiteDatabase, index: DataInputStream, expected: Int, offsetBits: Int, dataSize: Long,
+    ) {
+        val words = StarDictWords(index, if (offsetBits == 64) 12 else 8)
+        var id = 0
+        // Reuse one statement for all full batches and at most one for the tail.
+        while (id < expected) {
+            val rows = minOf(STARDICT_BATCH, expected - id)
+            val values = List(rows) { "(?, ?, ?, ?, ?)" }.joinToString(",")
+            db.compileStatement("INSERT INTO entries VALUES $values").use { add ->
+                repeat((expected - id) / rows) {
+                    ensureActive()
+                    repeat(rows) { row ->
+                        val word = words.next()
+                        val offset = if (offsetBits == 64) index.readLong() else index.readInt().toLong() and 0xffffffffL
+                        val length = index.readInt()
+                        require(offset >= 0 && length in 1..MAX_DEFINITION && offset <= dataSize - length)
+                        val base = row * 5
+                        add.bindLong(base + 1, id.toLong())
+                        add.bindString(base + 2, dictionaryKey(word))
+                        add.bindString(base + 3, word)
+                        add.bindLong(base + 4, offset)
+                        add.bindLong(base + 5, length.toLong())
+                        id++
+                    }
+                    add.execute()
+                }
+            }
+        }
+        require(index.read() == -1)
     }
 
     private fun asset(sources: Map<String, () -> InputStream>, plain: String, compressed: String): InputStream {
@@ -336,7 +364,7 @@ internal class ReaderDictionaryStore(context: Context) {
 
     private fun open(uri: Uri): InputStream = requireNotNull(resolver.openInputStream(uri))
 
-    private suspend fun <T> onDisk(action: () -> T): T = withContext(Dispatchers.IO) {
+    private suspend fun <T> onDisk(action: CoroutineScope.() -> T): T = withContext(Dispatchers.IO) {
         diskLock.withLock { action() }
     }
 
@@ -347,6 +375,9 @@ internal class ReaderDictionaryStore(context: Context) {
         private const val MAX_ARCHIVE_FILES = 2048
         private const val MAX_DATA = 256L * 1024 * 1024
         private const val MAX_ENTRIES = 1_000_000
+        // StarDict streams offsets into a separate file. Do not lift the MDX/MOBI or alias limits.
+        private const val MAX_STARDICT_ENTRIES = 4_000_000
+        private const val STARDICT_BATCH = 64
         private const val MAX_RESULTS = 40
         private const val MAX_DEFINITION = 128 * 1024
 
@@ -354,24 +385,32 @@ internal class ReaderDictionaryStore(context: Context) {
             SQLiteDatabase.openDatabase(File(folder, "index.db").path, null,
                 if (readOnly) SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.CREATE_IF_NECESSARY)
 
-        private fun readWord(input: DataInputStream): String {
-            val bytes = ByteArray(255)
-            for (index in bytes.indices) {
-                val byte = input.readUnsignedByte()
-                if (byte == 0) {
-                    require(index > 0)
-                    return String(bytes, 0, index, Charsets.UTF_8)
+        // Count the actual expanded bytes, including offset/length or synonym ID, not an untrusted .ifo size.
+        private class StarDictWords(private val input: DataInputStream, private val suffixBytes: Int) {
+            private val bytes = ByteArray(255)
+            private var remaining = MAX_DATA
+
+            fun next(): String {
+                for (index in bytes.indices) {
+                    val byte = input.readUnsignedByte()
+                    if (byte == 0) {
+                        require(index > 0)
+                        remaining -= index + 1 + suffixBytes
+                        if (remaining < 0) throw StarDictIndexTooLargeException()
+                        return String(bytes, 0, index, Charsets.UTF_8)
+                    }
+                    bytes[index] = byte.toByte()
                 }
-                bytes[index] = byte.toByte()
+                error("Invalid StarDict headword")
             }
-            error("Invalid StarDict headword")
         }
 
-        private fun copyBounded(input: InputStream, target: File, maxBytes: Long) {
+        private fun CoroutineScope.copyBounded(input: InputStream, target: File, maxBytes: Long) {
             target.outputStream().buffered().use { output ->
                 val buffer = ByteArray(32 * 1024)
                 var copied = 0L
                 while (true) {
+                    ensureActive()
                     val count = input.read(buffer)
                     if (count < 0) break
                     copied += count

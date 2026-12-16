@@ -5,6 +5,7 @@ import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.data.MissingMdxCompanionException
 import com.example.data.ReaderDictionaryStore
+import com.example.data.StarDictIndexTooLargeException
 import com.example.data.UnsupportedMdx
 import com.example.data.UnsupportedMdxException
 import java.io.ByteArrayOutputStream
@@ -87,6 +88,68 @@ class ReaderDictionaryImportDeviceTest {
         }
         store.import(listOf(uri(good)))
         assertTrue(store.lookup("fox").any { it.dictionary == "Rollback Fixture" })
+    }
+
+    @Test fun streamsStarDictAcrossMillionEntryBoundary() = fixture { folder, store, uri ->
+        // A complete nested ZIP with a partial final batch, generated without bundling dictionary data.
+        val count = 1_000_001
+        val archive = File(folder, "large.zip")
+        ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry("nested/probe.ifo"))
+            zip.write(("StarDict's dict ifo file\nversion=2.4.2\nwordcount=$count\n" +
+                "bookname=Large Fixture\nsametypesequence=m\nsynwordcount=1\n").toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("nested/probe.dict"))
+            zip.write("ab".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("nested/probe.idx"))
+            val index = DataOutputStream(zip.buffered())
+            repeat(count) { id ->
+                index.writeBytes("term" + (10_000_000 + id))
+                index.writeByte(0)
+                index.writeInt(id % 2)
+                index.writeInt(1)
+            }
+            index.flush()
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("nested/probe.syn"))
+            index.writeBytes("tail")
+            index.writeByte(0)
+            index.writeInt(count - 1)
+            index.flush()
+            zip.closeEntry()
+        }
+        store.import(listOf(uri(archive)))
+        for (id in listOf(0, 63, 64, count - 2, count - 1)) {
+            val result = store.lookup("TERM" + (10_000_000 + id)).single { it.dictionary == "Large Fixture" }
+            assertEquals(if (id % 2 == 0) "a" else "b", result.definition)
+        }
+        assertEquals("a", store.lookup("tail").single { it.dictionary == "Large Fixture" }.definition)
+    }
+
+    @Test fun rejectsOversizeAndRollsBackInvalidStarDictTail() = fixture { folder, store, uri ->
+        val good = File(folder, "Good.mdx").also { writeMdx(it, "Rollback Probe") }
+        val ifo = File(folder, "broken.ifo")
+        val dict = File(folder, "broken.dict").apply { writeText("a") }
+        val idx = File(folder, "broken.idx").apply {
+            DataOutputStream(outputStream()).use { out ->
+                repeat(65) { id ->
+                    out.writeBytes("head$id")
+                    out.writeByte(0)
+                    out.writeLong(if (id == 64) 1L else 0L)
+                    out.writeInt(1)
+                }
+            }
+        }
+        val before = store.list()
+        for (count in listOf(4_000_001, 65, 64)) {
+            ifo.writeText("StarDict's dict ifo file\nversion=3.0.0\nwordcount=$count\nidxoffsetbits=64\nsametypesequence=m\n")
+            val failure = runCatching { store.import(listOf(good, ifo, dict, idx).map(uri)) }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException)
+            assertEquals(count == 4_000_001, failure is StarDictIndexTooLargeException)
+            assertEquals(before, store.list())
+            assertTrue(File(folder.parentFile, "reader_dictionaries").listFiles().orEmpty().none { it.name.startsWith(".import-") })
+        }
     }
 
     private fun fixture(block: suspend (File, ReaderDictionaryStore, (File) -> Uri) -> Unit) = runBlocking {

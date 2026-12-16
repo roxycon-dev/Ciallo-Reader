@@ -551,6 +551,7 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "导入词典" to "Import dictionary",
     "无法打开文件选择器" to "Could not open the file picker",
     "无法导入词典，请检查文件是否齐全或格式是否受支持" to "Could not import. Check that the dictionary files are complete and supported.",
+    "StarDict 主词条最多 400 万条，单个索引解压后不能超过 256 MiB。" to "StarDict supports up to 4 million headwords and 256 MiB per uncompressed index.",
     "MDD 是配套资源，请同时选择同名的 MDX；目前只导入文字释义。" to "MDD is a resource file. Select the matching MDX too. Only text definitions are imported.",
     "此 MDX 版本不受支持，目前支持 MDict 1.x 和 2.x。" to "Unsupported MDX version. The reader supports MDict 1.x and 2.x.",
     "此 MDX 使用不受支持的加密方式，请选择无需口令的词典。" to "Unsupported MDX encryption. Choose a dictionary that does not require a password.",
