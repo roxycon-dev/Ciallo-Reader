@@ -29,7 +29,10 @@ class ReaderGlassPolishTest {
             .fetchSemanticsNode().boundsInRoot
         val dialog = compose.onNode(isDialog()).fetchSemanticsNode().boundsInRoot
         if (name.endsWith("phone")) {
-            org.junit.Assert.assertTrue("The upper half must remain readable", panel.top >= dialog.height * .5f)
+            org.junit.Assert.assertTrue("Keep a live preview above the raised panel",
+                panel.top in dialog.height * .25f..dialog.height * .47f)
+            org.junit.Assert.assertTrue("Panel must lift off the bottom gesture area",
+                panel.bottom <= dialog.height * .90f)
         } else {
             org.junit.Assert.assertTrue("Use the right-hand rail", panel.left >= dialog.width * .5f)
         }

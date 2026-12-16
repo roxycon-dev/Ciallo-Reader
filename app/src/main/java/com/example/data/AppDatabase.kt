@@ -309,7 +309,7 @@ data class AniListTitleEntity(
 
 @Database(
     entities = [Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
-    version = 17,
+    version = 18,
     exportSchema = true
 )
 @TypeConverters(com.example.download.DownloadTypeConverters::class)
@@ -323,6 +323,18 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        // A chapter may have several page bookmarks. Never rebuild or rewrite legacy rows:
+        // a null source anchor retains their original navigation convention.
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE bookmarks ADD COLUMN rawOffset INTEGER")
+                db.execSQL("ALTER TABLE comic_chapter_read ADD COLUMN novelPageOffsets TEXT")
+                db.execSQL("DROP INDEX IF EXISTS index_bookmarks_bookId_chapterIndex")
+                db.execSQL("CREATE UNIQUE INDEX index_bookmarks_bookId_chapterIndex_rawOffset " +
+                    "ON bookmarks(bookId, chapterIndex, rawOffset)")
+            }
+        }
 
         val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -647,7 +659,7 @@ abstract class AppDatabase : RoomDatabase() {
                         LegacyDatabaseMigration(3), LegacyDatabaseMigration(4),
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                         MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18
                     )
                     
                     .addCallback(object : RoomDatabase.Callback() {

@@ -43,6 +43,10 @@ import com.example.ui.reader.NovelWarmWhite
 import com.example.ui.reader.PaperSpineSide
 import com.example.ui.reader.PaperTextures
 import com.example.ui.reader.ReaderBookmarkRibbon
+import com.example.ui.reader.visiblePageBookmark
+import com.example.ui.reader.visibleScrollBookmark
+import com.example.ui.reader.displayAnchor
+import com.example.ui.reader.bookmarkSnippet
 import com.example.ui.reader.readerRibbonInput
 import com.example.ui.reader.rememberReaderRibbon
 import com.example.ui.reader.ReaderPeekFooter
@@ -96,6 +100,7 @@ import com.example.data.spokenParagraphs
 import com.example.data.paragraphAt
 import com.example.ui.components.pullOutClickable
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import com.example.ui.wenku.WenkuReaderChromeLayer
 import com.example.ui.wenku.WenkuReaderChromePart
 import com.example.ui.wenku.WenkuReaderProgressSlider
@@ -395,7 +400,7 @@ fun ReaderScreen(
 
     bookmarks: List<Bookmark>,
 
-    onAddBookmark: (Int, Int, Int, String, String) -> Unit,
+    onAddBookmark: ((Int, Int, Int, String, String) -> Unit)? = null,
 
     onDeleteBookmark: (Int) -> Unit,
 
@@ -420,6 +425,7 @@ fun ReaderScreen(
     onOnlinePosition: ((Int, Int, Int, Boolean) -> Unit)? = null,
     onReturnToLoaded: (() -> Int)? = null,
     onCommitProgress: (Int, Int, Int, Boolean) -> Unit = onUpdateProgress,
+    onAddPageBookmark: ((Bookmark) -> Unit)? = null,
 
 ) {
 
@@ -454,6 +460,7 @@ fun ReaderScreen(
 
     var showTtsBar by remember { mutableStateOf(false) }
     var pendingAnnotation by remember { mutableStateOf<Highlight?>(null) }
+    var pendingBookmark by remember(book?.id) { mutableStateOf<Bookmark?>(null) }
     var followListening by remember(ttsManager) { mutableStateOf(ttsManager.followText) }
     var pendingListeningChapter by remember(book?.id) { mutableStateOf<Int?>(null) }
     var pendingSearchJump by remember { mutableStateOf<SearchResultItem?>(null) }
@@ -854,7 +861,7 @@ fun ReaderScreen(
     val canSavePosition = positionRestored && contentReady && pendingScrollOffset == null && currentChapter != null &&
         (if (isScrollMode) pendingScrollAnchor == null else pendingCharTarget < 0) &&
         !readerLoading && readerLoadError == null && currentChapterIndex in loadedChapterIndices &&
-        pendingAnnotation == null && pendingSearchJump == null &&
+        pendingAnnotation == null && pendingBookmark == null && pendingSearchJump == null &&
         (isScrollMode || currentCharOffset != Int.MAX_VALUE)
     LaunchedEffect(canSavePosition, currentChapterIndex, isScrollMode, if (isScrollMode) 0 else boundCursor.forStorage()) {
         if (canSavePosition && book != null && restoredChapter == currentChapterIndex &&
@@ -906,38 +913,6 @@ fun ReaderScreen(
     }
     DisposableEffect(Unit) {
         onDispose { saveLatestProgress() }
-    }
-
-
-
-    // Bookmarks share one callback for menu, page turns and the scroll-mode corner.
-
-    val toggleBookmark: () -> Unit = {
-
-        val currentBookId = book?.id ?: 0
-
-        val existingBookmark = bookmarks.find {
-
-            (it.bookId == currentBookId || it.bookId == 0) && it.chapterIndex == currentChapterIndex
-
-        }
-
-        if (existingBookmark != null) {
-
-            onDeleteBookmark(existingBookmark.id)
-
-            AppToast.makeText(context, tr("已取消书签"), Toast.LENGTH_SHORT).show()
-
-        } else {
-
-            currentChapter?.let { ch ->
-
-                onAddBookmark(currentBookId, currentChapterIndex, positionOffset(), ch.title, ch.content.take(60))
-
-            }
-
-        }
-
     }
 
 
@@ -1221,6 +1196,50 @@ fun ReaderScreen(
             val focusedLeaf = pageAnchors.pageAt(currentCharOffset)
             val leaves = readerLeaves(focusedLeaf, pagesList.size, paired)
             val activeSubPageIndex = leaves.first
+            val pageStart = pageAnchors.startOf(leaves.first)
+            val pageEnd = pageAnchors.startOf(leaves.last + 1)
+            val markBookId = book?.id ?: 0
+            val pageEntries = remember(bookmarks, markBookId, restoredChapter) {
+                bookmarks.filter { (it.bookId == markBookId || it.bookId == 0) && it.chapterIndex == restoredChapter }
+            }
+            val focus = currentCharOffset
+            val bookmarkReady = positionReady && canSavePosition && formattedContent.isNotEmpty() &&
+                (isScrollMode || isVertical || focus in pageStart until pageEnd)
+            val visibleBookmark by remember(pageEntries, coordinates, continuous?.current, scrollState,
+                restoredChapter, bookmarkReady, isScrollMode, isVertical, focus, pageStart, pageEnd) {
+                derivedStateOf {
+                    when {
+                        !bookmarkReady || pageEntries.isEmpty() -> null
+                        isScrollMode -> if (continuous != null && scrollState.owns(restoredChapter))
+                            visibleScrollBookmark(pageEntries, continuous.current, scrollState.value, scrollState.viewportSize)
+                        else null
+                        isVertical -> visiblePageBookmark(pageEntries, coordinates, focus, focus + 1, focus)
+                        else -> visiblePageBookmark(pageEntries, coordinates, pageStart, pageEnd, focus)
+                    }
+                }
+            }
+            // Toolbar and all four turn modes consult the same live, measured position.
+            val toggleBookmark: () -> Unit = toggle@{
+                val ch = currentChapter ?: return@toggle
+                if (!bookmarkReady || currentChapterIndex != restoredChapter) return@toggle
+                if (isScrollMode && (!scrollState.owns(restoredChapter) || scrollState.isScrollInProgress)) return@toggle
+                if (!isScrollMode && currentCharOffset != focus) return@toggle
+                val existing = visibleBookmark
+                if (existing != null) {
+                    onDeleteBookmark(existing.id)
+                    AppToast.makeText(context, tr("已取消书签"), Toast.LENGTH_SHORT).show()
+                } else {
+                    val at = if (isScrollMode) scrollState.currentTextOffset() ?: return@toggle else focus
+                    val raw = coordinates.raw(at)
+                    if (raw !in ch.content.indices) return@toggle
+                    val snippet = bookmarkSnippet(ch.content, raw)
+                    val legacy = positionOffset()
+                    if (onAddPageBookmark != null) onAddPageBookmark(Bookmark(
+                        bookId = markBookId, chapterIndex = restoredChapter, scrollOffset = legacy,
+                        title = ch.title, snippet = snippet, rawOffset = raw,
+                    )) else onAddBookmark?.invoke(markBookId, restoredChapter, legacy, ch.title, snippet)
+                }
+            }
             // A previous-chapter turn targets its last page. Wait for the final pagination
             // chunk before replacing the sentinel with an offset that can be persisted.
             LaunchedEffect(positionReady, pageAnchors, currentCharOffset == Int.MAX_VALUE) {
@@ -1441,6 +1460,20 @@ fun ReaderScreen(
             LaunchedEffect(listeningHighlight?.start, isScrollMode, isVertical, slotReady, continuous?.current) {
                 val offset = listeningHighlight?.start ?: return@LaunchedEffect
                 if (slotReady) revealTextOffset(offset, follow = true)
+            }
+            LaunchedEffect(pendingBookmark, currentChapterIndex, positionReady, positionRestored, continuous?.current) {
+                val entry = pendingBookmark ?: return@LaunchedEffect
+                if (entry.chapterIndex != currentChapterIndex) {
+                    pendingBookmark = null
+                    return@LaunchedEffect
+                }
+                if (!positionReady || !positionRestored) return@LaunchedEffect
+                val offset = entry.displayAnchor(coordinates).coerceIn(0, formattedContent.lastIndex.coerceAtLeast(0))
+                if (isScrollMode && continuous != null) {
+                    if (offset == 0) scrollState.scrollTo(0)
+                    else scrollState.reveal(continuous.current, offset, follow = false, alignStart = true)
+                } else currentCharOffset = offset
+                pendingBookmark = null
             }
             LaunchedEffect(pendingAnnotation, currentChapterIndex, slotReady, continuous?.current) {
                 val annotation = pendingAnnotation ?: return@LaunchedEffect
@@ -1700,6 +1733,7 @@ fun ReaderScreen(
                 spreadEnd?.returning = true
                 pendingSearchJump = null
                 pendingAnnotation = null
+                pendingBookmark = null
                 pendingListeningChapter = null
                 searchSourceQuery = null
                 pendingScrollAnchor = null
@@ -2224,9 +2258,7 @@ fun ReaderScreen(
                                         com.example.ui.reader.LocalReaderHold provides
                                             com.example.ui.reader.rememberReaderHold(prefs, currentChapterIndex, book?.id)
                                     ) {
-                                    val ribbonMarked = bookmarks.any {
-                                        (it.bookId == (book?.id ?: 0) || it.bookId == 0) && it.chapterIndex == currentChapterIndex
-                                    }
+                                    val ribbonMarked = visibleBookmark != null
                                     val ribbonBlocked = showBars || secondaryOpen || scrubberVisible || isAutoScrolling
                                     val ribbonPage = Triple(readingIdentity, currentChapterIndex, activeSubPageIndex)
                                     if (isVertical) {
@@ -2827,18 +2859,14 @@ fun ReaderScreen(
 
                                             }
 
-                                            val currentBookmarked = bookmarks.any {
-
-                                                (it.bookId == (book?.id ?: 0) || it.bookId == 0) &&
-
-                                                    it.chapterIndex == currentChapterIndex
-
-                                            }
+                                            val currentBookmarked = visibleBookmark != null
 
                                             AppIconButton(
                                                 icon = if (currentBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                                                 contentDescription = com.example.i18n.AppLocale.t("书签"),
                                                 onClick = { toggleBookmark() },
+                                                enabled = bookmarkReady,
+                                                modifier = Modifier.semantics { selected = currentBookmarked },
                                                 active = currentBookmarked,
                                                 tint = if (currentBookmarked) barGold else barContentColor,
                                                 glyphSize = DesignTokens.SpaceXl
@@ -3939,95 +3967,29 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
             containerColor = MaterialTheme.colorScheme.surface
 
         ) {
-            val closeAnnotations = com.example.ui.components.LocalOverlayClose.current
-
-            LazyColumn(
-                Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth(),
-                contentPadding = PaddingValues(DesignTokens.SpaceLg),
-            ) {
-                item("heading") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("书签与批注"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                        AppIconButton(Icons.Filled.Close, tr("关闭"), onClick = { closeAnnotations {} })
+            com.example.ui.reader.ReaderAnnotations(
+                chapters = chapters, highlights = highlights, bookmarks = bookmarks,
+                onMark = { mark ->
+                    previousPosition = currentChapterIndex to positionOffset()
+                    showReturnChip = true
+                    showBars = false
+                    currentChapterIndex = mark.chapterIndex
+                    pendingAnnotation = mark
+                },
+                onBookmark = { bm ->
+                    previousPosition = currentChapterIndex to positionOffset()
+                    showReturnChip = true
+                    showBars = false
+                    if (bm.rawOffset == null) jumpToPosition(bm.chapterIndex, bm.scrollOffset)
+                    else {
+                        pendingBookmark = bm
+                        currentChapterIndex = bm.chapterIndex
                     }
-                }
-                if (highlights.isNotEmpty()) {
-                    item("highlights") { Text(tr("范围批注"), style = MaterialTheme.typography.titleMedium) }
-                    itemsIndexed(highlights, key = { _, mark -> "mark:${mark.id}" }) { _, mark ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).clickableWithFeedback {
-                                    closeAnnotations {
-                                        showBars = false
-                                        currentChapterIndex = mark.chapterIndex
-                                        pendingAnnotation = mark
-                                    }
-                                }.padding(vertical = 8.dp)) {
-                                    Text(mark.selectedText, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
-                                    if (mark.note.isNotBlank()) Text(mark.note, maxLines = 2,
-                                        style = MaterialTheme.typography.bodySmall)
-                                }
-                                AppIconButton(Icons.Filled.Delete, tr("删除"), { onDeleteHighlight(mark.id) })
-                            }
-                    }
-                    item("separator") { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
-                }
-                item("bookmarks") {
-                    Text("书签记录 (${bookmarks.size})", style = MaterialTheme.typography.titleMedium)
-                }
-                if (bookmarks.isEmpty()) item("empty") {
-                    Text(tr("无书签"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else itemsIndexed(bookmarks, key = { _, bookmark -> "bookmark:${bookmark.id}" }) { _, bm ->
-                            Row(
-
-                                modifier = Modifier
-
-                                    .animateItemPlacement()
-
-                                    .fillMaxWidth()
-
-                                    .clickableWithFeedback { closeAnnotations {
-
-                                        previousPosition = currentChapterIndex to positionOffset()
-
-                                        showReturnChip = true
-
-                                        showBars = false
-                                        jumpToPosition(bm.chapterIndex, bm.scrollOffset)
-
-                                    } }
-
-                                    .padding(vertical = DesignTokens.SpaceSm),
-
-                                horizontalArrangement = Arrangement.SpaceBetween,
-
-                                verticalAlignment = Alignment.CenterVertically
-
-                            ) {
-
-                                Column(modifier = Modifier.weight(1f)) {
-
-                                    Text(bm.title, fontWeight = FontWeight.Bold, fontSize = DesignTokens.TypeBodySmall)
-
-                                    Text(bm.snippet, fontSize = DesignTokens.TypeCaption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-
-                                }
-
-                                AppIconButton(
-                                    icon = Icons.Filled.Delete,
-                                    contentDescription = com.example.i18n.AppLocale.t("删除"),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    onClick = { onDeleteBookmark(bm.id) }
-                                )
-
-                            }
-
-                }
-            }
+                },
+                deleteMark = onDeleteHighlight, deleteBookmark = onDeleteBookmark,
+            )
         }
-
     }
-
-
 
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
     PullOutVisibility(

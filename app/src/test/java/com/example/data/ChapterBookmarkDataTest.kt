@@ -5,6 +5,10 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import android.content.Context
 import com.example.data.favorite.FavoriteRepository
+import com.example.data.favorite.novelBookmarks
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import org.junit.Assert.assertEquals
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +37,27 @@ class ChapterBookmarkDataTest {
             .allowMainThreadQueries()
             .build()
         repo = FavoriteRepository(dao = db.favoriteDao(), comicSourceOf = { null })
+    }
+
+    @Test fun onlineNovelPageAnchorsSurviveConcurrentProgressAndSelectiveRemoval() = runBlocking {
+        suspend fun entry() = db.favoriteDao().chapterStatesSync("s", "n").single()
+        repo.setChapterBookmark("s", "n", "ch", 1, true)
+        assertEquals(listOf(0), entry().novelBookmarks())
+        coroutineScope {
+            for (raw in listOf(37, 61, 400, 61)) launch {
+                repo.setChapterBookmark("s", "n", "ch", 1, true, raw)
+            }
+            launch { repo.saveProgress("s", "n", "ch", 1, 7, 10) }
+            launch { repo.markChapter("s", "n", "ch", 1, true) }
+        }
+        assertEquals(setOf(0, 37, 61, 400), entry().novelBookmarks().toSet())
+        assertEquals(7, entry().pageIndex)
+        repo.setChapterBookmark("s", "n", "ch", 1, false, 61)
+        assertEquals(setOf(0, 37, 400), entry().novelBookmarks().toSet())
+        assertTrue(entry().bookmarked)
+        for (raw in listOf(0, 37, 400)) repo.setChapterBookmark("s", "n", "ch", 1, false, raw)
+        assertFalse(entry().bookmarked)
+        assertTrue(entry().novelBookmarks().isEmpty())
     }
 
     @Test

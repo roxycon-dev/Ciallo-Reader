@@ -141,7 +141,7 @@ internal fun PageTurnContainer(
                 var distance = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { distance = 0f }, onDragCancel = { distance = 0f },
-                    onDragEnd = { if (!menu && kotlin.math.abs(distance) > 48.dp.toPx()) { if (distance < 0) next() else previous() } },
+                    onDragEnd = { if (!menu && !ribbon.blockPageTurn && kotlin.math.abs(distance) > 48.dp.toPx()) { if (distance < 0) next() else previous() } },
                 ) { change, amount -> change.consume(); distance += amount }
             }) {
             currentContent()
@@ -279,7 +279,7 @@ internal fun PageTurnContainer(
                         if (currentChange == null || currentChange.id != down.id) { cancelled = true; break }
                         releasePosition = currentChange.position
                         velocity.addPosition(currentChange.uptimeMillis, currentChange.position)
-                        if (currentChange.isConsumed || hold?.claimed(down) == true) { cancelled = true; break }
+                        if (currentChange.isConsumed || ribbon.blockPageTurn || hold?.claimed(down) == true) { cancelled = true; break }
                         if (!currentChange.pressed) {
                             if (!isDrag && hold?.ignorePendingRelease(down, currentChange.uptimeMillis, viewConfiguration.longPressTimeoutMillis) == true) {
                                 cancelled = true

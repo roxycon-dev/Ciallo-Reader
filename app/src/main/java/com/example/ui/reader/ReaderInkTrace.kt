@@ -1,7 +1,7 @@
 package com.example.ui.reader
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -13,7 +13,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.lerp
+import com.example.ui.components.LocalRenderQuality
+import com.example.ui.feedback.LocalReduceMotion
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.MintGold
 
@@ -22,38 +27,34 @@ import com.example.ui.theme.MintGold
  * drawing a diagonal connector. The persistent underline is saved independently:
  * interruption, reflow or leaving the page cannot cancel a confirmed annotation.
  */
-internal class ReaderInkTrace(val range: TextRange, val clip: Rect)
+internal class ReaderInkTrace(
+    val range: TextRange, val clip: Rect, val lead: Float = 0f, val total: Float = 0f,
+)
 internal data class ReaderInkLine(val bounds: Rect, val baseline: Float, val rtl: Boolean)
 
-internal fun readerInkLines(layout: TextLayoutResult, trace: ReaderInkTrace): List<ReaderInkLine> {
-    val from = trace.range.min
-    val to = trace.range.max
-    if (from >= to || from < 0 || to > layout.layoutInput.text.length || trace.clip.isEmpty) return emptyList()
-    val first = maxOf(layout.getLineForOffset(from), layout.getLineForVerticalPosition(trace.clip.top))
-    val last = minOf(layout.getLineForOffset(to - 1), layout.getLineForVerticalPosition(trace.clip.bottom))
-    return buildList {
-        for (line in first..last) {
-            val a = maxOf(from, layout.getLineStart(line))
-            val b = minOf(to, layout.getLineEnd(line, visibleEnd = true))
-            if (b <= a) continue
-            val bounds = layout.getPathForRange(a, b).getBounds().intersect(trace.clip)
-            val baseline = layout.getLineBaseline(line)
-            if (bounds.isEmpty || baseline !in trace.clip.top..trace.clip.bottom) continue
-            add(ReaderInkLine(bounds, baseline, layout.getBidiRunDirection(a) == ResolvedTextDirection.Rtl))
-        }
-    }
-}
+internal fun readerInkLines(layout: TextLayoutResult, trace: ReaderInkTrace): List<ReaderInkLine> =
+    readerGlyphLines(layout, trace.range.min, trace.range.max, trace.clip)
+        .filter { it.baseline in trace.clip.top..trace.clip.bottom }
 
 @Composable
-internal fun Modifier.readerInkTrace(placement: SelectionPlacement): Modifier {
+internal fun Modifier.readerInkTrace(placement: SelectionPlacement, marks: List<ReaderMark>): Modifier {
     val trace = placement.trace ?: return this
-    val layout = placement.latest() ?: return this
+    val layout = placement.latest()
+    if (layout == null || LocalReduceMotion.current || !LocalRenderQuality.current.enhancedMotion) {
+        SideEffect { if (placement.trace === trace) placement.trace = null }
+        return this
+    }
     val lines = remember(trace, layout) { readerInkLines(layout, trace) }
     val clock = remember(trace) { Animatable(0f) }
-    val ink = MintGold
+    val wetInk = MintGold
+    val ink = marks.firstOrNull { it.underline &&
+        (it.start - placement.offset).coerceAtLeast(0) == trace.range.min &&
+        (it.end - placement.offset).coerceAtMost(placement.text.length) == trace.range.max
+    }?.color ?: Color(0xff71ccba)
+    val duration = (260 + trace.total / LocalDensity.current.density * .36f).toInt().coerceIn(260, 490)
     LaunchedEffect(trace) {
         try {
-            clock.animateTo(1f, tween(260, easing = LinearEasing))
+            clock.animateTo(1f, tween(duration, easing = CubicBezierEasing(.25f, .06f, .22f, 1f)))
         } finally {
             if (placement.trace === trace) placement.trace = null
         }
@@ -62,27 +63,35 @@ internal fun Modifier.readerInkTrace(placement: SelectionPlacement): Modifier {
         val strokes = lines.map { line ->
             val left = line.bounds.left
             val right = line.bounds.right
-            val y = minOf(line.bounds.bottom - .7.dp.toPx(), line.baseline + 2.3.dp.toPx())
+            val y = line.underlineY(density)
             val path = Path().apply {
                 moveTo(if (line.rtl) right else left, y)
                 lineTo(if (line.rtl) left else right, y)
             }
             PathMeasure().apply { setPath(path, false) }
         }
-        val total = strokes.fold(0f) { length, stroke -> length + stroke.length }
+        val total = trace.total.takeIf { it > 0f } ?: strokes.fold(0f) { length, stroke -> length + stroke.length }
         val segment = Path()
-        val pen = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round)
+        val thin = .95.dp.toPx().coerceAtLeast(1f)
+        val wide = 1.55.dp.toPx()
         onDrawWithContent {
             drawContent()
             val p = clock.value
-            var remaining = total * (p / .78f).coerceAtMost(1f)
+            var remaining = total * (p / .91f).coerceAtMost(1f) - trace.lead
             segment.rewind()
+            var nib: Offset? = null
             for (stroke in strokes) {
                 if (remaining <= 0f) break
-                stroke.getSegment(0f, minOf(remaining, stroke.length), segment, true)
+                val drawn = minOf(remaining, stroke.length)
+                stroke.getSegment(0f, drawn, segment, true)
+                if (drawn < stroke.length) nib = stroke.getPosition(drawn)
                 remaining -= stroke.length
             }
-            drawPath(segment, ink, alpha = ((1f - p) / .22f).coerceIn(0f, 1f), style = pen)
+            val settle = ((p - .65f) / .35f).coerceIn(0f, 1f)
+            val color = lerp(wetInk, ink, settle)
+            drawPath(segment, color.copy(alpha = .78f), style = Stroke(
+                width = wide + (thin - wide) * settle, cap = StrokeCap.Round))
+            nib?.let { drawCircle(color, wide * .82f, it) }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -14,6 +15,64 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AppDatabaseMigrationTest {
+    private fun restoreBookmarksV17(sql: androidx.sqlite.db.SupportSQLiteDatabase) {
+        // v11 fixture restores its own, even older chapter table below.
+        if (sql.query("PRAGMA table_info(comic_chapter_read)").use { c ->
+                var present = false
+                while (c.moveToNext()) if (c.getString(1) == "novelPageOffsets") present = true
+                present
+            }) {
+            sql.execSQL("ALTER TABLE comic_chapter_read RENAME TO seed_chapter_read")
+            sql.execSQL("CREATE TABLE comic_chapter_read (sourceId TEXT NOT NULL, comicId TEXT NOT NULL, " +
+                "chapterId TEXT NOT NULL, status INTEGER NOT NULL, pageIndex INTEGER NOT NULL, " +
+                "pageCount INTEGER NOT NULL, chapterIndex INTEGER NOT NULL, updatedAt INTEGER NOT NULL, " +
+                "bookmarked INTEGER NOT NULL, PRIMARY KEY(sourceId,comicId,chapterId))")
+            sql.execSQL("INSERT INTO comic_chapter_read SELECT sourceId,comicId,chapterId,status,pageIndex," +
+                "pageCount,chapterIndex,updatedAt,bookmarked FROM seed_chapter_read")
+            sql.execSQL("DROP TABLE seed_chapter_read")
+            sql.execSQL("CREATE INDEX index_comic_chapter_read_sourceId_comicId ON comic_chapter_read(sourceId,comicId)")
+        }
+        sql.execSQL("DROP TABLE bookmarks")
+        sql.execSQL("CREATE TABLE bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL," +
+            " bookId INTEGER NOT NULL, chapterIndex INTEGER NOT NULL, scrollOffset INTEGER NOT NULL," +
+            " title TEXT NOT NULL, snippet TEXT NOT NULL, createdTime INTEGER NOT NULL)")
+        sql.execSQL("CREATE UNIQUE INDEX index_bookmarks_bookId_chapterIndex ON bookmarks(bookId,chapterIndex)")
+    }
+
+    @Test fun versionSeventeenPreservesLegacyRowsAndIndependentPageAnchors() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "v17-page-marks-${System.nanoTime()}.db"
+        fun builder() = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries()
+        try {
+            val seed = builder().build()
+            val sql = seed.openHelper.writableDatabase
+            restoreBookmarksV17(sql)
+            sql.execSQL("INSERT INTO bookmarks VALUES(41, 3, 2, 121, '旧章', '留在原处', 85)")
+            sql.version = 17
+            seed.close()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_17_18).build()
+            try {
+                val dao = upgraded.bookDao()
+                val old = dao.getBookmarksForBook(3).first().single()
+                assertEquals(Bookmark(41, 3, 2, 121, "旧章", "留在原处", 85), old)
+                for (raw in listOf(52, 528, 528)) {
+                    dao.insertBookmark(old.copy(id = 0, rawOffset = raw))
+                }
+                val all = dao.getBookmarksForBook(3).first()
+                assertEquals(3, all.size)
+                assertEquals(setOf(null, 52, 528), all.map { it.rawOffset }.toSet())
+                dao.deleteBookmark(all.first { it.rawOffset == 528 }.id)
+            } finally { upgraded.close() }
+            val reopened = builder().build()
+            try {
+                val kept = reopened.bookDao().getBookmarksForBook(3).first()
+                assertEquals(setOf(null, 52), kept.map { it.rawOffset }.toSet())
+                assertEquals(41, kept.single { it.rawOffset == null }.id)
+            } finally { reopened.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test
     fun versionTwelveAddsTransferTablesAndIndexWithoutLosingBooks()=runBlocking {
         val context=ApplicationProvider.getApplicationContext<Context>()
@@ -27,9 +86,10 @@ class AppDatabaseMigrationTest {
             restoreReaderTablesV14(sql)
             sql.execSQL("DROP INDEX index_chapters_bookId_chapterOrder")
             restoreDownloadTableV13(sql)
+            restoreBookmarksV17(sql)
             sql.version = 12
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val book=upgraded.bookDao().getAllBooksSync().single()
@@ -77,12 +137,13 @@ class AppDatabaseMigrationTest {
             sql.execSQL("DROP TABLE god_moments")
             restoreReaderTablesV14(sql)
             restoreDownloadTableV13(sql)
+            restoreBookmarksV17(sql)
             sql.version = 11
             seed.close()
 
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -122,10 +183,11 @@ class AppDatabaseMigrationTest {
             }
             val sql = seed.openHelper.writableDatabase
             restoreBooksV15(sql)
+            restoreBookmarksV17(sql)
             sql.version = 15
             seed.close()
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+                .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val saved = upgraded.bookDao().downloadedComicChapters("s", "w").associateBy { it.filePath }
@@ -156,9 +218,10 @@ class AppDatabaseMigrationTest {
             AppDatabase.MIGRATION_15_16.migrate(sql)
             sql.execSQL("""INSERT INTO favorites VALUES
                 ('s','w','旧收藏','a','remote','thumb','unknown',NULL,NULL,0,0,1,'默认',123,0)""")
+            restoreBookmarksV17(sql)
             sql.version = 16
             seed.close()
-            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_16_17).build()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18).build()
             try {
                 val book = upgraded.bookDao().getAllBooksSync().single()
                 val fav = upgraded.favoriteDao().allFavoritesSync().single()
@@ -168,7 +231,7 @@ class AppDatabaseMigrationTest {
                 assertEquals("thumb", fav.effectiveCoverPath)
                 assertEquals("remote", fav.coverUrl)
                 assertFalse(fav.hasCustomCover)
-                for ((table, optional) in listOf("books" to "customCoverUri", "favorites" to "customCoverPath")) {
+                for ((table, optional) in listOf("books" to "customCoverUri", "favorites" to "customCoverPath", "bookmarks" to "rawOffset")) {
                     val expected = upgraded.openHelper.readableDatabase.query("SELECT * FROM $table LIMIT 0")
                         .use { it.columnNames.toSet() }
                     val old = expected - optional
@@ -227,9 +290,10 @@ class AppDatabaseMigrationTest {
             val sql=seed.openHelper.writableDatabase
             restoreReaderTablesV14(sql)
             restoreDownloadTableV13(sql)
+            restoreBookmarksV17(sql)
             sql.version = 13
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 assertEquals(.5f,upgraded.downloadTaskDao().getTaskById("active")!!.progress)

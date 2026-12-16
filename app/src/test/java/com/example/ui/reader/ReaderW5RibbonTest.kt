@@ -85,6 +85,18 @@ class ReaderW5RibbonTest {
         }
         PageTurnType.entries.forEachIndexed { idx, type ->
             compose.runOnIdle { mode = type }
+            // A near-diagonal pull is neither a turn nor a bookmark. A vertical pull
+            // that veers horizontally must cancel, never hand the same finger to curl.
+            target.performTouchInput {
+                down(Offset(width - 24.dp.toPx(), 22.dp.toPx()))
+                moveBy(Offset(-84.dp.toPx(), 100.dp.toPx()), 80)
+                up()
+            }
+            pull(95).performTouchInput { moveBy(Offset(-158.dp.toPx(), 0f), 70); up() }
+            compose.runOnIdle {
+                assertEquals(type.name, 0, unexpected)
+                assertEquals(type.name, idx * 2, toggleCount)
+            }
             pull(79).performTouchInput { up() }
             if (type == PageTurnType.SCROLL) pull(110, false).performTouchInput { up() }
             pull(120).performTouchInput { cancel() }

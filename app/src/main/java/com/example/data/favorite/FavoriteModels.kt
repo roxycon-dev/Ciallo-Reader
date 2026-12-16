@@ -137,9 +137,22 @@ data class ChapterReadEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     /** 读者手动标注的书签（详情页左滑/右滑该话卡片切换） */
     val bookmarked: Boolean = false,
+    /** Online novel source anchors (newest first). Comic chapter flags stay independent. */
+    val novelPageOffsets: String? = null,
 ) {
     val state: ChapterReadState get() = ChapterReadState.of(status)
 }
+
+/** A legacy chapter checkmark represents its start, never every page. */
+internal fun ChapterReadEntity.novelBookmarks(): List<Int> {
+    if (!bookmarked) return emptyList()
+    return novelBookmarkOffsets(novelPageOffsets)
+}
+
+internal fun novelBookmarkOffsets(offsets: String?): List<Int> =
+    offsets.orEmpty().splitToSequence(',')
+        .mapNotNull { it.toIntOrNull()?.takeIf { value -> value >= 0 } }
+        .distinct().toList().ifEmpty { listOf(0) }
 
 /** UI 消费的聚合模型：收藏 + 进度 + 已下载章节数。 */
 data class FavoriteItem(

@@ -124,7 +124,8 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                 }
                 DiscoverLayout.GRID -> {
                     Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f)) {
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource, coverRequests, coverResumeCount, source, coverAnchor)
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, rank, null, coverSource,
+                            coverRequests, coverResumeCount, source, coverAnchor, hasCoverMenu = tablet)
                         if (tablet) overflow(Modifier.align(Alignment.TopStart))
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.45f).align(Alignment.BottomCenter)
@@ -157,8 +158,8 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                             translationY = if (visible == null) 0f else discoverParallax(
                                 visible.offset.y, size.height, info.viewportStartOffset, info.viewportEndOffset, 8.dp.toPx())
                         }
-                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, null, null, coverSource,
-                            coverRequests, coverResumeCount, source, coverAnchor, artwork = depth)
+                        Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, unread, rank, null, coverSource,
+                            coverRequests, coverResumeCount, source, coverAnchor, artwork = depth, hasCoverMenu = tablet)
                         if (tablet) overflow(Modifier.align(Alignment.TopStart))
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .90f)))))
@@ -198,6 +199,7 @@ internal fun Cover(
     artwork: Modifier = Modifier,
     onPixels: ((android.graphics.Bitmap?) -> Unit)? = null,
     contentScale: ContentScale = ContentScale.Crop,
+    hasCoverMenu: Boolean = false,
 ) {
     val context = LocalContext.current.applicationContext
     val url = book.cover?.takeIf(String::isNotBlank)
@@ -290,12 +292,18 @@ internal fun Cover(
             }
         }
         val today = (updatedAt ?: 0) >= (DiscoverEngine.rangeStart("今日", System.currentTimeMillis()) ?: Long.MAX_VALUE)
-        if (sourceLabel != null || today) Row(
-            Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 48.dp)
+        // Rank, freshness and source share the same measured space. Independent overlays
+        // collide on a two-column phone grid. Reserve both action targets on tablets.
+        val numbered = rank != null && medal == null
+        if (sourceLabel != null || today || numbered) Row(
+            Modifier.align(Alignment.TopStart).padding(start = if (hasCoverMenu) 48.dp else 8.dp,
+                top = 8.dp, end = 48.dp)
                 .background(Color.Black.copy(alpha = .66f), CircleShape)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
         ) {
+            if (numbered) Text("No.$rank", color = Color.White, fontSize = 10.sp,
+                lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             if (today) Text(tr("今"), color = Color(0xFF9CF0C7), fontSize = 11.sp,
                 lineHeight = 13.sp, fontWeight = FontWeight.Bold)
             if (sourceLabel != null) Text(sourceLabel, color = Color.White, fontSize = 10.sp,

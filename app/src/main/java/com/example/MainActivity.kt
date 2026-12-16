@@ -1469,8 +1469,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     highlights = highlights,
                                     bookmarks = bookmarks,
-                                    onAddBookmark = { bookId, chIdx, offset, title, snippet ->
-                                        viewModel.addBookmark(bookId, chIdx, offset, title, snippet)
+                                    onAddPageBookmark = { mark ->
+                                        viewModel.addBookmark(mark)
                                         com.example.ui.mascot.MascotAnimationController.play(com.example.ui.mascot.MascotEvent.AddBookmark)
                                     },
                                     onDeleteBookmark = { id ->
@@ -2062,7 +2062,10 @@ class MainActivity : ComponentActivity() {
                                         libraryViewModel.loadChapterText(chapter)
                                     },
                                         openExternal = { openNovelChapterOnSite(it, chapterBrowser, chapterContext) },
-                                        bookmark = { c, i, enabled -> viewModel.setChapterBookmark(work.sourceId, work.id, c.id, i, enabled) },
+                                        pageStates = states,
+                                        bookmarkPage = { c, i, raw, enabled ->
+                                            viewModel.setChapterBookmark(work.sourceId, work.id, c.id, i, enabled, raw)
+                                        },
                                         position = { c, i, page, count, finished ->
                                             viewModel.saveComicProgress(work.sourceId, work.id, c.id, i, page, count,
                                                 force = finished, hasUnreadPortion = !finished)

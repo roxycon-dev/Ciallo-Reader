@@ -22,6 +22,9 @@ fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () 
         mutableStateOf(partition ?: DiscoverPartition.COMIC)
     }
     val (store, revision) = rememberDiscoverStore(selected)
+    // The dialog content is a separately skippable composition. Capture the
+    // current value, not only the stable store reference, when preferences change.
+    val layout = remember(store, revision) { store.layout() }
     val cacheScope = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycleScope
     fun clearCache() { cacheScope.launch(kotlinx.coroutines.Dispatchers.IO) { store.clearCache() } }
     var blockedOpen by remember { mutableStateOf(false) }
@@ -39,7 +42,7 @@ fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () 
                     Text(tr("浏览布局"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(12.dp))
                     SegmentedPillSelector(DiscoverLayout.entries.map { it.ordinal to it.label },
-                        DiscoverLayout.entries.indexOfFirst { it.name == store.string("layout", "GRID") }.coerceAtLeast(0),
+                        layout.ordinal,
                         { store.put("layout", DiscoverLayout.entries[it].name) })
                 }
                 GlassCard(contentPadding = PaddingValues(16.dp)) {

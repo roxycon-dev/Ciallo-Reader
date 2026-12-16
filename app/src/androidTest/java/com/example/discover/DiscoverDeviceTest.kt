@@ -48,9 +48,10 @@ class DiscoverDeviceTest {
         override suspend fun getChapterImages(chapterId: String) = SourceResult.Success(emptyList<String>())
     }
     private fun mount(layout: DiscoverLayout = DiscoverLayout.GRID, dark: Boolean = false, scale: Float = 1f,
-        dimension: DiscoverDimension = DiscoverDimension.UPDATES) {
+        dimension: DiscoverDimension = DiscoverDimension.UPDATES, restore: Boolean = false) {
         val store = DiscoverStore(ApplicationProvider.getApplicationContext())
-        store.prefs.edit().clear().putString("layout", layout.name).putString("last_dimension", dimension.name)
+        if (!restore) store.prefs.edit().clear().putString("layout", layout.name)
+            .putString("last_dimension", dimension.name).putString("feed_aggregate", "")
             .putBoolean("rest", false).putBoolean("cache", false).apply()
         val manager = SourceManager()
         runBlocking { manager.registerSource(FixtureSource()) }
@@ -62,7 +63,7 @@ class DiscoverDeviceTest {
                     { b, next -> followed = if (next) followed + favoriteKey(b.sourceId, b.id) else followed - favoriteKey(b.sourceId, b.id) }, {}, {}, {}) }
             }
         } }
-        compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("加入书架", true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(20000) { compose.onAllNodesWithContentDescription("加入我喜欢的", true).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun screenshot(name: String) {
         compose.waitForIdle()
@@ -75,11 +76,57 @@ class DiscoverDeviceTest {
     }
     @Test fun gridFollowAndLayoutSwitchWorkOnDevice() {
         mount()
-        compose.onAllNodesWithContentDescription("加入书架", true).onFirst().performClick()
-        compose.onAllNodesWithContentDescription("已追，取消追漫", true).onFirst().assertExists()
+        compose.onAllNodesWithContentDescription("加入我喜欢的", true).onFirst().performClick()
+        compose.onAllNodesWithContentDescription("取消喜欢", true).onFirst().assertExists()
         screenshot("device-grid")
-        compose.onNodeWithContentDescription("切换布局，当前双列网格").performClick()
-        compose.onNodeWithContentDescription("切换布局，当前大图").assertExists()
+        compose.onNodeWithContentDescription("发现设置").performClick()
+        compose.onNodeWithText("大图").performClick().assertIsSelected()
+        compose.onNodeWithText("完成").performClick()
+        assertEquals(DiscoverLayout.LARGE, DiscoverStore(compose.activity).layout())
+    }
+
+    /** Repeat with -e restoreLayout true in a fresh process: no seed or preference edits. */
+    @Test fun rankingCardsUseSelectedLayoutAcrossLaunches() {
+        val restore = InstrumentationRegistry.getArguments().getString("restoreLayout") == "true"
+        mount(dimension = DiscoverDimension.RANKING, restore = restore)
+        // Rank four sits just below the podium. On a short display boundsInRoot is clipped
+        // to the viewport for *both* large and list rows. Compare the measured card size.
+        fun card(label: String): androidx.compose.ui.unit.IntSize {
+            val node = compose.onNodeWithText("星海冒险 4").assertIsDisplayed()
+            val size = node.fetchSemanticsNode().size
+            if (label == "grid") {
+                val badge = compose.onNodeWithText("No.4", useUnmergedTree = true)
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val sources = compose.onAllNodesWithText("协议示例源", useUnmergedTree = true)
+                    .fetchSemanticsNodes().map { it.boundsInRoot }.filterNot { it.isEmpty }
+                assertTrue("No visible sources", sources.isNotEmpty())
+                assertTrue("rank=$badge source labels=$sources", sources.none { it.overlaps(badge) })
+            }
+            screenshot("ranking-" + label)
+            return size
+        }
+        fun select(name: String) {
+            compose.onNodeWithContentDescription("发现设置").performClick()
+            compose.onNodeWithText(name).performClick().assertIsSelected()
+            compose.onNodeWithText("完成").performClick()
+            compose.waitForIdle()
+        }
+        if (restore) {
+            assertEquals(DiscoverLayout.LARGE, DiscoverStore(compose.activity).layout())
+            val large = card("restored-large")
+            select("列表")
+            val list = card("restored-list")
+            assertTrue("restored large=$large vs list=$list", large.height > list.height * 1.3f)
+            return
+        }
+        val grid = card("grid")
+        select("列表")
+        val list = card("list")
+        assertTrue("grid=$grid vs list=$list", list.width > grid.width * 1.5f)
+        select("大图")
+        val large = card("large")
+        assertTrue("large=$large vs list=$list", large.height > list.height * 1.3f)
+        assertEquals(DiscoverLayout.LARGE, DiscoverStore(compose.activity).layout())
     }
     @Test fun rankingDark130AndMenuRemainReachable() {
         mount(DiscoverLayout.LIST, true, 1.3f, DiscoverDimension.RANKING)

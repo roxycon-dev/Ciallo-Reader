@@ -6,6 +6,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.example.data.BookTextSpan
@@ -16,6 +18,7 @@ internal class ReaderTextCoordinates(
     text: String, indent: Boolean, spans: List<BookTextSpan> = emptyList(),
     showRuby: Boolean = true, chineseConversion: Int = 0, checkActive: () -> Unit = {},
 ) {
+    val rawLength = text.length
     private val projection = NovelTextProjection(text, indent, spans, showRuby, checkActive)
     val formatted = if (chineseConversion == 0) projection.formatted
         else convertReaderChinese(projection.formatted, chineseConversion)
@@ -52,37 +55,49 @@ internal fun AnnotatedString.Builder.addReaderMarks(marks: List<ReaderMark>, off
     }
 }
 
-/** User annotations are ink below each measured line, not a font-dependent decoration
- * through the last horizontal stroke. Keep EPUB's own underline semantics untouched. */
+/** Draw ink after shaping so it cannot change line metrics or obscure the text. A single
+ * fill per colour means overlapping marks of that colour never stack translucent rectangles. */
 internal fun Modifier.readerMarkLines(
-    marks: List<ReaderMark>, offset: Int, length: Int, layout: () -> TextLayoutResult?,
+    marks: List<ReaderMark>, offset: Int, length: Int,
+    placement: SelectionPlacement? = null, layout: () -> TextLayoutResult?,
 ): Modifier {
-    if (marks.none { it.underline && it.start < offset + length && it.end > offset }) return this
+    if (marks.none { it.start < offset + length && it.end > offset }) return this
     return drawWithCache {
         val result = layout()
-        val segments = buildList {
-            if (result == null || result.layoutInput.text.length != length || length == 0) return@buildList
+        val bands = mutableMapOf<Color, Path>()
+        val strokes = mutableSetOf<Triple<Color, Offset, Offset>>()
+        val trace = placement?.trace
+        val active = placement?.let { it.observer?.rangeIn(it) }
+        if (result != null && result.layoutInput.text.length == length) {
             for (mark in marks) {
-                if (!mark.underline) continue
                 val first = (mark.start - offset).coerceAtLeast(0)
                 val last = (mark.end - offset).coerceAtMost(length)
                 if (first >= last) continue
-                for (line in result.getLineForOffset(first)..result.getLineForOffset(last - 1)) {
-                    val start = maxOf(result.getLineStart(line), first)
-                    val end = minOf(result.getLineEnd(line, visibleEnd = true), last)
-                    if (start >= end) continue
-                    val box = result.getPathForRange(start, end).getBounds()
-                    if (box.isEmpty) continue
-                    val baseline = result.getLineBaseline(line)
-                    val y = minOf(result.getLineBottom(line) - 1f, baseline + 2.dp.toPx() +
-                        (baseline - result.getLineTop(line)) * .08f)
-                    add(Triple(mark.color.copy(alpha = .78f), Offset(box.left, y), Offset(box.right, y)))
+                // Until the pen has reached the end, do not flash a second, already
+                // finished line behind it when Room publishes its new row.
+                if (mark.underline && trace != null && trace.range.min == first && trace.range.max == last) continue
+                // Live selection replaces saved highlighter ink beneath the same glyphs;
+                // in particular, extending an existing selection must not darken half a line.
+                val lines = if (mark.underline || active == null || active.min >= last || active.max <= first) {
+                    readerGlyphLines(result, first, last)
+                } else {
+                    readerGlyphLines(result, first, active.min) + readerGlyphLines(result, active.max, last)
+                }
+                for (line in lines) {
+                    if (mark.underline) {
+                        val y = line.underlineY(density)
+                        strokes.add(Triple(mark.color.copy(alpha = .78f), Offset(line.bounds.left, y),
+                            Offset(line.bounds.right, y)))
+                    } else {
+                        bands.getOrPut(mark.color.copy(alpha = .30f)) { Path() }.addMarkerBand(line.bounds, density)
+                    }
                 }
             }
         }
-        val thickness = .85.dp.toPx().coerceAtLeast(1f)
+        val thickness = .95.dp.toPx().coerceAtLeast(1f)
         onDrawBehind {
-            for ((color, a, b) in segments) drawLine(color, a, b, strokeWidth = thickness)
+            for ((color, path) in bands) drawPath(path, color)
+            for ((color, a, b) in strokes) drawLine(color, a, b, strokeWidth = thickness, cap = StrokeCap.Round)
         }
     }
 }

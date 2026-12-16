@@ -299,10 +299,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 进入章节列表时记录"已见"快照（之后新增的章节显示「新」）。 */
     /** 详情页左滑/右滑该话卡片：切读书签（持久化到章节读状态表）。 */
-    fun setChapterBookmark(sourceId: String, comicId: String, chapterId: String, chapterIndex: Int, bookmarked: Boolean) {
+    fun setChapterBookmark(sourceId: String, comicId: String, chapterId: String, chapterIndex: Int, bookmarked: Boolean, rawOffset: Int? = null) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                favoriteRepository.setChapterBookmark(sourceId, comicId, chapterId, chapterIndex, bookmarked)
+                favoriteRepository.setChapterBookmark(sourceId, comicId, chapterId, chapterIndex, bookmarked, rawOffset)
             }.onFailure {
                 android.util.Log.e("MainViewModel", "章节书签写入失败", it)
             }
@@ -824,7 +824,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val cleanTitle = ChapterMerger.cleanSplitTitle(bm.title)
                             if (cleanTitle == bm.title) bm else bm.copy(title = cleanTitle)
                         } else {
-                            bm.copy(chapterIndex = li, scrollOffset = off, title = ChapterMerger.cleanSplitTitle(bm.title))
+                            bm.copy(chapterIndex = li, scrollOffset = off,
+                                rawOffset = bm.rawOffset?.let { mapping.logicalOffsetOf(bm.chapterIndex, it) },
+                                title = ChapterMerger.cleanSplitTitle(bm.title))
                         }
                     }
                 }
@@ -1023,42 +1025,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addBookmark(bookId: Int, chapterIndex: Int, scrollOffset: Int, title: String, snippet: String) {
-        viewModelScope.launch {
-            val existing = _bookmarks.value.find { (it.bookId == bookId || it.bookId == 0) && it.chapterIndex == chapterIndex }
-            if (existing == null) {
-                val physicalIndex = chapterMapping?.physicalIndexFor(chapterIndex) ?: chapterIndex
-                repository.addBookmark(
-                    Bookmark(
-                        bookId = bookId,
-                        chapterIndex = physicalIndex,
-                        scrollOffset = scrollOffset,
-                        title = title,
-                        snippet = snippet
-                    )
-                )
-            }
-        }
-    }
-
-    fun toggleBookmark(bookId: Int, chapterIndex: Int, scrollOffset: Int, title: String, snippet: String) {
-        viewModelScope.launch {
-            val existing = _bookmarks.value.find { (it.bookId == bookId || it.bookId == 0) && it.chapterIndex == chapterIndex }
-            if (existing != null) {
-                repository.deleteBookmark(existing.id)
-            } else {
-                val physicalIndex = chapterMapping?.physicalIndexFor(chapterIndex) ?: chapterIndex
-                repository.addBookmark(
-                    Bookmark(
-                        bookId = bookId,
-                        chapterIndex = physicalIndex,
-                        scrollOffset = scrollOffset,
-                        title = title,
-                        snippet = snippet
-                    )
-                )
-            }
-        }
+    /** ReaderScreen decides which visible mark (if any) to remove by id. Never
+     * treat a different page of this chapter as an existing bookmark. */
+    fun addBookmark(bookmark: Bookmark) {
+        val mapping = chapterMapping?.takeIf { lastLoadedBookId == bookmark.bookId }
+        val physicalIndex = mapping?.physicalIndexFor(bookmark.chapterIndex) ?: bookmark.chapterIndex
+        val stored = bookmark.copy(chapterIndex = physicalIndex)
+        viewModelScope.launch { repository.addBookmark(stored) }
     }
 
     fun deleteBookmark(id: Int) {

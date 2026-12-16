@@ -63,7 +63,24 @@ internal fun ReadingSettingsPanel(
             val close = LocalOverlayClose.current
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
                 val shape = RoundedCornerShape(DesignTokens.RadiusOverlay)
-                val cap = maxHeight * if (wide) .90f else if (tabletPortrait) .52f else .48f
+                // Lift the whole phone sheet, not just its top edge. Keep a live sample
+                // above it and let the existing independent controls scroll below the header.
+                val compact = maxHeight < 460.dp
+                val scaled = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+                val lift = when {
+                    wide || compact -> 0.dp
+                    tabletPortrait -> minOf(80.dp, maxHeight * .09f)
+                    // A full-height dialog can extend below the apparent viewport on
+                    // cutout devices. Leave room for the bottom controls and thumb.
+                    else -> minOf(116.dp, maxHeight * .15f)
+                }
+                val cap = maxHeight * when {
+                    wide -> .94f
+                    compact -> .84f
+                    scaled -> .69f
+                    tabletPortrait -> .56f
+                    else -> .59f
+                }
                 val width = if (wide) minOf(400.dp, maxWidth * .65f) else if (tabletPortrait) 600.dp else 560.dp
                 val glass = if (backdrop == null) Modifier else Modifier.drawPlainBackdrop(
                     backdrop = backdrop, shape = { shape },
@@ -77,7 +94,7 @@ internal fun ReadingSettingsPanel(
                 )
                 Column(
                     Modifier.align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
-                        .widthIn(max = width).fillMaxWidth().heightIn(max = cap)
+                        .padding(bottom = lift).widthIn(max = width).fillMaxWidth().heightIn(max = cap)
                         .then(LocalViewportSheetSurface.current).testTag("reading-settings-panel")
                         .shadow(8.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = .08f),
                             spotColor = Color.Black.copy(alpha = .10f))

@@ -50,6 +50,7 @@ class DiscoverW6SurfaceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val flights = CatalogFlights()
+    private var paneGeneration by mutableIntStateOf(0)
     private val calls = AtomicInteger()
     private val followed = mutableListOf<String>()
     private val opened = mutableListOf<String>()
@@ -97,11 +98,13 @@ class DiscoverW6SurfaceTest {
                     LocalCatalogFlights provides flights, LocalReduceMotion provides reduced,
                     LocalRenderQuality provides RenderQuality.MID,
                 ) {
-                    Surface(Modifier.fillMaxSize()) {
-                        DiscoverScreen(manager, emptyList(), emptySet(), { book, _ -> followed += book.id },
-                            { opened += it.id }, {}, {}, downloadEntry = {
-                                com.example.library.DownloadCenterButton(com.example.library.DownloadIndicatorState()) {}
-                            })
+                    key(paneGeneration) {
+                        Surface(Modifier.fillMaxSize()) {
+                            DiscoverScreen(manager, emptyList(), emptySet(), { book, _ -> followed += book.id },
+                                { opened += it.id }, {}, {}, downloadEntry = {
+                                    com.example.library.DownloadCenterButton(com.example.library.DownloadIndicatorState()) {}
+                                })
+                        }
                     }
                 }
             }
@@ -128,7 +131,35 @@ class DiscoverW6SurfaceTest {
         compose.waitForIdle()
     }
 
-    @Test fun realRankingOpensAllThreeDistinctVisibleFacesAndKeepsFourthAsList() {
+    @Test fun layoutSwitchChangesRenderedRankingRowsAndSurvivesRemount() {
+        mount(DiscoverLayout.GRID, ranking = true, reduced = true)
+        fun card() = compose.onNodeWithText("风筝集 4").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun choose(label: String, expected: DiscoverLayout) {
+            compose.onNodeWithContentDescription("发现设置").performClick()
+            compose.onNodeWithText(label).performClick()
+            compose.onNodeWithText(label).assertIsSelected()
+            assertEquals(expected, DiscoverStore(compose.activity).layout())
+            compose.onNodeWithText("完成").performClick()
+            compose.waitForIdle()
+        }
+        val grid = card()
+        choose("列表", DiscoverLayout.LIST)
+        val list = card()
+        assertTrue("Grid=$grid List=$list", list.width > grid.width * 1.5f)
+        choose("大图", DiscoverLayout.LARGE)
+        val large = card()
+        assertTrue("Large=$large List=$list", large.height > list.height * 1.3f)
+        assertEquals(DiscoverLayout.GRID, DiscoverStore(compose.activity, DiscoverPartition.NOVEL).layout())
+        compose.runOnIdle { paneGeneration++ }
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("风筝集 4").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(large.height, card().height, 2f)
+        choose("双列网格", DiscoverLayout.GRID)
+        assertEquals(grid.width, card().width, 2f)
+    }
+
+    @Test fun realRankingOpensAllThreeDistinctVisibleFacesAndKeepsFourthRank() {
         mount(DiscoverLayout.GRID, ranking = true, reduced = false)
         awaitPodiumArt()
         val slots = (1..3).map { rank ->

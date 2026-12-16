@@ -88,7 +88,7 @@ data class Chapter(
 
 @Entity(
     tableName = "bookmarks",
-    indices = [Index(value = ["bookId", "chapterIndex"], unique = true)]
+    indices = [Index(value = ["bookId", "chapterIndex", "rawOffset"], unique = true)]
 )
 data class Bookmark(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
@@ -97,7 +97,10 @@ data class Bookmark(
     val scrollOffset: Int,
     val title: String,
     val snippet: String,
-    val createdTime: Long = System.currentTimeMillis()
+    val createdTime: Long = System.currentTimeMillis(),
+    /** Source UTF-16 offset. Absent on pre-v18 entries whose scrollOffset is
+     * either a legacy page character or a scroll pixel; do not guess on upgrade. */
+    val rawOffset: Int? = null,
 )
 
 @Entity(tableName = "highlights")

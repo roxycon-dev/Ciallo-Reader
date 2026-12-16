@@ -75,6 +75,7 @@ internal class ContinuousChapter(
 ) {
     // Only mounted LazyColumn rows retain text layouts. Their indexes are chapter-local.
     val mounted = mutableStateMapOf<Int, TextLayoutResult>()
+    val selectionSurface = ReaderSelectionSurface(coordinates.formatted, 0)
     fun blockAt(offset: Int): Int {
         val match = blocks.binarySearchBy(offset) { it.offset }
         return (if (match >= 0) match else -match - 2).coerceIn(0, blocks.lastIndex.coerceAtLeast(0))

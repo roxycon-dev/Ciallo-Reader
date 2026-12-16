@@ -4,6 +4,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.*
 import com.example.data.favorite.ComicReadingLogic
+import com.example.data.favorite.ChapterReadEntity
+import com.example.data.favorite.novelBookmarks
 import com.example.library.OnlineNovelChapterState
 import com.example.library.OnlineNovelPage
 import com.example.source.ComicChapter
@@ -42,12 +44,14 @@ internal fun OnlineBookReader(
     tts: TtsManager,
     load: (ComicChapter) -> Unit,
     openExternal: (ComicChapter) -> Unit,
-    bookmark: (ComicChapter, Int, Boolean) -> Unit,
+    bookmark: ((ComicChapter, Int, Boolean) -> Unit)? = null,
     position: (ComicChapter, Int, Int, Int, Boolean) -> Unit,
     continuation: (suspend (ListeningChapter) -> ListeningChapter?)?,
     onRecord: (Long) -> Unit,
     onSession: (ReadingSession) -> Unit,
     onBack: () -> Unit,
+    pageStates: List<ChapterReadEntity> = emptyList(),
+    bookmarkPage: ((ComicChapter, Int, Int, Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val key = "online:${work.sourceId}:${work.id}"
@@ -87,10 +91,28 @@ internal fun OnlineBookReader(
         Triple(chapters, images, ready)
     }
     val (chapters, images, ready) = rendered
-    val bookmarks = remember(marked, keys) {
-        ordered.mapIndexedNotNull { i, c ->
-            if (c.id in marked) Bookmark(i + 1, book.id, i, 0, c.title, "") else null
+    // The catalogue keeps a chapter flag, while each novel page uses its own original
+    // text offset. Stable ids prevent a delayed delete from targeting a reordered row.
+    val markIds = remember(key, keys) { mutableMapOf<Pair<Int, Int>, Int>() }
+    val bookmarks = remember(marked, keys, pageStates, rendered) {
+        val byChapter = pageStates.filter { it.bookmarked }.associateBy { it.chapterId }
+        buildList {
+            ordered.forEachIndexed { i, c ->
+                if (c.id !in marked) return@forEachIndexed
+                val entry = byChapter[c.id]
+                for (raw in entry?.novelBookmarks() ?: listOf(0)) {
+                    val id = markIds.getOrPut(i to raw) { markIds.size + 1 }
+                    add(Bookmark(id, book.id, i, 0, c.title, bookmarkSnippet(chapters[i].content, raw),
+                        entry?.updatedAt ?: 0L, raw))
+                }
+            }
         }
+    }
+    fun changePageBookmark(mark: Bookmark, enabled: Boolean) {
+        val i = mark.chapterIndex
+        val c = ordered.getOrNull(i) ?: return
+        if (bookmarkPage != null) bookmarkPage(c, i, mark.rawOffset ?: 0, enabled)
+        else bookmark?.invoke(c, i, enabled)
     }
     var revision by remember { mutableIntStateOf(0) }
     val marks = remember(ready, keys, revision) {
@@ -158,8 +180,8 @@ internal fun OnlineBookReader(
             },
             listeningContinuation = { continuation },
             bookmarks = bookmarks, highlights = highlights,
-            onAddBookmark = { _, i, _, _, _ -> bookmark(ordered[i], i, true) },
-            onDeleteBookmark = { id -> bookmark(ordered[id - 1], id - 1, false) },
+            onAddPageBookmark = { changePageBookmark(it, true) },
+            onDeleteBookmark = { id -> bookmarks.firstOrNull { it.id == id }?.let { changePageBookmark(it, false) } },
             onAddRangeHighlight = { _, i, start, end, text, note, underline -> save(i, start, end, text, note, underline) },
             onAddHighlight = { _, i, text, note, _ ->
                 val start = chapters[i].content.indexOf(text)

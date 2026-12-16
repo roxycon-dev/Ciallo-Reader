@@ -62,6 +62,10 @@ class DiscoverStore(context: Context, val partition: DiscoverPartition = Discove
         cacheDir.listFiles()?.forEach { it.delete() }
     }
     fun string(key: String, default: String) = prefs.getString(key, default) ?: default
+    fun layout(): DiscoverLayout {
+        val saved = string("layout", DiscoverLayout.GRID.name)
+        return DiscoverLayout.entries.firstOrNull { it.name == saved } ?: DiscoverLayout.GRID
+    }
     fun flag(key: String, default: Boolean = true) = prefs.getBoolean(key, default)
     fun selection(key: String) = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
     fun put(key: String, value: String) { prefs.edit().putString(key, value).apply() }

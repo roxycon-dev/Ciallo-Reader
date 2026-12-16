@@ -259,24 +259,14 @@ class FavoriteRepository(
                 lastReadAt = System.currentTimeMillis(),
             )
         )
-        dao.upsertChapterStates(
-            listOf(
-                // 读旧合并：REPLACE 会整行覆盖，直接构造会抹掉读者标注的书签
-                (dao.chapterStatesSync(sourceId, comicId)
-                    .firstOrNull { it.chapterId == chapterId } ?: ChapterReadEntity(
-                    sourceId = sourceId,
-                    comicId = comicId,
-                    chapterId = chapterId,
-                    chapterIndex = chapterIndex,
-                )).copy(
-                    status = if (finished) ChapterReadState.READ.code else ChapterReadState.READING.code,
-                    pageIndex = pageIndex.coerceAtLeast(0),
-                    pageCount = pageCount.coerceAtLeast(0),
-                    chapterIndex = chapterIndex,
-                    updatedAt = System.currentTimeMillis(),
-                )
+        dao.editChapterState(sourceId, comicId, chapterId, chapterIndex) {
+            it.copy(
+                status = if (finished) ChapterReadState.READ.code else ChapterReadState.READING.code,
+                pageIndex = pageIndex.coerceAtLeast(0),
+                pageCount = pageCount.coerceAtLeast(0),
+                chapterIndex = chapterIndex,
             )
-        )
+        }
     }
 
     /** 手动把某一章标记为已读/未读（长按章节）。 */
@@ -287,23 +277,10 @@ class FavoriteRepository(
         chapterIndex: Int,
         read: Boolean,
     ) {
-        // 读旧合并：保留书签列（REPLACE 会整行覆盖）
-        val previous = dao.chapterStatesSync(sourceId, comicId)
-            .firstOrNull { it.chapterId == chapterId }
-        dao.upsertChapterStates(
-            listOf(
-                (previous ?: ChapterReadEntity(
-                    sourceId = sourceId,
-                    comicId = comicId,
-                    chapterId = chapterId,
-                    chapterIndex = chapterIndex,
-                )).copy(
-                    status = if (read) ChapterReadState.READ.code else ChapterReadState.UNREAD.code,
-                    chapterIndex = chapterIndex,
-                    updatedAt = System.currentTimeMillis(),
-                )
-            )
-        )
+        dao.editChapterState(sourceId, comicId, chapterId, chapterIndex) {
+            it.copy(status = if (read) ChapterReadState.READ.code else ChapterReadState.UNREAD.code,
+                chapterIndex = chapterIndex)
+        }
     }
 
     /** 详情页左滑/右滑该话卡片：切换书签标注。 */
@@ -313,22 +290,20 @@ class FavoriteRepository(
         chapterId: String,
         chapterIndex: Int,
         bookmarked: Boolean,
+        rawOffset: Int? = null,
     ) {
-        val previous = dao.chapterStatesSync(sourceId, comicId)
-            .firstOrNull { it.chapterId == chapterId }
-        dao.upsertChapterStates(
-            listOf(
-                (previous ?: ChapterReadEntity(
-                    sourceId = sourceId,
-                    comicId = comicId,
-                    chapterId = chapterId,
-                    chapterIndex = chapterIndex,
-                )).copy(
-                    bookmarked = bookmarked,
-                    updatedAt = System.currentTimeMillis(),
-                )
-            )
-        )
+        if (rawOffset != null && rawOffset < 0) return
+        dao.editChapterState(sourceId, comicId, chapterId, chapterIndex) { previous ->
+            if (rawOffset == null) {
+                // Explicit whole-chapter toggle in the catalogue (also used for comics).
+                previous.copy(bookmarked = bookmarked, novelPageOffsets = previous.novelPageOffsets.takeIf { bookmarked })
+            } else {
+                val other = previous.novelBookmarks().filterNot { it == rawOffset }
+                val anchors = if (bookmarked) listOf(rawOffset) + other else other
+                previous.copy(bookmarked = anchors.isNotEmpty(), novelPageOffsets =
+                    anchors.takeIf { it.isNotEmpty() }?.joinToString(","))
+            }
+        }
     }
 
     /** 「将以上全部标记为已读」（按阅读序号批量置位）。 */

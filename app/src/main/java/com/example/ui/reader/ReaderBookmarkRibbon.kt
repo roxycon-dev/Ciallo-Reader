@@ -60,6 +60,9 @@ internal fun bookmarkHit(x: Float, y: Float, width: Int, height: Int, density: F
 internal class ReaderRibbonState(val travel: GestureTravel) {
     var armed by mutableStateOf(false)
     var dragging by mutableStateOf(false)
+    // Ephemeral input lock, not display state. Reset only on the next DOWN so an
+    // aborted vertical gesture cannot become a curl when the finger moves sideways.
+    var blockPageTurn = false
 }
 
 @Composable
@@ -85,6 +88,7 @@ internal fun Modifier.readerRibbonInput(
     return pointerInput(ribbon, pageKey, hold, zones, threshold, scrolling, marked) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            ribbon.blockPageTurn = false
             if (!available) return@awaitEachGesture
             val initialSize = size
             if (down.isConsumed || currentEvent.changes.size != 1 ||
@@ -96,21 +100,30 @@ internal fun Modifier.readerRibbonInput(
                 while (true) {
                     val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
                     if (!available || change.id != down.id || change.isConsumed ||
-                        hold?.claimed(down) == true || initialSize != size) break
+                        (!owns && hold?.claimed(down) == true) || initialSize != size) break
                     val delta = change.position - down.position
                     if (!delta.x.isFinite() || !delta.y.isFinite()) break
                     if (!owns) {
                         if (!change.pressed) break
                         val slop = viewConfiguration.touchSlop
-                        if (maxOf(abs(delta.x), abs(delta.y)) <= slop) continue
-                        if (delta.y <= slop || delta.y <= 1.1f * abs(delta.x)) break
+                        // Curl uses radial slop, not max(dx,dy). Decide on exactly the
+                        // same frame in Initial, before the child can start curling.
+                        if (delta.getDistance() < slop) {
+                            val final = awaitPointerEvent(PointerEventPass.Final)
+                            if (final.changes.any { it.isConsumed }) break
+                            continue
+                        }
+                        ribbon.blockPageTurn = abs(delta.y) >= abs(delta.x)
+                        if (delta.y <= 0f || delta.y <= 1.5f * abs(delta.x)) break
+                        if (hold?.claim(down) == false) break
                         owns = true
                         ribbon.dragging = true
                     }
                     val up = change.changedToUp()
-                    if (latch.update(delta.y)) haptics.perform(HapticKind.SELECTION)
+                    val travel = if (delta.y > 1.25f * abs(delta.x)) delta.y else 0f
+                    if (latch.update(travel)) haptics.perform(HapticKind.SELECTION)
                     ribbon.armed = latch.armed
-                    ribbon.travel.follow((delta.y / threshold).coerceIn(0f, 8f))
+                    ribbon.travel.follow((travel / threshold).coerceIn(0f, 8f))
                     change.consume()
                     if (!change.pressed) {
                         if (up && latch.armed) action?.invoke()

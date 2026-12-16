@@ -10,6 +10,7 @@ import com.example.data.IncomingArtwork
 import com.example.data.isArtworkColumn
 import com.example.data.validCustomCover
 import com.example.data.PrivacyManager
+import com.example.data.favorite.novelBookmarkOffsets
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -224,11 +225,32 @@ internal object ArchiveImporter {
                                     row.put("customCoverPath", cover ?: JSONObject.NULL)
                                 }
                                 val newer=old!=null && when(table) { "comic_progress" -> row.getLong("lastReadAt")>old.getLong("lastReadAt"); "comic_chapter_read" -> row.getLong("updatedAt")>old.getLong("updatedAt"); else -> false }
-                                if(old==null || newer) { ArchiveRows.insert(sql,table,row,true); if(old==null) added++ else merged++ } else skipped++
+                                // MERGE keeps independent novel page bookmarks. Use the newer
+                                // chapter's progress; do not turn a comic flag into a novel offset.
+                                if (table == "comic_chapter_read" && old != null &&
+                                    old.optInt("bookmarked") == 1 && row.optInt("bookmarked") == 1 &&
+                                    (!old.isNull("novelPageOffsets") || !row.isNull("novelPageOffsets"))) {
+                                    val primary = if (newer) row else old
+                                    val secondary = if (newer) old else row
+                                    val offsets = (novelBookmarkOffsets(primary.stringOrNull("novelPageOffsets")) +
+                                        novelBookmarkOffsets(secondary.stringOrNull("novelPageOffsets"))).distinct().joinToString(",")
+                                    if (newer || offsets != old.stringOrNull("novelPageOffsets")) {
+                                        ArchiveRows.insert(sql, table, primary.put("novelPageOffsets", offsets), true)
+                                        merged++
+                                    } else skipped++
+                                } else if(old==null || newer) { ArchiveRows.insert(sql,table,row,true); if(old==null) added++ else merged++ } else skipped++
                             }
                             "bookmarks","highlights" -> {
                                 row.put("bookId",bookIds.getValue(row.getInt("bookId"))); row.remove("id")
-                                val old=if(table=="bookmarks") same(table,"bookId=? AND chapterIndex=?",arrayOf(row.getInt("bookId"),row.getInt("chapterIndex")))
+                                val old=if(table=="bookmarks") {
+                                    val book = row.getInt("bookId")
+                                    val chapter = row.getInt("chapterIndex")
+                                    if (row.isNull("rawOffset")) same(table,
+                                        "bookId=? AND chapterIndex=? AND rawOffset IS NULL AND scrollOffset=?",
+                                        arrayOf(book, chapter, row.getInt("scrollOffset")))
+                                    else same(table, "bookId=? AND chapterIndex=? AND rawOffset=?",
+                                        arrayOf(book, chapter, row.getInt("rawOffset")))
+                                }
                                     else same(table,"bookId=? AND chapterIndex=? AND selectedText=? AND note=? AND colorHex=?",arrayOf(row.getInt("bookId"),row.getInt("chapterIndex"),row.getString("selectedText"),row.getString("note"),row.getString("colorHex")))
                                 if(old==null) { ArchiveRows.insert(sql,table,row); added++ }
                                 else if(table=="bookmarks" && row.getLong("createdTime")>old.getLong("createdTime")) { row.put("id",old.getInt("id")); ArchiveRows.insert(sql,table,row,true); merged++ } else skipped++

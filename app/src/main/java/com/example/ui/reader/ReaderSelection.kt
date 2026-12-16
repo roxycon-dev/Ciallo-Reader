@@ -91,19 +91,28 @@ internal fun Modifier.readerTextLongPress(
     text: String,
     offset: Int,
     layout: () -> TextLayoutResult?,
+    surface: ReaderSelectionSurface? = null,
+    marks: List<ReaderMark> = emptyList(),
     onSelect: ((ReaderTextSelection) -> Unit)?
 ): Modifier {
-    if (onSelect == null) return this
     val latestLayout by rememberUpdatedState(layout)
-    val latestAction by rememberUpdatedState(onSelect)
     val hold = LocalReaderHold.current
-    if (hold?.selectionEnabled == false) return this
-    val placement = remember(text, offset) { SelectionPlacement { latestLayout() } }
+    if (onSelect == null || hold?.selectionEnabled == false)
+        return readerMarkLines(marks, offset, text.length) { latestLayout() }
+    val latestAction by rememberUpdatedState(onSelect)
+    val placement = remember(text, offset, surface) {
+        SelectionPlacement(text, offset, surface ?: ReaderSelectionSurface(text, offset)) { latestLayout() }
+    }
     val view = LocalView.current
     val loupeFactory = LocalSelectionLoupeFactory.current
     val haptics = rememberAppHaptics()
-    DisposableEffect(placement) { onDispose { placement.release() } }
-    return readerInkTrace(placement).onGloballyPositioned { placement.update(it) }.pointerInput(text, offset, hold, placement, loupeFactory) {
+    DisposableEffect(placement) {
+        placement.surface.mounted.add(placement)
+        onDispose { placement.release() }
+    }
+    return readerMarkLines(marks, offset, text.length, placement) { latestLayout() }
+        .readerInkTrace(placement, marks).onGloballyPositioned { placement.update(it) }
+        .pointerInput(text, offset, hold, placement, loupeFactory) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (down.isConsumed) return@awaitEachGesture
@@ -133,11 +142,12 @@ internal fun Modifier.readerTextLongPress(
                 }
                 if (hold?.claim(down) != false) {
                     val word = current.getWordBoundary(anchor)
-                    val selection = InlineSelectionAnchor(text, current, placement, view, loupeFactory, word.start,
+                    val window = placement.surface.window(placement, anchor) ?: return@awaitEachGesture
+                    val selection = InlineSelectionAnchor(window, current, placement, view, loupeFactory, word.start,
                         word.end.coerceAtLeast(anchor + 1).coerceAtMost(text.length))
-                    if (selection.clip.isEmpty) return@awaitEachGesture
+                    if (selection.clip.isEmpty || selection.start >= selection.end) return@awaitEachGesture
                     haptics.perform(HapticKind.SELECTION)
-                    latestAction(ReaderTextSelection(text, selection.start, selection.end, offset, selection))
+                    latestAction(ReaderTextSelection(window.text, selection.start, selection.end, window.offset, selection))
                     try {
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -178,12 +188,7 @@ internal fun ReaderSelectionSheet(
     fun confirm(range: TextRange, excerpt: String, note: String, underline: Boolean) {
         val save = onMark ?: return
         save(selection.sourceOffset + range.min, selection.sourceOffset + range.max, excerpt, note, underline)
-        if (underline && inkEnabled && anchor != null) {
-            anchor.refresh()
-            if (!anchor.clip.isEmpty) {
-                anchor.placement.trace = ReaderInkTrace(range, anchor.clip.translate(-anchor.origin))
-            }
-        }
+        if (underline && inkEnabled) anchor?.trace(range)
     }
     var editor by remember(selection) { mutableStateOf<SelectionAction?>(null) }
     if (anchor != null && editor == null) {

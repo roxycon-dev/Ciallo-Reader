@@ -66,7 +66,7 @@ import com.example.ui.reader.readerTextWindow
 import com.example.ui.reader.ReaderTextSelection
 import com.example.ui.reader.ReaderMark
 import com.example.ui.reader.readerTextLongPress
-import com.example.ui.reader.addReaderMarks
+import com.example.ui.reader.ReaderSelectionSurface
 import com.example.ui.reader.OnlineNovelMarks
 import com.example.ui.reader.NovelImageFullscreenViewer
 import com.example.ui.reader.illustrationHold
@@ -478,6 +478,7 @@ private fun OnlineNovelBody(
     onNext: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val selectionSurface = remember(page) { ReaderSelectionSurface(page.text, 0) }
     val rows = remember(page, blocks) {
         var cursor = 0
         var speechIndex = -1
@@ -535,14 +536,13 @@ private fun OnlineNovelBody(
                     Text(
                         buildAnnotatedString {
                             append(paragraph)
-                            addReaderMarks(marks, offset, length)
                             if (highlighted == row.speechIndex) addStyle(SpanStyle(background = colors.primary.copy(alpha = .16f)), 0, length)
                         }, style = body,
                         fontWeight = if (row.block.isHeading) FontWeight.SemiBold else body.fontWeight,
                         color = colors.onSurface.copy(alpha = .9f),
                         onTextLayout = { layout = it },
                         modifier = (if (motion) Modifier.wenkuReveal(index + 1) else Modifier)
-                            .readerTextLongPress(paragraph, offset, { layout }, onSelect)
+                            .readerTextLongPress(paragraph, offset, { layout }, selectionSurface, marks, onSelect)
                     )
                 }
             }

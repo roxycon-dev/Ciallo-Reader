@@ -502,6 +502,7 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "竖排" to "Vertical",
     "范围批注" to "Passage annotations",
     "书签与批注" to "Bookmarks and annotations",
+    "还没有这类记录" to "No entries here yet",
     "正文选段" to "Text selection",
     "查看阅读进度" to "Show reading progress",
     "电量" to "Battery",

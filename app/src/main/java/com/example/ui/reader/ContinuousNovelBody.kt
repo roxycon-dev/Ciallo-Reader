@@ -121,10 +121,10 @@ internal fun ContinuousNovelBody(
                                 text = annotated, style = body,
                                 onTextLayout = { chapter.mounted[index] = it },
                                 modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
-                                    .readerMarkLines(marks[id].orEmpty(), item.offset, item.text.length) { chapter.mounted[index] }
                                     .scrollQuoteRules(chapter, index, body.color)
                                     .readerTextLongPress(
                                     item.text, item.offset, { chapter.mounted[index] },
+                                    chapter.selectionSurface, marks[id].orEmpty(),
                                     onSelect?.let { select ->
                                         { selected -> select(selected.copy(sourceChapter = id)) }
                                     },

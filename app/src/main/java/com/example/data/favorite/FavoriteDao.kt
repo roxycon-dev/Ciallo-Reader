@@ -153,6 +153,20 @@ interface FavoriteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChapterStates(entities: List<ChapterReadEntity>)
 
+    @Query("SELECT * FROM comic_chapter_read WHERE sourceId = :source AND comicId = :work AND chapterId = :chapter")
+    suspend fun chapterState(source: String, work: String, chapter: String): ChapterReadEntity?
+
+    // Both a delayed progress write and a bookmark gesture may race. Read and
+    // replace under the same Room transaction so neither undoes the other.
+    @Transaction
+    suspend fun editChapterState(
+        source: String, work: String, chapter: String, index: Int,
+        update: (ChapterReadEntity) -> ChapterReadEntity,
+    ) {
+        val old = chapterState(source, work, chapter) ?: ChapterReadEntity(source, work, chapter, chapterIndex = index)
+        upsertChapterStates(listOf(update(old).copy(updatedAt = System.currentTimeMillis())))
+    }
+
     @Query(
         "UPDATE comic_chapter_read SET status = :status, updatedAt = :updatedAt " +
             "WHERE sourceId = :sourceId AND comicId = :comicId AND chapterId = :chapterId"
@@ -255,6 +269,8 @@ interface FavoriteDao {
                 // Different editions have different page counts. Resume at this episode's first page.
                 pageIndex = 0, pageCount = 0,
                 bookmarked = state.bookmarked || existing?.bookmarked == true,
+                // A different edition has different source offsets. Keep only its own coordinates.
+                novelPageOffsets = existing?.novelPageOffsets,
             )
             if (existing != null && (existing.status > state.status ||
                     (existing.status == state.status && existing.updatedAt >= state.updatedAt))) {

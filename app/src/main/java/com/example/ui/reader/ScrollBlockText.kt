@@ -39,7 +39,9 @@ internal fun rememberScrollBlockText(
                 append(text)
                 if (spans.isNotEmpty()) addBookSpans(spans, offset, text.length)
             } else append(scrollParagraphText(text, offset, spans, body, gap, autoSpace))
-            if (marks.isNotEmpty()) addReaderMarks(marks, offset, text.length)
+            // The real reader paints ink once, after shaping. The plain-string helper
+            // has no layout or draw modifier and retains its attributed representation.
+            if (body == null && marks.isNotEmpty()) addReaderMarks(marks, offset, text.length)
             if (localSpeech != null) addListeningHighlight(localSpeech, offset, text.length, localColor)
             // Empty queries must never enter indexOf(query, at + query.length).
             if (term != null && localStyle != null) {

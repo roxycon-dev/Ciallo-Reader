@@ -18,7 +18,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.getTextLayoutResult
 import androidx.compose.ui.semantics.semantics
-import com.example.ui.reader.readerMarkLines
+import com.example.ui.reader.ReaderSelectionSurface
 import com.example.ui.reader.readerParagraphBlocks
 import com.example.ui.reader.readerParagraphStyle
 import com.example.ui.reader.readerParagraphText
@@ -43,7 +43,6 @@ import com.example.ui.reader.NovelInlineImages
 import com.example.ui.reader.ReaderMark
 import com.example.ui.reader.ReaderTextSelection
 import com.example.ui.reader.addListeningHighlight
-import com.example.ui.reader.addReaderMarks
 import com.example.ui.reader.readerTextLongPress
 import com.example.ui.reader.illustrationHold
 
@@ -105,6 +104,9 @@ internal fun RenderSinglePage(
         val leafText = if (side == 0) pageText else facingText ?: return@ReaderLeaves
         val leafIndex = pageIndex + side
         val leafOffset = if (side == 0) pageOffset else pageOffset + pageText.length
+        val selectionSurface = remember(leafIndex, leafText, leafOffset) {
+            ReaderSelectionSurface(leafText, leafOffset)
+        }
         val spineSide = when {
             spread != null && spread.paired -> if (side == 0) PaperSpineSide.Right else PaperSpineSide.Left
             else -> PaperSpineSide.Auto
@@ -183,12 +185,11 @@ internal fun RenderSinglePage(
                                 val text = window.text
                                 val paragraphStyle = readerParagraphStyle(bodyStyle, bookSpans, offset, text.length)
                                 var selectionLayout by remember(text, offset) { mutableStateOf<TextLayoutResult?>(null) }
-                                val annotated = remember(text, offset, bookSpans, marks, spokenParagraph, spokenColor,
+                                val annotated = remember(text, offset, bookSpans, spokenParagraph, spokenColor,
                                     highlightQuery, highlightStyle, paragraphStyle, measured?.cjkLatinAutoSpace) {
                                     buildAnnotatedString {
                                         append(readerParagraphText(text, paragraphStyle, bookSpans, offset,
                                             measured?.cjkLatinAutoSpace ?: true))
-                                        addReaderMarks(marks, offset, text.length)
                                         spokenParagraph?.let { addListeningHighlight(it, offset, text.length, spokenColor) }
                                         if (!highlightQuery.isNullOrBlank() && highlightStyle != null) {
                                             var at = text.indexOf(highlightQuery, ignoreCase = true)
@@ -219,8 +220,8 @@ internal fun RenderSinglePage(
                                             if (!textOnly) this.text = AnnotatedString(
                                                 text.substring(window.firstChar, window.endChar))
                                         }.readerQuoteRule(bookSpans, offset, text.length, bodyStyle.color)
-                                            .readerMarkLines(marks, offset, text.length) { selectionLayout }
-                                            .readerTextLongPress(text, offset, { selectionLayout }, onSelect)
+                                            .readerTextLongPress(text, offset, { selectionLayout },
+                                                selectionSurface, marks, onSelect)
                                     )
                                 }
                             }

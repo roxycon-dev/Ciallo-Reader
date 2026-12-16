@@ -142,7 +142,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         if (dimension !in listOf(DiscoverDimension.UPDATES, DiscoverDimension.RANKING)) dimension = DiscoverDimension.UPDATES
     }
     var range by rememberSaveable { mutableStateOf(store.string("range_${dimension.name}", dimension.ranges.first()).takeIf { it in dimension.ranges } ?: dimension.ranges.first()) }
-    val layout = DiscoverLayout.entries.firstOrNull { it.name == store.string("layout", "GRID") } ?: DiscoverLayout.GRID
+    val layout = remember(store, revision) { store.layout() }
     val selected = store.selection("categories") - DiscoverTaxonomy.roots.map { it.id }.toSet()
     val blocked = store.selection("blocked")
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -302,7 +302,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val ranking = if (comicMenu != null) comicMenu.active.dimension == DiscoverDimension.RANKING && comicMenu.choiceIndex >= 0
         else dimension == DiscoverDimension.RANKING && !native
     val podiumCount = discoverPodiumCount(displayDimension, !ranking, rows.size)
-    val gridLayout = layout == DiscoverLayout.GRID && !ranking
+    // Ranking owns only the podium and badges. All remaining rows use the chosen layout.
+    val gridLayout = layout == DiscoverLayout.GRID
     val currentDimension = comicMenu?.index ?: if (native) 0 else (availableDimensions.indexOf(dimension) + 1).coerceAtLeast(0)
     val dimensionDrag = rememberWenkuPlaneDrag((0 until (comicMenu?.tabs?.size ?: (availableDimensions.size + 1))).toList())
     val dimensionPhase = rememberDiscoverRailPhase(dimensionDrag, currentDimension, ownsRelease = true)
@@ -425,7 +426,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 // 不再用整屏 Configuration 宽算 Fixed 列（840dp 减导航后会把封面放大）。
                 val compactHeight = com.example.ui.adaptive.rememberWindowPosture().isCompactHeight
                 val cells = when {
-                    !gridLayout && windowWidth >= 600 && !compactHeight -> GridCells.Adaptive(if (!ranking && layout == DiscoverLayout.LARGE) 230.dp else if (split) 264.dp else 340.dp)
+                    !gridLayout && windowWidth >= 600 && !compactHeight -> GridCells.Adaptive(if (layout == DiscoverLayout.LARGE) 230.dp else if (split) 264.dp else 340.dp)
                     !gridLayout -> GridCells.Fixed(1)
                     split || (windowWidth >= 600 && !compactHeight) -> GridCells.Adaptive(156.dp)
                     else -> GridCells.Fixed(2)
@@ -544,7 +545,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         val work = rows[index]
                         com.example.ui.wenku.WenkuReflowItem(key = work.key, state = discoverReflow, order = index) {
                             val face = remember(work.book.sourceId, work.book.id, work.book.cover) { CatalogAnchor() }
-                            DiscoverCard(work, displayDimension, if (ranking) DiscoverLayout.LIST else layout,
+                            DiscoverCard(work, displayDimension, layout,
                                 rank = if (ranking) index + 1 else null,
                                 grid = grid,
                                 followed = work.variants.any { favoriteKey(it.book.sourceId, it.book.id) in favoriteKeys },
@@ -560,7 +561,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         }
                     }
                     if (state.loading) items(if (rows.isEmpty()) 6 else 2) {
-                        DiscoverSkeleton(if (ranking) DiscoverLayout.LIST else layout)
+                        DiscoverSkeleton(layout)
                     }
                     if (!state.loading && state.more.isEmpty() && rows.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(tr("已看完当前书源的可用内容 · 换个维度继续发现"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(16.dp))

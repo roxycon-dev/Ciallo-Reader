@@ -320,6 +320,8 @@ internal fun compatibleReaderColumns(table: String, actual: Set<String>, expecte
         "favorites" -> setOf("customCoverPath")
         "chapters" -> setOf("formatting", "writingMode")
         "highlights" -> setOf("startOffset", "endOffset", "markStyle")
+        "bookmarks" -> setOf("rawOffset")
+        "comic_chapter_read" -> setOf("novelPageOffsets")
         else -> emptySet()
     }
     return expected.containsAll(actual) && (expected - actual).all { it in optional }

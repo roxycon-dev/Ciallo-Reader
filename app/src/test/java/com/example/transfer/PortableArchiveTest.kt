@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppDatabase
 import com.example.data.Book
+import com.example.data.Bookmark
+import com.example.data.BackupArchive
+import com.example.data.favorite.ChapterReadEntity
+import com.example.data.favorite.novelBookmarks
+import kotlinx.coroutines.flow.first
 import com.example.data.Chapter
 import com.example.data.PrivacyManager
 import kotlinx.coroutines.runBlocking
@@ -108,6 +113,58 @@ class PortableArchiveTest {
         java.util.zip.ZipFile(again).use { zip ->
             assertNotNull(zip.getEntry("files/epub_images/${target.id}/photo.jpg"))
         }
+    }
+
+    @Test fun pageAnchorsSurviveBackupAndMergeAcrossTwoCopiesOfTheSameChapter() = runBlocking {
+        val id = book(body = "河岸读书".repeat(200))
+        val local = db.bookDao()
+        val online = db.favoriteDao()
+        val a = Bookmark(bookId = id, chapterIndex = 0, scrollOffset = 75, title = "旧", snippet = "旧记录")
+        listOf(a, a.copy(rawOffset = 0), a.copy(rawOffset = 220)).forEach { local.insertBookmark(it) }
+        val saved = ChapterReadEntity("source", "work", "c", bookmarked = true,
+            novelPageOffsets = "220,0", updatedAt = 100L)
+        online.upsertChapterStates(listOf(saved))
+        val backup = BackupArchive.export(context, file())
+        val archive = file()
+        PortableArchive.export(context, archive, ExportSelection()) {}
+        local.deleteBookmarksForBook(id)
+        local.insertBookmark(a.copy(rawOffset = 330))
+        online.upsertChapterStates(listOf(saved.copy(pageIndex = 6, novelPageOffsets = "330,0", updatedAt = 200L)))
+        ArchiveImporter.import(context, archive, ImportMode.MERGE) {}
+        assertEquals(setOf(null, 0, 220, 330), local.getBookmarksForBook(id).first().map { it.rawOffset }.toSet())
+        val merged = requireNotNull(online.chapterState("source", "work", "c"))
+        assertEquals(6, merged.pageIndex)
+        assertEquals(listOf(330, 0, 220), merged.novelBookmarks())
+
+        assertTrue(BackupArchive.restore(context, backup))
+        assertEquals(setOf(null, 0, 220), local.getBookmarksForBook(id).first().map { it.rawOffset }.toSet())
+        assertEquals(saved, online.chapterState("source", "work", "c"))
+    }
+
+    @Test fun legacyBackupWithoutEitherAnchorColumnRestoresAndCanMerge() = runBlocking {
+        val id = book()
+        db.bookDao().insertBookmark(Bookmark(bookId = id, chapterIndex = 0, scrollOffset = 32,
+            title = "第一章", snippet = "旧记录"))
+        db.favoriteDao().upsertChapterStates(listOf(ChapterReadEntity("s", "w", "c", bookmarked = true)))
+        val archive = file()
+        rewrite(BackupArchive.export(context, file()), archive) { name, bytes ->
+            if (name != "database.rows") bytes else bytes.toString(Charsets.UTF_8).lines()
+                .filter { it.isNotBlank() }.joinToString("\n", postfix = "\n") { line ->
+                    val envelope = JSONObject(line)
+                    envelope.optJSONObject("row")?.let { it.remove("rawOffset"); it.remove("novelPageOffsets") }
+                    envelope.toString()
+                }.toByteArray()
+        }
+        assertTrue(BackupArchive.restore(context, archive))
+        assertEquals(listOf(0), db.favoriteDao().chapterState("s", "w", "c")!!.novelBookmarks())
+        val old = db.bookDao().getBookmarksForBook(id).first().single()
+        assertNull(old.rawOffset)
+        assertEquals(32, old.scrollOffset)
+        db.bookDao().insertBookmark(old.copy(id = 0, rawOffset = 0))
+        ArchiveImporter.import(context, archive, ImportMode.MERGE) {}
+        val merged = db.bookDao().getBookmarksForBook(id).first()
+        assertEquals(2, merged.size)
+        assertEquals(setOf(null, 0), merged.map { it.rawOffset }.toSet())
     }
 
     @Test fun versionTwoRoundTripAndRepeatedMergeAreIdempotent()=runBlocking {

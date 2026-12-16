@@ -103,7 +103,7 @@ fun PageCurlReaderContainer(
     val ribbon = rememberReaderRibbon()
     val latestOnClickCenter by androidx.compose.runtime.rememberUpdatedState(onClickCenter)
 
-    val config = remember(paper.face, menuVisible, touchBinding.zones, touchDensity) {
+    val config = remember(paper.face, menuVisible, touchBinding.zones, touchDensity, ribbon) {
         PageCurlConfig(
             // 纸面改用主题推导色；深色主题下自动变深。
             backPageColor = paper.face,
@@ -125,7 +125,7 @@ fun PageCurlReaderContainer(
             tapBackwardEnabled = false,
             tapCustomEnabled = touchBinding.zones == null,
             dragStartAllowed = { point, size ->
-                touchBinding.zones.zoneAt(point, size).allowsNativeSwipe()
+                !ribbon.blockPageTurn && touchBinding.zones.zoneAt(point, size).allowsNativeSwipe()
             },
             dragRelease = { start, end, velocity, size, _ ->
                 val zone = touchBinding.zones.zoneAt(start, size)
@@ -277,7 +277,7 @@ fun PageCurlReaderContainer(
                             totalX += delta.x
                             totalY += delta.y
 
-                            if (!isDrag && (abs(totalX) > slop || abs(totalY) > slop)) {
+                            if (!isDrag && (totalX * totalX + totalY * totalY >= slop * slop)) {
                                 isDrag = true
                             } // Leave horizontal movement to the pagecurl library.
                         }

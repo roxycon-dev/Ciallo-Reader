@@ -524,7 +524,7 @@ class BookRepository(
 
                 val bookmarksBefore = bookDao.getBookmarksForBook(book.id).first()
                 val charOffsets = PreferencesManager(context).pageTurnMode != 4
-                if(!charOffsets && (book.scrollOffset>0 || bookmarksBefore.any { it.scrollOffset>0 })) continue
+                if(!charOffsets && (book.scrollOffset>0 || bookmarksBefore.any { it.rawOffset == null && it.scrollOffset>0 })) continue
                 val starts = HashMap<Int, Int>()
                 val replacement = mutableListOf<Chapter>()
                 var order = 0
@@ -556,12 +556,20 @@ class BookRepository(
                     bookDao.insertChapters(replacement)
                     bookDao.deleteBookmarksForBook(book.id)
                     bookmarks.forEach { bm ->
-                        val old=chapters.firstOrNull { it.chapterOrder==bm.chapterIndex }
                         val candidates=replacement.filter { it.chapterOrder>=(starts[bm.chapterIndex] ?: -1) && it.chapterOrder<(starts[bm.chapterIndex+1] ?: Int.MAX_VALUE) }
-                        var offset=if(charOffsets) bm.scrollOffset else 0
-                        var target=candidates.firstOrNull()
-                        if(charOffsets) for(part in candidates) { target=part; if(offset<part.content.length) break; offset-=part.content.length }
-                        bookDao.insertBookmark(bm.copy(chapterIndex=target?.chapterOrder ?: bm.chapterIndex,scrollOffset=if(charOffsets) offset.coerceAtLeast(0) else bm.scrollOffset))
+                        val anchored = bm.rawOffset != null
+                        var offset = bm.rawOffset ?: if (charOffsets) bm.scrollOffset else 0
+                        var target = candidates.firstOrNull()
+                        if (anchored || charOffsets) for (part in candidates) {
+                            target = part
+                            if (offset < part.content.length || part === candidates.last()) break
+                            offset -= part.content.length
+                        }
+                        bookDao.insertBookmark(bm.copy(
+                            chapterIndex = target?.chapterOrder ?: bm.chapterIndex,
+                            scrollOffset = if (anchored || charOffsets) offset.coerceAtLeast(0) else bm.scrollOffset,
+                            rawOffset = if (anchored) offset.coerceAtLeast(0) else null,
+                        ))
                     }
                     highlights.forEach { h ->
                         val lower=starts[h.chapterIndex] ?: h.chapterIndex
