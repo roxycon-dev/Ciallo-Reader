@@ -62,7 +62,7 @@ class CrystalEditorialGlyphsTest {
 
     @Test fun eachFoldHasIndependentLeadFollowTrailAndStaysWithinTheGrid() {
         val resting = mutableSetOf<List<Int>>()
-        for (symbol in mappings.values) {
+        for (symbol in mappings.values + listOf(WenkuSymbol.RotateRight, WenkuSymbol.MirrorHorizontal)) {
             fun ink(gesture: WenkuIconGesture, active: Boolean = false) =
                 WenkuIconArt.strokes(WenkuIconPoses.of(symbol, active), gesture = gesture)
             fun contour(gesture: WenkuIconGesture) =

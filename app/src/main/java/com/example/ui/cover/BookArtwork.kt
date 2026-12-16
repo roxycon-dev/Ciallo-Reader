@@ -15,7 +15,7 @@ import java.io.FilterInputStream
 import java.io.InputStream
 import java.util.zip.ZipFile
 
-internal data class BookArtwork(val number: Int, val source: CoverSource)
+internal data class BookArtwork(val number: Int, val source: CoverSource, val sourceBook: Book? = null)
 
 private val imageFolders = setOf("epub_images", "mobi_images", "docx_images", "fb2_images")
 

@@ -29,6 +29,9 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE sourceId = :sourceId AND comicId = :resourceId LIMIT 1")
     suspend fun getBookBySourceResource(sourceId: String, resourceId: String): Book?
 
+    @Query("SELECT * FROM books WHERE sourceId = :sourceId AND comicId = :resourceId ORDER BY id")
+    suspend fun coverArtworkBooks(sourceId: String, resourceId: String): List<Book>
+
     @Query("SELECT * FROM books WHERE contentType = 'COMIC' AND sourceId = :sourceId AND comicId = :comicId")
     suspend fun downloadedComicChapters(sourceId: String, comicId: String): List<Book>
 

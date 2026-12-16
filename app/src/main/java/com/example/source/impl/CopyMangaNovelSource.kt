@@ -36,6 +36,7 @@ class CopyMangaNovelSource(
 ) : ComicSource, UpdatableNovelSource {
     override val id: String = SOURCE_ID
     override val name: String = "拷贝漫画·轻小说"
+    override val supportsInlineArtwork = true
     override val capabilities: SourceCapabilities = SourceCapabilities(
         supportSearch = true,
         supportDownload = true,

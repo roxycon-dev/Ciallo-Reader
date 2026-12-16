@@ -56,6 +56,7 @@ class PublicNovelSource(
     override val name = site.label
     // The reader and EPUB writer share the same text and illustration extraction.
     override suspend fun getCoverHeaders(url: String) = mapOf("Referer" to baseUrl.toString())
+    override val supportsInlineArtwork = true
     override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = true)
     internal val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)

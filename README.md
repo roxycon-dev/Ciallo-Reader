@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.7.7.1 热修说明（296）](docs/release-1.7.7.1-2026-12-16.md)：封面预览动效、裁剪返回和收藏选图。
+
 [1.7.7 更新说明（295）](docs/release-1.7.7-2026-12-16.md)：书架与收藏支持自定义封面、双态预览、备份迁移。
 
 [1.7.6 更新说明（294）](docs/release-1.7.6-2026-12-16.md)：修复 ECDICT 等超过 100 万条的 StarDict 词典导入失败。

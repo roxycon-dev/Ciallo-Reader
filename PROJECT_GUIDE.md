@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-16 · 1.7.7 / 295。自定义书封的功能入口、数据契约、验证与边界见第 114 章。历史 1.7.1 发布见 112–113 章。
+> **校准基准** 2026-12-16 · 1.7.7.1 / 296。自定义书封的功能入口、数据契约、验证与边界见第 114 章。历史 1.7.1 发布见 112–113 章。
 > `app` 模块含 **658 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **381 文件 / 2190 项定义**，设备测试 **121 文件 / 363 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1233 个 Kotlin / Java 文件**（1223 个不同文件名），含测试及调试代码。4.38 节列本轮路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -48,7 +48,7 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.7 / 295**，自定义书封见第 114 章 |
+| 当前版本 | **1.7.7.1 / 296**，自定义书封见第 114 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |
@@ -1589,7 +1589,11 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui` | `NovelReaderScreen.kt` | 692 | 在线小说插图入口与目标检查。 |
 | `app/src/main/java/com/example/ui/comic` | `ComicReaderCore.kt` | 2698 | 分页、双页、长图模式定位可用的当前原图。 |
 | `app/src/main/java/com/example/ui` | `CacheManagementScreen.kt` | 916 | 自定义书封独立放在用户数据，清理前二次确认。 |
-| `app/src/main/java/com/example/ui/cover` | `BookCoverSheet.kt` | 154 | 相册、内插图、微调、恢复、可选跨板块同步。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverSheet.kt` | 154 | 相册、内插图、微调与恢复；仅操作选定板块。 |
+| `app/src/main/java/com/example/ui/cover` | `OnlineCoverArtwork.kt` | 188 | 按授权加载在线收藏章节与插图。 |
+| `app/src/main/java/com/example/ui/cover` | `CoverPreviewMotion.kt` | 278 | 单进度 2D/3D 封面形变、拖拽和回弹。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverCropControls.kt` | 184 | 裁剪模式滑块、书脊色与全屏预览控件。 |
+| `app/src/main/java/com/example/ui/cover` | `BookArtworkSections.kt` | 152 | 书内插图和漫画的分页、章节与来源。 |
 | `app/src/main/java/com/example` | `MainViewModel.kt` | 1302 | 提供数据仓库、隐私快照、缺图降级、分类定向更新。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverEditor.kt` | 261 | 共享入口、在线目标选择、授权撤回与 4 秒撤销。 |
 | `app/src/main/java/com/example/ui/reader` | `NovelImageFullscreen.kt` | 608 | 全屏查看插图时可设置书封。 |
@@ -5908,3 +5912,7 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 本地 Debug 与 Android 测试包均已构建；定向 17 个 JVM/Robolectric 测试类共 110 项通过，无跳过。覆盖旧库迁移和旧档读取、跨表共享/撤销/孤儿清理、EXIF/透明底/横图/坏图/降采样、书架/收藏入口及插图归属。文档覆盖检查：四模块 1,233 份 Kotlin/Java 源文件、76 行路径表，缺漏和未注明删除项均为 0。
 - Android 15（API 35）离线模拟器：6 个设备测试类、8 项通过。覆盖书架单本长按 → 更多 → 更换封面 → 2D/3D 预览 → 微调保存 → 恢复默认与撤销；另测 2D、Hero、静止 3D 书脊和开书交接像素、相册 URI、裁剪取消、延迟回收、ZIP 导出到独立清空环境后还原、用户书封不随一键清缓存删除。
 - 另由系统文件选择器实际导入合成 EPUB，检查书内插图选择与返回，使用 Android 系统照片选择器选取合成 PNG、切换氛围留白并保存，在 2D 与 3D 书架确认新图。此为本地合成样本与模拟器验证，不代表所有实体机、系统相册供应商或线上漫画源；未进行整仓全量回归。
+
+### 114.8 · 1.7.7.1 选图与封面预览热修
+
+移除跨板块同步；裁剪返回保留原图库章节与滚动，收藏选图仅保存到收藏。新增连续 2D/3D 形变与窄屏按钮重排。最终定向 JVM 130 项连续三轮通过，Android 15 模拟器 15 项通过；未做实体机与真实在线源回归。

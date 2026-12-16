@@ -30,6 +30,7 @@ import com.example.ui.components.clearCoverFlights
 import com.example.ui.components.showAppSnackbar
 import com.example.ui.theme.LocalAppBottomInset
 import com.example.ui.wenku.WenkuActionSheet
+import com.example.ui.wenku.WenkuSymbol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,6 +40,7 @@ internal interface BookCoverEditor {
     fun canOpen(target: CoverTarget): Boolean = false
     fun canOpenOnline(sourceId: String, comicId: String): Boolean = false
     fun open(target: CoverTarget, source: CoverSource? = null) = Unit
+    fun openFromShelf(target: CoverTarget, initialSpine: Boolean) = open(target)
     fun openOnline(sourceId: String, comicId: String, source: CoverSource) = Unit
 }
 
@@ -49,6 +51,7 @@ private class EditRequest(
     val artwork: CoverSource?,
     val sourceId: String = "",
     val comicId: String = "",
+    val initialSpine: Boolean = false,
 )
 
 internal data class EditorGrants(
@@ -110,6 +113,10 @@ private class LiveEditor(
 
     override fun open(target: CoverTarget, source: CoverSource?) {
         if (request == null && canOpen(target)) request = EditRequest(target, source)
+    }
+
+    override fun openFromShelf(target: CoverTarget, initialSpine: Boolean) {
+        if (request == null && canOpen(target)) request = EditRequest(target, null, initialSpine = initialSpine)
     }
 
     override fun openOnline(sourceId: String, comicId: String, source: CoverSource) {
@@ -233,7 +240,10 @@ private fun EditRequestDialog(
                         is CoverTarget.Favorite -> tr("我喜欢的")
                         is CoverTarget.Shelf -> tr("我的书架") + " · " + item.book.category
                     }
-                    CoverAction(text) { selected = item }
+                    val symbol = if (item is CoverTarget.Favorite) WenkuSymbol.FavoriteHeart else WenkuSymbol.Book
+                    CoverPillButton(text, symbol) {
+                        if (selected == null && editor.canOpen(item)) selected = item
+                    }
                 }
             }
         }
@@ -244,15 +254,19 @@ private fun EditRequestDialog(
         return
     }
     BookCoverSheet(
-        info = current, sources = sources, initialSource = request.artwork, onDismiss = dismiss,
-        onSave = { jpeg, sync ->
-            model.customCovers.save(current.target, jpeg, sync)
+        info = current, sources = sources, initialSource = request.artwork,
+        initialSpine = request.initialSpine, onDismiss = dismiss,
+        onSave = { jpeg, sourceBook ->
+            check(editor.request === request && access == editor.grants.value && editor.canOpen(current.target))
+            check(sourceBook == null || editor.canReadChapters(listOf(sourceBook)))
+            model.customCovers.save(current.target, jpeg, sourceBook = sourceBook)
             clearCoverFlights(flights)
             dismiss()
             notice(tr("封面已更新"))
         },
-        onReset = { sync ->
-            val token = model.customCovers.reset(current.target, sync)
+        onReset = {
+            check(editor.request === request && access == editor.grants.value && editor.canOpen(current.target))
+            val token = model.customCovers.reset(current.target)
             clearCoverFlights(flights)
             dismiss()
             onUndo(token)

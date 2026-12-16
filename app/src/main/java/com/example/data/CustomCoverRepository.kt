@@ -32,20 +32,27 @@ sealed interface CoverTarget {
     data class Favorite(val favorite: FavoriteEntity) : CoverTarget
 }
 
-data class CoverInfo(val target: CoverTarget, val canSync: Boolean, val chapters: List<Book>)
+/** [chapters] is read-only artwork discovery, not the set of rows to edit. */
+data class CoverInfo(val target: CoverTarget, val chapters: List<Book>)
 
 class CoverUndo internal constructor(
     internal val target: CoverTarget,
-    internal val sync: Boolean,
     internal val before: CoverRows,
     internal val epoch: Long,
     internal val expiresAt: Long,
     internal val sequence: Long,
 )
 
-internal data class CoverRows(val books: List<Book>, val favorite: FavoriteEntity?) {
-    val paths get() = books.mapNotNullTo(mutableSetOf()) { it.customCoverUri }.apply {
-        favorite?.customCoverPath?.let(::add)
+/** A mutation can touch one shelf group or one favorite, never both. */
+internal sealed interface CoverRows {
+    val paths: Set<String>
+
+    data class Shelf(val books: List<Book>) : CoverRows {
+        override val paths get() = books.mapNotNullTo(mutableSetOf()) { it.customCoverUri }
+    }
+
+    data class Favorite(val row: FavoriteEntity) : CoverRows {
+        override val paths get() = setOfNotNull(row.customCoverPath)
     }
 }
 
@@ -189,62 +196,62 @@ class CustomCoverRepository(
         }
     }
 
-    private suspend fun resolve(target: CoverTarget): CoverRows? {
-        val grants = access()
-        val allowed = shelfGrant(grants)
+    private fun Book.sameRecord(snapshot: Book): Boolean =
+        id == snapshot.id && filePath == snapshot.filePath && addedTime == snapshot.addedTime &&
+            category == snapshot.category && sourceId == snapshot.sourceId && comicId == snapshot.comicId &&
+            contentType == snapshot.contentType
+
+    private suspend fun resolveRows(target: CoverTarget, grants: CoverAccess): CoverRows? {
         return when (target) {
             is CoverTarget.Shelf -> {
                 val snapshot = target.book
                 val row = books.getBookById(snapshot.id) ?: return null
-                if (!allowed(row) || row.filePath != snapshot.filePath || row.addedTime != snapshot.addedTime ||
-                    row.category != snapshot.category ||
-                    row.sourceId != snapshot.sourceId || row.comicId != snapshot.comicId ||
-                    row.contentType != snapshot.contentType) return null
-                if (!row.downloaded()) return CoverRows(listOf(row), null).takeIf { grants == access() }
+                val allowed = shelfGrant(grants)
+                if (!allowed(row) || !row.sameRecord(snapshot)) return null
+                if (!row.downloaded()) return CoverRows.Shelf(listOf(row))
                 val source = requireNotNull(row.sourceId)
                 val comic = requireNotNull(row.comicId)
                 val group = books.downloadedComicChapters(source, comic).filter { it.category == row.category && allowed(it) }
-                val favorite = if (grants.favoritesLocked) null else favorites.favorite(source, comic)
-                CoverRows(group, favorite)
+                CoverRows.Shelf(group)
             }
             is CoverTarget.Favorite -> {
                 if (grants.favoritesLocked) return null
                 val snapshot = target.favorite
                 val row = favorites.favorite(snapshot.sourceId, snapshot.comicId) ?: return null
                 if (row.favoritedAt != snapshot.favoritedAt || row.categoryName != snapshot.categoryName) return null
-                val group = books.downloadedComicChapters(row.sourceId, row.comicId)
-                    .filter(allowed)
-                CoverRows(group, row)
+                CoverRows.Favorite(row)
             }
-        }.takeIf { grants == access() }
+        }
     }
 
     suspend fun inspect(target: CoverTarget): CoverInfo? = withContext(Dispatchers.IO) {
         db.withTransaction {
-            val rows = resolve(target) ?: return@withTransaction null
-            val fresh = when (target) {
-                is CoverTarget.Shelf -> CoverTarget.Shelf(
-                    represent(rows.books.first { it.id == target.book.id }, rows.books))
-                is CoverTarget.Favorite -> CoverTarget.Favorite(requireNotNull(rows.favorite).validatedCover(root))
+            val grants = access()
+            val rows = resolveRows(target, grants) ?: return@withTransaction null
+            val info = when (rows) {
+                is CoverRows.Shelf -> {
+                    val row = rows.books.first { it.id == (target as CoverTarget.Shelf).book.id }
+                    CoverInfo(CoverTarget.Shelf(represent(row, rows.books)), rows.books.filter { it.isComic })
+                }
+                is CoverRows.Favorite -> {
+                    val row = rows.row
+                    val allowed = shelfGrant(grants)
+                    val chapters = if (row.sourceId.isBlank() || row.comicId.isBlank()) emptyList()
+                    else books.coverArtworkBooks(row.sourceId, row.comicId).filter(allowed)
+                    CoverInfo(CoverTarget.Favorite(row.validatedCover(root)), chapters)
+                }
             }
-            CoverInfo(fresh, rows.favorite != null && rows.books.isNotEmpty(), rows.books.filter { it.isComic })
-        }
-    }
-
-    private suspend fun selected(target: CoverTarget, sync: Boolean): CoverRows? {
-        val rows = resolve(target) ?: return null
-        return when {
-            sync -> rows.takeIf { it.favorite != null && it.books.isNotEmpty() }
-            target is CoverTarget.Shelf -> rows.copy(favorite = null)
-            else -> rows.copy(books = emptyList())
+            info.takeIf { grants == access() }
         }
     }
 
     private suspend fun writeRows(rows: CoverRows, path: String?) {
-        rows.books.map { it.id }.chunked(800).forEach { ids ->
-            check(books.setCustomCovers(ids, path) == ids.size)
+        when (rows) {
+            is CoverRows.Shelf -> rows.books.map { it.id }.chunked(800).forEach { ids ->
+                check(books.setCustomCovers(ids, path) == ids.size)
+            }
+            is CoverRows.Favorite -> check(favorites.setCustomCover(rows.row.sourceId, rows.row.comicId, path) == 1)
         }
-        rows.favorite?.let { check(favorites.setCustomCover(it.sourceId, it.comicId, path) == 1) }
     }
 
     private fun destination(target: CoverTarget, dir: File): File {
@@ -259,7 +266,21 @@ class CustomCoverRepository(
         return File(dir, "${name}_${UUID.randomUUID().toString().take(8)}.jpg")
     }
 
-    suspend fun save(target: CoverTarget, jpeg: ByteArray, sync: Boolean = false): String =
+    /** Picker art can come from a visible shelf chapter even when the destination is a favorite. */
+    private suspend fun canReadSource(rows: CoverRows, source: Book, grants: CoverAccess): Boolean =
+        when (rows) {
+            is CoverRows.Shelf -> rows.books.any { it.sameRecord(source) }
+            is CoverRows.Favorite -> {
+                val allowed = shelfGrant(grants)
+                val live = books.getBookById(source.id)
+                live != null && live.sameRecord(source) && allowed(live) &&
+                    !live.sourceId.isNullOrBlank() && !live.comicId.isNullOrBlank() &&
+                    live.sourceId == rows.row.sourceId && live.comicId == rows.row.comicId
+            }
+        }
+
+    /** Pass [sourceBook] only for artwork read from a local book or downloaded chapter. */
+    suspend fun save(target: CoverTarget, jpeg: ByteArray, sourceBook: Book? = null): String =
         withContext(Dispatchers.IO) {
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
@@ -277,7 +298,8 @@ class CustomCoverRepository(
                     renamed = true
                     val old = db.withTransaction {
                         val grants = access()
-                        val rows = checkNotNull(selected(target, sync))
+                        val rows = checkNotNull(resolveRows(target, grants))
+                        check(sourceBook == null || canReadSource(rows, sourceBook, grants))
                         writeRows(rows, dest.path)
                         check(grants == access())
                         rows.paths
@@ -296,17 +318,17 @@ class CustomCoverRepository(
             }
         }
 
-    suspend fun reset(target: CoverTarget, sync: Boolean = false): CoverUndo = withContext(Dispatchers.IO) {
+    suspend fun reset(target: CoverTarget): CoverUndo = withContext(Dispatchers.IO) {
         ContentMutationGate.mutex.withLock {
             val before = db.withTransaction {
                 val grants = access()
-                val rows = checkNotNull(selected(target, sync))
+                val rows = checkNotNull(resolveRows(target, grants))
                 check(rows.paths.isNotEmpty())
                 writeRows(rows, null)
                 check(grants == access())
                 rows
             }
-            CoverUndo(target, sync, before, ContentMutationGate.epoch,
+            CoverUndo(target, before, ContentMutationGate.epoch,
                 CustomCoverFiles.retire(root, books, before.paths), ++resetSequence)
         }
     }
@@ -318,22 +340,30 @@ class CustomCoverRepository(
                 token.before.paths.any { validCustomCover(root, it) == null }) return@withLock false
             db.withTransaction {
                 val grants = access()
-                val current = selected(token.target, token.sync) ?: return@withTransaction false
-                val old = token.before
+                val current = resolveRows(token.target, grants) ?: return@withTransaction false
                 // Never resurrect deleted rows, or overwrite intervening edits or new grants.
-                if (current.paths.isNotEmpty() || current.favorite?.favoritedAt != old.favorite?.favoritedAt ||
-                    current.favorite?.categoryName != old.favorite?.categoryName ||
-                    current.books.size != old.books.size) return@withTransaction false
-                val byId = current.books.associateBy { it.id }
-                for (book in old.books) {
-                    val live = byId[book.id] ?: return@withTransaction false
-                    if (live.filePath != book.filePath || live.addedTime != book.addedTime ||
-                        live.category != book.category) return@withTransaction false
+                if (current.paths.isNotEmpty()) return@withTransaction false
+                when (val old = token.before) {
+                    is CoverRows.Shelf -> {
+                        val liveRows = (current as? CoverRows.Shelf)?.books ?: return@withTransaction false
+                        if (liveRows.size != old.books.size) return@withTransaction false
+                        val byId = liveRows.associateBy { it.id }
+                        for (book in old.books) {
+                            val live = byId[book.id] ?: return@withTransaction false
+                            if (live.filePath != book.filePath || live.addedTime != book.addedTime ||
+                                live.category != book.category) return@withTransaction false
+                        }
+                        old.books.groupBy { it.customCoverUri }.forEach { (path, group) ->
+                            if (path != null) writeRows(CoverRows.Shelf(group), path)
+                        }
+                    }
+                    is CoverRows.Favorite -> {
+                        val live = (current as? CoverRows.Favorite)?.row ?: return@withTransaction false
+                        if (live.favoritedAt != old.row.favoritedAt || live.categoryName != old.row.categoryName)
+                            return@withTransaction false
+                        writeRows(old, old.row.customCoverPath)
+                    }
                 }
-                old.books.groupBy { it.customCoverUri }.forEach { (path, group) ->
-                    if (path != null) writeRows(CoverRows(group, null), path)
-                }
-                old.favorite?.customCoverPath?.let { writeRows(CoverRows(emptyList(), old.favorite), it) }
                 check(grants == access())
                 true
             }

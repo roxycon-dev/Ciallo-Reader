@@ -290,6 +290,9 @@ fun warmComicPage(url: String, headers: Map<String, String>) {
     loader.enqueue(request)
 }
 
+/** The favorite picker resolves its own source. Never apply a reader's current chapter callback twice. */
+internal object ResolvedComicPage
+
 /** 构建漫画专用加载器：tu.mhttu.cc 自动 AES 解密、代理路由、AVIF 变体回退、3 次重试 */
 internal fun buildComicImageLoader(context: android.content.Context): ImageLoader {
     val client = com.example.source.SharedHttpTransport.builder()
@@ -302,8 +305,9 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
             var original = chain.request()
             val imageScope = com.example.source.js.ImportedComicSources.mediaScope(
                 original.header(com.example.source.js.ImportedComicSources.MEDIA_SCOPE_HEADER))
-            val resolveImg = sharedResolveImage?.value
-            val resolveHeaders = sharedResolveImageHeaders?.value
+            val alreadyResolved = original.tag(ResolvedComicPage::class.java) != null
+            val resolveImg = if (alreadyResolved) null else sharedResolveImage?.value
+            val resolveHeaders = if (alreadyResolved) null else sharedResolveImageHeaders?.value
             if (resolveImg != null) {
                 val pageUrl = original.url.toString()
                 val resolved = kotlinx.coroutines.runBlocking { resolveImg(pageUrl) }

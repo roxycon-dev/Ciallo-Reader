@@ -350,6 +350,9 @@ fun HomeScreen(
     /** 批量操作目标：0 = 我的书架，1 = 我喜欢的，-1 = 无 */
     var bulkCategoryTarget by remember { mutableIntStateOf(-1) }
     var showMoreSheet by remember(shelfSelection.scope) { mutableStateOf(false) }
+    // Archive management unfolds into the selection grid. Keep the source posture, not the grid
+    // used to display the ensuing multi-selection controls.
+    var coverSelectionFromSpine by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val coverEditor = LocalBookCoverEditor.current
     val shareScope = (context as? androidx.activity.ComponentActivity)?.lifecycleScope ?: refreshScope
@@ -437,7 +440,7 @@ fun HomeScreen(
         locked = selectedCategoryLocked, reduce = reduceMotion, state = homeGridState,
         scope = "shelf:$selectedCategory", section = "bookshelf_3d", books = sortedBooks
     )
-    var chapterPickerKey by remember { mutableStateOf<DownloadedComicShelfKey?>(null) }
+    var chapterPicker by remember { mutableStateOf<Pair<DownloadedComicShelfKey, Boolean>?>(null) }
     val latestInaccessible by androidx.compose.runtime.rememberUpdatedState(inaccessibleCategories)
     val previousAccess = remember { arrayOf(inaccessibleCategories) }
     val previousFavoritesLock = remember { booleanArrayOf(favoritesLocked) }
@@ -448,6 +451,7 @@ fun HomeScreen(
             showMoreSheet = false
             shelfSelection.exitSelection()
         }
+        if (shelfSelection.phase == ShelfPhase.BROWSE) coverSelectionFromSpine = false
         previousAccess[0] = inaccessibleCategories
         previousFavoritesLock[0] = favoritesLocked
     }
@@ -458,10 +462,10 @@ fun HomeScreen(
         }
         onBookClick(book)
     }
-    fun openShelfCard(book: Book) {
+    fun openShelfCard(book: Book, fromSpine: Boolean = false) {
         if (book.category in latestInaccessible || shelfSelection.phase != com.example.ui.shelf.ShelfPhase.BROWSE) return
         val key = downloadedComics[book.id]?.key
-        if (key != null) chapterPickerKey = key else onBookClick(book)
+        if (key != null) chapterPicker = key to fromSpine else onBookClick(book)
     }
     fun openGridCard(book: Book) {
         if (book.id in downloadedComics) return openShelfCard(book)
@@ -470,13 +474,14 @@ fun HomeScreen(
         launchFlatBook(book, face?.fullBounds() ?: shelfSelection.coverRect(key),
             face?.image ?: WenkuCoverSnapshots.get(key, book.effectiveCoverUri))
     }
-    val chapterEntry = chapterPickerKey?.let { key ->
+    val chapterEntry = chapterPicker?.let { (key, _) ->
         downloadedComics.values.firstOrNull { it.key == key && it.key.category !in inaccessibleCategories }
     }
-    LaunchedEffect(chapterPickerKey, chapterEntry == null) {
-        if (chapterEntry == null) chapterPickerKey = null
+    LaunchedEffect(chapterPicker, chapterEntry == null) {
+        if (chapterEntry == null) chapterPicker = null
     }
     chapterEntry?.let { entry ->
+        val fromSpine = chapterPicker?.second == true
         var byNumber by remember(entry.key) {
             mutableStateOf(com.example.source.DownloadChapterOrder.byNumber(context, entry.key.sourceId, entry.key.comicId))
         }
@@ -486,7 +491,7 @@ fun HomeScreen(
         com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = {
             if (!readingChapter && !reduceMotion && entry.key.category !in latestInaccessible)
                 WenkuVolumeFlightBridge.reverse(entry.card.id.toString())
-            chapterPickerKey = null
+            chapterPicker = null
         }) {
             val closePicker = com.example.ui.components.LocalOverlayClose.current
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -498,7 +503,7 @@ fun HomeScreen(
                             Icons.Filled.Image, tr("更换封面"),
                             onClick = paperDismiss {
                                 if (entry.key.category !in latestInaccessible && coverEditor.canOpen(coverTarget)) {
-                                    coverEditor.open(coverTarget)
+                                    coverEditor.openFromShelf(coverTarget, initialSpine = fromSpine)
                                 }
                             },
                             wenkuSymbol = WenkuSymbol.Image,
@@ -695,6 +700,7 @@ fun HomeScreen(
             selection = shelfSelection,
             visibleBooks = sortedBooks,
             visibleFavorites = if (favoritesLocked) emptyList() else favSorted,
+            initialSpine = coverSelectionFromSpine,
             onOpenFavorite = onOpenFavorite,
             onMarkFinished = { booksForCards(it).forEach(onMarkFinished) },
             onDismiss = { showMoreSheet = false },
@@ -1436,6 +1442,7 @@ fun HomeScreen(
                                                 shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE) {
                                                 HomeActionChip(Icons.Filled.MoreVert, readerStringResource(R.string.shelf_manage), false,
                                                     com.example.ui.wenku.WenkuSymbol.More) {
+                                                    coverSelectionFromSpine = bookFold.archive
                                                     shelfSelection.beginManaging(sortedBooks.first().id.toString())
                                                 }
                                             }
@@ -1506,11 +1513,14 @@ fun HomeScreen(
                                         androidx.compose.runtime.CompositionLocalProvider(LocalShelfFold provides bookFold) {
                                             ArchiveShelf(
                                                 books = sortedBooks,
-                                                onBookClick = ::openShelfCard,
+                                                onBookClick = { openShelfCard(it, fromSpine = true) },
                                                 modifier = Modifier.fillMaxWidth().wenkuReveal(0).foldDestination(bookFold),
                                                 scopeKey = "shelf:$selectedCategory",
                                                 downloadedComicIds = downloadedComics.keys,
-                                                onManage = { shelfSelection.enterSelection(it.id.toString()) },
+                                                onManage = {
+                                                    coverSelectionFromSpine = true
+                                                    shelfSelection.enterSelection(it.id.toString())
+                                                },
                                                 onShowAll = { use3dShelf = false; shelfPrefs.shelfUses3dView = false },
                                             )
                                         }
@@ -1888,6 +1898,7 @@ fun HomeScreen(
                                                 }
                                                 if (!selectionVisible) HomeActionChip(Icons.Filled.MoreVert,
                                                     readerStringResource(R.string.shelf_manage), false, WenkuSymbol.More) {
+                                                    coverSelectionFromSpine = favoriteFold.archive
                                                     shelfSelection.beginManaging(com.example.ui.shelf.favShelfKey(favSorted.first().key))
                                                 }
                                             }
@@ -2020,6 +2031,7 @@ fun HomeScreen(
                                             scopeKey = "favorites:$favoriteCategory",
                                             onManage = { book ->
                                                 favById[book.id]?.let {
+                                                    coverSelectionFromSpine = true
                                                     shelfSelection.enterSelection(com.example.ui.shelf.favShelfKey(it.key))
                                                 }
                                             },
@@ -2358,6 +2370,7 @@ private fun ShelfSelectionMoreSheet(
     selection: ShelfSelectionState,
     visibleBooks: List<Book>,
     visibleFavorites: List<FavoriteItem>,
+    initialSpine: Boolean,
     onOpenFavorite: (FavoriteItem) -> Unit,
     onMarkFinished: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
@@ -2392,7 +2405,9 @@ private fun ShelfSelectionMoreSheet(
             if (selection.phase == ShelfPhase.SELECTING) {
                 val stillSingle = key != null && selection.selected.singleOrNull() == key
                 when (label) {
-                    edit -> if (stillSingle) latestTarget?.let { if (editor.canOpen(it)) editor.open(it) }
+                    edit -> if (stillSingle) latestTarget?.let {
+                        if (editor.canOpen(it)) editor.openFromShelf(it, initialSpine)
+                    }
                     open -> if (stillSingle) latestFavorite?.let(onOpenFavorite)
                     finish -> if (selection.scope == ShelfSelectionScope.BOOK) onMarkFinished(selection.selected)
                 }

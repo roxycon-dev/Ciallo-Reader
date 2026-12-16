@@ -31,6 +31,7 @@ import kotlin.math.roundToInt
  * Never resolve an arbitrary file path or a network URL from a picker result.
  */
 class CoverSource private constructor(
+    internal val canCommit: suspend () -> Boolean = { true },
     internal val read: suspend (Context, Int) -> Bitmap?,
 ) {
     companion object {
@@ -45,6 +46,12 @@ class CoverSource private constructor(
         }
 
         fun image(load: suspend (maxEdge: Int) -> Bitmap?) = CoverSource { _, edge -> load(edge) }
+
+        // Authorization can change while the user edits an already decoded online page.
+        internal fun online(allowed: suspend () -> Boolean, load: suspend (Int) -> Bitmap?) =
+            CoverSource(canCommit = { withContext(Dispatchers.IO) { allowed() } }) { _, edge ->
+                if (!allowed()) null else load(edge)?.takeIf { allowed() }
+            }
     }
 }
 

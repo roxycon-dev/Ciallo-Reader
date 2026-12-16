@@ -21,6 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -60,21 +61,21 @@ class CustomCoverRepositoryTest {
     }
 
     private suspend fun create(id: Int, category: String = DEFAULT_CATEGORY, comic: Boolean = true,
-                               source: String? = "s"): Book {
+                               source: String? = "s", work: String = "w"): Book {
         val book = Book(id = id, title = "书$id", filePath = "test://$id", category = category,
             contentType = if (comic) "COMIC" else "NOVEL", sourceId = source,
-            comicId = source?.let { "w" }, coverUri = "original$id", comicChapterIndex = id)
+            comicId = source?.let { work }, coverUri = "original$id", comicChapterIndex = id)
         dao.insertBook(book)
         return book
     }
 
     private suspend fun get(id: Int) = checkNotNull(dao.getBookById(id))
 
-    @Test fun localBooksNeverSyncAndNewNamesDoNotOverwriteTheOriginal() = runBlocking {
+    @Test fun localCoversEditOnlyTheSelectedBookAndNeverOverwriteTheOriginal() = runBlocking {
         val novel = CoverTarget.Shelf(create(1, comic = false))
         val localComic = CoverTarget.Shelf(create(2, source = null))
-        assertFalse(covers.inspect(novel)!!.canSync)
-        assertFalse(covers.inspect(localComic)!!.canSync)
+        assertTrue(covers.inspect(novel)!!.chapters.isEmpty())
+        assertEquals(listOf(2), covers.inspect(localComic)!!.chapters.map { it.id })
         val first = covers.save(novel, jpeg)
         val next = covers.save(novel, jpeg)
         assertNotEquals(first, next)
@@ -93,8 +94,10 @@ class CustomCoverRepositoryTest {
     @Test fun downloadInheritsWithinOneCategoryAndDeletionChecksBothTables() = runBlocking {
         val first = create(1)
         create(2, "locked")
-        val path = covers.save(CoverTarget.Shelf(first), jpeg, sync = true)
-        assertEquals(path, fav.allFavoritesSync().single().customCoverPath)
+        val path = covers.save(CoverTarget.Shelf(first), jpeg)
+        assertNull(fav.allFavoritesSync().single().customCoverPath)
+        // Simulate a v1.7.7 shared path still present after updating the app.
+        assertEquals(1, fav.setCustomCover("s", "w", path))
         assertNull(get(2).customCoverUri)
         val page = File(context.cacheDir, "page.jpg").apply { writeBytes(jpeg) }
         val downloaded = ComicLocalImporter.importChapter(context, dao,
@@ -118,18 +121,29 @@ class CustomCoverRepositoryTest {
         val shelfPath = covers.save(first, jpeg)
         assertEquals(shelfPath, get(2).customCoverUri)
         assertNull(fav.allFavoritesSync().single().customCoverPath)
-        val favoritePath = covers.save(CoverTarget.Favorite(favorite), jpeg)
-        val undo = covers.reset(first, sync = true)
+        val favoriteTarget = CoverTarget.Favorite(favorite)
+        val favoritePath = covers.save(favoriteTarget, jpeg)
+        assertNotEquals(shelfPath, favoritePath)
+        val differingPath = File(dir, "book_2_01234567.jpg").apply { writeBytes(jpeg) }.path
+        assertEquals(1, dao.setCustomCovers(listOf(2), differingPath))
+        val shelfUndo = covers.reset(first)
         assertEquals("original1", get(1).effectiveCoverUri)
-        assertEquals("thumb", fav.allFavoritesSync().single().effectiveCoverPath)
+        assertEquals("original2", get(2).effectiveCoverUri)
+        assertEquals(favoritePath, fav.allFavoritesSync().single().effectiveCoverPath)
         dao.updateProgress(1, 1, 72, false, 99L)
-        fav.updateChapterSnapshot("s", "w", favorite.favoritedAt, "latest", "最新话", 1L, 2L)
-        assertTrue(covers.undo(undo))
+        assertTrue(covers.undo(shelfUndo))
         assertEquals(72, get(1).scrollOffset)
         assertEquals(shelfPath, get(1).customCoverUri)
-        assertEquals(shelfPath, get(2).customCoverUri)
+        assertEquals(differingPath, get(2).customCoverUri)
+
+        val favoriteUndo = covers.reset(favoriteTarget)
+        assertEquals("thumb", fav.allFavoritesSync().single().effectiveCoverPath)
+        fav.updateChapterSnapshot("s", "w", favorite.favoritedAt, "latest", "fixture", 1L, 2L)
+        assertTrue(covers.undo(favoriteUndo))
         assertEquals(favoritePath, fav.allFavoritesSync().single().customCoverPath)
         assertEquals("latest", fav.allFavoritesSync().single().latestChapterId)
+        assertEquals(shelfPath, get(1).customCoverUri)
+        assertEquals(differingPath, get(2).customCoverUri)
         val stale = covers.reset(first)
         val newer = covers.save(first, jpeg)
         assertFalse(covers.undo(stale))
@@ -143,15 +157,15 @@ class CustomCoverRepositoryTest {
         grants = grants.copy(favoritesLocked = true)
         assertEquals(listOf(1), covers.resolveOnline("s", "w").filterIsInstance<CoverTarget.Shelf>().map { it.book.id })
         assertNull(covers.inspect(locked))
-        assertFalse(covers.inspect(public)!!.canSync)
-        assertTrue(runCatching { covers.save(public, jpeg, sync = true) }.isFailure)
+        assertEquals(listOf(1), covers.inspect(public)!!.chapters.map { it.id })
+        assertNull(covers.inspect(CoverTarget.Favorite(favorite)))
+        assertTrue(runCatching { covers.save(CoverTarget.Favorite(favorite), jpeg) }.isFailure)
         grants = grants.copy(unlockedCategoryIds = setOf(2), favoritesLocked = false)
         val hidden = covers.save(locked, jpeg)
-        grants = grants.copy(unlockedCategoryIds = emptySet(), hiddenBookIds = setOf(1))
+        grants = grants.copy(unlockedCategoryIds = emptySet(), hiddenBookIds = setOf(1), favoritesLocked = true)
         assertNull(covers.inspect(public))
         assertTrue(runCatching { covers.clearAll() }.isFailure)
         assertTrue(runCatching { covers.save(locked, jpeg) }.isFailure)
-        assertTrue(runCatching { covers.save(CoverTarget.Favorite(favorite), jpeg, sync = true) }.isFailure)
         grants = grants.copy(hiddenBookIds = emptySet())
         dao.moveBookCategory(1, public.book.filePath, public.book.addedTime, "locked")
         assertTrue(runCatching { covers.save(public, jpeg) }.isFailure)
@@ -161,17 +175,61 @@ class CustomCoverRepositoryTest {
         assertTrue(covers.inspect(CoverTarget.Shelf(create(4, "未分类"))) != null)
     }
 
-    @Test fun staleRowsRollBackBothTablesAndDoNotLeaveTemporaryFiles() = runBlocking {
+    @Test fun favoriteCanUseOnlyCurrentAuthorizedWorksAndWritesOnlyItsOwnRow() = runBlocking {
+        val first = create(1)
+        val locked = create(2, "locked")
+        val pending = create(3)
+        val orphan = create(4, "orphan")
+        val wrongSource = create(5, source = "other")
+        val wrongWork = create(6, work = "other")
+        val downloadedNovel = create(7, comic = false)
+        dao.insertCategory(CategoryEntity(3, "visible"))
+        val secondCategory = create(8, "visible")
+        val target = CoverTarget.Favorite(favorite)
+        grants = grants.copy(hiddenBookIds = setOf(pending.id))
+        assertEquals(setOf(first.id, secondCategory.id, downloadedNovel.id),
+            covers.inspect(target)!!.chapters.map { it.id }.toSet())
+        assertEquals(listOf(first.id), covers.inspect(CoverTarget.Shelf(first))!!.chapters.map { it.id })
+        val selected = covers.save(target, jpeg, sourceBook = downloadedNovel)
+        assertEquals(selected, fav.allFavoritesSync().single().customCoverPath)
+        for (invalid in listOf(locked, pending, orphan, wrongSource, wrongWork,
+            first.copy(filePath = first.filePath + "/stale"))) {
+            assertTrue("Invalid source ${invalid.id} must be rejected",
+                runCatching { covers.save(target, jpeg, sourceBook = invalid) }.isFailure)
+        }
+        grants = grants.copy(unlockedCategoryIds = setOf(2))
+        assertTrue(covers.inspect(target)!!.chapters.any { it.id == locked.id })
+        val accessReads = AtomicInteger()
+        val relocking = CustomCoverRepository(context, db) {
+            if (accessReads.incrementAndGet() == 1) grants else grants.copy(unlockedCategoryIds = emptySet())
+        }
+        assertTrue(runCatching { relocking.save(target, jpeg, sourceBook = locked) }.isFailure)
+        assertEquals(selected, fav.allFavoritesSync().single().customCoverPath)
+        assertEquals(setOf(File(selected)), dir.listFiles().orEmpty().toSet())
+        assertTrue(dao.getAllBooksSync().none { it.hasCustomCover })
+    }
+
+    @Test fun updatesNeverTouchTheOtherTableAndFailedWritesLeakNoFiles() = runBlocking {
         val target = CoverTarget.Shelf(create(1))
-        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER refuse BEFORE UPDATE OF customCoverPath ON favorites
+        create(2)
+        val favoriteTarget = CoverTarget.Favorite(favorite)
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER refuse_favorite BEFORE UPDATE OF customCoverPath ON favorites
             BEGIN SELECT RAISE(ABORT, 'injected failure'); END""")
-        assertTrue(runCatching { covers.save(target, jpeg, sync = true) }.isFailure)
-        assertFalse(get(1).hasCustomCover)
-        assertFalse(fav.allFavoritesSync().single().hasCustomCover)
-        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        val shelfPath = covers.save(target, jpeg)
+        assertTrue(runCatching { covers.save(favoriteTarget, jpeg) }.isFailure)
+        assertNull(fav.allFavoritesSync().single().customCoverPath)
+        sql.execSQL("DROP TRIGGER refuse_favorite")
+        sql.execSQL("""CREATE TRIGGER refuse_shelf BEFORE UPDATE OF customCoverUri ON books WHEN OLD.id = 2
+            BEGIN SELECT RAISE(ABORT, 'injected failure'); END""")
+        val favoritePath = covers.save(favoriteTarget, jpeg)
+        assertTrue(runCatching { covers.save(target, jpeg) }.isFailure)
+        assertEquals(shelfPath, get(1).customCoverUri)
+        assertEquals(shelfPath, get(2).customCoverUri)
+        assertEquals(favoritePath, fav.allFavoritesSync().single().customCoverPath)
         dao.deleteBook(target.book)
         assertTrue(runCatching { covers.save(target, jpeg) }.isFailure)
-        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        assertEquals(setOf(File(shelfPath), File(favoritePath)), dir.listFiles().orEmpty().toSet())
     }
 
     @Test fun orphanSweepHonorsAgeLiveRowsLeasesAndPrivateDirectory() = runBlocking {

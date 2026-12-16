@@ -15,7 +15,7 @@ import kotlin.math.tan
 /**
  * Paper & Archive：24 单位光学网格上的手绘纸张图标符号表。
  *
- * 基础符号表沿用 Wenku8 的 `ArchiveSymbol`，另含触控与 Ciallo 自绘的八枚编辑符号。
+ * 基础符号表沿用 Wenku8 的 `ArchiveSymbol`，另含触控与 Ciallo 自绘的编辑符号。
  * 几何部分对应 `archive_icon_art.dart`（`_Art` 变换栈 / `_Trace` 路径 DSL）、
  * `archive_icon_fold_art.dart`（逐符号手势几何）、`archive_icon_motion.dart`（三时钟采样）。
  */
@@ -118,7 +118,9 @@ enum class WenkuSymbol(val label: String, val group: String) {
     DirectionSwap("切换方向", "阅读"),
     Storage("存储", "文件"),
     Album("相册", "文件"),
-    FavoriteHeart("喜欢", "书架");
+    FavoriteHeart("喜欢", "书架"),
+    RotateRight("顺时针旋转", "操作"),
+    MirrorHorizontal("水平镜像", "操作");
 }
 
 /**
@@ -206,7 +208,7 @@ object WenkuIconMotion {
 
 /**
  * 状态归一化表：pause→play、back→forward、arrowLeft→arrowRight 等 13 个变体在这里
- * 折叠成族符号 + 变体角，绘制层因此只需处理 85 个可绘制族符号。对应 `_IconPose.of/lerp`。
+ * 折叠成族符号 + 变体角，绘制层只需处理归一化后的族符号。对应 `_IconPose.of/lerp`。
  */
 object WenkuIconPoses {
     fun of(symbol: WenkuSymbol, active: Boolean): WenkuIconPose {
@@ -1456,6 +1458,8 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
         WenkuSymbol.ChartBar -> a.chartBar(p, q, r, active)
         WenkuSymbol.ChartTrend -> a.chartTrend(p, q, r, active)
         WenkuSymbol.Crop -> a.crop(p, q, r, active)
+        WenkuSymbol.RotateRight -> a.rotateRight(p, q, r, active)
+        WenkuSymbol.MirrorHorizontal -> a.mirrorHorizontal(p, q, r, active)
         WenkuSymbol.DirectionSwap -> a.directionSwap(p, q, r, active)
         WenkuSymbol.Storage -> a.storage(p, q, r, active)
         WenkuSymbol.Album -> a.album(p, q, r, active)
@@ -1486,7 +1490,7 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
         WenkuSymbol.Selected,
         WenkuSymbol.EyeOff -> error("Normalize variants before drawing")
 
-        // 以上 85 个族符号 + 13 个变体符号 = 98，编译器在此校验穷尽性。
+        // 族符号与变体符号均由编译器在此校验穷尽性。
     }
     return a.strokes
 }
@@ -1553,6 +1557,31 @@ private fun WenkuArtBuilder.crop(p: Float, q: Float, r: Float, active: Float) {
         close = true, fill = true, opacity = .32f + .24f * active)
     line(left + 2.4f, 15.1f, right - 2.4f, 8.9f, opacity = .51f)
     mark(right - 1.45f, 5.05f, 2.9f)
+}
+
+private fun WenkuArtBuilder.rotateRight(p: Float, q: Float, r: Float, active: Float) {
+    // A turned paper leaf inside a clockwise arrow. Keep the arrowhead clear of the fold.
+    rotate(.19f * p) {
+        arc(12f, 12f, 8.65f, 8.65f, .10f, 5.68f)
+        poly(xy(19.65f, 3.4f, 19.65f, 7.95f, 15.1f, 7.95f))
+    }
+    transform(angle = -.17f + .46f * q, pivotY = 12.5f) {
+        card(8.55f, 8.65f, 6.9f, 8.1f, fold = 1.8f + .55f * r, shade = .14f + .24f * active)
+    }
+}
+
+private fun WenkuArtBuilder.mirrorHorizontal(p: Float, q: Float, r: Float, active: Float) {
+    // Crease down the centre and two reflected flaps, not left/right navigation arrows.
+    fun flap(side: Float, phase: Float, shade: Float) {
+        val inner = 12f + side * (2.8f - .42f * phase)
+        val outer = 12f + side * (9.1f - 1.1f * phase)
+        val shape = xy(inner, 4.2f, outer, 18.9f, inner, 18.9f)
+        poly(shape, close = true, fill = true, opacity = shade + .14f * active)
+        poly(shape, close = true)
+    }
+    flap(-1f, p, .32f)
+    flap(1f, q, .08f)
+    for (y in listOf(3f, 9.6f, 16.2f)) line(12f, y - .46f * r, 12f, y + 4.8f - .46f * r)
 }
 
 private fun WenkuArtBuilder.directionSwap(p: Float, q: Float, r: Float, active: Float) {

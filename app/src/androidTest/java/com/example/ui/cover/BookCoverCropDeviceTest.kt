@@ -8,6 +8,7 @@ import android.graphics.Paint
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.FileProvider
@@ -16,6 +17,7 @@ import androidx.test.espresso.Espresso
 import com.example.ui.comic.ComicReaderTestActivity
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.wenku.LocalWenkuReduceMotion
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -31,6 +33,10 @@ class BookCoverCropDeviceTest {
 
     private fun waitFor(tag: String) {
         ui.waitUntil(10_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun waitEnabled(tag: String) {
+        ui.waitUntil(10_000) { ui.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun contentUriToExifRotateMirrorSurroundAndOneLockedSave() {
@@ -75,9 +81,13 @@ class BookCoverCropDeviceTest {
             ui.onNodeWithTag("cover-mirror").performClick()
             waitFor("cover-surround")
             ui.onNodeWithTag("cover-surround").performClick().assertIsSelected()
+            waitEnabled("cover-done")
             ui.onNodeWithTag("cover-done").performClick()
             ui.waitUntil(10_000) { jpeg.get() != null }
             ui.onNodeWithTag("cover-done").assertIsNotEnabled()
+            ui.onNodeWithTag("cover-cancel").assertIsNotEnabled()
+            Espresso.pressBack()
+            ui.onNodeWithTag("cover-stage").assertExists()
             val image = BitmapFactory.decodeByteArray(jpeg.get(), 0, jpeg.get().size)
             assertEquals(720, image.width)
             assertEquals(1008, image.height)
@@ -87,6 +97,84 @@ class BookCoverCropDeviceTest {
             finish.complete(Unit)
             ui.waitUntil(5_000) { !shown.value }
         } finally { file.delete() }
+    }
+
+    @Test fun backAndToolbarCloseProofBeforeCancel() = verifyProofBack(reduceMotion = false)
+
+    @Test fun reducedMotionProofKeepsTheSameBackOrder() = verifyProofBack(reduceMotion = true)
+
+    private fun verifyProofBack(reduceMotion: Boolean) {
+        val source = CoverSource.image { paperFixture() }
+        val cancellations = AtomicInteger()
+        val saves = AtomicInteger()
+        val shown = mutableStateOf(true)
+        ui.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides reduceMotion) {
+                    if (shown.value) BookCoverCropScreen(source, onCancel = {
+                        cancellations.incrementAndGet()
+                        shown.value = false
+                    }) { saves.incrementAndGet() }
+                }
+            }
+        }
+        waitFor("cover-surround")
+        ui.onNodeWithTag("cover-surround").performClick().assertIsSelected()
+        waitEnabled("cover-proof")
+        ui.onNodeWithTag("cover-proof").performClick()
+        ui.onNodeWithTag("cover-proof-expanded").assertIsDisplayed()
+        ui.onNodeWithTag("cover-done").assertIsNotEnabled()
+
+        Espresso.pressBack()
+        ui.onNodeWithTag("cover-proof-expanded").assertDoesNotExist()
+        ui.onNodeWithTag("cover-surround").assertIsSelected()
+        assertEquals(0, cancellations.get())
+
+        ui.onNodeWithTag("cover-proof").performClick()
+        ui.onNodeWithTag("cover-proof-expanded").assertIsDisplayed()
+        ui.onNodeWithTag("cover-cancel").performClick()
+        ui.onNodeWithTag("cover-proof-expanded").assertDoesNotExist()
+        ui.onNodeWithTag("cover-surround").assertIsSelected()
+        assertEquals(0, cancellations.get())
+
+        if (reduceMotion) ui.onNodeWithTag("cover-cancel").performClick() else Espresso.pressBack()
+        ui.waitUntil(5_000) { !shown.value }
+        assertEquals(1, cancellations.get())
+        assertEquals(0, saves.get())
+    }
+
+    @Test fun rapidTransformsCannotSaveThePreviousVisibleFrame() {
+        val source = CoverSource.image { paperFixture() }
+        val saves = AtomicInteger()
+        ui.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    BookCoverCropScreen(source, {}) { saves.incrementAndGet() }
+                }
+            }
+        }
+        waitEnabled("cover-done")
+        fun click(tag: String) = checkNotNull(
+            ui.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+        )
+        val rotate = click("cover-rotate")
+        val mirror = click("cover-mirror")
+        val done = click("cover-done")
+        ui.runOnIdle {
+            rotate()
+            mirror()
+            done() // Same-frame click queued before Compose could disable the outgoing button.
+        }
+        waitEnabled("cover-done")
+        ui.onNodeWithTag("cover-mirror").assertIsSelected()
+        assertEquals(0, saves.get())
+        ui.onNodeWithTag("cover-done").performClick()
+        ui.waitUntil(5_000) { saves.get() == 1 }
+    }
+
+    private fun paperFixture() = Bitmap.createBitmap(140, 196, Bitmap.Config.ARGB_8888).apply {
+        eraseColor(Color.RED)
+        Canvas(this).drawRect(70f, 0f, width.toFloat(), height.toFloat(), Paint().apply { color = Color.BLUE })
     }
 
     @Test fun backCancelsPendingReaderLoadAndDoesNotPublish() {

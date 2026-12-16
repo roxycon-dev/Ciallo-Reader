@@ -22,6 +22,10 @@ internal fun novelTextBlocks(text: String): List<NovelChapterBlock> =
  * A book source that can browse online comics chapter by chapter.
  */
 interface ComicSource : BookSource {
+    /** True only for text adapters that actually return typed illustration blocks.
+     * Reading plain chapter text must never trigger a speculative scan for image links. */
+    val supportsInlineArtwork: Boolean get() = false
+
     suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>>
     suspend fun getChapterImages(chapterId: String): SourceResult<List<String>>
 
