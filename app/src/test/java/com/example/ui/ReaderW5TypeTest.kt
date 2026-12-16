@@ -8,6 +8,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 import com.example.data.BookTextSpan
 import com.example.data.BookTextStyle
 import com.example.ui.components.CialloSliderState
@@ -44,20 +45,20 @@ class ReaderW5TypeTest {
         }
     }
 
-    @Test fun opticalWeightIsBundledOnlyAndDoesNotInheritTracking() {
+    @Test fun opticalWeightAndTrackingFollowReaderSettingsNotUiChrome() {
         fun style(sdk: Int, dark: Boolean, family: androidx.compose.ui.text.font.FontFamily = AppFonts.ReadingSerif) =
             readerBodyStyle(TextStyle(letterSpacing = (-.1f).sp), family, 36f, 46f, Color.White, dark, sdk)
         val serif = style(35, true)
-        assertEquals(0.sp, serif.letterSpacing)
+        assertEquals(.02.em, serif.letterSpacing)
         assertEquals(TextAlign.Justify, serif.textAlign)
-        assertEquals(LineBreak.Paragraph, serif.lineBreak)
+        assertEquals(LineBreak.Paragraph.copy(strictness = LineBreak.Strictness.Strict), serif.lineBreak)
         assertEquals("'chws' 1", serif.fontFeatureSettings)
         assertEquals(FontWeight(365), serif.fontWeight)
         assertEquals(FontWeight.Normal, style(35, false).fontWeight)
-        assertEquals(FontWeight.Normal, style(35, true, AppFonts.Monospace).fontWeight)
+        assertEquals(FontWeight(365), style(35, true, AppFonts.Monospace).fontWeight)
         assertNull(style(35, true, AppFonts.ReadingSansSerif).fontFeatureSettings)
         assertNull(style(24, true).fontFeatureSettings)
-        assertEquals(FontWeight.Normal, style(25, true).fontWeight)
+        assertEquals(FontWeight(365), style(25, true).fontWeight)
     }
 
     @Test fun openingSnapsToTheBaselineGridAndLargeTypeCannotCollide() {

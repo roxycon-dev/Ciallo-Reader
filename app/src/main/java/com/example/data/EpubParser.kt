@@ -130,7 +130,7 @@ object EpubParser {
 
                 val chapterTitle = extractChapterTitle(rawContent, opfData.tocTitles[decodeUrl(href.substringBefore('#'))])
                 val sheets = epubStyleSheets(rawContent, xhtmlFile, tempDir, cssCache)
-                val richText = readBookHtml(withImages, sheets, packageMode)
+                val richText = readBookHtml(withImages, sheets, packageMode, chapterTitle = chapterTitle)
                 for (part in richText.chapters(bookId, chapterOrder, chapterTitle)) {
                     chapters.add(part)
                     chapterOrder++

@@ -4,7 +4,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.text.Paragraph
+import androidx.compose.ui.text.MultiParagraph
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -15,7 +16,6 @@ import com.example.data.BookTextSpan
 import com.example.data.Chapter
 import com.example.data.Highlight
 import com.example.ui.ReaderChapterLayout
-import com.example.ui.design.DesignTokens
 import com.example.ui.paginationChunkRanges
 import com.example.ui.prepareChapterLayout
 import com.example.ui.reader.NovelInlineImages.InlineBlock
@@ -33,6 +33,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun rememberReaderWindow(
     chapters: List<Chapter>, ready: Set<Int>, active: Int, indent: Boolean,
+    showRuby: Boolean = true, chineseConversion: Int = 0,
 ): Map<Int, ReaderChapterLayout> {
     val layouts = mutableMapOf<Int, ReaderChapterLayout>()
     // No continue/break outside the movable group: Compose otherwise inserts a
@@ -40,18 +41,18 @@ internal fun rememberReaderWindow(
     val available = ((active - 1)..(active + 1)).filter { it in chapters.indices && it in ready }
     for (index in available) {
         val chapter = chapters[index]
-        key(index, chapter, indent) {
+        key(index, chapter, indent, showRuby, chineseConversion) {
             // Retain the launch policy across a turn. A speculative neighbour does not
             // compete for main-thread time; once it becomes current its exact result is reused.
             val immediate = remember { index == active && chapter.content.length <= 8_192 &&
                 chapter.formatting.orEmpty().length <= 4_096 }
             val layout = if (immediate) {
-                remember { prepareChapterLayout(chapter, indent, prefetch = true) }
+                remember { prepareChapterLayout(chapter, indent, true, showRuby, chineseConversion) }
             } else {
                 produceState<ReaderChapterLayout?>(null) {
                     value = withContext(Dispatchers.Default) {
                         val job = currentCoroutineContext()
-                        prepareChapterLayout(chapter, indent, prefetch = true) { job.ensureActive() }
+                        prepareChapterLayout(chapter, indent, true, showRuby, chineseConversion) { job.ensureActive() }
                     }
                 }.value
             }
@@ -63,11 +64,14 @@ internal fun rememberReaderWindow(
 
 internal class RailBlock(
     val raw: InlineBlock, val offset: Int, val text: String, val heightPx: Int,
+    val afterPx: Int = 0, val linePositions: IntArray = IntArray(0),
 )
 
 internal class ContinuousChapter(
     val section: ReaderSection, val opening: ReaderChapterOpening?,
     val blocks: List<RailBlock>, val spans: List<BookTextSpan>,
+    val gap: TextUnit, val autoSpace: Boolean, val marginVertical: Int,
+    val coordinates: ReaderTextCoordinates,
 ) {
     // Only mounted LazyColumn rows retain text layouts. Their indexes are chapter-local.
     val mounted = mutableStateMapOf<Int, TextLayoutResult>()
@@ -75,13 +79,33 @@ internal class ContinuousChapter(
         val match = blocks.binarySearchBy(offset) { it.offset }
         return (if (match >= 0) match else -match - 2).coerceIn(0, blocks.lastIndex.coerceAtLeast(0))
     }
+    fun pixelAt(offset: Int): Int {
+        if (blocks.isEmpty() || offset <= 0) return 0
+        val index = blockAt(offset)
+        val row = blocks[index]
+        val local = offset - row.offset
+        val lines = row.linePositions
+        var y = 0
+        for (i in lines.indices step 2) {
+            if (lines[i] > local) break
+            y = lines[i + 1]
+        }
+        return section.top(index + 1) + y
+    }
+
     fun offsetAt(pixel: Int): Int {
         if (pixel < section.top(1) || blocks.isEmpty()) return 0
         val index = (section.rowAt(pixel) - 1).coerceIn(0, blocks.lastIndex)
         val block = blocks[index]
-        val text = mounted[index] ?: return block.offset
-        return block.offset + text.getLineStart(text.getLineForVerticalPosition(
-            (pixel - section.top(index + 1)).toFloat().coerceAtLeast(0f)))
+        val y = (pixel - section.top(index + 1)).coerceAtLeast(0)
+        val text = mounted[index]
+        if (text != null) return block.offset + text.getLineStart(text.getLineForVerticalPosition(y.toFloat()))
+        var offset = 0
+        for (i in block.linePositions.indices step 2) {
+            if (block.linePositions[i + 1] > y) break
+            offset = block.linePositions[i]
+        }
+        return block.offset + offset
     }
 }
 
@@ -121,22 +145,32 @@ internal fun readerScrollChunkRanges(
 internal fun buildContinuousChapter(
     index: Int, layout: ReaderChapterLayout, opening: ReaderChapterOpening?,
     width: Int, density: Density, resolver: FontFamily.Resolver, style: TextStyle,
+    paragraphSpacingDp: Float = 8f, marginVertical: Int = 16, cjkLatinAutoSpace: Boolean = true,
     checkActive: () -> Unit = {},
 ): ContinuousChapter {
     val blocks = mutableListOf<RailBlock>()
     val content = layout.formatted
     val constraints = Constraints(maxWidth = width.coerceAtLeast(1))
-    val heights = LinkedHashMap<String, Int>()
-    fun measure(text: String, offset: Int): Int {
+    val heights = LinkedHashMap<String, Pair<Int, IntArray>>()
+    val gapPx = with(density) { paragraphSpacingDp.coerceIn(0f, 24f).dp.roundToPx() }
+    val gap = with(density) { gapPx.toFloat().toSp() }
+    val imageGapPx = with(density) { 11.dp.roundToPx() }
+    fun measure(text: String, offset: Int): Pair<Int, IntArray> {
         if (layout.spans.isEmpty()) heights[text]?.let { return it }
-        val paragraph = Paragraph(
-            text = text, style = style, constraints = constraints,
-            spanStyles = bookSpanRanges(layout.spans, offset, text.length),
+        val paragraph = MultiParagraph(
+            annotatedString = scrollParagraphText(text, offset, layout.spans, style, gap, cjkLatinAutoSpace),
+            style = style, constraints = constraints,
             density = density, fontFamilyResolver = resolver,
         )
         val h = ceil(paragraph.height).toInt().coerceAtLeast(1)
-        if (layout.spans.isEmpty() && heights.size < 32) heights[text] = h
-        return h
+        val positions = IntArray(paragraph.lineCount * 2)
+        for (line in 0 until paragraph.lineCount) {
+            positions[line * 2] = paragraph.getLineStart(line)
+            positions[line * 2 + 1] = paragraph.getLineTop(line).roundToInt()
+        }
+        val measured = h to positions
+        if (layout.spans.isEmpty() && heights.size < 32) heights[text] = measured
+        return measured
     }
     // Also bound pathological narrow split windows with large accessibility text.
     val rowBudget = with(density) { maxOf(style.lineHeight.toPx(), style.fontSize.toPx() * 1.5f) }
@@ -146,34 +180,52 @@ internal fun buildContinuousChapter(
         val input = content.substring(range.first, range.last + 1)
         val parts = NovelInlineImages.splitIntoBlocks(input, width.toFloat(), Float.MAX_VALUE, density.density)
         var offset = range.first
-        for ((part, block) in parts.withIndex()) {
+        for (block in parts) {
             checkActive()
             val end = offset + block.raw.length
-            // A newline used as a lazy boundary must advance ONE line, not append an
-            // extra empty Text line. Keep the original newline in offsets and raw content.
-            val text = if (block is InlineBlock.Text) {
-                if (part == parts.lastIndex && end < content.length && block.text.endsWith('\n'))
-                    block.text.dropLast(1).removeSuffix("\r") else block.text
-            } else ""
-            val height = when (block) {
-                is InlineBlock.Image -> block.heightPx.roundToInt().coerceIn(1, 120_000)
+            // A separator beside an image belongs to the image boundary, not a phantom
+            // empty paragraph. Store the raw token + delimiter but never paint the latter.
+            if (block is InlineBlock.Text && block.text.startsWith('\n') && blocks.isNotEmpty()) {
+                val previous = blocks.last()
+                val raw = when (val old = previous.raw) {
+                    is InlineBlock.Image -> old.copy(token = old.token + "\n")
+                    is InlineBlock.Text -> InlineBlock.Text(old.raw + "\n")
+                }
+                blocks[blocks.lastIndex] = RailBlock(raw, previous.offset, previous.text,
+                    previous.heightPx, previous.afterPx, previous.linePositions)
+                offset++
+            }
+            if (end <= offset) continue
+            val raw = if (block is InlineBlock.Text) InlineBlock.Text(content.substring(offset, end)) else block
+            val text = if (raw is InlineBlock.Text) raw.text.removeSuffix("\n").removeSuffix("\r") else ""
+            val (height, lines) = when (raw) {
+                is InlineBlock.Image -> raw.heightPx.roundToInt().coerceIn(1, 120_000) to IntArray(0)
                 is InlineBlock.Text -> measure(text, offset)
             }
-            blocks += RailBlock(block, offset, text, height)
+            val prior = blocks.lastOrNull()
+            if (prior != null) {
+                val gapAfter = readerParagraphGap(prior.raw is InlineBlock.Image, raw is InlineBlock.Image,
+                    prior.raw.raw.endsWith('\n'), gapPx, imageGapPx)
+                if (gapAfter > 0) blocks[blocks.lastIndex] = RailBlock(prior.raw, prior.offset, prior.text,
+                    prior.heightPx + gapAfter, gapAfter, prior.linePositions)
+            }
+            blocks += RailBlock(raw, offset, text, height, linePositions = lines)
             offset = end
         }
     }
     val rows = IntArray(blocks.size + 2)
-    rows[0] = with(density) { DesignTokens.SpaceLg.roundToPx() } + (opening?.reservePx ?: 0)
+    rows[0] = with(density) { marginVertical.dp.roundToPx() } + (opening?.reservePx ?: 0)
     for (i in blocks.indices) rows[i + 1] = blocks[i].heightPx
     rows[rows.lastIndex] = with(density) { 56.dp.roundToPx() }
-    return ContinuousChapter(ReaderSection(index, rows), opening, blocks, layout.spans)
+    return ContinuousChapter(ReaderSection(index, rows), opening, blocks, layout.spans, gap, cjkLatinAutoSpace, marginVertical, layout.coordinates)
 }
 
 @Composable
 internal fun rememberContinuousWindow(
     chapters: List<Chapter>, prepared: Map<Int, ReaderChapterLayout>, active: Int,
     width: Int, height: Int, style: TextStyle, ink: Color, writing: String,
+    paragraphSpacingDp: Float = 8f, marginVertical: Int = 16, cjkLatinAutoSpace: Boolean = true,
+    chineseConversion: Int = 0,
 ): ContinuousWindow? {
     val density = LocalDensity.current
     val resolver = LocalFontFamilyResolver.current
@@ -186,8 +238,12 @@ internal fun rememberContinuousWindow(
     for ((index, layout) in eligible) {
         val chapter = chapters[index]
         key(index) {
-            val opening = rememberChapterOpening(chapter.title, index + 1, width, height, style, ink, scrolling = true)
-            val entry = key(layout, opening, width, density, resolver, style) {
+            val displayTitle = remember(chapter.title, chineseConversion) {
+                convertReaderChinese(chapter.title, chineseConversion)
+            }
+            val opening = rememberChapterOpening(displayTitle, index + 1, width, height, style, ink,
+                scrolling = true, marginVertical = marginVertical)
+            val entry = key(layout, opening, width, density, resolver, style, paragraphSpacingDp, marginVertical, cjkLatinAutoSpace) {
                 // Typical short chapters are immediately addressable, even on the first
                 // frame. A long chapter's measurement is cancellable and never runs on main.
                 val immediate = remember {
@@ -195,12 +251,14 @@ internal fun rememberContinuousWindow(
                         !NovelInlineImages.hasImages(layout.formatted)
                 }
                 if (immediate) {
-                    remember { buildContinuousChapter(index, layout, opening, width, density, resolver, style) }
+                    remember { buildContinuousChapter(index, layout, opening, width, density, resolver, style,
+                        paragraphSpacingDp, marginVertical, cjkLatinAutoSpace) }
                 } else {
                     produceState<ContinuousChapter?>(null) {
                         value = withContext(Dispatchers.Default) {
                             val job = currentCoroutineContext()
-                            buildContinuousChapter(index, layout, opening, width, density, resolver, style) {
+                            buildContinuousChapter(index, layout, opening, width, density, resolver, style,
+                                paragraphSpacingDp, marginVertical, cjkLatinAutoSpace) {
                                 job.ensureActive()
                             }
                         }

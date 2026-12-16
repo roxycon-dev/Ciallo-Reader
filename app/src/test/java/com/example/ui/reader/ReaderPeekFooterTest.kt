@@ -184,7 +184,7 @@ class ReaderPeekFooterTest {
                 }
             }
         }
-        compose.waitUntil(15_000) { compose.onAllNodesWithText("CHAPTER 01").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("第 01 章").fetchSemanticsNodes().isNotEmpty() }
         val opening = compose.onAllNodesWithText("天还未亮", substring = true).onFirst().assertIsDisplayed()
         val before = opening.fetchSemanticsNode().boundsInRoot
         val footer = compose.onNode(hasClickAction() and hasText("%", substring = true)).assertIsDisplayed()

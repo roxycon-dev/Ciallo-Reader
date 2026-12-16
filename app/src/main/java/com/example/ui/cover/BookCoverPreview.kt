@@ -337,13 +337,9 @@ private fun CoverPreviewStage(
             volume.id, body * CustomCoverEngine.RATIO, body, volumeThicknessPx(volume.chapters, volume.id, unit), 0f,
             preview?.spine ?: colors.raisedHigh.toArgb(), volumeMaterial(volume.id, volume.title.length), preview?.volume,
             volume.number, volume.fileCode, volume.runs, volume.truncated, ShelfPalette(colors, unit), unit,
+            // Lettering below owns the continuous reveal, including the gesture midpoint.
+            drawSpineText = false,
         )
-    }
-    // Preview lettering fades in with the shape instead of popping at the shared shelf's
-    // width cutoff. Keep the shared painter itself and its static bookshelf unchanged.
-    val geometry = remember(art) {
-        ShelfVolumeArt(art.id, art.coverWidth, art.body, art.thickness, art.topInset, art.tint,
-            art.material, art.cover, "", art.fileCode, art.runs, art.truncated, art.palette, art.unit)
     }
     val lettering = remember(art) { CoverPreviewLettering(art) }
     val shadows = remember(art, wash) { CoverPreviewShadows(art, wash) }
@@ -408,8 +404,8 @@ private fun CoverPreviewStage(
             val saved = canvas.save()
             canvas.scale(pressure, pressure, size.width * .5f, size.height * .5f)
             shadows.drawBehind(canvas, pose, m)
-            artist.draw(canvas, geometry, pose)
-            lettering.draw(canvas, pose)
+            artist.draw(canvas, art, pose)
+            lettering.draw(canvas, pose, artist)
             shadows.drawFlatCrease(canvas, pose, 1f - m)
             canvas.restoreToCount(saved)
         }

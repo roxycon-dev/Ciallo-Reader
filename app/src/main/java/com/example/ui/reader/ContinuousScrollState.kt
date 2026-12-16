@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 internal class ContinuousScrollState {
     val list = LazyListState()
     private var rail by mutableStateOf<ReaderRail?>(null)
+    private var current: ContinuousChapter? = null
     private var crossed: Int? = null
     private var pending by mutableStateOf<Int?>(null)
     private var expectedChapter by mutableIntStateOf(-1)
@@ -44,16 +45,32 @@ internal class ContinuousScrollState {
             .coerceIn(0, maxValue)
     }
 
-    fun bind(window: ReaderRail, restored: Int?) {
+    fun currentTextOffset(): Int? {
+        val chapter = current ?: return null
+        return if (rail?.current === chapter.section && owner() == chapter.section.chapter)
+            chapter.offsetAt(value) else null
+    }
+
+    fun bind(window: ReaderRail, restored: Int?, chapter: ContinuousChapter? = null) {
         val old = rail
         if (old === window) return
         val natural = crossed == window.active
         crossed = null
         val prior = value
+        // A reflow is not a page turn: carry the visible source character across
+        // spacing/width/font/ruby changes instead of seeking to an unrelated old pixel.
+        val previous = current
+        val reflow = !natural && restored == null && old?.active == window.active &&
+            old.current !== window.current && prior > 0 && previous != null && chapter != null
+        val targetOffset = if (reflow && prior >= previous.section.top(1))
+            chapter.coordinates.display(previous.coordinates.raw(previous.offsetAt(prior))) else null
+        current = chapter
         rail = window
         expectedChapter = window.active
         if (!natural && (old == null || old.active != window.active || old.current !== window.current)) {
-            val target = restored ?: if (old?.active == window.active) prior else 0
+            val target = restored ?: if (targetOffset != null && chapter != null) {
+                chapter.pixelAt(targetOffset)
+            } else if (old?.active == window.active) prior else 0
             request(if (target == Int.MAX_VALUE)
                 (window.current.height - viewportSize).coerceAtLeast(0) else target)
             return

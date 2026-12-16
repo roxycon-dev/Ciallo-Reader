@@ -74,7 +74,13 @@ internal object PortableSettings {
             when(key) {
                 "font_size" -> require(item.getDouble("value") in 8.0..80.0)
                 "line_height" -> require(item.getDouble("value") in 8.0..120.0)
-                "reader_theme" -> require(item.getInt("value") in 0..5)
+                "line_height_multiplier" -> require(item.getDouble("value").toFloat() in 1.35f..2.4f)
+                "paragraph_spacing_dp" -> require(item.getDouble("value") in 0.0..24.0)
+                "letter_spacing_em" -> require(item.getDouble("value").toFloat() in -0.02f..0.15f)
+                "margin_vertical" -> require(item.getInt("value") in 8..40)
+                "font_weight_value" -> require(item.getInt("value") in 300..600)
+                "paper_texture_strength", "paper_bleed_through", "chinese_conversion" -> require(item.getInt("value") in 0..2)
+                "reader_theme" -> require(item.getInt("value") in 0..9)
                 "page_turn_mode" -> require(item.getInt("value") in 0..4)
                 "screen_orientation_lock" -> require(item.getInt("value") in 0..2)
             }

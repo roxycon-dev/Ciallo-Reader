@@ -49,7 +49,8 @@ internal data class WenkuVolumeFlightRequest(
     val returning: Boolean = false,
     /** 打开时封面铺满屏幕的那一帧要做什么（切路由）。 */
     val onArrive: (() -> Unit)? = null,
-    val handoff: ReaderReturnPose? = null
+    val handoff: ReaderReturnPose? = null,
+    val restLift: Float = 0f,
 ) {
     // remember/LaunchedEffect compare keys structurally. Identical taps still need a fresh clock.
     internal val token = Any()
@@ -88,7 +89,8 @@ internal object WenkuVolumeFlightBridge {
         art: ShelfVolumeArt,
         restOx: Float,
         restOy: Float,
-        onArrive: (() -> Unit)? = null
+        restLift: Float = 0f,
+        onArrive: (() -> Unit)? = null,
     ): Boolean {
         if (art.cover == null) return false
         last = null
@@ -102,7 +104,8 @@ internal object WenkuVolumeFlightBridge {
             restOx = restOx,
             restOy = restOy,
             returning = false,
-            onArrive = onArrive
+            onArrive = onArrive,
+            restLift = restLift,
         )
         return true
     }
@@ -256,6 +259,9 @@ private fun Modifier.drawFlightVolume(
     drawContent()
     val view = origin ?: return@drawWithContent
     val p = clock.value.coerceIn(0f, 1f)
+    // At rest the shelf still owns the book. A second translucent shadow would darken
+    // its surroundings for one frame, even if both copies had identical geometry.
+    if (p <= WenkuVolumeFlightBridge.HANDOFF_P) return@drawWithContent
     // 归位：几何 p 从 1 走回 0，封面用前 1/6 的时间从阅读器这一侧淡入（与打开时对称）。
     val alphaOverride = if (request.returning) {
         val q = 1f - p
@@ -271,7 +277,8 @@ private fun Modifier.drawFlightVolume(
         targetCenterX = view.width * .5f,
         targetCenterY = view.height * .5f,
         targetScale = targetScale,
-        alphaOverride = alphaOverride
+        alphaOverride = alphaOverride,
+        restLift = request.restLift,
     )
     drawIntoCanvas { canvas ->
         artist.draw(canvas.nativeCanvas, request.art, pose)

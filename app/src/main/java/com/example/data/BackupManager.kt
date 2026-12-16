@@ -102,7 +102,20 @@ class BackupManager(
             preferences = mapOf(
                 "fontSize" to prefs.fontSize.toString(),
                 "lineHeight" to prefs.lineHeight.toString(),
+                "lineHeightMultiplier" to prefs.lineHeightMultiplier.toString(),
+                "paragraphSpacingDp" to prefs.paragraphSpacingDp.toString(),
+                "fontWeightValue" to prefs.fontWeightValue.toString(),
+                "letterSpacingEm" to prefs.letterSpacingEm.toString(),
+                "textAlignJustify" to prefs.textAlignJustify.toString(),
+                "cjkLatinAutoSpace" to prefs.cjkLatinAutoSpace.toString(),
+                "marginHorizontal" to prefs.marginHorizontal.toString(),
+                "marginVertical" to prefs.marginVertical.toString(),
+                "showRuby" to prefs.showRuby.toString(),
+                "chineseConversion" to prefs.chineseConversion.toString(),
                 "readerTheme" to prefs.readerTheme.toString(),
+                "paperTextureStrength" to prefs.paperTextureStrength.toString(),
+                "paperBleedThrough" to prefs.paperBleedThrough.toString(),
+                "readerFollowSystemBrightness" to prefs.readerFollowSystemBrightness.toString(),
                 "pageTurnMode" to prefs.pageTurnMode.toString(),
                 "splashPureMode" to prefs.splashPureMode.toString(),
                 "screenOrientationLock" to prefs.screenOrientationLock.toString(),
@@ -134,7 +147,20 @@ class BackupManager(
 
             preferences.optString("fontSize").toFloatOrNull()?.takeIf { it.isFinite() && it in 8f..80f }?.let { prefs.fontSize = it }
             preferences.optString("lineHeight").toFloatOrNull()?.takeIf { it.isFinite() && it in 8f..120f }?.let { prefs.lineHeight = it }
-            preferences.optString("readerTheme").toIntOrNull()?.takeIf { it in 0..5 }?.let { prefs.readerTheme = it }
+            preferences.optString("lineHeightMultiplier").toFloatOrNull()?.takeIf { it in 1.35f..2.4f }?.let { prefs.lineHeightMultiplier = it }
+            preferences.optString("paragraphSpacingDp").toFloatOrNull()?.takeIf { it in 0f..24f }?.let { prefs.paragraphSpacingDp = it }
+            preferences.optString("fontWeightValue").toIntOrNull()?.takeIf { it in 300..600 }?.let { prefs.fontWeightValue = it }
+            preferences.optString("letterSpacingEm").toFloatOrNull()?.takeIf { it in -0.02f..0.15f }?.let { prefs.letterSpacingEm = it }
+            preferences.optString("textAlignJustify").toBooleanStrictOrNull()?.let { prefs.textAlignJustify = it }
+            preferences.optString("cjkLatinAutoSpace").toBooleanStrictOrNull()?.let { prefs.cjkLatinAutoSpace = it }
+            preferences.optString("marginHorizontal").toIntOrNull()?.takeIf { it in 8..48 }?.let { prefs.marginHorizontal = it }
+            preferences.optString("marginVertical").toIntOrNull()?.takeIf { it in 8..40 }?.let { prefs.marginVertical = it }
+            preferences.optString("showRuby").toBooleanStrictOrNull()?.let { prefs.showRuby = it }
+            preferences.optString("chineseConversion").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.chineseConversion = it }
+            preferences.optString("readerTheme").toIntOrNull()?.takeIf { it in 0..9 }?.let { prefs.readerTheme = it }
+            preferences.optString("paperTextureStrength").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.paperTextureStrength = it }
+            preferences.optString("paperBleedThrough").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.paperBleedThrough = it }
+            preferences.optString("readerFollowSystemBrightness").toBooleanStrictOrNull()?.let { prefs.readerFollowSystemBrightness = it }
             preferences.optString("pageTurnMode").toIntOrNull()?.takeIf { it in 0..4 }?.let { prefs.pageTurnMode = it }
             preferences.optString("splashPureMode").toBooleanStrictOrNull()?.let { prefs.splashPureMode = it }
             preferences.optString("screenOrientationLock").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.screenOrientationLock = it }

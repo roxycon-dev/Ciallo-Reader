@@ -6,6 +6,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import com.example.data.BookTextSpan
 import com.example.data.Chapter
+import com.example.data.decodeBookSpans
 import com.example.ui.reader.ReaderTextCoordinates
 import com.example.ui.reader.layoutBookSpans
 import kotlinx.coroutines.Dispatchers
@@ -21,16 +22,18 @@ internal data class ReaderChapterLayout(
 )
 
 internal fun prepareChapterLayout(chapter: Chapter?, indent: Boolean, prefetch: Boolean,
-    checkActive: () -> Unit = {}): ReaderChapterLayout {
+    showRuby: Boolean = true, chineseConversion: Int = 0, checkActive: () -> Unit = {}): ReaderChapterLayout {
     val raw = chapter?.content.orEmpty()
     checkActive()
-    val formatted = formatForReader(raw, indent)
+    val decoded = decodeBookSpans(chapter?.formatting)
+    val coordinates = ReaderTextCoordinates(raw, indent, decoded,
+        showRuby, chineseConversion, checkActive)
+    val formatted = coordinates.formatted
     checkActive()
     val chunks = if (prefetch) emptyList() else chunkForScroll(formatted, cancellationCheck = checkActive)
-    val coordinates = ReaderTextCoordinates(raw, indent)
     checkActive()
     return ReaderChapterLayout(formatted, chunks, coordinates,
-        layoutBookSpans(chapter, indent, coordinates))
+        layoutBookSpans(chapter, indent, coordinates, decoded))
 }
 
 @Composable

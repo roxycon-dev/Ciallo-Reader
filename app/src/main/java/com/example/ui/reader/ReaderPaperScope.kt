@@ -7,18 +7,33 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import com.example.data.PreferencesManager
 import com.example.ui.design.ReadingPalette
 import com.example.ui.theme.LocalAppDarkTheme
 import com.example.ui.theme.paperColorScheme
 
-internal fun readerPaperColors(theme: Int): Pair<Color, Color> = when (theme) {
-    1 -> NovelWarmWhite to ReadingPalette.NovelDarkSurface
+internal fun isDarkReaderTheme(theme: Int, customBg: Color? = null): Boolean = when (theme) {
+    3, 5, 7 -> true
+    9 -> (customBg?.luminance() ?: 1f) < 0.25f
+    else -> false
+}
+
+internal fun readerPaperColors(
+    theme: Int,
+    customBg: Int = 0xFFEFE6D5.toInt(),
+    customInk: Int = 0xFF352A1E.toInt(),
+): Pair<Color, Color> = when (theme) {
+    1 -> NovelWarmWhite to ReadingPalette.NovelWarmInk
     2 -> ReadingPalette.NovelPaperSurface to ReadingPalette.NovelPaperInk
     3 -> ReadingPalette.NovelDarkSurface to ReadingPalette.NovelDarkInk
     4 -> ReadingPalette.NovelGreenSurface to ReadingPalette.NovelGreenInk
     5 -> Color.Black to ReadingPalette.NovelNeutralInk
-    else -> Color.White to ReadingPalette.NovelDarkSurface
+    6 -> ReadingPalette.NovelMistSurface to ReadingPalette.NovelMistInk
+    7 -> ReadingPalette.NovelIndigoSurface to ReadingPalette.NovelIndigoInk
+    8 -> ReadingPalette.NovelSmoothSurface to ReadingPalette.NovelSmoothInk
+    9 -> Color(customBg) to Color(customInk)
+    else -> Color.White to ReadingPalette.NovelWarmInk
 }
 
 /**
@@ -31,10 +46,12 @@ internal fun readerPaperColors(theme: Int): Pair<Color, Color> = when (theme) {
 internal fun ReaderPaperScope(
     theme: Int, prefs: PreferencesManager, content: @Composable () -> Unit,
 ) {
-    val night = theme == 3 || theme == 5
+    val customBg = remember(prefs.customBgColor) { prefs.customBgColor }
+    val customInk = remember(prefs.customTextColor) { prefs.customTextColor }
+    val night = isDarkReaderTheme(theme, Color(customBg))
     val primary = remember(prefs) { prefs.colorPrimaryIndex }
     val secondary = remember(prefs) { prefs.colorSecondaryIndex }
-    val (paper, ink) = remember(theme) { readerPaperColors(theme) }
+    val (paper, ink) = remember(theme, customBg, customInk) { readerPaperColors(theme, customBg, customInk) }
     val scheme = remember(paper, ink, night, primary, secondary) {
         val base = paperColorScheme(night, primary, secondary)
         base.copy(

@@ -40,6 +40,8 @@ import com.example.ui.reader.rememberContinuousWindow
 import com.example.ui.reader.rememberRailMarks
 import com.example.ui.reader.rememberReaderWindow
 import com.example.ui.reader.NovelWarmWhite
+import com.example.ui.reader.PaperSpineSide
+import com.example.ui.reader.PaperTextures
 import com.example.ui.reader.ReaderBookmarkRibbon
 import com.example.ui.reader.readerRibbonInput
 import com.example.ui.reader.rememberReaderRibbon
@@ -51,10 +53,24 @@ import com.example.ui.reader.previewLabel
 import com.example.ui.reader.scrubberEntryLabel
 import androidx.compose.ui.platform.testTag
 import com.example.ui.reader.ReaderPaperScope
+import com.example.ui.reader.isDarkReaderTheme
 import com.example.ui.reader.readerPaperColors
 import com.example.ui.reader.readerBodyStyle
-import com.example.ui.reader.minimumReaderLineHeight
-import com.example.ui.reader.ReaderColumnWidth
+import com.example.ui.reader.ReaderFontManager
+import com.example.ui.reader.ReaderPresetStrip
+import com.example.ui.reader.ReaderTextCursor
+import com.example.ui.reader.ReaderTypesetting
+import com.example.ui.reader.ReaderTypesettingControls
+import com.example.ui.reader.VerticalTypography
+import com.example.ui.reader.convertReaderChinese
+import com.example.ui.reader.readerFontLabel
+import com.example.ui.reader.readerColumnPadding
+import com.example.ui.reader.readerLineHeight
+import com.example.ui.reader.readerLocaleTag
+import com.example.ui.reader.readerSearchMatch
+import com.example.ui.reader.readerSizeLabel
+import com.example.ui.reader.rememberReaderFont
+import com.example.ui.reader.rememberReaderTypeEditor
 import com.example.ui.reader.ReaderColumns
 import com.example.ui.reader.ReaderColumnSettings
 import com.example.ui.reader.readerDockWidth
@@ -104,6 +120,8 @@ import com.example.ui.design.ReadingPalette
 
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 
 import android.net.Uri
 
@@ -241,7 +259,6 @@ import androidx.compose.ui.text.PlatformTextStyle
 
 
 
-import androidx.compose.ui.text.font.FontFamily
 
 import androidx.compose.ui.text.font.FontWeight
 
@@ -339,6 +356,12 @@ private class SpreadEndHandoff {
         returning = false
         return !echo
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -522,31 +545,45 @@ fun ReaderScreen(
 
 
 
-    var fontSize by remember { mutableFloatStateOf(prefs.fontSize.takeIf(Float::isFinite)?.coerceIn(12f, 36f) ?: 18f) }
-
-    var lineHeight by remember { mutableFloatStateOf(prefs.lineHeight.takeIf(Float::isFinite) ?: 28f) }
-    // Retain the user's preferred leading. Lowering the type size restores it automatically.
-    val minLeading = minimumReaderLineHeight(fontSize, LocalDensity.current)
-    val maxLeading = maxOf(48f, minLeading + 3f)
-    val effectiveLineHeight = lineHeight.coerceIn(minLeading, maxLeading)
-
-    var marginHorizontal by remember { mutableIntStateOf(prefs.marginHorizontal) }
-
+    val typeEditor = rememberReaderTypeEditor(prefs)
+    val type = typeEditor.applied
+    val fontSize = type.size
+    val fontFamilyIndex = type.family
+    val effectiveLineHeight = readerLineHeight(fontSize, type.leading, LocalDensity.current)
+    val marginHorizontal = type.horizontal
+    val marginVertical = type.vertical
+    var customFontPath by remember(prefs) { mutableStateOf(prefs.customFontPath) }
+    val fontLoad = rememberReaderFont(customFontPath.takeIf { fontFamilyIndex == 4 }.orEmpty())
+    val customFont = fontLoad.face
+    val selectedFontFamily = remember(fontFamilyIndex, customFont) {
+        AppFonts.readingFontFamily(fontFamilyIndex, customFont?.family)
+    }
+    val hasChws = if (fontFamilyIndex == 4) customFont?.hasChws == true
+        else fontFamilyIndex == 1 && android.os.Build.VERSION.SDK_INT >= 26
     var firstLineIndent by remember { mutableStateOf(prefs.firstLineIndent) }
 
     var readerTheme by remember { mutableIntStateOf(prefs.readerTheme) }
+    var paperTextureStrength by remember { mutableIntStateOf(prefs.paperTextureStrength) }
+    var paperBleedThrough by remember { mutableIntStateOf(prefs.paperBleedThrough) }
+    var customBgColor by remember { mutableIntStateOf(prefs.customBgColor) }
+    var customTextColor by remember { mutableIntStateOf(prefs.customTextColor) }
     var lastDayTheme by rememberSaveable { mutableIntStateOf(1) }
     var lastNightTheme by rememberSaveable { mutableIntStateOf(3) }
-    val readingAtNight = readerTheme == 3 || readerTheme == 5
-    LaunchedEffect(readerTheme) {
-        if (readingAtNight) lastNightTheme = readerTheme else lastDayTheme = readerTheme
+    val readingAtNight = isDarkReaderTheme(readerTheme, Color(customBgColor))
+    LaunchedEffect(readerTheme, customBgColor) {
+        if (readingAtNight) {
+            if (readerTheme in listOf(3, 5, 7)) lastNightTheme = readerTheme
+        } else {
+            if (readerTheme in listOf(0, 1, 2, 4, 6, 8)) lastDayTheme = readerTheme
+        }
     }
-
-    var fontFamilyIndex by remember { mutableIntStateOf(prefs.fontFamilyIndex) }
 
     var pageTurnMode by remember { mutableIntStateOf(prefs.pageTurnMode) }
 
     var readerBrightness by remember { mutableFloatStateOf(prefs.readerBrightness) }
+    var followSystemBrightness by remember { mutableStateOf(prefs.readerFollowSystemBrightness) }
+    var blueLightFilter by remember { mutableStateOf(prefs.blueLightFilter) }
+    var blueLightAlpha by remember { mutableFloatStateOf(prefs.blueLightAlpha) }
 
     var writingPreference by remember(book?.id) { mutableStateOf(book?.let { prefs.novelWritingMode(it.id) } ?: "auto") }
     val writingMode = if (writingPreference == "auto") chapters.getOrNull(currentChapterIndex)?.writingMode
@@ -572,12 +609,29 @@ fun ReaderScreen(
     }
 
 
-    // Room maps physical chapters to logical offsets before publishing the chapter list.
-    val positionKey = chapters.isNotEmpty()
-    var currentCharOffset by remember(book?.id, positionKey) {
-        mutableIntStateOf(if (!isScrollMode) book?.scrollOffset ?: 0 else 0)
+    val chapterLayouts = rememberReaderWindow(
+        chapters, loadedChapterIndices, currentChapterIndex, firstLineIndent,
+        showRuby = type.ruby, chineseConversion = type.conversion,
+    )
+    val prepared = chapterLayouts[currentChapterIndex]
+    val formattedContent = prepared?.formatted.orEmpty()
+    val contentReady = prepared != null
+    val localeTag = remember(formattedContent, type.conversion) {
+        readerLocaleTag(formattedContent, type.conversion)
     }
-    var pendingScrollOffset by remember(book?.id, positionKey) {
+    val chapterTitle = remember(chapters.getOrNull(currentChapterIndex)?.title, type.conversion) {
+        convertReaderChinese(chapters.getOrNull(currentChapterIndex)?.title.orEmpty(), type.conversion)
+    }
+
+    // Keep Room's legacy chapter offsets distinct from both display characters and scroll pixels.
+    val positionKey = chapters.isNotEmpty()
+    val cursor = remember(readingIdentity, positionKey) {
+        ReaderTextCursor(if (!isScrollMode) book?.scrollOffset ?: 0 else 0)
+    }
+    val boundCursor = remember(cursor, prepared?.coordinates) { cursor.Bound(prepared?.coordinates) }
+    var currentCharOffset by boundCursor
+    SideEffect { boundCursor.adopt() }
+    var pendingScrollOffset by remember(readingIdentity, positionKey) {
         mutableStateOf(book?.scrollOffset?.takeIf { isScrollMode && it > 0 })
     }
     var positionRestored by remember(book?.id, positionKey, currentChapterIndex, isScrollMode) { mutableStateOf(false) }
@@ -587,31 +641,6 @@ fun ReaderScreen(
 
 
     var customPosterUri by remember { mutableStateOf(prefs.customSplashPosterUri) }
-
-    // 自定义字体文件选择器
-    val fontFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let {
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val input = context.contentResolver.openInputStream(it)
-                        val file = java.io.File(context.filesDir, "custom_font.ttf")
-                        input?.use { inp -> file.outputStream().use { out -> inp.copyTo(out) } }
-                        prefs.customFontPath = file.absolutePath
-                        withContext(Dispatchers.Main) {
-                            AppToast.makeText(context, tr("自定义字体已导入"), Toast.LENGTH_SHORT).show()
-                        }
-                    } catch (_: Exception) {
-                        withContext(Dispatchers.Main) {
-                            AppToast.makeText(context, tr("字体导入失败"), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     val readerPosterLauncher = rememberLauncherForActivityResult(
 
@@ -687,7 +716,7 @@ fun ReaderScreen(
 
     // 翻页<->滚动模式切换时的位置锚点
 
-    var pendingScrollRatio by remember { mutableFloatStateOf(-1f) }
+    var pendingScrollAnchor by remember(readingIdentity) { mutableStateOf<Int?>(null) }
 
     var pendingCharTarget by remember { mutableIntStateOf(-1) }
 
@@ -707,6 +736,28 @@ fun ReaderScreen(
     LaunchedEffect(currentChapterIndex, readerLoadError) {
         switchingChapter = false
         chapterPull.reset()
+    }
+
+    DisposableEffect(context, followSystemBrightness, readerBrightness) {
+        val window = context.findActivity()?.window
+        if (window != null) {
+            window.attributes = window.attributes.apply {
+                screenBrightness = if (followSystemBrightness) {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                } else {
+                    readerBrightness.coerceIn(0.02f, 1f)
+                }
+            }
+        }
+        onDispose { }
+    }
+    DisposableEffect(context) {
+        onDispose {
+            val window = context.findActivity()?.window ?: return@onDispose
+            window.attributes = window.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
     }
 
     DisposableEffect(prefs.keepScreenOn) {
@@ -784,11 +835,11 @@ fun ReaderScreen(
 
 
     // Online positions are initialized once. Prefetch and cache eviction must never rewind reading.
-    fun positionOffset() = if (isScrollMode) scrollState.value else currentCharOffset
+    fun positionOffset() = if (isScrollMode) scrollState.value else boundCursor.forStorage()
 
     fun jumpToPosition(chapter: Int, offset: Int) {
         currentChapterIndex = chapter
-        if (isScrollMode) pendingScrollOffset = offset else currentCharOffset = offset
+        if (isScrollMode) pendingScrollOffset = offset else cursor.restore(offset)
     }
 
     LaunchedEffect(book?.id, currentChapterIndex, chapters.size) {
@@ -800,12 +851,12 @@ fun ReaderScreen(
     // 翻页/模式切换：立即保存进度
 
     val restoredChapter = currentChapterIndex
-    val canSavePosition = positionRestored && pendingScrollOffset == null && currentChapter != null &&
-        (if (isScrollMode) pendingScrollRatio < 0f else pendingCharTarget < 0) &&
+    val canSavePosition = positionRestored && contentReady && pendingScrollOffset == null && currentChapter != null &&
+        (if (isScrollMode) pendingScrollAnchor == null else pendingCharTarget < 0) &&
         !readerLoading && readerLoadError == null && currentChapterIndex in loadedChapterIndices &&
         pendingAnnotation == null && pendingSearchJump == null &&
         (isScrollMode || currentCharOffset != Int.MAX_VALUE)
-    LaunchedEffect(canSavePosition, currentChapterIndex, isScrollMode, if (isScrollMode) 0 else currentCharOffset) {
+    LaunchedEffect(canSavePosition, currentChapterIndex, isScrollMode, if (isScrollMode) 0 else boundCursor.forStorage()) {
         if (canSavePosition && book != null && restoredChapter == currentChapterIndex &&
             (!isScrollMode || scrollState.owns(restoredChapter))) {
             onUpdateProgress(book.id, currentChapterIndex, positionOffset(), book.isFinished || reachedBookEnd)
@@ -891,41 +942,22 @@ fun ReaderScreen(
 
 
 
-    // 切换阅读模式：翻页 <-> 滚动时按比例映射当前阅读位置，切完后由 LaunchedEffect 锚定
+    // Keep the actual first visible character, not a percentage of unrelated text and pixel axes.
+    fun changeReadingAxis(nextScroll: Boolean) {
+        if (isScrollMode == nextScroll) return
+        if (nextScroll) {
+            pendingScrollOffset = null
+            pendingScrollAnchor = currentCharOffset
+            pendingCharTarget = -1
+        } else {
+            pendingCharTarget = scrollState.currentTextOffset() ?: pendingScrollAnchor ?: currentCharOffset
+            pendingScrollAnchor = null
+            pendingScrollOffset = null
+        }
+    }
 
     val switchPageMode: (Int) -> Unit = { newModeId ->
-
-        val oldScroll = pageTurnMode == PageTurnType.SCROLL.id
-
-        val newScroll = newModeId == PageTurnType.SCROLL.id
-
-        if (oldScroll != newScroll) {
-
-            val contentLen = currentChapter?.content?.length ?: 0
-
-            if (newScroll) {
-
-                val ratio = if (contentLen > 0) currentCharOffset.toFloat() / contentLen else 0f
-
-                pendingScrollRatio = ratio
-
-            } else {
-
-                val ratio = if (scrollState.maxValue > 0) {
-
-                    scrollState.value.toFloat() / scrollState.maxValue
-
-                } else {
-
-                    0f
-
-                }
-
-                pendingCharTarget = (contentLen * ratio).toInt()
-
-            }
-
-        }
+        changeReadingAxis(!isVertical && newModeId == PageTurnType.SCROLL.id)
 
         pageTurnMode = newModeId
 
@@ -938,48 +970,36 @@ fun ReaderScreen(
 
 
 
-    val (bgColor, textColor) = remember(readerTheme) { readerPaperColors(readerTheme) }
-    val readerPaper = rememberNovelPaper(readerTheme, bgColor, if (isVertical) writingMode else null)
-
-
-
-    // 自定义字体加载（TTF 文件）
-    var customTypeface by remember { mutableStateOf<android.graphics.Typeface?>(null) }
-    LaunchedEffect(prefs.customFontPath) {
-        val path = prefs.customFontPath
-        if (path.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                try { customTypeface = android.graphics.Typeface.createFromFile(path) } catch (_: Exception) {}
-            }
-        }
+    val (bgColor, textColor) = remember(readerTheme, customBgColor, customTextColor) {
+        readerPaperColors(readerTheme, customBgColor, customTextColor)
     }
+    val readerPaper = rememberNovelPaper(
+        readerTheme,
+        bgColor,
+        if (isVertical) writingMode else null,
+        paperTextureStrength,
+        paperBleedThrough,
+    )
 
-    // 字体族统一走 AppFonts（theme 层唯一出口），不再在本文件硬编码通用字族：
-    // 那些字面量会解析到各厂商系统字体（MIUI→MiSans、HarmonyOS→HarmonyOS Sans…），
-    // 是"同一份设计稿不同机型长得不一样"的一条主因。收敛后换字体只改 AppFonts 一处。
-    val selectedFontFamily = remember(fontFamilyIndex, customTypeface) {
-        AppFonts.readingFontFamily(fontFamilyIndex, customTypeface?.let { FontFamily(it) })
-    }
 
 
-
-    // 小章节同步准备（秒开无闪烁）；超大章节后台准备，避免主线程被几 MB 文本卡住
 
     // 搜索结果点击后的精确跳转与页内高亮：
-    // pendingSearchJump 携带结果条目（含逻辑章内字符偏移 logicalPosition），跳转后
+    // pendingSearchJump 携带结果条目（含原始文本出现序号 occurrence），跳转后
     // 在目标页/目标块高亮关键词；翻页离开目标页自动清除（见 BoxWithConstraints 内的监听）。
-    var searchHighlightQuery by remember { mutableStateOf<String?>(null) }
+    var searchSourceQuery by remember { mutableStateOf<Pair<String, SearchResultItem>?>(null) }
+    val searchHit = remember(searchSourceQuery, prepared, currentChapterIndex) {
+        val (query, item) = searchSourceQuery ?: return@remember null
+        if (prepared == null || item.chapterIndex != currentChapterIndex) return@remember null
+        readerSearchMatch(currentChapter?.content.orEmpty(), query, item.occurrence, prepared.coordinates)
+    }
+    val searchHighlightQuery = searchHit?.visible
     var searchHighlightPage by remember { mutableIntStateOf(-1) }
     var searchHighlightChunk by remember(currentChapterIndex) { mutableIntStateOf(-1) }
     // 跳转时刻：大章渐进分页期间页数未稳定，清除判定加保护期防误清
     var searchHighlightAt by remember { mutableLongStateOf(0L) }
 
-    val chapterLayouts = rememberReaderWindow(chapters, loadedChapterIndices, currentChapterIndex, firstLineIndent)
-    val prepared = chapterLayouts[currentChapterIndex]
-    val formattedContent = prepared?.formatted.orEmpty()
-    val contentReady = prepared != null
-
-    LaunchedEffect(isScrollMode, contentReady) {
+    LaunchedEffect(isScrollMode, prepared, pendingCharTarget) {
 
         if (!isScrollMode && contentReady && pendingCharTarget >= 0) {
 
@@ -1020,7 +1040,7 @@ fun ReaderScreen(
         modifier = Modifier
             .fillMaxSize()
             .then(if (showSettingsSheet && com.example.ui.components.LocalRenderQuality.current.realtimeGlass) Modifier.layerBackdrop(readerSettingsBackdrop) else Modifier)
-            .novelPaper(readerPaper)
+            .novelPaper(readerPaper, spineSide = PaperSpineSide.None)
     ) {
         BoxWithConstraints(
 
@@ -1073,11 +1093,21 @@ fun ReaderScreen(
 
 
 
-            val fallbackWidthPx = with(density) { (spread?.leafWidth ?: minOf(maxWidth, ReaderColumnWidth).roundToPx()) - 2 * marginHorizontal.dp.roundToPx() }.coerceAtLeast(1)
+            // Compose rounds each padding edge independently. On an odd-width tablet, rounding
+            // only the width cap differs by a pixel and can rewrap the last CJK glyph of a line.
+            val availableWidthPx = pageContainerSize?.width ?: constraints.maxWidth
+            val runningMargin = with(density) {
+                if (spread?.paired == true) marginHorizontal.dp
+                else readerColumnPadding(availableWidthPx.toDp(), marginHorizontal.dp)
+            }
+            val containerWidthPx = with(density) {
+                if (spread != null) spread.leafWidth - 2 * marginHorizontal.dp.roundToPx()
+                else availableWidthPx - 2 * runningMargin.roundToPx()
+            }.coerceAtLeast(1)
 
             val headerFooterPaddingPx = with(density) {
 
-                var pad = DesignTokens.SpaceXxl.toPx().toInt()
+                var pad = 2 * marginVertical.dp.roundToPx()
 
                 if (folio) {
 
@@ -1097,17 +1127,9 @@ fun ReaderScreen(
 
 
 
-            val containerWidthPx = pageContainerSize?.let {
-
-                ((spread?.leafWidth ?: minOf(it.width, with(density) { ReaderColumnWidth.roundToPx() })) - with(density) { 2 * marginHorizontal.dp.roundToPx() }).coerceAtLeast(1)
-
-            } ?: fallbackWidthPx
-
-
-
             val containerHeightPx = pageContainerSize?.let {
 
-                (it.height - with(density) { 2 * PAGE_VERTICAL_PADDING_DP.dp.roundToPx() }).coerceAtLeast(1)
+                (it.height - with(density) { 2 * marginVertical.dp.roundToPx() }).coerceAtLeast(1)
 
             } ?: fallbackHeightPx
 
@@ -1116,14 +1138,14 @@ fun ReaderScreen(
             val bodyTextStyle = readerBodyStyle(
                 MaterialTheme.typography.bodyLarge, selectedFontFamily, fontSize, effectiveLineHeight,
                 textColor, readingAtNight, android.os.Build.VERSION.SDK_INT,
+                fontWeightValue = type.weight, letterSpacingEm = type.tracking,
+                textAlignJustify = type.justify, localeTag = localeTag, hasChws = hasChws,
             )
             val textWidthPx = containerWidthPx
-            val textHeightPx = (containerHeightPx - with(density) {
-                PAGE_TEXT_BOTTOM_PADDING_DP.dp.roundToPx()
-            }).coerceAtLeast(1)
+            val textHeightPx = containerHeightPx
             val currentOpening = if (isScrollMode) null else rememberChapterOpening(
-                currentChapter?.title, currentChapterIndex + 1, textWidthPx, textHeightPx,
-                bodyTextStyle, textColor, scrolling = isScrollMode,
+                chapterTitle, currentChapterIndex + 1, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, marginVertical = marginVertical, scrolling = isScrollMode,
             )
 
             val coordinates = prepared?.coordinates ?: remember { ReaderTextCoordinates("", false) }
@@ -1151,28 +1173,37 @@ fun ReaderScreen(
                     bodyStyle = bodyTextStyle,
                     titleReservePx = currentOpening?.reservePx ?: 0,
                     isScrollMode = isScrollMode || isVertical,
-                    bookSpans = bookSpans
+                    bookSpans = bookSpans,
+                    paragraphSpacingDp = type.paragraph, marginVertical = marginVertical,
+                    cjkLatinAutoSpace = type.autoSpace,
                 )
             }
-            val continuous = if (isScrollMode) rememberContinuousWindow(
+            // Saved scroll offsets are pixels in the chosen typeface. Do not consume one in
+            // the temporary system fallback and then re-anchor to a different line on load.
+            val restoringFont = fontLoad.loading && !positionRestored
+            val continuous = if (isScrollMode && !restoringFont) rememberContinuousWindow(
                 chapters, chapterLayouts, currentChapterIndex, textWidthPx, textHeightPx, bodyTextStyle,
                 textColor, writingPreference,
+                paragraphSpacingDp = type.paragraph, marginVertical = marginVertical,
+                cjkLatinAutoSpace = type.autoSpace, chineseConversion = type.conversion,
             ) else null
             val railMarks = if (continuous != null) rememberRailMarks(continuous, chapters, chapterLayouts, highlights)
                 else emptyMap()
-            val slotReady = contentReady && (if (isScrollMode) continuous != null else pagesList.isNotEmpty())
+            val slotReady = contentReady && !restoringFont && (if (isScrollMode) continuous != null else pagesList.isNotEmpty())
             val positionReady = book != null && currentChapter != null && !readerLoading && slotReady &&
                 currentChapterIndex in loadedChapterIndices && readerLoadError == null
-            LaunchedEffect(positionReady, restoredChapter, isScrollMode, pendingScrollOffset, pendingScrollRatio,
+            LaunchedEffect(positionReady, restoredChapter, isScrollMode, pendingScrollOffset, pendingScrollAnchor,
                 continuous?.current) {
                 if (!positionReady) return@LaunchedEffect
                 if (isScrollMode && formattedContent.isNotBlank()) {
                     scrollState.awaitChapter(restoredChapter)
-                    val ratio = pendingScrollRatio
+                    val anchor = pendingScrollAnchor
                     val target = pendingScrollOffset
-                    if (ratio >= 0f) {
-                        scrollState.scrollTo((scrollState.maxValue * ratio.coerceIn(0f, 1f)).toInt())
-                        pendingScrollRatio = -1f
+                    if (anchor != null) {
+                        if (anchor == 0) scrollState.scrollTo(0)
+                        else if (anchor == Int.MAX_VALUE) scrollState.scrollTo(scrollState.maxValue)
+                        else scrollState.reveal(continuous!!.current, anchor, follow = false, alignStart = true)
+                        pendingScrollAnchor = null
                     } else if (target != null) {
                         val end = (continuous!!.rail.current.height - scrollState.viewportSize).coerceAtLeast(0)
                         scrollState.scrollTo(if (target == Int.MAX_VALUE) end else target)
@@ -1203,8 +1234,8 @@ fun ReaderScreen(
                 chapters.getOrNull(currentChapterIndex + 1) else null
 
             val nextOpening = rememberChapterOpening(
-                nextChapter?.title, currentChapterIndex + 2, textWidthPx, textHeightPx,
-                bodyTextStyle, textColor, scrolling = false,
+                nextChapter?.title?.let { convertReaderChinese(it, type.conversion) }, currentChapterIndex + 2, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, marginVertical = marginVertical, scrolling = false,
             )
 
             val nextPrepared = nextChapter?.let { chapterLayouts[currentChapterIndex + 1] }
@@ -1218,7 +1249,9 @@ fun ReaderScreen(
                     bodyStyle = bodyTextStyle,
                     titleReservePx = nextOpening?.reservePx ?: 0,
                     isScrollMode = isScrollMode || isVertical,
-                    bookSpans = nextBookSpans
+                    bookSpans = nextBookSpans,
+                    paragraphSpacingDp = type.paragraph, marginVertical = marginVertical,
+                    cjkLatinAutoSpace = type.autoSpace,
                 )
             }
 
@@ -1228,8 +1261,8 @@ fun ReaderScreen(
                 chapters.getOrNull(currentChapterIndex - 1) else null
 
             val prevOpening = rememberChapterOpening(
-                prevChapter?.title, currentChapterIndex, textWidthPx, textHeightPx,
-                bodyTextStyle, textColor, scrolling = false,
+                prevChapter?.title?.let { convertReaderChinese(it, type.conversion) }, currentChapterIndex, textWidthPx, textHeightPx,
+                bodyTextStyle, textColor, marginVertical = marginVertical, scrolling = false,
             )
 
             val prevPrepared = prevChapter?.let { chapterLayouts[currentChapterIndex - 1] }
@@ -1243,7 +1276,9 @@ fun ReaderScreen(
                     bodyStyle = bodyTextStyle,
                     titleReservePx = prevOpening?.reservePx ?: 0,
                     isScrollMode = isScrollMode || isVertical,
-                    bookSpans = prevBookSpans
+                    bookSpans = prevBookSpans,
+                    paragraphSpacingDp = type.paragraph, marginVertical = marginVertical,
+                    cjkLatinAutoSpace = type.autoSpace,
                 )
             }
 
@@ -1301,16 +1336,17 @@ fun ReaderScreen(
                         .takeIf { it.key == onlineBookKey }
                 else null
             }
-            val listeningChapter by remember(listeningBookKey, currentChapterIndex, currentChapter?.title, formattedContent, listeningOrigin) {
-                val title = currentChapter?.title.orEmpty()
+            val listeningChapter by remember(listeningBookKey, currentChapterIndex, chapterTitle, formattedContent, listeningOrigin) {
+                val title = chapterTitle
                 val chapterKey = listeningChapterKey
                 lazy {
                     ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent), listeningOrigin)
                 }
             }
-            val spoken = listening.chapter?.takeIf {
-                ownsListening && it.chapterKey == listeningChapterKey
-            }?.paragraphs?.getOrNull(listening.paragraph)
+            // The speech service may have started with a different indent, script or ruby setting.
+            // Rebind the spoken paragraph by index to the visible projection and never reuse its old range.
+            val spoken = if (ownsListening && listening.chapter?.chapterKey == listeningChapterKey &&
+                listening.paragraph >= 0) listeningChapter.paragraphs.getOrNull(listening.paragraph) else null
             val listeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }
             val listeningHighlightColor = textColor.copy(alpha = .15f)
             fun readingOffset(): Int = if (!isScrollMode) currentCharOffset
@@ -1420,7 +1456,7 @@ fun ReaderScreen(
             // 由搜索对话框点击处设置）。防竞态：必须等 currentChapterIndex 切到目标章、
             // 文本/分页就绪后才执行；大章异步准备时由 key 变化自然重触发。
 
-            LaunchedEffect(pendingSearchJump, formattedContent, continuous?.current, currentChapterIndex) {
+            LaunchedEffect(pendingSearchJump, formattedContent, continuous?.current, currentChapterIndex, positionReady) {
 
                 val jump = pendingSearchJump ?: return@LaunchedEffect
 
@@ -1428,13 +1464,9 @@ fun ReaderScreen(
 
                 if (currentChapterIndex != jump.chapterIndex) return@LaunchedEffect
 
-                if (continuous == null || formattedContent.isEmpty()) return@LaunchedEffect
+                if (!positionReady || continuous == null || formattedContent.isEmpty()) return@LaunchedEffect
 
-                val q = searchHighlightQuery ?: ""
-
-                // formatted 文本 = 物理章按顺序拼接（与搜索统计 occurrence 同一基准）：
-                // 取结果条目对应的第 N 处出现 —— 免疫缩进/清洗造成的偏移漂移
-                val pos = com.example.data.SearchLocator.nthOccurrence(formattedContent, q, jump.occurrence)
+                val pos = searchHit?.start ?: -1
 
                 if (pos < 0) { pendingSearchJump = null; return@LaunchedEffect }
 
@@ -1465,43 +1497,31 @@ fun ReaderScreen(
 
             }
 
-            LaunchedEffect(pendingSearchJump, pagesList, currentChapterIndex) {
+            LaunchedEffect(pendingSearchJump, pagesList, currentChapterIndex, coordinates, positionReady) {
 
                 val jump = pendingSearchJump ?: return@LaunchedEffect
 
-                if (isScrollMode || pagesList.isEmpty()) return@LaunchedEffect
+                if (!positionReady || isScrollMode || pagesList.isEmpty()) return@LaunchedEffect
 
                 if (currentChapterIndex != jump.chapterIndex) return@LaunchedEffect
 
-                val q = searchHighlightQuery ?: ""
-
-                // 页文本拼接 = formattedContent：取结果条目对应的第 N 处出现，再按累计页长度换算目标页
-                val pos = com.example.data.SearchLocator.nthOccurrence(formattedContent, q, jump.occurrence)
+                val pos = searchHit?.start ?: -1
+                if (pos < 0) { pendingSearchJump = null; return@LaunchedEffect }
                 if (isVertical) {
-                    if (pos >= 0) currentCharOffset = pos
+                    currentCharOffset = pos
                     pendingSearchJump = null
                     return@LaunchedEffect
                 }
 
-                var acc = 0
-
-                var page = -1
-
-                for ((i, p) in pagesList.withIndex()) {
-
-                    if (pos < acc + p.length) { page = i; break }
-
-                    acc += p.length
-
-                }
-
-                if (page < 0) page = pagesList.lastIndex
+                // During progressive pagination never replace the requested location with the current tail.
+                if (pos >= pageAnchors.startOf(pagesList.size) && pos < formattedContent.length) return@LaunchedEffect
+                val page = pageAnchors.pageAt(pos)
 
                 searchHighlightPage = page
 
                 searchHighlightAt = System.currentTimeMillis()
 
-                updateSubPage(page)
+                currentCharOffset = pos
 
                 pendingSearchJump = null
 
@@ -1515,7 +1535,7 @@ fun ReaderScreen(
                     System.currentTimeMillis() - searchHighlightAt > 1500
                 ) {
 
-                    searchHighlightQuery = null
+                    searchSourceQuery = null
 
                 }
 
@@ -1661,7 +1681,7 @@ fun ReaderScreen(
                         onDictionary = { word -> openLookup(owner, word, word) },
                         onMark = if (addMark == null || bookId == null) null else { start, end, _, note, underline ->
                             val rawStart = layout.coordinates.raw(start).coerceIn(0, raw.length)
-                            val rawEnd = layout.coordinates.raw(end).coerceIn(rawStart, raw.length)
+                            val rawEnd = layout.coordinates.raw(end, endExclusive = true).coerceIn(rawStart, raw.length)
                             if (rawEnd > rawStart) {
                                 addMark(bookId, owner, rawStart, rawEnd, raw.substring(rawStart, rawEnd), note, underline)
                             }
@@ -1681,8 +1701,8 @@ fun ReaderScreen(
                 pendingSearchJump = null
                 pendingAnnotation = null
                 pendingListeningChapter = null
-                searchHighlightQuery = null
-                pendingScrollRatio = -1f
+                searchSourceQuery = null
+                pendingScrollAnchor = null
                 pendingCharTarget = -1
                 showBars = false
                 if (readerLoadError != null) onReturnToLoaded?.invoke()
@@ -1755,22 +1775,22 @@ fun ReaderScreen(
                     if (!measuringSpread && !isVertical && currentCharOffset != Int.MAX_VALUE) {
                         val frame = remember(shown, chapters.size, chapter, pagesList, activeSubPageIndex, continuous,
                             currentOpening, bookSpans, chapterMarks, railMarks, textWidthPx, textHeightPx,
-                            bodyTextStyle, marginHorizontal, textColor, readerPaper, folio, spread) {
+                            type, chapterTitle, bodyTextStyle, marginHorizontal, textColor, readerPaper, folio, spread) {
                             ReaderPaintFrame(
-                                shown, chapters.size, chapter.title, activeSubPageIndex, pagesList.size,
+                                shown, chapters.size, chapterTitle, activeSubPageIndex, pagesList.size,
                                 pagesList.getOrNull(activeSubPageIndex).orEmpty(), pageAnchors.startOf(activeSubPageIndex),
                                 currentOpening, continuous, bookSpans,
                                 if (continuous == null) mapOf(shown to chapterMarks) else railMarks,
                                 textWidthPx, textHeightPx, bodyTextStyle, marginHorizontal, textColor,
                                 readerPaper, folio,
                                 pageAnchors.startOf(leaves.last + 1).toFloat() / formattedContent.length.coerceAtLeast(1),
-                                spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.first + 1) else null,
+                                pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.first + 1) else null,
                             )
                         }
                         SideEffect {
                             handoff.present(currentChapterIndex, shown, frame, if (isScrollMode)
                                 (pendingScrollOffset ?: if (scrollState.owns(shown)) scrollState.value else 0)
-                                else currentCharOffset)
+                                else boundCursor.forStorage())
                         }
                         if (isScrollMode) LaunchedEffect(shown, scrollState) {
                             snapshotFlow { if (scrollState.owns(shown)) scrollState.value else null }
@@ -1808,7 +1828,7 @@ fun ReaderScreen(
 
                                         .fillMaxWidth()
 
-                                        .padding(horizontal = marginHorizontal.dp, vertical = DesignTokens.SpaceCompact)
+                                        .padding(horizontal = runningMargin, vertical = DesignTokens.SpaceCompact)
 
                                         // 此链禁止添加 clickable/pointerInput：
                                         // graphicsLayer alpha=0 不豁免 Compose 命中测试，会变成幽灵热区
@@ -1819,7 +1839,7 @@ fun ReaderScreen(
 
                                 ) {
 
-                                    Text(chapter.title, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = .64f),
+                                    Text(chapterTitle, fontSize = DesignTokens.TypeMicro, color = textColor.copy(alpha = .64f),
                                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                                         style = androidx.compose.ui.text.TextStyle(
                                             fontFamily = AppFonts.Default, fontFeatureSettings = com.example.ui.reader.READER_FIGURES),
@@ -1865,7 +1885,7 @@ fun ReaderScreen(
                                             ContinuousNovelBody(
                                                 window = checkNotNull(continuous), scroll = scrollState,
                                                 restored = pendingScrollOffset, margin = marginHorizontal, textLane = spread,
-                                                body = bodyTextStyle, ink = textColor, marks = railMarks,
+                                                body = bodyTextStyle, ink = textColor, marks = railMarks, paper = readerPaper,
                                                 spoken = listeningHighlight, spokenColor = listeningHighlightColor,
                                                 searchBlock = searchHighlightChunk, query = searchHighlightQuery,
                                                 searchStyle = searchHighlightStyle, onChapter = { index ->
@@ -1883,7 +1903,7 @@ fun ReaderScreen(
                                                         }
                                                         currentCharOffset = 0
                                                         pendingScrollOffset = null
-                                                        searchHighlightQuery = null
+                                                        searchSourceQuery = null
                                                         searchHighlightChunk = -1
                                                         currentChapterIndex = index
                                                     }
@@ -1921,7 +1941,7 @@ fun ReaderScreen(
                                             interactive = false,
 
                                                 pageIndex = activeSubPageIndex,
-                                                spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
 
                                                 pageText = pagesList.getOrNull(activeSubPageIndex) ?: "",
 
@@ -1971,7 +1991,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = leaves.next,
-                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.next + 1) else null,
+                                                    pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.next + 1) else null,
 
                                                     pageText = pagesList.getOrNull(leaves.next) ?: "",
 
@@ -2003,7 +2023,7 @@ fun ReaderScreen(
                                                 // Keep the visible page behind the turn until the destination exists.
                                                 RenderSinglePage(
                                                     interactive = false, pageIndex = activeSubPageIndex,
-                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
                                                     pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
                                                     opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
                                                     marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
@@ -2017,7 +2037,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = 0,
-                                                    spread = spread, facingText = if (paired) nextChapterPages.getOrNull(1) else null,
+                                                    pages = nextChapterPages, spread = spread, facingText = if (paired) nextChapterPages.getOrNull(1) else null,
 
                                                     pageText = nextChapterPages.firstOrNull() ?: "",
 
@@ -2089,7 +2109,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = leaves.previous,
-                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.previous + 1) else null,
+                                                    pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(leaves.previous + 1) else null,
 
                                                     pageText = pagesList.getOrNull(leaves.previous) ?: "",
 
@@ -2121,7 +2141,7 @@ fun ReaderScreen(
                                                 // Keep the visible page behind the turn until the destination exists.
                                                 RenderSinglePage(
                                                     interactive = false, pageIndex = activeSubPageIndex,
-                                                    spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
+                                                    pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
                                                     pageText = pagesList.getOrNull(activeSubPageIndex).orEmpty(),
                                                     opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
                                                     marginHorizontal = marginHorizontal, contentWidthPx = textWidthPx.toFloat(),
@@ -2137,7 +2157,7 @@ fun ReaderScreen(
                                                 interactive = false,
 
                                                     pageIndex = lastIdx,
-                                                    spread = spread, facingText = if (paired) prevChapterPages.getOrNull(lastIdx + 1) else null,
+                                                    pages = prevChapterPages, spread = spread, facingText = if (paired) prevChapterPages.getOrNull(lastIdx + 1) else null,
 
                                                     pageText = prevChapterPages.getOrNull(lastIdx) ?: "",
 
@@ -2158,9 +2178,7 @@ fun ReaderScreen(
                                                     highlightQuery = searchHighlightQuery,
                                                     highlightStyle = searchHighlightStyle,
                                                     bookSpans = prevBookSpans,
-                                            pageOffset = (prevChapterFormattedContent.length -
-                                                prevChapterPages.getOrNull(lastIdx).orEmpty().length -
-                                                prevChapterPages.getOrNull(lastIdx + 1).orEmpty().length).coerceAtLeast(0),
+                                                    pageOffset = ReaderPageAnchors(prevChapterPages).startOf(lastIdx),
 
                                                 )
 
@@ -2221,12 +2239,12 @@ fun ReaderScreen(
                                             ribbonMarked, true, toggleBookmark,
                                         )) {
                                         VerticalNovelBody(
-                                            title = chapter.title, chapterNumber = currentChapterIndex + 1,
+                                            title = chapterTitle, chapterNumber = currentChapterIndex + 1,
                                             text = formattedContent, spans = bookSpans,
                                             marks = if (searchMark == null) chapterMarks else chapterMarks + searchMark,
                                             mode = writingMode.orEmpty(), fontSize = fontSize, lineHeight = effectiveLineHeight,
                                             foreground = textColor, offset = currentCharOffset,
-                                            background = if (readerPaper.grain == null) bgColor else Color.Transparent,
+                                            background = bgColor,
                                             highlight = listeningHighlight?.start, onOffset = { currentCharOffset = it },
                                             onToggleChrome = { showBars = !showBars }, onSelect = openSelection,
                                             onImage = { fullscreenNovelImage = it },
@@ -2240,7 +2258,15 @@ fun ReaderScreen(
                                                     currentCharOffset = Int.MAX_VALUE
                                                 }
                                             },
-                                            tabletMeasure = tabletGrip, textLane = spread, modifier = Modifier.fillMaxSize()
+                                            tabletMeasure = tabletGrip, textLane = spread,
+                                            paperTheme = readerTheme,
+                                            paperTextureStrength = if (com.example.ui.components.LocalRenderQuality.current.minimal) 0 else paperTextureStrength,
+                                            paperBleedThrough = if (com.example.ui.components.LocalRenderQuality.current.minimal) 0 else paperBleedThrough,
+                                            typography = VerticalTypography(
+                                                marginHorizontal, marginVertical, type.paragraph, type.tracking, type.weight,
+                                                fontFamilyIndex, customFontPath, type.justify, localeTag,
+                                            ),
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                         ReaderBookmarkRibbon(ribbon, ribbonMarked, ribbonBlocked, bgColor, marginHorizontal)
                                         }
@@ -2346,7 +2372,8 @@ fun ReaderScreen(
                                             },
 
                                             // 卷页背面的纸：跟随阅读主题，纸面/厚度高光/描边一并自适应。
-                                            paperColor = bgColor
+                                            paperColor = bgColor,
+                                            novelPaper = readerPaper,
                                         )
 
                                     }
@@ -2495,7 +2522,7 @@ fun ReaderScreen(
                                         !readerLoading && readerLoadError == null,
                                     chapterIndex = currentChapterIndex, chapterCount = chapters.size,
                                     chapterLength = formattedContent.length,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = marginHorizontal.dp)
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = runningMargin)
                                         .wenkuReaderLocation(chrome),
                                     localProgress = {
                                         when {
@@ -2564,7 +2591,7 @@ fun ReaderScreen(
             val canScroll by remember(scrollState) { derivedStateOf { scrollState.canScrollForward } }
             val complete = pageAnchors.startOf(pagesList.size) == formattedContent.length
             ReaderTabletop(
-                desk = desk, ink = textColor, paper = bgColor, title = currentChapter?.title.orEmpty(),
+                desk = desk, ink = textColor, paper = bgColor, title = chapterTitle,
                 chapter = currentChapterIndex, page = activeSubPageIndex,
                 ready = !waiting && readerLoadError == null && contentReady && formattedContent.isNotBlank(),
                 hidden = showBars || secondaryOpen || keyboard || readerLoadError != null,
@@ -2687,17 +2714,14 @@ fun ReaderScreen(
 
 
 
-        // 亮度遮罩：夜间阅读降低刺眼感（不拦截触摸，不影响菜单栏）
-
-        // B5：拖亮度滑块时遮罩 alpha 原本逐帧硬跳（拖动过程一卡一卡的），
-        // 改为平滑过渡；阈值判断也改用动画值，避免从"无遮罩"到"有遮罩"瞬现。
-        val dimAlpha by animateFloatAsState(
-            targetValue = (1f - readerBrightness) * 0.6f,
+        // 护眼暖光滤镜（防蓝光）：使用柔和琥珀暖色滤镜，不降低背光信噪比（亮度走窗口真实硬件亮度）。
+        val warmAlpha by animateFloatAsState(
+            targetValue = if (blueLightFilter) blueLightAlpha.coerceIn(0f, 1f) * 0.24f else 0f,
             animationSpec = tween(durationMillis = 160),
-            label = "readerDim"
+            label = "readerBlueLight"
         )
         Box(Modifier.fillMaxSize().drawBehind {
-            if (dimAlpha > .002f) drawRect(Color.Black, alpha = dimAlpha)
+            if (warmAlpha > .002f) drawRect(Color(0xFFFFB24A), alpha = warmAlpha)
         })
 
 
@@ -2775,7 +2799,7 @@ fun ReaderScreen(
 
                                                 Text(
 
-                                                    currentChapter?.title ?: bookTitle,
+                                                    chapterTitle.ifBlank { bookTitle },
 
                                                     maxLines = 1,
 
@@ -3061,7 +3085,7 @@ fun ReaderScreen(
             val turns = leaves.count(pagesList.size)
             if (horizontalPages && turns >= 2 && !waiting && readerLoadError == null) {
                 key(readingIdentity, currentChapterIndex, textWidthPx, textHeightPx, bodyTextStyle,
-                    currentOpening, readerPaper, panes) {
+                    currentOpening, readerPaper, panes, type) {
                     val initial = remember { activeSubPageIndex / leaves.stride }
                     PageScrubberOverlay(
                         modifier = Modifier.testTag("reader-page-cylinder"),
@@ -3069,7 +3093,7 @@ fun ReaderScreen(
                         pageContent = { turn ->
                             val idx = turn * leaves.stride
                             RenderSinglePage(
-                                interactive = false, pageIndex = idx, spread = spread,
+                                interactive = false, pageIndex = idx, pages = pagesList, spread = spread,
                                 facingText = if (paired) pagesList.getOrNull(idx + 1) else null,
                                 pageText = pagesList.getOrNull(idx).orEmpty(),
                                 opening = currentOpening, paper = readerPaper, bodyStyle = bodyTextStyle,
@@ -3240,12 +3264,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     if (showSettingsSheet) {
         val themeColor = bgColor
         val accentColor = MintPrimary
-        val cardTint = androidx.compose.ui.graphics.lerp(themeColor, if (readerTheme in listOf(3, 5)) Color(0xFF303136) else Color.White, 0.70f).copy(alpha = 0.38f)
+        val cardTint = androidx.compose.ui.graphics.lerp(themeColor, if (readingAtNight) Color(0xFF303136) else Color.White, 0.70f).copy(alpha = 0.38f)
         com.example.ui.reader.ReadingSettingsPanel(
             themeColor = themeColor,
             contentColor = textColor,
             backdrop = readerSettingsBackdrop.takeIf { com.example.ui.components.LocalRenderQuality.current.realtimeGlass },
-            onDismiss = { showSettingsSheet = false },
+            onDismiss = { typeEditor.flush(); showSettingsSheet = false },
         ) { closePanel ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 /* ── 头部 ── */
@@ -3263,14 +3287,15 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                     Text(tr("阅读排版"), fontSize = DesignTokens.TypeSection, fontWeight = FontWeight.SemiBold, color = textColor,
                         modifier = Modifier.weight(1f))
                     PullOutTextButton(onClick = {
-                        fontSize = 18f
-                        lineHeight = 28f
-                        marginHorizontal = 16
+                        typeEditor.edit { ReaderTypesetting() }
                         readerBrightness = 1f
-                        prefs.fontSize = fontSize
-                        prefs.lineHeight = lineHeight
-                        prefs.marginHorizontal = marginHorizontal
+                        followSystemBrightness = true
+                        paperTextureStrength = 2
+                        paperBleedThrough = 2
                         prefs.readerBrightness = readerBrightness
+                        prefs.readerFollowSystemBrightness = followSystemBrightness
+                        prefs.paperTextureStrength = paperTextureStrength
+                        prefs.paperBleedThrough = paperBleedThrough
                         AppToast.makeText(context, tr("排版参数已重置"), Toast.LENGTH_SHORT).show()
                     }) {
                         Text(tr("重置"), fontWeight = FontWeight.SemiBold, color = accentColor)
@@ -3284,6 +3309,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 }
 
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+                ReaderPresetStrip(typeEditor)
                 if (tabletGrip) {
                     Text(tr("排版列数"), color = textColor, fontSize = DesignTokens.TypeLabel)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -3302,7 +3328,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 /* ── 分组：文字（字号 / 字体 / 行间距 / 页边距）── */
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceLoose))
                 Text(
-                    "文 字",
+                    tr("文 字"),
                     fontSize = DesignTokens.TypeCaption,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.5.sp,
@@ -3329,8 +3355,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     PullOutTextButton(
                                         onClick = {
-                                            val next = (Math.round(fontSize) - 1).coerceAtLeast(12).toFloat()
-                                            if (next != fontSize) { fontSize = next; prefs.fontSize = fontSize }
+                                            typeEditor.edit { copy(size = (size - 1f).coerceAtLeast(12f)) }
                                         },
                                         enabled = fontSize > 12f,
                                         contentPadding = PaddingValues(horizontal = DesignTokens.SpaceSm),
@@ -3341,7 +3366,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "${fontSize.toInt()}",
+                                            readerSizeLabel(fontSize),
                                             fontSize = DesignTokens.TypeSection,
                                             fontWeight = FontWeight.Bold,
                                             color = textColor,
@@ -3350,8 +3375,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                     }
                                     PullOutTextButton(
                                         onClick = {
-                                            val next = (Math.round(fontSize) + 1).coerceAtMost(36).toFloat()
-                                            if (next != fontSize) { fontSize = next; prefs.fontSize = fontSize }
+                                            typeEditor.edit { copy(size = (size + 1f).coerceAtMost(36f)) }
                                         },
                                         enabled = fontSize < 36f,
                                         contentPadding = PaddingValues(horizontal = DesignTokens.SpaceSm),
@@ -3369,8 +3393,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         var fontPanelOpen by remember { mutableStateOf(false) }
                         val currentFontName = when (fontFamilyIndex) {
                             1 -> tr("衬线体"); 2 -> tr("黑体"); 3 -> tr("等宽体")
-                            4 -> if (customTypeface != null) tr("自定义字体") else tr("自定义字体（未导入）")
-                            else -> tr("默认字体")
+                            4 -> when {
+                                customFont == null -> tr("自定义字体（未导入）")
+                                customFontPath.endsWith("/custom_font.ttf") -> tr("自定义字体")
+                                else -> tr(java.io.File(customFontPath).readerFontLabel())
+                            }
+                            else -> tr("系统字体")
                         }
                         Row(
                             modifier = Modifier
@@ -3401,45 +3429,24 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             visible = fontPanelOpen) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 // 字体档位表由 AppFonts 提供（id 与 prefs.fontFamilyIndex 一一对应，勿重排）；
-                                // 「自定义字体」档在下方单独渲染（要带「+导入」按钮）。
+                                // 已安装字体和官方字库在下方统一管理。
                                 AppFonts.readingFontFamilies()
                                     .forEach { (idx, name, family) ->
                                     ReaderFontOptionRow(
-                                        name = name,
+                                        name = tr(name),
                                         sample = "永字八法，安静阅读 Aa 123",
                                         family = family,
                                         selected = fontFamilyIndex == idx,
-                                        onClick = { fontFamilyIndex = idx; prefs.fontFamilyIndex = idx }
+                                        onClick = { typeEditor.edit { copy(family = idx) } }
                                     )
                                 }
-                                val customLoaded = prefs.customFontPath.isNotEmpty() && customTypeface != null
-                                ReaderFontOptionRow(
-                                    name = com.example.i18n.AppLocale.t("自定义字体"),
-                                    sample = if (customLoaded) tr("已导入字体效果预览 Aa") else tr("选择 TTF 文件后可在此预览"),
-                                    family = customTypeface?.let { FontFamily(it) } ?: AppFonts.Default,
-                                    selected = fontFamilyIndex == 4 && customLoaded,
-                                    onClick = {
-                                        if (customLoaded) {
-                                            fontFamilyIndex = 4; prefs.fontFamilyIndex = 4
-                                        } else {
-                                            fontFileLauncher.launch("font/ttf")
-                                        }
-                                    },
-                                    trailing = {
-                                        PullOutTextButton(
-                                            onClick = { fontFileLauncher.launch("font/ttf") },
-                                            contentPadding = PaddingValues(horizontal = DesignTokens.SpaceCompact),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            Text(
-                                                if (customLoaded) tr("换字体") else tr("+导入"),
-                                                fontSize = DesignTokens.TypeCaption,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = accentColor
-                                            )
-                                        }
+                                ReaderFontManager(customFontPath, fontFamilyIndex == 4, textColor, accentColor) { path ->
+                                    customFontPath = path
+                                    prefs.customFontPath = path
+                                    typeEditor.edit {
+                                        copy(family = if (path.isNotBlank()) 4 else if (family == 4) 0 else family)
                                     }
-                                )
+                                }
                             }
                         }
                         HorizontalDivider(
@@ -3447,40 +3454,14 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                         )
 
-                        // 行间距 / 页边距：紧凑滑杆行
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("行间距"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text("${effectiveLineHeight.roundToInt()} sp", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
-                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
-                        }
-                        CialloCrystalSlider(
-                            variant = CrystalSliderVariant.Compact,
-                            value = effectiveLineHeight, valueRange = minLeading..maxLeading,
-                            onValueChange = { lineHeight = it; prefs.lineHeight = it },
-                            contentDescription = tr("行间距"), tint = accentColor,
-                            formatLabel = { "${it.roundToInt()} sp" },
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("页边距"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text("${marginHorizontal} dp", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
-                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
-                        }
-                        CialloCrystalSlider(
-                            variant = CrystalSliderVariant.Compact,
-                            value = marginHorizontal.toFloat(), valueRange = 8f..48f, steps = 39,
-                            onValueChange = { marginHorizontal = it.roundToInt(); prefs.marginHorizontal = marginHorizontal },
-                            contentDescription = tr("页边距"), tint = accentColor,
-                            formatLabel = { "${it.roundToInt()} dp" },
-                        )
+                        ReaderTypesettingControls(typeEditor, accentColor)
                     }
                 }
 
                 Spacer(Modifier.height(DesignTokens.SpaceLoose))
                 /* ── 分组：显示（亮度 + 首行缩进）── */
                 Text(
-                    "显 示",
+                    tr("显 示"),
                     fontSize = DesignTokens.TypeCaption,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.5.sp,
@@ -3505,16 +3486,98 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             Spacer(modifier = Modifier.width(DesignTokens.SpaceSm))
                             Text(tr("亮度"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
                             Spacer(modifier = Modifier.weight(1f))
-                            Text("${(readerBrightness * 100).roundToInt()}%", fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accentColor,
-                                modifier = Modifier.clip(RoundedCornerShape(DesignTokens.RadiusXs)).background(accentColor.copy(alpha = 0.08f)).padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
+                            val sysTint = if (followSystemBrightness) accentColor else textColor.copy(alpha = 0.65f)
+                            Text(
+                                tr("跟随系统"),
+                                fontSize = DesignTokens.TypeCaptionSmall,
+                                fontWeight = if (followSystemBrightness) FontWeight.SemiBold else FontWeight.Normal,
+                                color = sysTint,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.RadiusXs))
+                                    .background(if (followSystemBrightness) accentColor.copy(alpha = 0.14f) else textColor.copy(alpha = 0.06f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (followSystemBrightness) accentColor.copy(alpha = 0.6f) else Color.Transparent,
+                                        shape = RoundedCornerShape(DesignTokens.RadiusXs)
+                                    )
+                                    .clickable {
+                                        followSystemBrightness = !followSystemBrightness
+                                        prefs.readerFollowSystemBrightness = followSystemBrightness
+                                    }
+                                    .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs)
+                            )
+                            Spacer(modifier = Modifier.width(DesignTokens.SpaceCompact))
+                            Text(
+                                if (followSystemBrightness) tr("系统") else "${(readerBrightness * 100).roundToInt()}%",
+                                fontSize = DesignTokens.TypeLabel,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.RadiusXs))
+                                    .background(accentColor.copy(alpha = 0.08f))
+                                    .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs)
+                            )
                         }
                         CialloCrystalSlider(
                             variant = CrystalSliderVariant.Compact,
-                            value = readerBrightness.coerceIn(.2f, 1f), valueRange = .2f..1f,
-                            onValueChange = { readerBrightness = it; prefs.readerBrightness = it },
+                            value = readerBrightness.coerceIn(.02f, 1f), valueRange = .02f..1f,
+                            onValueChange = {
+                                if (followSystemBrightness) {
+                                    followSystemBrightness = false
+                                    prefs.readerFollowSystemBrightness = false
+                                }
+                                readerBrightness = it
+                                prefs.readerBrightness = it
+                            },
                             contentDescription = tr("亮度"), tint = accentColor,
                             formatLabel = { "${(it * 100).roundToInt()}%" },
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr("护眼暖光"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    tr("过滤高能蓝光，夜间阅读更柔和"),
+                                    fontSize = DesignTokens.TypeCaptionSmall,
+                                    color = textColor.copy(alpha = 0.65f).copy(alpha = 0.75f)
+                                )
+                            }
+                            AppSwitch(
+                                checked = blueLightFilter,
+                                onCheckedChange = {
+                                    blueLightFilter = it
+                                    prefs.blueLightFilter = it
+                                }
+                            )
+                        }
+                        PullOutVisibility(visible = blueLightFilter) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tr("暖光强度"), fontSize = DesignTokens.TypeCaption, color = textColor.copy(alpha = 0.72f))
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        "${(blueLightAlpha * 100).roundToInt()}%",
+                                        fontSize = DesignTokens.TypeCaption,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor
+                                    )
+                                }
+                                CialloCrystalSlider(
+                                    variant = CrystalSliderVariant.Compact,
+                                    value = blueLightAlpha.coerceIn(0.05f, 1f),
+                                    valueRange = 0.05f..1f,
+                                    onValueChange = {
+                                        blueLightAlpha = it
+                                        prefs.blueLightAlpha = it
+                                    },
+                                    contentDescription = tr("暖光强度"),
+                                    tint = Color(0xFFE09638),
+                                    formatLabel = { "${(it * 100).roundToInt()}%" },
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -3545,33 +3608,145 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                     color = textColor.copy(alpha = 0.65f)
                 )
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
-                // 与阅读区 when(readerTheme) 的真实配色一一对应，选中态用描边+角标
+                // 与阅读区 readerPaperColors 的真实纸张质感与配色一一对应
                 val themePreviews = listOf(
-                    ReaderThemePreview(1, "暖白", NovelWarmWhite, ReadingPalette.NovelDarkSurface),
-                    ReaderThemePreview(2, "羊皮", ReadingPalette.NovelPaperSurface, ReadingPalette.NovelPaperInk),
-                    ReaderThemePreview(3, "夜间", ReadingPalette.NovelDarkSurface, ReadingPalette.NovelDarkInk),
-                    ReaderThemePreview(4, "护眼", ReadingPalette.NovelGreenSurface, ReadingPalette.NovelGreenInk),
-                    ReaderThemePreview(5, "纯黑", Color.Black, ReadingPalette.NovelNeutralInk)
+                    ReaderThemePreview(1, tr("棉白"), NovelWarmWhite, ReadingPalette.NovelWarmInk, PaperTextures.paperDrawableRes(1)),
+                    ReaderThemePreview(2, tr("宣纸"), ReadingPalette.NovelPaperSurface, ReadingPalette.NovelPaperInk, PaperTextures.paperDrawableRes(2)),
+                    ReaderThemePreview(6, tr("云烟"), ReadingPalette.NovelMistSurface, ReadingPalette.NovelMistInk, PaperTextures.paperDrawableRes(6)),
+                    ReaderThemePreview(4, tr("松霜"), ReadingPalette.NovelGreenSurface, ReadingPalette.NovelGreenInk, PaperTextures.paperDrawableRes(4)),
+                    ReaderThemePreview(8, tr("素白"), ReadingPalette.NovelSmoothSurface, ReadingPalette.NovelSmoothInk, PaperTextures.paperDrawableRes(8)),
+                    ReaderThemePreview(3, tr("炭纸"), ReadingPalette.NovelDarkSurface, ReadingPalette.NovelDarkInk, PaperTextures.paperDrawableRes(3)),
+                    ReaderThemePreview(7, tr("暮蓝"), ReadingPalette.NovelIndigoSurface, ReadingPalette.NovelIndigoInk, PaperTextures.paperDrawableRes(7)),
+                    ReaderThemePreview(5, tr("纯黑"), Color.Black, ReadingPalette.NovelNeutralInk, null),
+                    ReaderThemePreview(9, tr("自定义"), Color(customBgColor), Color(customTextColor), null),
                 )
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
-                        themePreviews.take(3).forEach { preview ->
-                            ReaderThemePreviewCard(
-                                preview = preview,
-                                selected = readerTheme == preview.id,
-                                onClick = { readerTheme = preview.id; prefs.readerTheme = preview.id },
-                                modifier = Modifier.weight(1f)
-                            )
+                    themePreviews.chunked(3).forEach { rowItems ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
+                            rowItems.forEach { preview ->
+                                ReaderThemePreviewCard(
+                                    preview = preview,
+                                    selected = readerTheme == preview.id,
+                                    onClick = { readerTheme = preview.id; prefs.readerTheme = preview.id },
+                                    modifier = Modifier.weight(1f),
+                                    showBleed = paperBleedThrough > 0,
+                                )
+                            }
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
-                        themePreviews.drop(3).forEach { preview ->
-                            ReaderThemePreviewCard(
-                                preview = preview,
-                                selected = readerTheme == preview.id,
-                                onClick = { readerTheme = preview.id; prefs.readerTheme = preview.id },
-                                modifier = Modifier.weight(1f)
-                            )
+                }
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+                ) {
+                    Text(
+                        tr("纸纹"),
+                        fontSize = DesignTokens.TypeCaption,
+                        fontWeight = FontWeight.Medium,
+                        color = textColor.copy(alpha = 0.72f)
+                    )
+                    listOf(0 to tr("纯色"), 1 to tr("轻柔"), 2 to tr("立体")).forEach { (strength, label) ->
+                        ReaderPageModeChip(
+                            label = label,
+                            selected = paperTextureStrength == strength,
+                            onClick = {
+                                paperTextureStrength = strength
+                                prefs.paperTextureStrength = strength
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceXs))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+                ) {
+                    Text(
+                        tr("透墨"),
+                        fontSize = DesignTokens.TypeCaption,
+                        fontWeight = FontWeight.Medium,
+                        color = textColor.copy(alpha = 0.72f)
+                    )
+                    listOf(0 to tr("关闭"), 1 to tr("轻透"), 2 to tr("真实")).forEach { (bleed, label) ->
+                        ReaderPageModeChip(
+                            label = label,
+                            selected = paperBleedThrough == bleed,
+                            onClick = {
+                                paperBleedThrough = bleed
+                                prefs.paperBleedThrough = bleed
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                PullOutVisibility(visible = readerTheme == 9) {
+                    val bgSwatches = listOf(
+                        0xFFF6F2EA.toInt(), 0xFFEFE6D5.toInt(), 0xFFE3ECDF.toInt(), 0xFFE4E9F0.toInt(),
+                        0xFFF2E2DD.toInt(), 0xFF23211E.toInt(), 0xFF171E2C.toInt(), 0xFF141E19.toInt()
+                    )
+                    val inkSwatches = listOf(
+                        0xFF26231F.toInt(), 0xFF352A1E.toInt(), 0xFF1F2B23.toInt(),
+                        0xFFB8B2A6.toInt(), 0xFFC8D0DC.toInt(), 0xFF9C9A95.toInt()
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(DesignTokens.RadiusMd),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, textColor.copy(alpha = 0.08f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = DesignTokens.SpaceTight)
+                            .readingGlass(RoundedCornerShape(DesignTokens.RadiusMd), strong = true)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(DesignTokens.SpaceComfortable),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+                        ) {
+                            Text(tr("纸底色"), fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium, color = textColor.copy(alpha = 0.78f))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
+                                bgSwatches.forEach { argb ->
+                                    val active = customBgColor == argb
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                            .border(
+                                                width = if (active) 2.5.dp else 1.dp,
+                                                color = if (active) accentColor else textColor.copy(alpha = 0.28f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                customBgColor = argb
+                                                prefs.customBgColor = argb
+                                            }
+                                    )
+                                }
+                            }
+                            Text(tr("墨字色"), fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium, color = textColor.copy(alpha = 0.78f))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
+                                inkSwatches.forEach { argb ->
+                                    val active = customTextColor == argb
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                            .border(
+                                                width = if (active) 2.5.dp else 1.dp,
+                                                color = if (active) accentColor else textColor.copy(alpha = 0.28f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                customTextColor = argb
+                                                prefs.customTextColor = argb
+                                            }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3584,12 +3759,9 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 if (mode != writingPreference) {
-                                    val ratio = if (isScrollMode) scrollState.value.toFloat() / scrollState.maxValue.coerceAtLeast(1)
-                                        else currentCharOffset.toFloat() / formattedContent.length.coerceAtLeast(1)
-                                    currentCharOffset = (ratio * formattedContent.length).toInt()
-                                    if (!isScrollMode && pageTurnMode == PageTurnType.SCROLL.id && mode != "vertical-rl") {
-                                        pendingScrollRatio = ratio
-                                    }
+                                    val nextWriting = if (mode == "auto") currentChapter?.writingMode else mode
+                                    val nextVertical = nextWriting == "vertical-rl" || nextWriting == "vertical-lr"
+                                    changeReadingAxis(!nextVertical && pageTurnMode == PageTurnType.SCROLL.id)
                                     writingPreference = mode
                                     book?.let { prefs.setNovelWritingMode(it.id, mode) }
                                 }
@@ -3608,7 +3780,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 /* ── 分组：翻页（选中态明显的紧凑选择卡）── */
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceLoose))
                 Text(
-                    "翻 页",
+                    tr("翻 页"),
                     fontSize = DesignTokens.TypeCaption,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.5.sp,
@@ -3722,7 +3894,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                     previousPosition = currentChapterIndex to positionOffset()
                                     showReturnChip = true
                                     currentChapterIndex = item.chapterIndex
-                                    searchHighlightQuery = query
+                                    searchSourceQuery = query to item
                                     pendingSearchJump = item
                                 }
                                 val accentColor = MintPrimary

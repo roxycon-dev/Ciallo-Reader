@@ -49,7 +49,6 @@ internal fun List<SpokenParagraph>.paragraphAt(offset: Int): Int {
     return if (index >= 0) index else (-index - 2).coerceAtLeast(0)
 }
 
-internal fun formatNovelReadingText(text: String, indent: Boolean): String =
-    if (indent) text.split('\n').joinToString("\n") { line ->
-        if (line.isNotBlank() && !line.startsWith("\u3000\u3000")) "\u3000\u3000" + line else line
-    } else text
+internal fun formatNovelReadingText(
+    text: String, indent: Boolean, spans: List<BookTextSpan> = emptyList(), showRuby: Boolean = true,
+): String = NovelTextProjection(text, indent, spans, showRuby).formatted

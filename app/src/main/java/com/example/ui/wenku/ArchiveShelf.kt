@@ -12,16 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import com.example.ui.feedback.LocalHapticsEnabled
-import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -61,21 +54,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -92,7 +80,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
@@ -110,11 +97,9 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * ArchiveFileCarousel 的 Compose 等价实现（重写版）。
@@ -131,7 +116,7 @@ import kotlin.math.sqrt
  *    - L14 `pullDistance = cover*.84`
  *    - L15 `baseY = -cover*depthY + height*.60 + 12`
  *    - L17 `rowHeight = baseY + height + 60`
- *    - L19 `railY(d) = clamp(d,-7,7)*2.5 + d*d*.45`
+ *    - L19 保留抽拉时的弧线；落在台面的书使用同一高度，不让远端超出画布。
  *    - L24 `origin(cover,height,weight) = (-pull*depthX, baseY - pull*depthY - height*.60*lift)`
  *      （`pull = pullDistance*weight*(1.24-.24*weight)`，`lift = w*w*(3-2w)`）
  *
@@ -151,20 +136,8 @@ import kotlin.math.sqrt
  *    - 子盒尺寸 `Size(spine + cover, rowHeight)`；`_BookVolume.height = bodyHeight(cover)`
  *      （archive_wave.dart L259 + L665，不是视口高度）
  *
- * 4. `ArchiveShelfSceneRender._floor` (L1473-1509)
- *    - L1481 六边形 `[0, front, front+depth, depth, depth+tail, tail]`
- *      `front=(spine,1.4)`、`tail=(-10,10)`、`depth=(cover*.66, cover*-.30)`
- *    - L1492 `LinearGradient(begin: topRight, end: bottomLeft, [ink@.10, ink@0])`
- *    - L1500 落点 `offset + railY + (0, baseY + height)`
- *    - L1519/1521 绘制顺序：先全部地面，再按槽位升序（左在后、右在前）
- *
- * 5. `ArchiveBoxDepthRender` (L1615-1913)
- *    - L1679 `_base`：`x' = x + ox`, `y' = .10x + y + oy`
- *    - L1689 `_coverTransform`：`x' = ox+spine + .66x`, `y' = oy+spine*.10 - .30x + y`
- *    - L1700 `_topPath = [origin, origin+front, origin+front+depth, origin+depth]`
- *    - L1796 每个体的绘制顺序：cover → top cap → spine（顶面压封面，书脊压顶面）
- *    - L1813 cap 渐变 = `[#E3DFD3, milk]`（暗色 `[darkRaisedHigh, darkRaised]`），
- *      描边 `#9A927F@.24`（暗色 `darkMilk@.24`），宽度 .4
+ * 4. 先按各书实际厚度投射接触阴影，再按槽位升序画实体；书脚沿轨道齐平。
+ * 5. 实体、折叠和飞行共用 ShelfVolumeArtist 的精装书模型及同一组光照参数。
  *
  * 6. `archive_spine_title.dart`
  *    - L5 `archiveSpineRuns`（拉丁连排、CJK 单字）
@@ -223,7 +196,7 @@ fun ArchiveShelf(
     val volumes = remember(shelfBooks) { shelfBooks.mapIndexed { index, book -> ShelfVolume.of(index, book) } }
     val coverFonts = rememberShelfCoverFonts()
     val covers = remember(scopeKey, coverFonts) { ShelfCoverStore() }
-    val scene = remember(covers) { ShelfScenePainter() }
+    val scene = remember(covers) { ShelfScene() }
     val paneVisible = LocalWenkuPaneVisible.current
     // 连点保护：飞行期间不再拿起第二本。
     var openingLocked by remember { mutableStateOf(false) }
@@ -374,11 +347,7 @@ fun ArchiveShelf(
                     val centerIndex = focus.roundToInt()
                     window = (-2..2).map { floorMod(centerIndex + it, count) }.distinct().mapNotNull { index ->
                         val art = scene.artAt(index) ?: return@mapNotNull null
-                        ShelfFoldVolume(
-                            index, shelfSlotOf(metrics, focus, count, index) - metrics.focusOf(focus, count), art,
-                            sceneOrigin[0] + slotOriginX(metrics, focus, count, index),
-                            sceneOrigin[1] + slotOriginY(metrics, focus, count, index),
-                        )
+                        metrics.capture(index, focus, count, art, sceneOrigin)
                     }.sortedBy { it.distance }
                     window
                 }
@@ -396,15 +365,16 @@ fun ArchiveShelf(
             scene.bind(metrics, volumes, covers, colors)
             val art = scene.artAt(index) ?: return false
             // 书架上的静止姿态（行内坐标）→ 换成 root 坐标，覆盖层拿到的第一帧和刚看到的一模一样。
-            val restOx = slotOriginX(metrics, logicalFocus.value, shelfBooks.size, index) + sceneOrigin[0]
-            val restOy = slotOriginY(metrics, logicalFocus.value, shelfBooks.size, index) + sceneOrigin[1]
+            val source = metrics.capture(index, logicalFocus.value, shelfBooks.size, art, sceneOrigin)
+            val restOx = source.x
+            val restOy = source.y
             if (latestCatalogKey != null) {
                 // A favourite lands on its actual detail cover, not a fullscreen reader.
                 val identity = latestCatalogKey?.invoke(book) ?: return false
                 catalog?.launch(
                     identity.first, identity.second,
                     androidx.compose.ui.geometry.Rect(restOx, restOy, restOx + art.coverWidth, restOy + art.body),
-                    art.cover, ShelfFoldVolume(index, 0f, art, restOx, restOy)
+                    art.cover, source
                 )
                 return false // Navigate now; the destination supplies its measured target.
             }
@@ -414,6 +384,7 @@ fun ArchiveShelf(
                 art = art,
                 restOx = restOx,
                 restOy = restOy,
+                restLift = source.restLift,
                 onArrive = { latestOpenBook(book) }
             )
         }
@@ -478,7 +449,10 @@ fun ArchiveShelf(
                 val top = metrics.railY(distance) + metrics.originY(distance) + metrics.coverPx * METRICS_DEPTH_Y
                 val right = left + metrics.footprintPx
                 val bottom = top + metrics.bodyPx + metrics.coverPx * (-METRICS_DEPTH_Y) + metrics.spinePx * .10f
-                if (point.x >= left && point.x <= right && point.y >= top && point.y <= bottom) hit = slot
+                if (point.x >= left && point.x <= right && point.y >= top && point.y <= bottom) {
+                    if (shelfFrontFraction(distance) >= .5f) return slot
+                    hit = slot
+                }
             }
             return hit
         }
@@ -524,9 +498,12 @@ fun ArchiveShelf(
                             // 在**绘制阶段**读飞行状态：进度每帧都变，读在组合里会让整个
                             // 书架每帧重组；读在这里只会让这一块画布重绘。
                             val flight = com.example.ui.wenku.WenkuVolumeFlightBridge.request
-                            val flyingFavorite = catalog?.request?.volume?.art?.id
-                            scene.draw(
+                            // CatalogOverlay cannot paint before the destination has a measured face.
+                            val flyingFavorite = catalog?.request?.takeIf { it.target != null && !it.dialog }
+                                ?.volume?.art?.id
+                            scene.painter.draw(
                                 scope = this,
+                                arts = scene.arts,
                                 logicalFocus = logicalFocus.value,
                                 entrance = reveal.value,
                                 frameNanos = frameNanos.value,
@@ -905,7 +882,7 @@ private fun smoothStep(t: Float): Float {
 }
 
 /** 全部字段 px（= Dart logical px × density），比例与常量完全一致。 */
-private class ShelfMetrics(
+internal class ShelfMetrics(
     val density: Float,
     val viewportPx: Float,
     val spinePx: Float,
@@ -953,10 +930,10 @@ private class ShelfMetrics(
         }
     }
 
-    fun railY(distance: Float): Float {
-        val d = distance.coerceIn(-7f, 7f)
-        return (d * METRICS_ROW_STEP + d * d * .45f) * density
-    }
+    // Only moving volumes follow the old curved pull-out arc. Applying it to the
+    // resting row added up to 39.55dp on the right, clipping the feet in a 12dp apron.
+    fun railY(distance: Float, lift: Float = liftAt(distance)): Float =
+        (distance * METRICS_ROW_STEP + distance * distance * .45f) * density * lift
 
     /** archive_wave.dart L1261: `cos(d / 1.48 * pi/2)^2`。 */
     fun weight(distance: Float): Float {
@@ -971,13 +948,12 @@ private class ShelfMetrics(
         return pullPx * w * (1.24f - .24f * w)
     }
 
+    fun liftAt(distance: Float): Float = smoothStep(weight(distance))
+
     fun originX(distance: Float): Float = -pullOf(distance) * METRICS_DEPTH_X
 
-    fun originY(distance: Float): Float {
-        val w = weight(distance)
-        val lift = w * w * (3f - 2f * w)
-        return baseYPx - pullOf(distance) * METRICS_DEPTH_Y - bodyPx * .60f * lift
-    }
+    fun originY(distance: Float, lift: Float = liftAt(distance)): Float =
+        baseYPx - pullOf(distance) * METRICS_DEPTH_Y - bodyPx * .60f * lift
 
     fun focusOf(logicalFocus: Float, count: Int): Float =
         if (count < 2) 0f else edgeSlots + logicalFocus
@@ -1121,11 +1097,15 @@ private fun archiveSpineRuns(title: String): List<SpineRun> {
         if (text.isNotEmpty()) runs += SpineRun(text, true)
         latin.setLength(0)
     }
-    for (glyph in title) {
-        if (glyph.code in 0x20..0x7e) latin.append(glyph) else {
+    var start = 0
+    while (start < title.length) {
+        val code = title.codePointAt(start)
+        val end = start + Character.charCount(code)
+        if (code in 0x20..0x7e) latin.append(title[start]) else {
             flush()
-            runs += SpineRun(glyph.toString(), false)
+            runs += SpineRun(title.substring(start, end), false)
         }
+        start = end
     }
     flush()
     return runs
@@ -1157,7 +1137,7 @@ internal class ShelfVolume private constructor(
                 coverCode = "NO." + ordinal.toString().padStart(3, '0'),
                 coverUri = book.effectiveCoverUri,
                 // 负 id = 「我喜欢的」映射条目（见 HomeScreen 的 favShelfBooks），书脊编号用 FAV-。
-            fileCode = (if (book.id < 0) "FAV-" else "WK-") + kotlin.math.abs(book.id).toString().padStart(5, '0'),
+                fileCode = (if (book.id < 0) "FAV-" else "WK-") + kotlin.math.abs(book.id).toString().padStart(5, '0'),
                 runs = runs,
                 truncated = all.size > 7,
                 chapters = book.totalChapters
@@ -1297,37 +1277,53 @@ private fun shelfSlotOf(metrics: ShelfMetrics, logicalFocus: Float, count: Int, 
     return (base + k * count).toFloat()
 }
 
-/** 那本书在画布里的左上角 x（行内坐标 = 与绘制用的一致）。 */
-private fun slotOriginX(metrics: ShelfMetrics, logicalFocus: Float, count: Int, index: Int): Float {
-    val distance = shelfSlotOf(metrics, logicalFocus, count, index) - metrics.focusOf(logicalFocus, count)
-    return metrics.startXPx + distance * metrics.pitchPx + metrics.originX(distance)
+/** The elevated book must own its overlap before it moves to the root overlay. Both
+ * candidates have zero foreground contribution at the drag midpoint; no z-order pop. */
+internal fun shelfFrontFraction(distance: Float): Float =
+    smoothStep((.5f - abs(distance)) / .25f)
+
+private fun shelfDepthDim(distance: Float): Float =
+    ((abs(distance) - 1.2f) / 4f).coerceIn(0f, 1f) * .08f
+
+private fun shelfOcclusion(lift: Float, nextLift: Float): Float =
+    (1f - max(lift, nextLift)).coerceIn(0f, 1f)
+
+/** Freeze exactly the slot geometry and light seen on the rail. The circular rail
+ * continues past the five near-field books, so even its last captured book has a neighbour. */
+private fun ShelfMetrics.capture(
+    index: Int, focus: Float, count: Int, art: ShelfVolumeArt, sceneOrigin: FloatArray,
+): ShelfFoldVolume {
+    val distance = shelfSlotOf(this, focus, count, index) - focusOf(focus, count)
+    val lift = liftAt(distance)
+    return ShelfFoldVolume(
+        index, distance, art,
+        x = sceneOrigin[0] + (startXPx + distance * pitchPx + originX(distance)),
+        y = sceneOrigin[1] + (railY(distance, lift) + originY(distance, lift)),
+        restLift = lift,
+        restOcclusion = shelfOcclusion(lift, liftAt(distance + 1f)),
+        restDim = shelfDepthDim(distance),
+    )
 }
 
-/** 那本书在画布里的左上角 y（不含入场时的浮动，静止态即最终值）。 */
-private fun slotOriginY(metrics: ShelfMetrics, logicalFocus: Float, count: Int, index: Int): Float {
-    val distance = shelfSlotOf(metrics, logicalFocus, count, index) - metrics.focusOf(logicalFocus, count)
-    return metrics.railY(distance) + metrics.originY(distance)
+/** Mutable only for the duration of one synchronous artist.draw; never escapes to a flight. */
+private class RailDrawPose : ShelfDrawPose by RESTING_VOLUME_POSE {
+    override var ox = 0f
+    override var oy = 0f
+    override var alpha = 1f
+    override var lift = 0f
+    override var shadowStrength = 0f
+    override var rightOcclusion = 0f
+    override var dim = 0f
 }
 
-private class ShelfScenePainter {
+private class ShelfScene {
     private var metrics: ShelfMetrics? = null
     private var volumes: List<ShelfVolume>? = null
-    private var palette: ShelfPalette? = null
-    private var paletteDark: Boolean? = null
-    private var arts: List<ShelfVolumeArt> = emptyList()
+    lateinit var painter: ShelfScenePainter
+        private set
+    var arts: List<ShelfVolumeArt> = emptyList()
+        private set
     private var artGeneration: Int = -1
-
-    private val artist = ShelfVolumeArtist()
-    private val floorPath = Path()
-    private val floorBounds = RectF()
-
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val floorFill = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    private var slotIndices = IntArray(192)
-    private var slotX = FloatArray(192)
-    private var slotY = FloatArray(192)
-    private var slotInk = FloatArray(192)
 
     fun bind(
         metrics: ShelfMetrics,
@@ -1336,20 +1332,15 @@ private class ShelfScenePainter {
         colors: WenkuColors,
     ) {
         val generation = covers.generation
-        val sameGeometry = this.metrics === metrics
-        val sameInk = this.paletteDark == colors.isDark
-        if (sameGeometry && sameInk && this.volumes === volumes && this.artGeneration == generation) return
+        val reusePainter = this.metrics === metrics && painter.palette.isDark == colors.isDark
+        if (reusePainter && this.volumes === volumes && this.artGeneration == generation) return
         this.metrics = metrics
         this.volumes = volumes
-        this.paletteDark = colors.isDark
         this.artGeneration = generation
-        val palette = ShelfPalette(colors, metrics.density)
-        this.palette = palette
-        buildFloor(metrics, palette)
-        artist.clearCache()
+        if (!reusePainter) painter = ShelfScenePainter(metrics, ShelfPalette(colors, metrics.density))
         // 每本书的绘制素材（封面贴图 / 主色 / 厚度 / 材质）在 bind 时定下来：
         // 书架每帧只做矩阵变换，覆盖层拿到的是同一份 art 去画飞行中的那一本。
-        arts = volumes.map { volume -> artFor(volume, metrics, covers, palette) }
+        arts = volumes.map { volume -> artFor(volume, metrics, covers, painter.palette) }
     }
 
     /** 覆盖层起飞时用：把某一本的绘制素材交出去（和书架上画的那份是同一份数据）。 */
@@ -1367,7 +1358,7 @@ private class ShelfScenePainter {
             coverWidth = metrics.coverPx,
             body = metrics.bodyPx * heightScale,
             thickness = volumeThicknessPx(volume.chapters, volume.id, metrics.density),
-            topInset = metrics.bodyPx * (heightScale - 1f),
+            topInset = metrics.bodyPx * (1f - heightScale),
             tint = covers.tintOf(volume) ?: fallbackTint(volume),
             material = volumeMaterial(volume.id, volume.title.length),
             cover = covers.imageOf(volume),
@@ -1379,36 +1370,37 @@ private class ShelfScenePainter {
             unit = metrics.density
         )
     }
+}
 
-    private fun buildFloor(metrics: ShelfMetrics, palette: ShelfPalette) {
-        val depth = Offset(metrics.coverPx * METRICS_DEPTH_X, metrics.coverPx * METRICS_DEPTH_Y)
-        val front = Offset(metrics.spinePx, 1.4f * metrics.density)
-        val tail = Offset(-10f * metrics.density, 10f * metrics.density)
-        floorPath.rewind()
-        floorPath.moveTo(0f, 0f)
-        floorPath.lineTo(front.x, front.y)
-        floorPath.lineTo(front.x + depth.x, front.y + depth.y)
-        floorPath.lineTo(depth.x, depth.y)
-        floorPath.lineTo(depth.x + tail.x, depth.y + tail.y)
-        floorPath.lineTo(tail.x, tail.y)
-        floorPath.close()
-        // 地面墨影必须带渐变：右上方 10% 墨色 → 左下方全透明（archive_wave.dart L1492）。
-        // 少了这个 shader，floorFill 就是一块不透明纯黑多边形 —— 每本书脚下那几根
-        // "不明黑色线条"就是它。
-        floorPath.computeBounds(floorBounds, true)
-        floorFill.shader = LinearGradient(
-            floorBounds.right,
-            floorBounds.top,
-            floorBounds.left,
-            floorBounds.bottom,
-            withAlpha(palette.floorInk, .10f),
-            withAlpha(palette.floorInk, 0f),
-            Shader.TileMode.CLAMP
+/** Geometry and paint live across cover revisions, but no book or decoded bitmap is retained here. */
+internal class ShelfScenePainter(private val metrics: ShelfMetrics, val palette: ShelfPalette) {
+    private val artist = ShelfVolumeArtist()
+    private val contact = ShelfContactShadow()
+    private val table = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pose = RailDrawPose()
+
+    // floor(focus - edges - 2) through ceil(focus + edges + 2), both inclusive.
+    private val slots = metrics.edgeSlots * 2 + 6
+    private val slotIndices = IntArray(slots)
+    private val slotX = FloatArray(slots)
+    private val slotY = FloatArray(slots)
+    private val slotInk = FloatArray(slots)
+    private val slotLift = FloatArray(slots)
+
+    init {
+        val baseline = metrics.baseYPx + metrics.bodyPx
+        val clear = withAlpha(palette.shadow, 0f)
+        table.shader = LinearGradient(
+            0f, baseline + metrics.coverPx * METRICS_DEPTH_Y - 6f * metrics.density,
+            0f, baseline + 12f * metrics.density,
+            intArrayOf(clear, withAlpha(palette.shadow, if (palette.isDark) .14f else .035f), clear),
+            floatArrayOf(0f, .69f, 1f), Shader.TileMode.CLAMP
         )
     }
 
     fun draw(
         scope: DrawScope,
+        arts: List<ShelfVolumeArt>,
         logicalFocus: Float,
         entrance: Float,
         frameNanos: Long,
@@ -1417,46 +1409,41 @@ private class ShelfScenePainter {
         flyingBookId: Int?,
         flyingProgress: Float
     ) {
-        val metrics = metrics ?: return
-        val volumes = volumes ?: return
-        val palette = palette ?: return
-        val count = volumes.size
+        val count = arts.size
         if (count <= 0) return
         val width = scope.size.width
         val focus = metrics.focusOf(logicalFocus, count)
         val first = floor(focus - metrics.edgeSlots - 2f).toInt()
         val last = ceil(focus + metrics.edgeSlots + 2f).toInt()
         if (last < first) return
-        if (slotX.size < last - first + 1) slotX = FloatArray(last - first + 1).also {
-            slotY = FloatArray(it.size)
-            slotInk = FloatArray(it.size)
-            slotIndices = IntArray(it.size)
-        }
         val cull = metrics.coverPx * 1.8f
         val entranceValue = if (reduceMotion) 1f else entrance
-        // 起飞前的一小段还留在书架上画（与覆盖层的参数逐位相同，两层重叠 = 一层），
-        // 之后交给覆盖层，书架这边只留另一侧的那份副本。
-        val hideFlying = flyingBookId != null && 
+        // The shelf owns p=0; after that the overlay alone draws the floating book.
+        val hideFlying = flyingBookId != null &&
             flyingProgress > com.example.ui.wenku.WenkuVolumeFlightBridge.HANDOFF_P
 
         scope.drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             var n = 0
-            // ---- 地面墨影：全部先画（archive_wave.dart L1519）----
+            // Pass 1. Stage, then footprints at their fixed positions on the rail.
+            table.alpha = (255f * entranceValue.coerceIn(0f, 1f)).roundToInt()
+            native.drawRect(0f, 0f, width, scope.size.height, table)
             for (slot in first..last) {
                 val distance = slot - focus
                 // 注意：参考的 _floor 用的是 _offset（x_i - focus*pitch, railY），
                 // 不含 _origin —— 影子固定在地面，书被拉出/抬起时不动。
                 val restX = metrics.startXPx + distance * metrics.pitchPx
-                val restY = metrics.railY(distance)
                 val ox = restX + metrics.originX(distance)
                 if (ox > width + cull || ox + metrics.footprintPx < -cull) continue
-                val oy = restY + metrics.originY(distance)
+                val lift = metrics.liftAt(distance)
+                val restY = metrics.railY(distance, lift)
+                val oy = restY + metrics.originY(distance, lift)
                 val ink = if (reduceMotion) 1f else {
                     inkProgressOf(entranceValue, inkStartOf(distance))
                 }
                 if (ink <= .01f) continue
-                if (n >= slotX.size) break
+                val art = arts[metrics.bookIndexOf(slot, count)]
+                slotLift[n] = lift
                 slotIndices[n] = slot
                 slotX[n] = ox
                 slotInk[n] = ink
@@ -1464,19 +1451,20 @@ private class ShelfScenePainter {
                     loadingLiftPx(frameNanos, distance, 1f - ink, metrics.density)
                 }
                 n++
-                val save = native.save()
-                native.translate(restX, restY + metrics.baseYPx + metrics.bodyPx)
-                native.drawPath(floorPath, floorFill)
-                native.restoreToCount(save)
+                contact.draw(
+                    native, palette, restX, restY + metrics.baseYPx + metrics.bodyPx,
+                    art.thickness, pose.skew, art.coverWidth * METRICS_DEPTH_X,
+                    art.coverWidth * METRICS_DEPTH_Y, lift, ink,
+                )
             }
             // ---- 实体：按槽位升序（左邻在后、右邻在前），这是静止时的遮挡关系 ----
             // 被拿起来的那本由覆盖层画，并且画在所有书之上 —— 它已经被"拿出手"了。
             var hiddenEntry = -1
-            if (hideFlying && flyingBookId != null) {
+            if (hideFlying) {
                 var bestDistance = Float.MAX_VALUE
                 for (index in 0 until n) {
                     val bookIndex = metrics.bookIndexOf(slotIndices[index], count)
-                    if (volumes[bookIndex].id != flyingBookId) continue
+                    if (arts[bookIndex].id != flyingBookId) continue
                     val slotDistance = abs(slotIndices[index] - focus)
                     if (slotDistance < bestDistance) {
                         bestDistance = slotDistance
@@ -1484,29 +1472,40 @@ private class ShelfScenePainter {
                     }
                 }
             }
+            var front = -1
+            var fraction = 0f
             for (index in 0 until n) {
                 if (index == hiddenEntry) continue
-                val bookIndex = metrics.bookIndexOf(slotIndices[index], count)
-                artist.draw(
-                    native,
-                    arts.getOrNull(bookIndex) ?: continue,
-                    ShelfVolumePose(
-                        ox = slotX[index],
-                        oy = slotY[index],
-                        depthX = METRICS_DEPTH_X,
-                        depthY = METRICS_DEPTH_Y,
-                        skew = .10f,
-                        thicknessScale = 1f,
-                        detail = 1f,
-                        alpha = slotInk[index],
-                        scale = 1f
-                    )
-                )
+                val promote = shelfFrontFraction(slotIndices[index] - focus)
+                if (promote > 0f) {
+                    front = index
+                    fraction = promote
+                    if (promote == 1f) continue
+                }
+                drawSlot(native, arts, focus, index, n, hiddenEntry, 1f, 1f - promote)
             }
+            // Lifted volumes clear their neighbours. Outside a narrow drag transition
+            // the selected volume is drawn just once, with exactly the flight's z order.
+            if (front >= 0) drawSlot(native, arts, focus, front, n, hiddenEntry, fraction, 1f)
         }
     }
 
-
+    private fun drawSlot(
+        canvas: android.graphics.Canvas, arts: List<ShelfVolumeArt>, focus: Float,
+        index: Int, n: Int, hiddenEntry: Int, opacity: Float, cast: Float,
+    ) {
+        val next = index + 1
+        pose.ox = slotX[index]
+        pose.oy = slotY[index]
+        pose.alpha = slotInk[index] * opacity
+        pose.lift = slotLift[index]
+        pose.shadowStrength = pose.lift * cast
+        pose.dim = shelfDepthDim(slotIndices[index] - focus)
+        pose.rightOcclusion = if (next < n && next != hiddenEntry &&
+            slotIndices[next] == slotIndices[index] + 1
+        ) shelfOcclusion(pose.lift, slotLift[next]) else 0f
+        artist.draw(canvas, arts[metrics.bookIndexOf(slotIndices[index], arts.size)], pose)
+    }
 }
 
 private fun withAlpha(color: Int, alpha: Float): Int {

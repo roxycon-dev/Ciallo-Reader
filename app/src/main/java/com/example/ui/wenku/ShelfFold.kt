@@ -25,6 +25,9 @@ import kotlin.math.roundToInt
 /** Immutable, root-space capture of the *nearest copy* on the circular rail. */
 internal data class ShelfFoldVolume(
     val index: Int, val distance: Float, val art: ShelfVolumeArt, val x: Float, val y: Float,
+    val restLift: Float = 0f,
+    val restOcclusion: Float = 0f,
+    val restDim: Float = 0f,
 )
 
 /**
@@ -49,6 +52,10 @@ internal fun ShelfFoldVolume.pose(flat: Float, face: Rect, alpha: Float = 1f): S
         scale = standing + face.width / art.coverWidth * t,
         scaleY = standing + face.height / art.body * t,
         radius = t * 6f * art.unit,
+        lift = restLift * standing,
+        shadowStrength = restLift * standing,
+        rightOcclusion = restOcclusion * standing,
+        dim = restDim * standing,
     )
 }
 
@@ -193,18 +200,34 @@ internal class ShelfFold(initialArchive: Boolean) {
         val row = if (archive) sample?.invoke().orEmpty() else captured
         val ink = 1f - destinationAlpha()
         if (ink <= 0f) return
-        for (book in row) {
+        // Mirror the rail's depth order in both directions. A centre volume is not
+        // allowed to move behind its right neighbour on the first folding frame.
+        var front = -1
+        var fraction = 0f
+        for (index in 0..row.size) {
+            val foreground = index == row.size
+            if (foreground && front < 0) break
+            val book = row[if (foreground) front else index]
+            if (!foreground) {
+                val promotion = shelfFrontFraction(book.distance)
+                if (promotion > 0f) {
+                    front = index
+                    fraction = promotion
+                    if (promotion == 1f) continue
+                }
+            }
+            val slotInk = if (foreground) ink * fraction else ink
             val id = book.art.id
             val face = if (archive) frozen[id] else grid[id]?.fullBounds()
             if (face == null) {
-                val opacity = ink * (1f - WenkuFlightPose.smooth(t / .58f))
+                val opacity = slotInk * (1f - WenkuFlightPose.smooth(t / .58f))
                 if (opacity > .001f) artist.draw(canvas, book.art,
-                    RESTING_VOLUME_POSE.copy(ox = book.x, oy = book.y, alpha = opacity))
+                    book.pose(0f, Rect.Zero, opacity))
                 continue
             }
             val fallback = if (archive) frozenImages[id] else grid[id]?.image
             val art = if (book.art.cover == null && fallback != null) book.art.withCover(fallback) else book.art
-            artist.draw(canvas, art, book.pose(t, face, ink))
+            artist.draw(canvas, art, book.pose(t, face, slotInk))
         }
     }
 }

@@ -71,19 +71,85 @@ class ReaderGlassPolishTest {
             compose.waitForIdle()
         }
         set("亮度", .65f)
-        set("行间距", 35f)
-        set("页边距", 29f)
+        set("行间距", 2.1f)
+        set("左右边距", 29f)
+        set("上下边距", 24f)
+        set("段间距", 13f)
+        set("字间距", .08f)
+        set("字重", 525f)
+        compose.mainClock.advanceTimeBy(160)
         compose.runOnIdle {
             org.junit.Assert.assertEquals(.65f, prefs.readerBrightness, .001f)
-            org.junit.Assert.assertEquals(35f, prefs.lineHeight, .001f)
+            org.junit.Assert.assertEquals(2.1f, prefs.lineHeightMultiplier, .001f)
+            org.junit.Assert.assertEquals(24, prefs.marginVertical)
+            org.junit.Assert.assertEquals(13f, prefs.paragraphSpacingDp, .001f)
+            org.junit.Assert.assertEquals(.08f, prefs.letterSpacingEm, .001f)
+            org.junit.Assert.assertEquals(525, prefs.fontWeightValue)
             org.junit.Assert.assertEquals(29, prefs.marginHorizontal)
         }
         // The header is pinned: reset remains visible after the body has scrolled.
         compose.onNodeWithText("重置").assertIsDisplayed().performClick()
         compose.runOnIdle {
             org.junit.Assert.assertEquals(1f, prefs.readerBrightness, .001f)
-            org.junit.Assert.assertEquals(28f, prefs.lineHeight, .001f)
-            org.junit.Assert.assertEquals(16, prefs.marginHorizontal)
+            org.junit.Assert.assertEquals(1.75f, prefs.lineHeightMultiplier, .001f)
+            org.junit.Assert.assertEquals(16, prefs.marginVertical)
+            org.junit.Assert.assertEquals(8f, prefs.paragraphSpacingDp, .001f)
+            org.junit.Assert.assertEquals(.02f, prefs.letterSpacingEm, .001f)
+            org.junit.Assert.assertEquals(400, prefs.fontWeightValue)
+            org.junit.Assert.assertEquals(22, prefs.marginHorizontal)
+        }
+    }
+
+    @Test fun presetsScriptSpacingAndFontLibraryAreReachableWithoutChangingPaperOrBrightness() {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onRoot().performTouchInput { click() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("排版设置").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("排版设置").performClick()
+        val prefs = com.example.data.PreferencesManager(compose.activity)
+        val paper = listOf(prefs.readerTheme, prefs.paperTextureStrength, prefs.paperBleedThrough)
+        val light = listOf(prefs.readerFollowSystemBrightness, prefs.readerBrightness, prefs.blueLightFilter, prefs.blueLightAlpha)
+        fun choose(title: String) { compose.onNodeWithText(title).performScrollTo().assertIsDisplayed().performClick() }
+        choose("雅致纸书")
+        compose.onNodeWithText("18.5").assertExists()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(1, prefs.fontFamilyIndex)
+            org.junit.Assert.assertEquals(1.75f, prefs.lineHeightMultiplier, .001f)
+            org.junit.Assert.assertEquals(8f, prefs.paragraphSpacingDp, .001f)
+            org.junit.Assert.assertEquals(22, prefs.marginHorizontal)
+        }
+        choose("紧凑连读")
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(17f, prefs.fontSize, .001f)
+            org.junit.Assert.assertEquals(1.55f, prefs.lineHeightMultiplier, .001f)
+            org.junit.Assert.assertEquals(4f, prefs.paragraphSpacingDp, .001f)
+        }
+        choose("大字护眼")
+        choose("左对齐")
+        choose("转繁体")
+        choose("显示注音")
+        choose("中西文自动间距")
+        compose.onNodeWithContentDescription("展开字体列表").performScrollTo().performClick()
+        for (label in listOf("导入字体", "霞鹜文楷", "思源宋体", "思源黑体", "朱雀仿宋")) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithContentDescription("关闭阅读排版").performClick()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(22f, prefs.fontSize, .001f)
+            org.junit.Assert.assertEquals(450, prefs.fontWeightValue)
+            org.junit.Assert.assertEquals(1.85f, prefs.lineHeightMultiplier, .001f)
+            org.junit.Assert.assertEquals(10f, prefs.paragraphSpacingDp, .001f)
+            org.junit.Assert.assertEquals(20, prefs.marginHorizontal)
+            org.junit.Assert.assertEquals(2, prefs.chineseConversion)
+            org.junit.Assert.assertFalse(prefs.showRuby)
+            org.junit.Assert.assertFalse(prefs.textAlignJustify)
+            org.junit.Assert.assertFalse(prefs.cjkLatinAutoSpace)
+            org.junit.Assert.assertEquals(paper, listOf(prefs.readerTheme, prefs.paperTextureStrength, prefs.paperBleedThrough))
+            org.junit.Assert.assertEquals(light, listOf(prefs.readerFollowSystemBrightness, prefs.readerBrightness,
+                prefs.blueLightFilter, prefs.blueLightAlpha))
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("秋日的風", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

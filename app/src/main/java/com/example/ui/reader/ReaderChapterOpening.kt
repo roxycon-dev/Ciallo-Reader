@@ -24,15 +24,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.PAGE_VERTICAL_PADDING_DP
-import com.example.ui.design.DesignTokens
+import com.example.i18n.AppLanguage
+import com.example.i18n.AppLocale
 import com.example.ui.theme.AppFonts
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 internal const val READER_FIGURES = "'tnum', 'lnum'"
 
-internal fun chapterEyebrow(number: Int): String = "CHAPTER " + number.coerceAtLeast(1).toString().padStart(2, '0')
+// A preface counts as a Room chapter. Its following "第1章" must not also say "第 02 章".
+private val printedOrdinal = Regex(
+    """第[\s　]*[0-9０-９零〇一二两兩三四五六七八九十百千萬万亿億壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+[\s　]*[章回节節卷话話部篇集]|^\s*(?:chapter|ch\.)\s*(?:\d+|[ivxlcdm]+\b)""",
+    RegexOption.IGNORE_CASE,
+)
+private val frontMatter = setOf("前言", "序", "序言", "序章", "楔子", "引子", "后记", "後記", "尾声", "尾聲", "终章", "終章")
+
+internal fun chapterEyebrow(number: Int, title: String): String {
+    if (printedOrdinal.containsMatchIn(title) || title.trim() in frontMatter) return ""
+    val padded = number.coerceAtLeast(1).toString().padStart(2, '0')
+    return if (AppLocale.language == AppLanguage.EN) "CHAPTER $padded" else "第 $padded 章"
+}
 
 /** All dimensions are final pixels. The same object feeds both pagination and rendering. */
 internal data class ReaderChapterOpening(
@@ -60,14 +71,18 @@ internal fun rememberChapterOpening(
     bodyStyle: TextStyle,
     ink: Color,
     scrolling: Boolean,
+    marginVertical: Int = 16,
 ): ReaderChapterOpening? {
     if (title.isNullOrBlank() || widthPx <= 0) return null
     val density = LocalDensity.current
     val resolver = LocalFontFamilyResolver.current
-    return remember(title, number, widthPx, heightPx, bodyStyle, ink, scrolling, density, resolver) {
+    val eyebrow = chapterEyebrow(number, title)
+    return remember(title, eyebrow, widthPx, heightPx, bodyStyle, ink, scrolling, density, resolver, marginVertical) {
         with(density) {
+            val titleSize = (bodyStyle.fontSize.value * 1.32f).coerceIn(20f, 44f)
             val titleStyle = TextStyle(
-                color = ink, fontSize = 22.sp, lineHeight = 30.sp,
+                color = ink, fontSize = titleSize.sp, lineHeight = (titleSize * 1.35f).sp,
+                localeList = bodyStyle.localeList,
                 fontFamily = AppFonts.Serif, fontWeight = FontWeight.Bold,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             )
@@ -89,7 +104,6 @@ internal fun rememberChapterOpening(
             val maxReserve = minOf((heightPx * .4f).toInt(), heightPx - minBody)
             val budget = if (scrolling) Int.MAX_VALUE else maxReserve / step * step
             if (budget <= 0) return@remember null
-            val eyebrow = chapterEyebrow(number)
             var lines = if (scrolling) 4 else 2
             var titlePx = measured(title, titleStyle, lines)
             if (titlePx > budget) {
@@ -99,14 +113,14 @@ internal fun rememberChapterOpening(
             // On very short split windows the permanent running header retains the full title.
             if (titlePx > budget) return@remember null
             var left = budget - titlePx
-            val label = measured(eyebrow, eyebrowStyle, 1)
+            val label = if (eyebrow.isEmpty()) 0 else measured(eyebrow, eyebrowStyle, 1)
             val labelPx = if (left >= label + 12.dp.roundToPx()) label else 0
             val gapPx = if (labelPx > 0) 4.dp.roundToPx() else 0
             left -= labelPx + gapPx
             val rule = left >= 20.dp.roundToPx()
             val bottomPx = minOf(left, if (rule) 24.dp.roundToPx() else 8.dp.roundToPx())
             left -= bottomPx
-            val outerPadding = if (scrolling) DesignTokens.SpaceLg else PAGE_VERTICAL_PADDING_DP.dp
+            val outerPadding = marginVertical.coerceIn(8, 40).dp
             val topPx = minOf(left, (28.dp - outerPadding).roundToPx().coerceAtLeast(0))
             val used = topPx + labelPx + gapPx + titlePx + bottomPx
             val extra = if (scrolling) 0 else gridReserve(used, step) - used

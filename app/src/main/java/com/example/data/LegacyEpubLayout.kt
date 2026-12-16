@@ -82,7 +82,9 @@ internal suspend fun recoverArchivedEpubLayout(context: Context, book: Book, dao
                 val cssPath = resolve(path, link.attr("href")) ?: return@mapNotNull null
                 styles[cssPath] ?: read(cssPath, 512_000)?.also { if (styles.size < 48) styles[cssPath] = it }
             }
-            val parsed = readBookHtml(xhtml, stylesheet, packageMode)
+            // Pre-formatting imports omitted <rt> readings. Reattach styles without
+            // inserting any new characters into those already annotated chapters.
+            val parsed = readBookHtml(xhtml, stylesheet, packageMode, includeRuby = false)
             // Recreate the former chapter partition first. Images in the stored text are
             // ignored by the comparison, but all non-whitespace characters must agree.
             val priorText = EpubParser.extractCleanTextFromHtml(xhtml)

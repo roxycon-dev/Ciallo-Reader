@@ -60,7 +60,7 @@ enum class PageTurnType(val id: Int, private val rawTitle: String, private val r
 }
 
 @Composable
-fun PageTurnContainer(
+internal fun PageTurnContainer(
     pageTurnMode: Int,
     touchBinding: ReaderTouchBinding = ReaderTouchBinding(),
     currentContent: @Composable () -> Unit,
@@ -90,6 +90,7 @@ fun PageTurnContainer(
     paperColor: Color = Color(0xFFF5F0E6),
     modifier: Modifier = Modifier,
     bookmarkGutter: Int = 16,
+    novelPaper: com.example.ui.reader.NovelPaper? = null,
 ) {
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val minimalMode = com.example.ui.components.LocalRenderQuality.current.minimal
@@ -398,7 +399,7 @@ fun PageTurnContainer(
         Box(modifier = Modifier.fillMaxSize()) {
                 if (mode == PageTurnType.SIMULATE && direction != 0) {
                     CurlPageLayers(direction < 0, { offsetPx() }, { dragOffsetY.value },
-                        touchDownY, paper, currentContent, nextContent, prevContent)
+                        touchDownY, paper, currentContent, nextContent, prevContent, novelPaper)
                 } else {
                     // Cross-fade just the front layer. The back layer must stay opaque.
                     val fade = mode == PageTurnType.FADE

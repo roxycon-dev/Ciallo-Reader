@@ -19,15 +19,68 @@ class PreferencesManager(context: Context) {
 
     var fontSize: Float
         get() = prefs.getFloat("font_size", 18f)
-        set(value) = prefs.edit().putFloat("font_size", value).apply()
+        set(value) {
+            if (prefs.contains("line_height") && !prefs.contains("line_height_multiplier")) migrateLineHeight()
+            prefs.edit().putFloat("font_size", value).apply()
+        }
 
     var lineHeight: Float
         get() = prefs.getFloat("line_height", 28f)
-        set(value) = prefs.edit().putFloat("line_height", value).apply()
+        set(value) = prefs.edit().putFloat("line_height", value).remove("line_height_multiplier").apply()
+
+    private fun Float.safeRange(min: Float, max: Float, fallback: Float): Float =
+        if (isFinite()) coerceIn(min, max) else fallback
+
+    private fun migrateLineHeight() {
+        val size = fontSize.takeIf { it.isFinite() && it > 0f } ?: 18f
+        lineHeightMultiplier = lineHeight / size
+    }
+
+    /** Migrate once, before an edit to the font size can change the denominator. */
+    var lineHeightMultiplier: Float
+        get() {
+            if (!prefs.contains("line_height_multiplier") && prefs.contains("line_height")) {
+                migrateLineHeight()
+            }
+            return prefs.getFloat("line_height_multiplier", 1.75f).safeRange(1.35f, 2.4f, 1.75f)
+        }
+        set(value) = prefs.edit().putFloat("line_height_multiplier", value.safeRange(1.35f, 2.4f, 1.75f)).apply()
+
+    var paragraphSpacingDp: Float
+        get() = prefs.getFloat("paragraph_spacing_dp", 8f).safeRange(0f, 24f, 8f)
+        set(value) = prefs.edit().putFloat("paragraph_spacing_dp", value.safeRange(0f, 24f, 8f)).apply()
+
+    var letterSpacingEm: Float
+        get() = prefs.getFloat("letter_spacing_em", .02f).safeRange(-.02f, .15f, .02f)
+        set(value) = prefs.edit().putFloat("letter_spacing_em", value.safeRange(-.02f, .15f, .02f)).apply()
+
+    var fontWeightValue: Int
+        get() = prefs.getInt("font_weight_value", 400).coerceIn(300, 600)
+        set(value) = prefs.edit().putInt("font_weight_value", value.coerceIn(300, 600)).apply()
+
+    var textAlignJustify: Boolean
+        get() = prefs.getBoolean("text_align_justify", true)
+        set(value) = prefs.edit().putBoolean("text_align_justify", value).apply()
+
+    var cjkLatinAutoSpace: Boolean
+        get() = prefs.getBoolean("cjk_latin_auto_space", true)
+        set(value) = prefs.edit().putBoolean("cjk_latin_auto_space", value).apply()
+
+    var chineseConversion: Int
+        get() = prefs.getInt("chinese_conversion", 0).takeIf { it in 0..2 } ?: 0
+        set(value) = prefs.edit().putInt("chinese_conversion", value.takeIf { it in 0..2 } ?: 0).apply()
+
+    var showRuby: Boolean
+        get() = prefs.getBoolean("show_ruby", true)
+        set(value) = prefs.edit().putBoolean("show_ruby", value).apply()
 
     var marginHorizontal: Int
-        get() = prefs.getInt("margin_horizontal", 16)
-        set(value) = prefs.edit().putInt("margin_horizontal", value).apply()
+        get() = prefs.getInt("margin_horizontal", 22).coerceIn(8, 48)
+        set(value) = prefs.edit().putInt("margin_horizontal", value.coerceIn(8, 48)).apply()
+
+    var marginVertical: Int
+        get() = prefs.getInt("margin_vertical", 16).coerceIn(8, 40)
+        set(value) = prefs.edit().putInt("margin_vertical", value.coerceIn(8, 40)).apply()
 
     fun novelWritingMode(bookId: Int): String =
         prefs.getString("novel_writing_mode_$bookId", "auto") ?: "auto"
@@ -41,15 +94,25 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit().putBoolean("first_line_indent", value).apply()
 
     var readerTheme: Int
-        get() = prefs.getInt("reader_theme", 1) // 0: 毛玻璃, 1: 默认白, 2: 护眼黄, 3: 夜间, 4: 护眼绿, 5: 纯黑
+        get() = prefs.getInt("reader_theme", 1) // 0: 纯白, 1: 棉白, 2: 宣纸, 3: 炭纸, 4: 松霜, 5: 纯黑, 6: 云烟, 7: 暮蓝, 8: 素白, 9: 自定义
         set(value) = prefs.edit().putInt("reader_theme", value).apply()
 
+    /** 纸张纹理质感：0=纯色无纹，1=轻柔纸纹，2=标准立体。 */
+    var paperTextureStrength: Int
+        get() = prefs.getInt("paper_texture_strength", 2).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt("paper_texture_strength", value.coerceIn(0, 2)).apply()
+
+    /** 纸张背面透字（透墨感）：0=关闭，1=轻透，2=真实透墨（默认）。 */
+    var paperBleedThrough: Int
+        get() = prefs.getInt("paper_bleed_through", 2).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt("paper_bleed_through", value.coerceIn(0, 2)).apply()
+
     var customBgColor: Int
-        get() = prefs.getInt("custom_bg_color", 0xFFFBF0D9.toInt())
+        get() = prefs.getInt("custom_bg_color", 0xFFEFE6D5.toInt())
         set(value) = prefs.edit().putInt("custom_bg_color", value).apply()
 
     var customTextColor: Int
-        get() = prefs.getInt("custom_text_color", 0xFF5F4B32.toInt())
+        get() = prefs.getInt("custom_text_color", 0xFF352A1E.toInt())
         set(value) = prefs.edit().putInt("custom_text_color", value).apply()
 
     var fontFamilyIndex: Int
@@ -266,10 +329,14 @@ class PreferencesManager(context: Context) {
         get() = prefs.getInt("daily_goal_minutes", 60)
         set(value) = prefs.edit().putInt("daily_goal_minutes", value.coerceIn(5, 480)).apply()
 
-    /** 阅读器屏幕亮度遮罩（0.2~1.0，1=不遮暗）。夜间阅读降低亮度刺眼感。 */
+    /** 阅读器屏幕亮度（0.02~1.0）。配合 readerFollowSystemBrightness 控制窗口真实硬件亮度。 */
     var readerBrightness: Float
         get() = prefs.getFloat("reader_brightness", 1.0f)
-        set(value) = prefs.edit().putFloat("reader_brightness", value.coerceIn(0.2f, 1.0f)).apply()
+        set(value) = prefs.edit().putFloat("reader_brightness", value.coerceIn(0.02f, 1.0f)).apply()
+
+    var readerFollowSystemBrightness: Boolean
+        get() = prefs.getBoolean("reader_follow_system_brightness", true)
+        set(value) = prefs.edit().putBoolean("reader_follow_system_brightness", value).apply()
 
     /** 自定义字体文件路径（内部存储）。空字符串表示未导入。 */
     var customFontPath: String

@@ -22,20 +22,23 @@ object AppFonts {
     // 〇、打包字体装配（内部，必须最先声明：下面的公开字族都引用它们）
     // ------------------------------------------------------------------
 
-    // O+ resolves seven distinct outlines from the same OFL subset. On older Android
-    // expose Regular only so Compose can synthesize bold instead of matching a fake 700.
+    // Do not change UI weight matching when adding the reader's optical weights. Both reuse
+    // the very same OFL files and only resolve the requested axis at render time.
+    private val uiWeights = listOf(300, 365, 400, 500, 600, 700, 800)
+    private val readerWeights = ((300..600 step 25).flatMap { listOf(it, (it - 35).coerceAtLeast(300)) }
+        + uiWeights).distinct().sorted()
+
     @OptIn(ExperimentalTextApi::class)
-    private fun bundled(regular: Int, variable: Int, fallback: FontFamily): FontFamily = runCatching {
+    private fun bundled(
+        regular: Int, variable: Int, fallback: FontFamily, weights: List<Int> = uiWeights,
+    ): FontFamily = runCatching {
         require(regular != 0 && variable != 0)
         if (Build.VERSION.SDK_INT < 26) FontFamily(Font(regular)) else FontFamily(
-            listOf(
-                FontWeight.Light, FontWeight(365), FontWeight.Normal, FontWeight.Medium,
-                FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold
-            ).map {
+            weights.map { weight ->
                 Font(
                     resId = variable,
-                    weight = it,
-                    variationSettings = FontVariation.Settings(FontVariation.weight(it.weight))
+                    weight = FontWeight(weight),
+                    variationSettings = FontVariation.Settings(FontVariation.weight(weight))
                 )
             }
         )
@@ -69,17 +72,21 @@ object AppFonts {
         }
         return result?.value as? Typeface ?: remember(family, weight) {
             Typeface.create(
-                if (family == Serif) Typeface.SERIF else Typeface.SANS_SERIF,
+                if (family == Serif || family == ReadingSerif) Typeface.SERIF else Typeface.SANS_SERIF,
                 if (weight >= FontWeight.SemiBold) Typeface.BOLD else Typeface.NORMAL
             )
         }
     }
 
     /** 阅读用衬线体：`res/font/noto_serif_sc_regular.otf`。加载失败退回系统衬线族。 */
-    val ReadingSerif: FontFamily = uiSerif
+    val ReadingSerif: FontFamily by lazy {
+        bundled(R.font.noto_serif_sc_regular, R.font.noto_serif_sc_variable, FontFamily.Serif, readerWeights)
+    }
 
     /** 阅读用黑体：`res/font/noto_sans_sc_regular.otf`。加载失败退回系统无衬线族。 */
-    val ReadingSansSerif: FontFamily = uiSans
+    val ReadingSansSerif: FontFamily by lazy {
+        bundled(R.font.noto_sans_sc_regular, R.font.noto_sans_sc_variable, FontFamily.SansSerif, readerWeights)
+    }
 
     // ------------------------------------------------------------------
     // 三、阅读器「字体」设置档位表
@@ -94,15 +101,15 @@ object AppFonts {
      * 「自定义字体」档（id = 4）在 ReaderScreen 里单独渲染（要带「+导入」按钮），
      * 不在此表中。
      *
-     * 档位映射（0 / 1 / 2 走打包字体，3 等宽保留系统通用族）：
-     *  - 0 默认字体 → Noto Sans SC（与改前的系统 sans-serif 观感一致）
+     * 档位映射（0 跟随系统，1 / 2 走打包字体，3 等宽保留系统通用族）：
+     *  - 0 系统字体 → 系统默认字族，有别于打包黑体
      *  - 1 衬线体   → Noto Serif SC
      *  - 2 黑体     → Noto Sans SC
      *  - 3 等宽体   → 系统等宽族（等宽场景对字形一致性要求低，且省体积）
      */
     fun readingFontFamilies(): List<Triple<Int, String, FontFamily>> =
         listOf(
-            Triple(0, "默认字体", ReadingSansSerif),
+            Triple(0, "系统字体", FontFamily.Default),
             Triple(1, "衬线体", ReadingSerif),
             Triple(2, "黑体", ReadingSansSerif),
             Triple(3, "等宽体", Monospace)
@@ -119,7 +126,7 @@ object AppFonts {
             1 -> ReadingSerif
             2 -> ReadingSansSerif
             3 -> Monospace
-            4 -> custom ?: ReadingSansSerif
-            else -> ReadingSansSerif
+            4 -> custom ?: FontFamily.Default
+            else -> FontFamily.Default
         }
 }

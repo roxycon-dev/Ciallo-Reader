@@ -17,6 +17,11 @@ internal object BookTextStyle {
     const val Heading = 128
     const val Quote = 256
     const val Table = 512
+    const val AlignCenter = 1024
+    const val AlignEnd = 2048
+    const val Ruby = 4096
+    const val Alignment = AlignCenter or AlignEnd
+    const val All = (Ruby shl 1) - 1
 }
 
 internal data class FormattedBookText(
@@ -49,7 +54,7 @@ internal fun decodeBookSpans(value: String?): List<BookTextSpan> = value?.splitT
         val start = fields[0].toIntOrNull() ?: return@mapNotNull null
         val end = fields[1].toIntOrNull() ?: return@mapNotNull null
         val style = fields[2].toIntOrNull() ?: return@mapNotNull null
-        if (start >= 0 && end > start && style in 1..1023) BookTextSpan(start, end, style) else null
+        if (start >= 0 && end > start && style in 1..BookTextStyle.All) BookTextSpan(start, end, style) else null
     }?.toList().orEmpty()
 
 internal fun spansIn(spans: List<BookTextSpan>, start: Int, end: Int): Sequence<BookTextSpan> {
@@ -86,7 +91,13 @@ internal fun normalizeWritingMode(value: String?): String? = when (value?.trim()
     else -> null
 }
 
-internal fun readBookHtml(html: String, styleSheets: List<String> = emptyList(), defaultWritingMode: String? = null): FormattedBookText {
+internal fun readBookHtml(
+    html: String,
+    styleSheets: List<String> = emptyList(),
+    defaultWritingMode: String? = null,
+    chapterTitle: String? = null,
+    includeRuby: Boolean = true,
+): FormattedBookText {
     val document = Jsoup.parse(html)
     val body = document.body()
     val styleRules = (styleSheets + document.select("style").map { it.data() }).asSequence().flatMap {
@@ -98,7 +109,8 @@ internal fun readBookHtml(html: String, styleSheets: List<String> = emptyList(),
         val declarations = rule.groupValues[2].trim()
         if (selector.isBlank() || selector.startsWith('@') || declarations.length > 4096) continue
         if (cssFlags(declarations, 0) == 0 && cssWritingMode.find(declarations) == null &&
-            !declarations.contains("normal", true) && !declarations.contains("display", true)) continue
+            !declarations.contains("normal", true) && !declarations.contains("display", true) &&
+            !declarations.contains("text-align", true)) continue
         runCatching { document.select(selector) }.getOrNull()?.forEach {
             cssByElement.getOrPut(it, ::StringBuilder).append(';').append(declarations)
         }
@@ -111,13 +123,35 @@ internal fun readBookHtml(html: String, styleSheets: List<String> = emptyList(),
     }?.attr("content")
     val writingMode = mode(body) ?: document.selectFirst("html")?.let(::mode)
         ?: body.children().singleOrNull()?.let(::mode) ?: normalizeWritingMode(epubMeta) ?: defaultWritingMode
-    document.select("script, style, template, iframe, object, noscript, rt, rp, [hidden]").remove()
+    document.select("script, style, template, iframe, object, noscript, [hidden]").remove()
     val text = StyledTextBuilder()
+    // Only the first visible heading can duplicate the separate chapter opening.
+    // Work before appending spans so no range, image token or annotation needs shifting.
+    val titleKey = chapterTitle?.filterNot { it.isWhitespace() || it == '\uFEFF' }.orEmpty()
+    var skippedOpening: Element? = null
     fun visit(element: Element, inherited: Int, pre: Boolean) {
         val tag = element.normalName()
         val computed = css(element)
         if (cssDisplayNone.containsMatchIn(computed)) return
-        val flags = cssFlags(computed, inherited or tagFlags(tag))
+        if (tag == "rp") return // replace browser fallback parentheses once, consistently
+        if (tag == "rt") {
+            if (includeRuby) {
+                val note = element.text().trim()
+                if (note.isNotBlank()) text.append("（$note）", inherited or BookTextStyle.Ruby)
+            }
+            return
+        }
+        if (titleKey.isNotEmpty() && skippedOpening == null && (tag == "h1" || tag == "h2") && !text.hasContent) {
+            val heading = element.clone().also { it.select("rt, rp, [hidden]").remove() }.text()
+            if (!heading.contains("[IMG:") && heading.filterNot { it.isWhitespace() || it == '\uFEFF' } == titleKey) {
+                skippedOpening = element
+                return
+            }
+        }
+        val aligned = alignmentFlags(element.attr("align"), if (tag == "center") {
+            (inherited and BookTextStyle.Alignment.inv()) or BookTextStyle.AlignCenter
+        } else inherited or tagFlags(tag))
+        val flags = cssFlags(computed, aligned)
         val preserve = pre || tag == "pre"
         if (tag == "br") { text.breakLine(false); return }
         if (tag == "hr") { text.breakLine(true); text.append("────────", 0); text.breakLine(true); return }
@@ -133,12 +167,22 @@ internal fun readBookHtml(html: String, styleSheets: List<String> = emptyList(),
             text.append(prefix, flags)
         }
         for (node in element.childNodes()) when (node) {
-            is TextNode -> text.append(if (preserve) node.wholeText.replace("\r\n", "\n") else collapseBookWhitespace(node.wholeText), flags, preserve)
+            is TextNode -> {
+                val value = when {
+                    preserve -> node.wholeText.replace("\r\n", "\n")
+                    // Ruby indentation between <rb>/<rp>/<rt> is markup, not a visible word gap.
+                    tag == "ruby" -> collapseBookWhitespace(node.wholeText).trim(' ')
+                    else -> collapseBookWhitespace(node.wholeText)
+                }
+                text.append(value, flags, preserve)
+            }
             is Element -> visit(node, flags, preserve)
         }
         if (element.isBlock && tag !in tableCells) text.breakLine(tag !in compactBlocks)
     }
     visit(body, 0, false)
+    // A heading-only interlude must still produce a chapter and keep its place in the TOC.
+    if (skippedOpening != null && !text.hasContent) skippedOpening?.let { visit(it, 0, false) }
     return text.build(writingMode)
 }
 
@@ -174,6 +218,15 @@ private fun tagFlags(tag: String): Int = with(BookTextStyle) {
     }
 }
 
+private fun alignmentFlags(value: String, inherited: Int): Int = with(BookTextStyle) {
+    when (value.trim().lowercase()) {
+        "center", "-webkit-center" -> (inherited and Alignment.inv()) or AlignCenter
+        "right", "end", "-webkit-right" -> (inherited and Alignment.inv()) or AlignEnd
+        "left", "start", "justify", "initial" -> inherited and Alignment.inv()
+        else -> inherited
+    }
+}
+
 private fun cssFlags(css: String, inherited: Int): Int {
     var flags = inherited
     for (declaration in css.split(';')) {
@@ -181,6 +234,7 @@ private fun cssFlags(css: String, inherited: Int): Int {
         val value = declaration.substringAfter(':', "").substringBefore('!').trim().lowercase()
         with(BookTextStyle) {
             when (key) {
+                "text-align" -> flags = alignmentFlags(value, flags)
                 "font-weight" -> flags = when {
                     value == "bold" || value == "bolder" || (value.toIntOrNull() ?: 0) >= 600 -> flags or Bold
                     value == "normal" || (value.toIntOrNull() ?: 0) in 100..500 -> flags and Bold.inv()
@@ -207,6 +261,7 @@ internal class StyledTextBuilder {
     private val buffer = StringBuilder()
     private val spans = mutableListOf<BookTextSpan>()
     private var pendingBreak = 0
+    val hasContent: Boolean get() = buffer.any { !it.isWhitespace() && it != '\uFEFF' }
 
     fun breakLine(paragraph: Boolean) {
         pendingBreak = maxOf(pendingBreak, if (paragraph) 2 else 1)
@@ -218,6 +273,12 @@ internal class StyledTextBuilder {
         if (value.isEmpty()) return
         if (pendingBreak > 0 && buffer.isNotEmpty()) {
             while (buffer.lastOrNull() == ' ') buffer.setLength(buffer.length - 1)
+            // Trailing whitespace may itself be styled. Never let its old range
+            // spill into the separator or the first character of the next block.
+            while (spans.isNotEmpty() && spans.last().end > buffer.length) {
+                val last = spans.removeAt(spans.lastIndex)
+                if (last.start < buffer.length) spans.add(last.copy(end = buffer.length))
+            }
             repeat(pendingBreak) { buffer.append('\n') }
         }
         pendingBreak = 0

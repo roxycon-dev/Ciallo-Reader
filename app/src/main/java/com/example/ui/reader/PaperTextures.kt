@@ -1,13 +1,112 @@
 package com.example.ui.reader
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.os.Build
+import android.util.LruCache
+import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.R
+import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /** Static, tileable fibres. Keep the comic renderer and the page curl mesh pixel-compatible. */
 internal object PaperTextures {
     private var comicTile: Pair<Int, ImageBitmap>? = null
+
+    private val paperBitmapCache = object : LruCache<Int, Bitmap>(8) {}
+
+    @Volatile
+    private var bleedImageCache: ImageBitmap? = null
+    private val bleedBytesCache = object : LruCache<Int, ByteArray>(4) {}
+
+    fun bleedBitmap(context: Context): ImageBitmap? {
+        bleedImageCache?.let { return it }
+        val bmp = paperBitmap(context, R.drawable.paper_bleed_overlay)?.asImageBitmap() ?: return null
+        bleedImageCache = bmp
+        return bmp
+    }
+
+    fun bleedOverlayBytes(context: Context, dark: Boolean, strength: Int): ByteArray? {
+        if (strength <= 0) return null
+        val key = (if (dark) 10 else 0) + strength.coerceIn(1, 2)
+        bleedBytesCache.get(key)?.let { return it }
+        val src = paperBitmap(context, R.drawable.paper_bleed_overlay) ?: return null
+        val alpha = if (dark) {
+            if (strength == 1) 0.34f else 0.58f
+        } else {
+            if (strength == 1) 0.040f else 0.068f
+        }
+        val tint = if (dark) android.graphics.Color.BLACK else 0xFF28221A.toInt()
+        val bytes = runCatching {
+            val outBmp = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(outBmp)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+                colorFilter = PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN)
+            }
+            canvas.drawBitmap(src, 0f, 0f, paint)
+            ByteArrayOutputStream().use { stream ->
+                outBmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                outBmp.recycle()
+                stream.toByteArray()
+            }
+        }.getOrNull() ?: return null
+        synchronized(bleedBytesCache) {
+            bleedBytesCache.get(key)?.let { return it }
+            bleedBytesCache.put(key, bytes)
+        }
+        return bytes
+    }
+
+    @DrawableRes
+    fun paperDrawableRes(theme: Int): Int? = when (theme) {
+        1 -> R.drawable.paper_cotton_ivory
+        2 -> R.drawable.paper_parchment_warm
+        3 -> R.drawable.paper_charcoal_night
+        4 -> R.drawable.paper_sage_green
+        6 -> R.drawable.paper_mist_slate
+        7 -> R.drawable.paper_indigo_night
+        8 -> R.drawable.paper_smooth_white
+        else -> null
+    }
+
+    fun paperBitmap(context: Context, @DrawableRes resId: Int): Bitmap? {
+        paperBitmapCache.get(resId)?.let { return it }
+        val decoded = runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inScaled = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeResource(context.resources, resId, opts)
+        }.getOrNull() ?: return null
+        synchronized(paperBitmapCache) {
+            paperBitmapCache.get(resId)?.let { return it }
+            paperBitmapCache.put(resId, decoded)
+        }
+        return decoded
+    }
+
+    fun paperRawBytes(context: Context, theme: Int): ByteArray? {
+        val resId = paperDrawableRes(theme) ?: return null
+        runCatching {
+            context.resources.openRawResource(resId).use { return it.readBytes() }
+        }
+        val bmp = paperBitmap(context, resId) ?: return null
+        return runCatching {
+            ByteArrayOutputStream().use { out ->
+                val fmt = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.PNG
+                bmp.compress(fmt, 88, out)
+                out.toByteArray()
+            }
+        }.getOrNull()
+    }
 
     @Synchronized
     fun comic(intensity: Int): ImageBitmap {

@@ -82,6 +82,13 @@ internal class SelectionPlacement(val latest: () -> TextLayoutResult?) {
     }
 }
 
+// Scroll rows use one zero-width layout separator at each real newline. A probe must
+// still reject any stale glyph string of equal length (e.g. after a chapter replacement).
+private fun matchesReaderLayout(measured: String, source: String): Boolean =
+    measured == source || (measured.length == source.length && measured.indices.all {
+        measured[it] == source[it] || (measured[it] == '\u200B' && source[it] == '\n')
+    })
+
 internal class InlineSelectionAnchor(
     val text: String,
     initialLayout: TextLayoutResult,
@@ -116,7 +123,7 @@ internal class InlineSelectionAnchor(
     fun refresh() {
         val coords = placement.coordinates
         val measured = placement.latest()
-        if (coords?.isAttached != true || measured == null || measured.layoutInput.text.text != text) {
+        if (coords?.isAttached != true || measured == null || !matchesReaderLayout(measured.layoutInput.text.text, text)) {
             clip = Rect.Zero
             return
         }

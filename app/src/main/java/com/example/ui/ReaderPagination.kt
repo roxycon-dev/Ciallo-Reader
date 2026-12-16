@@ -9,17 +9,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
-import androidx.compose.ui.text.Paragraph
-import androidx.compose.ui.text.ParagraphIntrinsics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.Constraints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import com.example.ui.reader.NovelInlineImages
-import com.example.ui.reader.bookSpanRanges
+import com.example.ui.reader.readerParagraphBlocks
+import com.example.ui.reader.readerParagraphGap
+import com.example.ui.reader.measureReaderParagraph
+import com.example.ui.reader.readerScrollChunkRanges
+import com.example.ui.reader.ReaderParagraphBlock
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.referentialEqualityPolicy
 import com.example.data.BookTextSpan
 import com.example.data.BookTextStyle
 import com.example.data.spansIn
@@ -31,7 +34,7 @@ import kotlin.math.roundToInt
 /**
  * ANR-free pagination layer backed by real text layout.
  *
- * Every page break is a real line boundary produced by [Paragraph] (the same layout
+ * Every page break is a real line boundary produced by [androidx.compose.ui.text.Paragraph] (the same layout
  * engine Compose's Text uses), so a paragraph split across two pages never loses a line
  * and the last line of a page is always fully visible. Measurement runs on
  * [Dispatchers.Default]; very large chapters are split into ~40k-char chunks, each chunk
@@ -51,7 +54,8 @@ object ReaderPaginationCache {
     fun put(key: PaginationKey, pages: List<String>) {
         synchronized(lock) {
             // Account for both chapter text and page strings, plus conservative object overhead.
-            val size = key.content.length * 2L + key.bookSpans.size * 32L + pages.sumOf { it.length * 2L + 40L } + 128L
+            val size = key.content.length * 2L + key.bookSpans.size * 32L + pages.sumOf { it.length * 2L + 40L } + 128L +
+                ((pages as? ReaderPages)?.metadataBytes ?: 0L)
             if (size > MAX_BYTES) return
             bytes -= entries.remove(key)?.bytes ?: 0L
             entries[key] = Entry(pages, size)
@@ -101,7 +105,10 @@ internal data class PaginationLayoutEnvironment(
     val textLayout: PaginationTextLayout,
     val density: Float,
     val fontScale: Float,
-    val fontResolverToken: Any
+    val fontResolverToken: Any,
+    val paragraphSpacingPx: Int = 0,
+    val marginVertical: Int = 16,
+    val cjkLatinAutoSpace: Boolean = true,
 )
 
 /** Stable identity without making cache entries retain an Activity's font resolver. */
@@ -122,12 +129,6 @@ internal object PaginationFontEnvironments {
         return Any().also { entries.add(Entry(WeakReference(resolver), it)) }
     }
 }
-
-/** Vertical padding applied by RenderSinglePage around the page content (12dp x 2). */
-internal const val PAGE_VERTICAL_PADDING_DP = 12
-
-/** Bottom padding of the body Text inside RenderSinglePage. */
-internal const val PAGE_TEXT_BOTTOM_PADDING_DP = 16
 
 /** 渐进分页尚未覆盖整章时，当前“最后一页”只是临时末尾，不能触发全书完成。 */
 internal fun shouldCelebrateAfterForwardTurn(
@@ -150,7 +151,7 @@ internal class ChapterPageBuffer(initialKey: PaginationKey, initialPages: List<S
     private val lock = Any()
     private var requestedKey = initialKey
     private var displayedKey = initialKey
-    var pages: List<String> by mutableStateOf(initialPages)
+    var pages: List<String> by mutableStateOf(initialPages, referentialEqualityPolicy())
         private set
 
     fun request(key: PaginationKey) = synchronized(lock) { requestedKey = key }
@@ -205,7 +206,10 @@ fun rememberChapterPages(
     bodyStyle: TextStyle,
     titleReservePx: Int,
     isScrollMode: Boolean,
-    bookSpans: List<BookTextSpan> = emptyList()
+    bookSpans: List<BookTextSpan> = emptyList(),
+    paragraphSpacingDp: Float = 8f,
+    marginVertical: Int = 16,
+    cjkLatinAutoSpace: Boolean = true,
 ): List<String> {
     if (isScrollMode || content.isEmpty() || widthPx <= 20 || heightPx <= 20) {
         return listOf(content)
@@ -216,10 +220,11 @@ fun rememberChapterPages(
     val fontSizePx = with(density) { bodyStyle.fontSize.toPx() }.coerceAtLeast(8f)
     // 缓存必须使用实际行高；小于 1.2 倍字号的不同设置也会产生不同排版。
     val lineHeightPx = with(density) { bodyStyle.lineHeight.toPx() }
-    val environment = remember(bodyStyle, density, fontFamilyResolver) {
+    val gap = with(density) { paragraphSpacingDp.coerceIn(0f, 24f).dp.roundToPx() }
+    val environment = remember(bodyStyle, density, fontFamilyResolver, gap, marginVertical, cjkLatinAutoSpace) {
         PaginationLayoutEnvironment(
             PaginationTextLayout(bodyStyle), density.density, density.fontScale,
-            PaginationFontEnvironments.tokenFor(fontFamilyResolver)
+            PaginationFontEnvironments.tokenFor(fontFamilyResolver), gap, marginVertical, cjkLatinAutoSpace,
         )
     }
     val key = PaginationKey(
@@ -253,7 +258,8 @@ fun rememberChapterPages(
             bodyStyle = bodyStyle,
             density = density,
             fontFamilyResolver = fontFamilyResolver,
-            bookSpans = bookSpans
+            bookSpans = bookSpans,
+            paragraphSpacingPx = gap, marginVertical = marginVertical, cjkLatinAutoSpace = cjkLatinAutoSpace,
         )
 
         if (content.length <= EAGER_CHAPTER_THRESHOLD) {
@@ -288,11 +294,16 @@ private class LayoutParams(
     val bodyStyle: TextStyle,
     val density: androidx.compose.ui.unit.Density,
     val fontFamilyResolver: androidx.compose.ui.text.font.FontFamily.Resolver,
-    val bookSpans: List<BookTextSpan>
+    val bookSpans: List<BookTextSpan>,
+    val paragraphSpacingPx: Int,
+    val marginVertical: Int,
+    val cjkLatinAutoSpace: Boolean,
 ) {
+    val imageSpacingPx = with(density) { 11.dp.roundToPx() }
+
     // This is one pagination job. Width, typeface, density and line height never
     // change inside it. Position-dependent book spans disable text-only memoization.
-    val heights = if (bookSpans.isEmpty()) PageHeightMemo() else null
+    val lines = if (bookSpans.isEmpty()) LinkedHashMap<String, IntArray>() else null
 }
 
 /** Bounded per-layout cache; never retain Paragraph, native resources or a Resolver. */
@@ -329,15 +340,16 @@ private fun paginateChunked(
     cancellationCheck: () -> Unit
 ): List<String> {
     cancellationCheck()
-    val allPages = mutableListOf<String>()
-    for (range in paginationChunkRanges(content, cancellationCheck = cancellationCheck)) {
+    val allPages = mutableListOf<ReaderPageSlice>()
+    fun publish() = ReaderPages(allPages.toList(), params.marginVertical, params.cjkLatinAutoSpace)
+    for (range in readerScrollChunkRanges(content, PAGINATION_CHUNK_CHARS, cancellationCheck)) {
         cancellationCheck()
         val chunk = content.substring(range.first, range.last + 1)
-        allPages += paginateChunk(chunk, range.first, params, reserveTitle = range.first == 0, cancellationCheck = cancellationCheck)
+        allPages += paginateChunk(chunk, range.first, params, reserveTitle = range.first == 0, hasMore = range.last < content.lastIndex, cancellationCheck = cancellationCheck)
         // The original <=40k path returned directly; it does not need a duplicate snapshot.
-        if (range.last < content.lastIndex) progressiveSink?.invoke(allPages.toList())
+        if (range.last < content.lastIndex) progressiveSink?.invoke(publish())
     }
-    return allPages
+    return publish()
 }
 
 /**
@@ -524,160 +536,145 @@ internal fun protectedReaderBreak(
 }
 
 /**
- * Real-layout pagination for one chunk. Page breaks are line boundaries reported by
- * [Paragraph], so no line is ever clipped or lost between pages.
- *
- * 内嵌图片走块驱动：图片按长宽比从文本流中拆出、按 (宽, 收敛后的高) 独立占空间，
- * 当前页剩余空间不足时断页 —— 不再依赖 ParagraphIntrinsics 的 placeholder
- * （大图场景测量与渲染不一致，会导致叠绘）。
- *
- * @param reserveTitle whether the first page of this chunk must reserve the chapter
- *   title block (only the very first chunk of a chapter).
+ * Plain strings remain the reader's public UTF‑16 coordinate space. The parallel immutable
+ * windows remember exactly which lines of each original paragraph were measured. They do
+ * not retain Paragraphs, a resolver, an Activity or selection state.
  */
-private fun paginateChunk(
-    chunk: String,
-    chunkOffset: Int,
-    params: LayoutParams,
-    reserveTitle: Boolean,
-    cancellationCheck: () -> Unit
-): List<String> {
-    // Keep exact source boundaries instead of allocating an Item and substring per line.
-    val items = PaginationItems((chunk.length / 32 + 1).coerceIn(1, 128))
-    var blockStart = 0
-    NovelInlineImages.splitIntoBlocks(
-        chunk, params.widthPx.toFloat(), params.pageHeightPx.toFloat(), params.density.density
-    ).forEach { block ->
-            cancellationCheck()
-            when (block) {
-                is NovelInlineImages.InlineBlock.Image -> {
-                    // 图片块：高度 = displaySize 收敛值（不超过页高），整块不可分割
-                    val h = block.heightPx.coerceAtMost(params.pageHeightPx.toFloat()).coerceAtLeast(1f)
-                    items.add(blockStart + block.raw.length, h, image = true)
-                }
-                is NovelInlineImages.InlineBlock.Text -> {
-                    if (block.text.isEmpty()) return@forEach
-                    // 纯文本段：真实排版后按行拆成原子项（行不可跨页）
-                    val paragraph = buildParagraph(block.text, params, chunkOffset + blockStart)
-                    params.heights?.record(block.text, ceil(paragraph.height).toInt())
-                    val lineCount = paragraph.lineCount
-                    if (lineCount == 0) {
-                        items.add(blockStart + block.text.length, 1f)
-                        blockStart += block.raw.length
-                        return@forEach
-                    }
-                    for (i in 0 until lineCount) {
-                        if ((i and 127) == 0) cancellationCheck()
-                        val lineH = (paragraph.getLineBottom(i) - paragraph.getLineTop(i)).coerceAtLeast(1f)
-                        val start = paragraph.getLineStart(i)
-                        val end = paragraph.getLineEnd(i)
-                        // 末尾换行会产生没有字符的空行，其高度由页级复测计入。
-                        if (start == end) continue
-                        items.add(blockStart + end, lineH)
-                    }
-                }
-            }
-            blockStart += block.raw.length
-        }
-
-    if (items.size == 0) return if (chunk.isEmpty()) emptyList() else listOf(chunk)
-
-    // 行高只用于估算断点。小行距下，整章的中间行成为独立页的首尾行时，
-    // Paragraph 会补足字形边界；末尾换行也会多出一行，必须按页重新测量。
-    val pages = mutableListOf<String>()
-    var startItem = 0
-    var startChar = 0
-    while (startItem < items.size) {
-        cancellationCheck()
-        // 标题预留必须用于首页所有行，不能只在追加第一项时生效。
-        val pageHeight = if (reserveTitle && pages.isEmpty()) {
-            params.firstPageHeightPx.toFloat()
-        } else {
-            params.pageHeightPx.toFloat()
-        }
-
-        var endItem = startItem
-        var estimatedHeight = 0f
-        while (endItem < items.size) {
-            val nextHeight = estimatedHeight + items.heightAt(endItem)
-            if (endItem > startItem && nextHeight > pageHeight) break
-            estimatedHeight = nextHeight
-            endItem++
-        }
-
-        fun fits(end: Int): Boolean {
-            cancellationCheck()
-            return measurePageHeightPx(
-                chunk.substring(startChar, items.endAt(end - 1)), params, chunkOffset + startChar
-            ) <= pageHeight
-        }
-
-        if (endItem > startItem + 1 && !fits(endItem)) {
-            // A line pushed to the next page by wrapping is the common case. Verify
-            // this boundary first, then binary-search only if more lines overflow.
-            var low = startItem + 1
-            var high = endItem - 1
-            if (high > low) {
-                if (fits(high)) low = high else high--
-            }
-            while (low < high) {
-                val middle = low + (high - low + 1) / 2
-                if (fits(middle)) low = middle else high = middle - 1
-            }
-            endItem = low
-        }
-
-        // Only retreat over measured line boundaries. LineBreak.Paragraph can rebalance
-        // the final paragraph when its suffix changes, so remeasure even a shorter page.
-        val protected = protectedReaderBreak(chunk, items, startItem, endItem, chunkOffset, params.bookSpans)
-        if (protected < endItem && fits(protected)) endItem = protected
-
-        val endChar = items.endAt(endItem - 1)
-        pages.add(chunk.substring(startChar, endChar))
-        startChar = endChar
-        startItem = endItem
+internal class ReaderPages(
+    val slices: List<ReaderPageSlice>, val marginVertical: Int, val cjkLatinAutoSpace: Boolean,
+) : AbstractList<String>() {
+    override val size: Int get() = slices.size
+    override fun get(index: Int) = slices[index].text
+    val metadataBytes: Long by lazy {
+        slices.sumOf { page -> 80L + page.blocks.sumOf { block ->
+            112L + (if (block.topPx == 0) block.text.length * 2L else 0L) +
+                (block.image?.raw?.length ?: 0) * 4L
+        } }
     }
-
-    return pages
 }
 
-/** 与 RenderSinglePage 的块布局一致，计入首尾字体边界、末尾空行和像素取整。 */
-private fun measurePageHeightPx(text: String, params: LayoutParams, offset: Int): Float {
-    var position = offset
-    return NovelInlineImages.splitIntoBlocks(
-        text, params.widthPx.toFloat(), params.pageHeightPx.toFloat(), params.density.density
-    ).sumOf { block ->
-        val height = when (block) {
-            is NovelInlineImages.InlineBlock.Text -> {
-                fun measure() = ceil(buildParagraph(block.text, params, position).height).toInt()
-                params.heights?.measured(block.text, ::measure) ?: measure()
-            }
-            is NovelInlineImages.InlineBlock.Image -> block.heightPx.roundToInt()
-        }
-        position += block.raw.length
-        height
-    }.toFloat()
+internal data class ReaderPageSlice(
+    val text: String, val startOffset: Int, val endsMidParagraph: Boolean,
+    val blocks: List<ReaderPageBlock>,
+) {
+    val heightPx = blocks.sumOf { it.heightPx + it.beforePx }
 }
+
+internal data class ReaderPageBlock(
+    val text: String, val offset: Int, val image: NovelInlineImages.InlineBlock.Image?,
+    val topPx: Int, val heightPx: Int, val beforePx: Int,
+    val firstChar: Int, val endChar: Int,
+)
 
 /**
- * Builds a [Paragraph] that lays out [text] exactly like RenderSinglePage's Text:
- * same TextStyle (fontFamily / fontSize / lineHeight / includeFontPadding), same width
- * and same density.
- *
- * Image tokens have already been split into independently sized blocks by both callers.
+ * Interleave line ends and cumulative pixel bottoms. A small bounded local memo avoids
+ * reshaping repeated web-novel paragraphs without retaining native layout objects.
  */
-private fun buildParagraph(text: String, params: LayoutParams, offset: Int): Paragraph {
-    // Both callers already split valid image tokens into independent image blocks.
-    // Literal malformed markers remain ordinary text, with unchanged UTF-16 offsets.
-    val intrinsics = ParagraphIntrinsics(
-        text = text,
-        style = params.bodyStyle,
-        spanStyles = bookSpanRanges(params.bookSpans, offset, text.length),
-        placeholders = emptyList(),
-        density = params.density,
-        fontFamilyResolver = params.fontFamilyResolver
-    )
-    return Paragraph(
-        paragraphIntrinsics = intrinsics,
-        constraints = Constraints(maxWidth = params.widthPx)
-    )
+private fun measuredLines(block: ReaderParagraphBlock, params: LayoutParams): IntArray {
+    params.lines?.get(block.text)?.let { return it }
+    val p = measureReaderParagraph(block.text, block.offset, params.bookSpans, params.bodyStyle,
+        params.widthPx, params.density, params.fontFamilyResolver, params.cjkLatinAutoSpace)
+    val lines = IntArray(p.lineCount * 2)
+    for (line in 0 until p.lineCount) {
+        lines[line * 2] = p.getLineEnd(line)
+        lines[line * 2 + 1] = if (line == p.lineCount - 1) ceil(p.height).toInt()
+            else p.getLineTop(line + 1).roundToInt()
+    }
+    val memo = params.lines
+    if (memo != null && block.text.length <= 512 && memo.size < 32) memo[block.text] = lines
+    return lines
+}
+
+private fun paginateChunk(
+    chunk: String, chunkOffset: Int, params: LayoutParams, reserveTitle: Boolean, hasMore: Boolean,
+    cancellationCheck: () -> Unit,
+): List<ReaderPageSlice> {
+    val items = PaginationItems((chunk.length / 32 + 1).coerceIn(1, 128))
+    val blocks = ArrayList<ReaderParagraphBlock>()
+    val starts = ArrayList<Int>()
+    val gaps = ArrayList<Int>()
+    // Limit extreme, newline-free input to bounded, grapheme-safe layout runs. On a
+    // one-glyph-wide accessibility window a 40k-character BasicText could exceed Compose's
+    // pixel constraints. Such cuts are continuations, never new paragraph indents/gaps.
+    val maxLine = with(params.density) { maxOf(params.bodyStyle.lineHeight.toPx(), params.bodyStyle.fontSize.toPx() * 1.5f) }
+    val glyphWidth = with(params.density) { params.bodyStyle.fontSize.toPx() }.coerceAtLeast(1f)
+    val columns = (params.widthPx / (glyphWidth * 1.6f)).toInt().coerceAtLeast(1)
+    val budget = if (maxLine.isFinite() && maxLine > 0)
+        (80_000f / maxLine * columns).toInt().coerceIn(128, PAGINATION_CHUNK_CHARS) else 1280
+    for (range in readerScrollChunkRanges(chunk, budget, cancellationCheck)) {
+        val input = chunk.substring(range.first, range.last + 1)
+        for (block in readerParagraphBlocks(input, chunkOffset + range.first, params.widthPx.toFloat(),
+            params.pageHeightPx.toFloat(), params.density.density, cancellationCheck)) {
+            cancellationCheck()
+            val prior = blocks.lastOrNull()
+            val gap = if (prior == null) 0 else readerParagraphGap(prior.image != null, block.image != null,
+                prior.end > prior.offset + prior.text.length, params.paragraphSpacingPx, params.imageSpacingPx)
+            starts.add(items.size)
+            blocks.add(block)
+            gaps.add(gap)
+            val image = block.image
+            if (image != null) {
+                val limit = if (items.size == 0 && reserveTitle) params.firstPageHeightPx else params.pageHeightPx
+                items.add(block.end - chunkOffset, image.heightPx.roundToInt().coerceIn(1, limit).toFloat(), true)
+            } else {
+                val lines = measuredLines(block, params)
+                var previous = 0
+                for (at in lines.indices step 2) {
+                    if (at and 255 == 0) cancellationCheck()
+                    val end = if (at + 2 == lines.size) block.end else block.offset + lines[at]
+                    items.add(end - chunkOffset, (lines[at + 1] - previous).coerceAtLeast(1).toFloat())
+                    previous = lines[at + 1]
+                }
+            }
+        }
+    }
+    if (items.size == 0) return if (chunk.isEmpty()) emptyList()
+        else listOf(ReaderPageSlice(chunk, chunkOffset, false, emptyList()))
+
+    val pages = mutableListOf<ReaderPageSlice>()
+    var start = 0
+    var startBlock = 0
+    var cropTop = 0
+    var startChar = 0
+    while (start < items.size) {
+        cancellationCheck()
+        val limit = if (reserveTitle && pages.isEmpty()) params.firstPageHeightPx else params.pageHeightPx
+        var proposed = start
+        var occupied = 0
+        var nextBlock = startBlock + 1
+        while (proposed < items.size) {
+            val gap = if (nextBlock < blocks.size && starts[nextBlock] == proposed) gaps[nextBlock++] else 0
+            val height = items.heightAt(proposed).toInt() + gap
+            if (proposed > start && occupied + height > limit) break
+            occupied += height
+            proposed++
+        }
+        val end = protectedReaderBreak(chunk, items, start, proposed, chunkOffset, params.bookSpans)
+        val windows = ArrayList<ReaderPageBlock>()
+        var cursor = start
+        while (cursor < end) {
+            val source = blocks[startBlock]
+            val blockEnd = starts.getOrNull(startBlock + 1) ?: items.size
+            val stop = minOf(end, blockEnd)
+            var height = 0
+            for (i in cursor until stop) height += items.heightAt(i).toInt()
+            val firstChar = if (cursor == starts[startBlock]) 0
+                else items.endAt(cursor - 1) + chunkOffset - source.offset
+            val endChar = (items.endAt(stop - 1) + chunkOffset - source.offset).coerceAtMost(source.text.length)
+            windows.add(ReaderPageBlock(source.text, source.offset, source.image, cropTop, height,
+                if (cursor == start) 0 else gaps[startBlock], firstChar, endChar))
+            if (stop == blockEnd) {
+                startBlock++
+                cropTop = 0
+            } else cropTop += height
+            cursor = stop
+        }
+        val endChar = if (end == items.size) chunk.length else items.endAt(end - 1)
+        val mid = cropTop > 0 || (end == items.size && hasMore && !chunk.endsWith('\n') &&
+            !chunk.endsWith('\r') && windows.last().image == null)
+        pages.add(ReaderPageSlice(chunk.substring(startChar, endChar), chunkOffset + startChar, mid, windows))
+        startChar = endChar
+        start = end
+    }
+    return pages
 }

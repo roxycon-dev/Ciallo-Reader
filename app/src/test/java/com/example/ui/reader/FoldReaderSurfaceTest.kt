@@ -92,11 +92,14 @@ class FoldReaderSurfaceTest {
     private var requestedChapter = -1
     private val text = (1..220).joinToString("\n") { "春江第" + it + "段，船过石桥，岸边的柳树刚刚抽出新芽。" }
 
+    // Four leaves with the 1.75× default leading and 8dp inter-paragraph gap.
+    private val fourLeafChapter = text.lineSequence().take(35).joinToString("\n")
+
     @OptIn(ExperimentalSharedTransitionApi::class)
-    private fun open(online: Boolean = false, privateMode: Boolean = false, withPendingNext: Boolean = false) {
+    private fun open(online: Boolean = false, privateMode: Boolean = false, withPendingNext: Boolean = false, onlineText: String = fourLeafChapter) {
         val book = Book(id = 25, title = "试读", filePath = "fixture", totalChapters = if (withPendingNext) 2 else 1)
         val chapters = listOf(
-            Chapter(bookId = book.id, chapterOrder = 0, title = "春水", content = if (online) text.take(880) else text)
+            Chapter(bookId = book.id, chapterOrder = 0, title = "春水", content = if (online) onlineText else text)
         ) + if (withPendingNext) listOf(
             Chapter(bookId = book.id, chapterOrder = 1, title = "未加载", content = "")
         ) else emptyList()
@@ -210,6 +213,25 @@ class FoldReaderSurfaceTest {
         assertTrue(com.example.data.favorite.ComicReadingLogic.isFinished(last.leaf, last.count))
     }
 
+    @Test fun partialFifthLeafIsNotSkippedOrReportedFinishedAfterFour() {
+        fold = FoldPosture(FoldPose.Book, Rect(370f, 0f, 380f, 780f))
+        val original = text.take(880)
+        open(online = true, onlineText = original)
+        await { leaves().size == 2 && reports.isNotEmpty() }
+        val first = leafText()
+        fun turn() = compose.onRoot().performTouchInput { click(Offset(width * .87f, height * .5f)) }
+        turn()
+        await { reports.size >= 2 && leafText() != first }
+        val second = leafText()
+        assertEquals(first.length, offsets.last())
+        assertTrue(reports.none { it.done })
+        turn()
+        await { reports.last().done && leaves().size == 1 }
+        assertEquals(original, first + second + leafText())
+        assertEquals(first.length + second.length, offsets.last())
+        assertEquals(listOf(Position(1, 5, false), Position(3, 5, false), Position(4, 5, true)), reports)
+    }
+
     @Test fun privateOnlineSpreadNeverReportsEitherLeaf() {
         exerciseOnlineSpread(privateMode = true)
         assertTrue(reports.isEmpty())
@@ -250,7 +272,7 @@ class FoldReaderSurfaceTest {
         await { offsets.last() > 0 && leafText() != first }
         compose.waitForIdle()
         assertEquals(first.length, offsets.last())
-        assertEquals(text.take(880), first + leafText())
+        assertEquals(fourLeafChapter, first + leafText())
     }
 
     @QueuedFrames

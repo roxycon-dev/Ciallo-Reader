@@ -27,6 +27,7 @@ internal fun CurlPageLayers(
     current: @Composable () -> Unit,
     next: @Composable () -> Unit,
     previous: @Composable () -> Unit,
+    novelPaper: com.example.ui.reader.NovelPaper? = null,
 ) {
     Box(Modifier.fillMaxSize()) {
         if (forward) next() else current()
@@ -92,6 +93,9 @@ internal fun CurlPageLayers(
                 flap.close()
                 clipPath(flap) {
                     drawRect(paper.face.copy(alpha = paper.baseAlpha))
+                    novelPaper?.grain?.let {
+                        drawRect(it, alpha = (novelPaper.grainOpacity * 0.72f).coerceIn(0f, 1f))
+                    }
                     rotate(2f * angle, pivot) {
                         scale(-1f, 1f, pivot) { this@onDrawWithContent.drawContent() }
                     }

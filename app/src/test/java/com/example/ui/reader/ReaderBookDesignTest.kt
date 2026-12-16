@@ -20,13 +20,14 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import com.example.data.BackupManager
 import com.example.data.Book
 import com.example.data.Chapter
 import com.example.data.PreferencesManager
 import com.example.data.TtsManager
+import com.example.ui.theme.themeTextContrast
 import com.example.ui.ReaderPageAnchors
 import com.example.ui.ReaderScreen
 import com.example.ui.comic.ComicReaderBackgrounds
@@ -94,7 +95,13 @@ class ReaderBookDesignTest {
             assertTrue("heading budget: $reserve for $spec", reserve <= spec.height * .4f)
             if (index < 2) {
                 assertTrue(reserve > 0)
-                assertEquals("CHAPTER 04", opening?.eyebrow)
+                assertEquals("第 04 章", chapterEyebrow(4, "风从海上来"))
+                assertEquals("", opening?.eyebrow)
+                assertEquals(0, opening?.labelPx)
+                assertEquals(0, opening?.gapPx)
+                val titleSize = (spec.font * 1.32f).coerceIn(20f, 44f)
+                assertEquals(titleSize.sp, opening?.titleStyle?.fontSize)
+                assertEquals((titleSize * 1.35f).sp, opening?.titleStyle?.lineHeight)
                 assertEquals(reserve, renderedHeight)
             }
             assertEquals("No lost or repeated text for $spec", content, pages.joinToString(""))
@@ -103,9 +110,9 @@ class ReaderBookDesignTest {
                 pages.forEachIndexed { n, text ->
                     assertEquals(n, anchors.pageAt(anchors.startOf(n)))
                     assertEquals(text, content.substring(anchors.startOf(n), anchors.startOf(n + 1)))
-                    val measured = measurer.measure(text, style = body, constraints = Constraints(maxWidth = spec.width))
+                    val measured = com.example.ui.measuredReaderPageHeight(pages, n, measurer, body, spec.width)
                     val room = spec.height - if (n == 0) reserve else 0
-                    assertTrue("Page $n, $spec: height ${measured.size.height}, room $room", measured.size.height <= room)
+                    assertTrue("Page $n, $spec: height ${measured}, room $room", measured <= room)
                 }
             }
         }
@@ -159,7 +166,9 @@ class ReaderBookDesignTest {
             compose.runOnIdle {
                 assertEquals(color, surface.base)
                 assertEquals(0f, surface.grainOpacity, 0f)
+                assertEquals(0f, surface.bleedAlpha, 0f)
                 assertNull(surface.grain)
+                assertNull(surface.bleed)
                 assertNull(surface.fallback)
                 assertNull(surface.optical)
             }
@@ -171,6 +180,7 @@ class ReaderBookDesignTest {
         compose.runOnIdle {
             assertEquals(custom, surface.base)
             assertNull(surface.grain)
+            assertNull(surface.bleed)
             assertNull(surface.optical)
             assertNull(surface.fallback)
         }
@@ -188,6 +198,55 @@ class ReaderBookDesignTest {
         assertEquals(1f, bookReadFraction(9, 10, 1f), .0001f)
         assertEquals(0f, bookReadFraction(0, 0, Float.NaN), 0f)
         assertEquals(0f, bookReadFraction(0, 1, Float.NaN), 0f)
+    }
+
+    @Test fun paperThemesContrastTexturesAndBackupContract() {
+        assertFalse(isDarkReaderTheme(1))
+        assertFalse(isDarkReaderTheme(2))
+        assertFalse(isDarkReaderTheme(4))
+        assertFalse(isDarkReaderTheme(6))
+        assertFalse(isDarkReaderTheme(8))
+        assertTrue(isDarkReaderTheme(3))
+        assertTrue(isDarkReaderTheme(5))
+        assertTrue(isDarkReaderTheme(7))
+        assertTrue(isDarkReaderTheme(9, Color(0xFF171E2C)))
+        assertFalse(isDarkReaderTheme(9, Color(0xFFF6F2EA)))
+
+        for (theme in 1..8) {
+            val (bg, ink) = readerPaperColors(theme)
+            val contrast = themeTextContrast(ink, bg)
+            assertTrue("Theme $theme contrast $contrast too low", contrast >= 7.0f)
+        }
+
+        for (theme in listOf(1, 2, 3, 4, 6, 7, 8)) {
+            assertNotNull("Theme $theme should have a paper drawable", PaperTextures.paperDrawableRes(theme))
+            assertEquals(0f, paperTextureAlpha(theme, 0), 0f)
+            assertEquals(0.52f, paperTextureAlpha(theme, 1), 0.001f)
+            assertEquals(1.0f, paperTextureAlpha(theme, 2), 0.001f)
+        }
+        for (theme in listOf(0, 5, 9)) {
+            assertNull("Theme $theme should not map to a static paper drawable", PaperTextures.paperDrawableRes(theme))
+            assertEquals(0f, paperTextureAlpha(theme, 2), 0f)
+        }
+
+        assertEquals(0f, paperBleedAlpha(0, false, 2), 0f)
+        assertEquals(0f, paperBleedAlpha(5, true, 2), 0f)
+        assertEquals(0f, paperBleedAlpha(1, false, 0), 0f)
+        assertTrue(paperBleedAlpha(1, false, 1) > 0f)
+        assertTrue(paperBleedAlpha(1, false, 2) > paperBleedAlpha(1, false, 1))
+        assertTrue(paperBleedAlpha(3, true, 2) > paperBleedAlpha(3, true, 1))
+
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()
+        val prefs = PreferencesManager(context)
+        val backupJson = """{"preferences":{"readerTheme":"7","paperTextureStrength":"1","paperBleedThrough":"1","readerFollowSystemBrightness":"false"}}"""
+        val restored = kotlinx.coroutines.runBlocking {
+            BackupManager(context, prefs).restoreBackupJson(backupJson)
+        }
+        assertTrue(restored)
+        assertEquals(7, prefs.readerTheme)
+        assertEquals(1, prefs.paperTextureStrength)
+        assertEquals(1, prefs.paperBleedThrough)
+        assertFalse(prefs.readerFollowSystemBrightness)
     }
 
     @OptIn(ExperimentalSharedTransitionApi::class)
@@ -220,9 +279,9 @@ class ReaderBookDesignTest {
                 }
             }
         }
-        compose.waitUntil(15_000) { compose.onAllNodesWithText("CHAPTER 04").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("第 04 章").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
-        compose.onAllNodesWithText("CHAPTER 04").onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("第 04 章").onFirst().assertIsDisplayed()
         compose.onAllNodesWithText("天还未亮", substring = true).onFirst().assertIsDisplayed()
         System.getProperty("ciallo.reader.probes")?.let { path ->
             val bmp = compose.runOnIdle {

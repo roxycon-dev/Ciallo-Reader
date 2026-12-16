@@ -671,8 +671,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val orders = mapping.logicalToPhysicalOrders[next].asList()
                     val rows = repository.getChaptersByOrders(bookId, orders).associateBy { it.chapterOrder }
                     check(orders.all { it in rows })
-                    val text = orders.joinToString("") { rows.getValue(it).content }
-                    val paragraphs = spokenParagraphs(formatNovelReadingText(text, indent))
+                    // Preserve the formatting of every physical part (e.g. hidden ruby, centred poems).
+                    // Background speech uses the same projection as the reader, not a second indentation pass.
+                    val chapter = mergeChapterParts(mapping.chapters[next], orders.map(rows::getValue))
+                    val display = formatNovelReadingText(
+                        chapter.content, indent, decodeBookSpans(chapter.formatting), prefs.showRuby,
+                    )
+                    val paragraphs = spokenParagraphs(com.example.ui.reader.convertReaderChinese(display, prefs.chineseConversion))
                     if (paragraphs.isNotEmpty()) {
                         return@withContext ListeningChapter(previous.bookKey, next.toString(), title,
                             mapping.chapters[next].title, paragraphs)

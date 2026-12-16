@@ -274,10 +274,14 @@ internal object ArchiveImporter {
                         val seconds=ArchiveRows.all(sql,"reading_records").sumOf { it.getLong("durationSeconds") }
                         check(context.getSharedPreferences("novel_reader_prefs",0).edit().putLong("total_read_time_seconds",seconds).commit())
                     }
-                    val settings=JSONObject(extracted.settings.toString().replace("@FILES@",files))
+                    // Relocate only resource fields, after JSON decoding. A literal Windows
+                    // separator in encoded JSON is an escape sequence (e.g. "\f" in "\files").
+                    val settings = extracted.settings
                     settings.optJSONObject("novel_reader_prefs")?.let { values ->
-                        for(key in listOf("custom_splash_poster_uri","custom_app_background_uri","custom_font_path")) {
-                            values.optJSONObject(key)?.optString("value")?.takeUnless(::portablePath)?.let {values.remove(key)}
+                        for (key in listOf("custom_splash_poster_uri", "custom_app_background_uri", "custom_font_path")) {
+                            val item = values.optJSONObject(key) ?: continue
+                            val localPath = item.optString("value").replace("@FILES@", files)
+                            if (portablePath(localPath)) item.put("value", localPath) else values.remove(key)
                         }
                     }
                     PortableSettings.apply(context,settings,mode,bookIds)

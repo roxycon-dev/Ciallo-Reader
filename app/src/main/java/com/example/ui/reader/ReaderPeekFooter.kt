@@ -219,7 +219,7 @@ private fun Modifier.peelCorner(
                 drawPath(flap.shadow, Color.Black.copy(alpha = .10f))
                 drawPath(flap.back, paper.copy(alpha = .93f))
                 clipPath(flap.back) {
-                    page?.grain?.let { drawRect(it, alpha = page.grainOpacity * 1.5f) }
+                    page?.grain?.let { drawRect(it, alpha = (page.grainOpacity * 1.15f).coerceAtMost(1f)) }
                     drawRect(sheen)
                 }
             }

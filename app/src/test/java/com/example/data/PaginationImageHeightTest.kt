@@ -89,20 +89,16 @@ class PaginationImageHeightTest {
         assertTrue("分页应产生多页", pages.size > 1)
         assertEquals("分页不能丢字或重复", content, pages.joinToString(""))
         compose.runOnIdle {
-            // 与 rememberChapterPages 同一个 density（小图按原图尺寸显示，测量口径必须一致）
-            val densityScale = compose.activity.resources.displayMetrics.density
-            pages.forEachIndexed { index, page ->
-                val measuredHeight = NovelInlineImages.splitIntoBlocks(
-                    page, widthPx.toFloat(), heightPx.toFloat(), densityScale
-                ).sumOf { block ->
-                    when (block) {
-                        is NovelInlineImages.InlineBlock.Text -> pageTextMeasurer.measure(
-                            text = block.text,
-                            style = style,
-                            constraints = Constraints(maxWidth = widthPx)
-                        ).size.height
-                        is NovelInlineImages.InlineBlock.Image -> block.heightPx.roundToInt()
-                    }
+            pages.forEachIndexed { index, _ ->
+                val measuredHeight = com.example.ui.measuredReaderPageHeight(
+                    pages, index, pageTextMeasurer, style, widthPx)
+                // Independently verify the raw image token's display size in the same density.
+                val density = compose.activity.resources.displayMetrics.density
+                for (window in (pages as com.example.ui.ReaderPages).slices[index].blocks) {
+                    val image = window.image ?: continue
+                    val rendered = NovelInlineImages.splitIntoBlocks(image.raw, widthPx.toFloat(),
+                        heightPx.toFloat(), density).single() as NovelInlineImages.InlineBlock.Image
+                    assertEquals(rendered.heightPx.roundToInt(), window.heightPx)
                 }
                 val availableHeight = heightPx - if (index == 0) titleReservePx else 0
                 assertTrue(

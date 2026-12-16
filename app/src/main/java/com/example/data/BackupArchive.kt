@@ -27,6 +27,11 @@ internal object BackupArchive {
     internal fun safeSetting(key: String): Boolean = !Regex("(?i)(cookie|token|password|credential|secret|api.?key|pin_|salt|auth)").containsMatchIn(key)
     private val settingTypes = buildMap<String, String> {
         put(PreferencesManager.SHELF_USES_3D_VIEW, "boolean")
+        listOf("text_align_justify", "cjk_latin_auto_space", "show_ruby", "reader_follow_system_brightness")
+            .forEach { put(it, "boolean") }
+        listOf("line_height_multiplier", "paragraph_spacing_dp", "letter_spacing_em").forEach { put(it, "float") }
+        listOf("font_weight_value", "margin_vertical", "chinese_conversion", "paper_texture_strength", "paper_bleed_through")
+            .forEach { put(it, "int") }
         put(PreferencesManager.FAVORITES_USE_3D_VIEW, "boolean")
         listOf("reading_totals_reconciled_v1","first_line_indent","splash_pure_mode","auto_night_mode","blue_light_filter","preload_wifi_only","keep_screen_on","haptics_enabled","incognito_browsing_enabled","favorites_protected","multi_language_search","multi_language_online_lookup","show_overlay_header_footer","card_tweaks_migrated_v2","has_seen_onboarding","has_seen_welcome","has_configured_source","has_imported_local_book","has_imported_community_comics_v1","show_adult_sources","js_source_health_checked_v3").forEach { put(it,"boolean") }
         listOf("font_size","line_height","blue_light_alpha","tts_speed","tts_pitch","reader_brightness","card_blur_dp","card_corner_dp","card_tilt_deg","card_cam_mult","card_ripple_a","card_tint_mix","card_press_s","card_press_r","card_alpha").forEach { put(it,"float") }
@@ -142,7 +147,7 @@ internal object BackupArchive {
                         "boolean" -> editor.putBoolean(key,item.getBoolean("value"))
                         "int" -> {
                             val value=item.getInt("value")
-                            val range=when(key) { "reader_theme" -> 0..5; "page_turn_mode" -> 0..4; "screen_orientation_lock" -> 0..2; "font_family_index" -> 0..20; "app_background_mode" -> 0..1; "app_background_dim" -> 0..50; "daily_goal_minutes","rest_reminder_minutes" -> 0..1440; else -> Int.MIN_VALUE..Int.MAX_VALUE }
+                            val range=when(key) { "reader_theme" -> 0..9; "page_turn_mode" -> 0..4; "screen_orientation_lock" -> 0..2; "font_family_index" -> 0..20; "app_background_mode" -> 0..1; "app_background_dim" -> 0..50; "daily_goal_minutes","rest_reminder_minutes" -> 0..1440; else -> Int.MIN_VALUE..Int.MAX_VALUE }
                             require(value in range) { "备份设置越界: $key" }; editor.putInt(key,value)
                         }
                         "long" -> editor.putLong(key,item.getLong("value"))

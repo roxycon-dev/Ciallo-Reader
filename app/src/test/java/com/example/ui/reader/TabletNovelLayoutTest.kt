@@ -43,7 +43,7 @@ class TabletNovelLayoutTest {
     }
 
     @Test fun renderedColumnIsCappedButEdgeGestureHasFullViewport() {
-        assertEquals(82.dp, readerColumnPadding(780.dp, 16.dp))
+        assertEquals(136.dp, readerColumnPadding(780.dp, 16.dp))
         assertEquals(16.dp, readerColumnPadding(393.dp, 16.dp))
         val body = tabletNovelGripZones(paged = true)
         assertEquals(TouchAction.PREVIOUS, TouchZone.hit(body, .01f, .55f)?.tap)

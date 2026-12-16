@@ -23,8 +23,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.R
 import com.example.data.BookTextSpan
 import com.example.data.BookTextStyle
 import com.example.data.spansIn
@@ -38,7 +41,24 @@ import org.jsoup.nodes.Entities
 private const val verticalOrigin = "https://reader.ciallo.invalid/"
 private const val selectionItem = 60129
 
-private class VerticalDocument(val html: String, val images: List<String>, val text: String)
+internal data class VerticalTypography(
+    val marginHorizontal: Int = 22,
+    val marginVertical: Int = 16,
+    val paragraphSpacingDp: Float = 8f,
+    val letterSpacingEm: Float = .02f,
+    val fontWeightValue: Int = 400,
+    val fontFamilyIndex: Int = 0,
+    val customFontPath: String? = null,
+    val textAlignJustify: Boolean = true,
+    val localeTag: String = "zh-CN",
+)
+
+internal class VerticalDocument(
+    val html: String,
+    val images: List<String>,
+    val text: String,
+    val typography: VerticalTypography,
+)
 
 @Composable
 internal fun VerticalNovelBody(
@@ -64,11 +84,22 @@ internal fun VerticalNovelBody(
     modifier: Modifier = Modifier,
     tabletMeasure: Boolean = false,
     textLane: ReaderSpread? = null,
+    paperTheme: Int = 0,
+    paperTextureStrength: Int = 0,
+    paperBleedThrough: Int = 0,
+    typography: VerticalTypography = VerticalTypography(),
 ) {
     val archive = LocalIllustrationArchive.current
-    val document = remember(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure, archive) {
-        val page = verticalDocument(title, chapterNumber, text, spans, marks, mode, fontSize, lineHeight, foreground, background, tabletMeasure)
-        VerticalDocument(page.html, page.images.map { illustrationPath(it, archive) }, page.text)
+    // WebView CSS pixels match dp. Convert sp using Compose's scale curve, including
+    // Android 14's non-linear accessibility scaling, and disable a second WebView zoom.
+    val density = LocalDensity.current
+    val scaledSize = with(density) { fontSize.sp.toDp().value }
+    val scaledLeading = with(density) { lineHeight.sp.toDp().value }
+    val document = remember(title, chapterNumber, text, spans, marks, mode, scaledSize, scaledLeading, foreground,
+        background, tabletMeasure, archive, paperTheme, paperTextureStrength, paperBleedThrough, typography) {
+        val page = verticalDocument(title, chapterNumber, text, spans, marks, mode, scaledSize, scaledLeading,
+            foreground, background, tabletMeasure, paperTheme, paperTextureStrength, paperBleedThrough, typography)
+        VerticalDocument(page.html, page.images.map { illustrationPath(it, archive) }, page.text, typography)
     }
     AndroidView(
         factory = { VerticalTextView(it) },
@@ -76,6 +107,8 @@ internal fun VerticalNovelBody(
             touchBinding.onViewport(androidx.compose.ui.geometry.Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat())))
         },
         update = { view ->
+            view.paperTheme = paperTheme
+            view.paperBleedThrough = paperBleedThrough
             view.setBackgroundColor(background.toArgb())
             view.onOffset = onOffset
             view.onToggleChrome = onToggleChrome
@@ -111,6 +144,8 @@ private class VerticalTextView(context: Context) : WebView(context) {
     var onSwipeAction: (TouchAction) -> Unit = {}
     var onSelect: (ReaderTextSelection) -> Unit = {}
     var onImage: (String) -> Unit = {}
+    @Volatile var paperTheme: Int = 0
+    @Volatile var paperBleedThrough: Int = 0
     @Volatile private var document: VerticalDocument? = null
     @Volatile private var requestedUrl = ""
     private var generation = 0L
@@ -180,6 +215,7 @@ private class VerticalTextView(context: Context) : WebView(context) {
         settings.allowContentAccess = false
         settings.domStorageEnabled = false
         settings.useWideViewPort = false
+        settings.textZoom = 100
         settings.javaScriptCanOpenWindowsAutomatically = false
         settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
         setOnLongClickListener {
@@ -223,6 +259,19 @@ private class VerticalTextView(context: Context) : WebView(context) {
                 if (request.url.scheme != "https" || request.url.host != "reader.ciallo.invalid") return emptyResponse()
                 if (request.url.toString() == requestedUrl) {
                     return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(source.html.toByteArray(Charsets.UTF_8)))
+                }
+                if (request.url.toString() == verticalOrigin + "font") {
+                    return verticalFontResponse(context, source.typography) ?: emptyResponse()
+                }
+                if (request.url.path == "/paper") {
+                    val bytes = PaperTextures.paperRawBytes(context, paperTheme) ?: return emptyResponse()
+                    return WebResourceResponse("image/webp", null, ByteArrayInputStream(bytes))
+                }
+                if (request.url.path == "/bleed") {
+                    val dark = request.url.getQueryParameter("d") == "1"
+                    val strength = request.url.getQueryParameter("s")?.toIntOrNull() ?: paperBleedThrough
+                    val bytes = PaperTextures.bleedOverlayBytes(context, dark, strength) ?: return emptyResponse()
+                    return WebResourceResponse("image/png", null, ByteArrayInputStream(bytes))
                 }
                 val id = request.url.path?.removePrefix("/image/")?.toIntOrNull() ?: return emptyResponse()
                 val image = source.images.getOrNull(id) ?: return emptyResponse()
@@ -407,7 +456,34 @@ private class VerticalTextView(context: Context) : WebView(context) {
     }
 }
 
-private fun verticalDocument(
+// The only font resource is an opaque virtual URL. No path from the document,
+// query strings or book contents is ever resolved on the filesystem.
+internal fun verticalFontResponse(context: Context, type: VerticalTypography): WebResourceResponse? = runCatching {
+    val variable = android.os.Build.VERSION.SDK_INT >= 26
+    val stream = when (type.fontFamilyIndex) {
+        1 -> context.resources.openRawResource(if (variable) R.font.noto_serif_sc_variable else R.font.noto_serif_sc_regular)
+        2 -> context.resources.openRawResource(if (variable) R.font.noto_sans_sc_variable else R.font.noto_sans_sc_regular)
+        4 -> readerFontFile(context, type.customFontPath.orEmpty())?.inputStream() ?: return null
+        else -> return null
+    }.buffered()
+    try {
+        stream.mark(4)
+        val signature = java.io.DataInputStream(stream).readInt()
+        stream.reset()
+        val mime = when (signature) {
+            0x00010000 -> "font/ttf"
+            0x4f54544f -> "font/otf"
+            0x74746366 -> "font/collection"
+            else -> { stream.close(); return null }
+        }
+        WebResourceResponse(mime, null, 200, "OK", mapOf("Cache-Control" to "no-store"), stream)
+    } catch (failure: Exception) {
+        stream.close()
+        throw failure
+    }
+}.getOrNull()
+
+internal fun verticalDocument(
     title: String,
     chapterNumber: Int,
     text: String,
@@ -419,46 +495,118 @@ private fun verticalDocument(
     foreground: Color,
     background: Color,
     tabletMeasure: Boolean,
+    paperTheme: Int = 0,
+    paperTextureStrength: Int = 0,
+    paperBleedThrough: Int = 0,
+    typography: VerticalTypography = VerticalTypography(),
 ): VerticalDocument {
     val images = mutableListOf<String>()
     fun htmlColor(color: Color) = "#" + (color.toArgb() and 0xffffff).toString(16).padStart(6, '0')
     val cssMode = if (mode == "vertical-lr") mode else "vertical-rl"
+    val dark = isDarkReaderTheme(paperTheme, background)
+    val weight = (typography.fontWeightValue.coerceIn(300, 600) - if (dark) 35 else 0).coerceAtLeast(300)
+    val horizontal = typography.marginHorizontal.coerceIn(8, 48)
+    val vertical = typography.marginVertical.coerceIn(8, 40)
+    val spacing = typography.paragraphSpacingDp.coerceIn(0f, 24f)
+    val tracking = typography.letterSpacingEm.coerceIn(-.02f, .15f)
+    val family = when (typography.fontFamilyIndex) {
+        1 -> "ReaderFace,serif"
+        2, 4 -> "ReaderFace,sans-serif"
+        3 -> "monospace"
+        else -> "system-ui,sans-serif"
+    }
+    val language = when (typography.localeTag) {
+        "zh-TW", "ja-JP" -> typography.localeTag
+        else -> "zh-CN"
+    }
+    val alignment = if (typography.textAlignJustify) "justify" else "start"
+    val ink = foreground.toArgb()
+    val alpha = foreground.alpha * if (dark) .92f else 1f
+    val inkCss = "rgba(${(ink ushr 16) and 255},${(ink ushr 8) and 255},${ink and 255},$alpha)"
     val html = buildString {
-        append("<!doctype html><html><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
-        append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src https://reader.ciallo.invalid; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">")
-        append("<style>html{")
-        append("background:").append(if (background.alpha == 0f) "transparent" else htmlColor(background)).append(";color:").append(htmlColor(foreground))
-        append(";font-size:").append(fontSize.coerceIn(8f, 80f)).append("px;line-height:")
-        append(lineHeight.coerceIn(10f, 130f)).append("px;}#reader{writing-mode:").append(cssMode)
-        append(";text-orientation:mixed;}")
+        append("<!doctype html><html lang='$language'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+        append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src https://reader.ciallo.invalid; font-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">")
+        append("<style>")
+        if (family.startsWith("ReaderFace,")) {
+            append("@font-face{font-family:ReaderFace;src:url('/font');font-weight:100 900;font-display:block;}")
+        }
+        append("html{-webkit-text-size-adjust:100%;background:").append(if (background.alpha == 0f) "transparent" else htmlColor(background))
+        append(";color:").append(inkCss).append(";font-size:").append(fontSize.coerceIn(8f, 200f)).append("px;line-height:")
+        append(lineHeight.coerceIn(10f, 400f)).append("px;}#reader{writing-mode:").append(cssMode)
+        append(";text-orientation:mixed;text-combine-upright:digits 2;font-feature-settings:'vchw' 1;")
+        append("font-family:$family;font-weight:$weight;letter-spacing:${tracking}em;text-align:$alignment;line-break:strict;")
+        val hasTexture = paperTextureStrength > 0 && PaperTextures.paperDrawableRes(paperTheme) != null
+        val hasBleed = paperBleedThrough > 0 && (PaperTextures.paperDrawableRes(paperTheme) != null || paperTheme == 9)
+        if (hasBleed && hasTexture) {
+            val bleedUrl = "/bleed?d=${if (dark) 1 else 0}&s=$paperBleedThrough"
+            val paperUrl = "/paper?t=${paperTheme}_${paperTextureStrength}"
+            if (paperTextureStrength == 1) {
+                val r = (background.red * 255).toInt().coerceIn(0, 255)
+                val g = (background.green * 255).toInt().coerceIn(0, 255)
+                val b = (background.blue * 255).toInt().coerceIn(0, 255)
+                append("background-image:url('").append(bleedUrl).append("'),linear-gradient(rgba($r,$g,$b,0.48),rgba($r,$g,$b,0.48)),url('").append(paperUrl).append("');")
+                append("background-size:460px 100%,100% 100%,148px 148px;background-repeat:repeat-x,repeat,repeat;background-attachment:local,local,local;")
+            } else {
+                append("background-image:url('").append(bleedUrl).append("'),url('").append(paperUrl).append("');")
+                append("background-size:460px 100%,148px 148px;background-repeat:repeat-x,repeat;background-attachment:local,local;")
+            }
+        } else if (hasBleed) {
+            val bleedUrl = "/bleed?d=${if (dark) 1 else 0}&s=$paperBleedThrough"
+            append("background-image:url('").append(bleedUrl).append("');")
+            append("background-size:460px 100%;background-repeat:repeat-x;background-attachment:local;")
+        } else if (hasTexture) {
+            val url = "/paper?t=${paperTheme}_${paperTextureStrength}"
+            if (paperTextureStrength == 1) {
+                val r = (background.red * 255).toInt().coerceIn(0, 255)
+                val g = (background.green * 255).toInt().coerceIn(0, 255)
+                val b = (background.blue * 255).toInt().coerceIn(0, 255)
+                append("background-image:linear-gradient(rgba($r,$g,$b,0.48),rgba($r,$g,$b,0.48)),url('").append(url).append("');")
+            } else {
+                append("background-image:url('").append(url).append("');")
+            }
+            append("background-size:148px 148px;background-repeat:repeat;background-attachment:local;")
+        }
+        append("}")
         if (tabletMeasure) {
             // Limit the printed column, not the WebView or its gesture hit bounds.
-            append("#reader#reader{padding-top:max(16px,calc((100vh - 920px)/2));padding-bottom:max(16px,calc((100vh - 920px)/2));}")
+            append("#reader#reader{padding-top:max(${vertical}px,calc((100vh - 920px)/2));padding-bottom:max(${vertical}px,calc((100vh - 920px)/2));}")
         }
         append("""
             html,body{width:100%;height:100%;margin:0;overflow:hidden;}
             #reader{position:fixed;top:0;right:0;bottom:0;left:0;overflow-x:auto;overflow-y:hidden;
-                box-sizing:border-box;padding:16px 14px;font-family:serif;scrollbar-width:none;}
+                box-sizing:border-box;padding:${vertical}px ${horizontal}px;scrollbar-width:none;}
             #reader::-webkit-scrollbar{display:none;}
-            h1{font-size:22px;line-height:1.4;margin:0 14px 0 26px;font-weight:700;}
+            h1{font-size:1.32em;line-height:1.35;margin:0 14px 0 26px;font-weight:700;text-align:start;}
             h1 small{display:block;font:500 10px/1.5 sans-serif;letter-spacing:1.4px;
                 font-variant-numeric:tabular-nums lining-nums;opacity:.69;margin-block-end:4px;}
             h1:after{content:'◆';display:block;font-size:6px;line-height:1;opacity:.65;
                 padding-inline-start:34px;background:linear-gradient(currentColor,currentColor) center top / 1px 28px no-repeat;}
-            p{margin:0 0.35em;white-space:pre-wrap;overflow-wrap:anywhere;}
+            p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;}
+            p+p{margin-block-start:${spacing}px;}
+            .digits{text-combine-upright:all;}
+            .quoted{border-inline-start:2px solid currentColor;padding-inline-start:1em;
+                border-inline-start-color:rgba(${(ink ushr 16) and 255},${(ink ushr 8) and 255},${ink and 255},.26);}
+            .center{text-align:center;}.end{text-align:end;}
             .spoken{background:rgba(92,172,151,.22)}
-            img{max-height:82vh;max-width:86vw;object-fit:contain;margin:0 8px;}
+            img{max-height:82vh;max-width:86vw;object-fit:contain;margin:0 10px;}
             """.trimIndent())
         append("</style></head><body><main id='reader'>")
         if (title.isNotBlank()) {
-            append("<h1><small>").append(chapterEyebrow(chapterNumber)).append("</small>")
-                .append(escapeReaderHtml(title)).append("</h1>")
+            append("<h1>")
+            val label = chapterEyebrow(chapterNumber, title)
+            if (label.isNotEmpty()) append("<small>").append(label).append("</small>")
+            append(escapeReaderHtml(title)).append("</h1>")
         }
         var lineStart = 0
         for (line in text.split('\n')) {
             val lineEnd = lineStart + line.length
             if (line.isNotBlank()) {
-                append("<p data-start='").append(lineStart).append("' data-end='").append(lineEnd).append("'>")
+                val flags = spansIn(spans, lineStart, lineEnd).firstOrNull()?.style ?: 0
+                append("<p class='")
+                if (flags and BookTextStyle.Quote != 0) append("quoted ")
+                if (flags and BookTextStyle.AlignCenter != 0) append("center")
+                if (flags and BookTextStyle.AlignEnd != 0) append("end")
+                append("' data-start='").append(lineStart).append("' data-end='").append(lineEnd).append("'>")
                 var offset = lineStart
                 for (block in NovelInlineImages.splitIntoBlocks(line, 10_000f, 10_000f)) {
                     when (block) {
@@ -474,16 +622,29 @@ private fun verticalDocument(
                                 boundaries.add(maxOf(offset, mark.start))
                                 boundaries.add(minOf(offset + block.text.length, mark.end))
                             }
+                            // Chromium does not consistently support the CSS digits keyword.
+                            // Keep each 1–2 digit cluster a plain text node with its original offset.
+                            for (run in digitRuns.findAll(block.text)) {
+                                if (run.value.length <= 2) {
+                                    boundaries.add(offset + run.range.first)
+                                    boundaries.add(offset + run.range.last + 1)
+                                }
+                            }
+                            var styleIndex = 0
                             boundaries.zipWithNext().forEach { (start, end) ->
-                                val style = styles.firstOrNull { it.start <= start && it.end > start }?.style ?: 0
+                                while (styleIndex < styles.size && styles[styleIndex].end <= start) styleIndex++
+                                val style = styles.getOrNull(styleIndex)?.takeIf { it.start <= start }?.style ?: 0
                                 val mark = visibleMarks.lastOrNull { it.start <= start && it.end > start }
-                                append("<span data-offset='").append(start).append("' style='")
+                                val fragment = block.text.substring(start - offset, end - offset)
+                                append("<span")
+                                if (fragment.length <= 2 && fragment.all { it in '0'..'9' }) append(" class='digits'")
+                                append(" data-offset='").append(start).append("' style='")
                                 append(verticalCss(style))
                                 if (mark != null) {
-                                    if (mark.underline) append("text-decoration:underline;")
+                                    if (mark.underline) append("text-decoration:underline;text-underline-offset:2px;")
                                     else append("background:").append(htmlColor(mark.color.copy(alpha = 1f))).append("44;")
                                 }
-                                append("'>").append(escapeReaderHtml(block.text.substring(start - offset, end - offset))).append("</span>")
+                                append("'>").append(escapeReaderHtml(fragment)).append("</span>")
                             }
                         }
                         is NovelInlineImages.InlineBlock.Image -> {
@@ -501,13 +662,17 @@ private fun verticalDocument(
         }
         append("</main><script>").append(verticalScript).append("</script></body></html>")
     }
-    return VerticalDocument(html, images, text)
+    return VerticalDocument(html, images, text, typography)
 }
+
+private val digitRuns = Regex("[0-9]+")
 
 private fun verticalCss(flags: Int): String = buildString {
     with(BookTextStyle) {
         if (flags and Bold != 0) append("font-weight:bold;")
-        if (flags and (Italic or Quote) != 0) append("font-style:italic;")
+        if (flags and Quote != 0) append("font-family:serif;font-size:.94em;opacity:.78;")
+        else if (flags and Italic != 0) append("font-style:italic;")
+        if (flags and Ruby != 0) append("font-size:.75em;")
         if (flags and (Code or Table) != 0) append("font-family:monospace;")
         if (flags and Heading != 0) append("font-size:1.18em;")
         if (flags and Super != 0) append("vertical-align:super;font-size:.75em;")
@@ -551,7 +716,8 @@ private val verticalScript = """
         range.setStart(part.firstChild, index);
         range.setEnd(part.firstChild, index + 1);
         const r = range.getBoundingClientRect();
-        reader.scrollLeft += rightFirst ? r.right - reader.clientWidth + 14 : r.left - 14;
+        const box = reader.getBoundingClientRect(), pad = parseFloat(getComputedStyle(reader).paddingLeft);
+        reader.scrollLeft += rightFirst ? r.right - box.right + pad : r.left - box.left - pad;
       } else { node.scrollIntoView({block:'start',inline:'start'}); }
     }
     function absoluteOffset(node, offset) {
@@ -562,8 +728,11 @@ private val verticalScript = """
       return +part.dataset.offset + range.toString().length;
     }
     function currentOffset() {
-      const x = rightFirst ? reader.clientWidth - 28 : 28;
-      for (const y of [24, 52, 96, reader.clientHeight / 2]) {
+      const box = reader.getBoundingClientRect(), style = getComputedStyle(reader);
+      const inset = parseFloat(style.paddingLeft) + parseFloat(style.lineHeight) / 2;
+      const x = rightFirst ? box.right - inset : box.left + inset;
+      const top = box.top + parseFloat(style.paddingTop);
+      for (const y of [top + 4, top + 28, top + 68, box.top + reader.clientHeight / 2]) {
         const range = document.caretRangeFromPoint(x,y);
         const at = range ? absoluteOffset(range.startContainer,range.startOffset) : -1;
         if (at >= 0) return at;

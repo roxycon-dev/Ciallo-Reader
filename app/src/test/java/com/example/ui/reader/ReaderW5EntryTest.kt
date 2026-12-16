@@ -82,7 +82,7 @@ class ReaderW5EntryTest {
 
     private fun chapter(n: Int) {
         compose.waitUntil(15_000) {
-            compose.onAllNodesWithText("CHAPTER 0$n").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("第 0$n 章").fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitForIdle()
     }
@@ -104,7 +104,7 @@ class ReaderW5EntryTest {
         hud()
         action("快速翻页").assertIsDisplayed().performClick()
         assertEquals(root, cylinder.assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
-        compose.onNodeWithText("CHAPTER 01").assertDoesNotExist()
+        compose.onNodeWithText("第 01 章").assertDoesNotExist()
         back()
         cylinder.assertDoesNotExist()
         action("排版设置").assertDoesNotExist()

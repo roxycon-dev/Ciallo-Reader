@@ -8,6 +8,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import com.example.data.BookTextStyle
+import com.example.data.spansIn
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -35,12 +38,13 @@ internal fun ContinuousNovelBody(
     onImage: ((String) -> Unit)?, onSelect: ((ReaderTextSelection) -> Unit)?,
     modifier: Modifier = Modifier,
     textLane: ReaderSpread? = null,
+    paper: NovelPaper? = null,
 ) {
     val active = window.active
     val rail = window.rail
     val interactive = onChapter != null
     if (interactive) {
-        SideEffect { scroll.bind(rail, restored) }
+        SideEffect { scroll.bind(rail, restored, window.current) }
         val move by rememberUpdatedState(onChapter)
         LaunchedEffect(scroll, rail) {
             snapshotFlow { scroll.visibleKey() to scroll.list.layoutInfo.totalItemsCount }
@@ -54,7 +58,10 @@ internal fun ContinuousNovelBody(
         }
     }
     val density = LocalDensity.current
-    BoxWithConstraints(modifier) {
+    val paperModifier = if (paper != null) {
+        Modifier.novelPaper(paper, spineSide = PaperSpineSide.Auto, scrollOffsetY = { scroll.value.toFloat() })
+    } else Modifier
+    BoxWithConstraints(modifier.then(paperModifier)) {
         val viewport = constraints.maxHeight
         val ltr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
         val padding = if (textLane == null) PaddingValues(horizontal = readerColumnPadding(maxWidth, margin.dp))
@@ -80,7 +87,7 @@ internal fun ContinuousNovelBody(
                 val id = section.chapter
                 val focused = id == active
                 item(key = section.key(0), contentType = "opening") {
-                    Column(Modifier.fillMaxWidth().padding(top = DesignTokens.SpaceLg)) {
+                    Column(Modifier.fillMaxWidth().padding(top = chapter.marginVertical.dp)) {
                         chapter.opening?.let { ChapterOpeningHeader(it) }
                     }
                 }
@@ -90,9 +97,11 @@ internal fun ContinuousNovelBody(
                     contentType = { if (chapter.blocks[it].raw is NovelInlineImages.InlineBlock.Text) "text" else "image" },
                 ) { index ->
                     val item = chapter.blocks[index]
+                    val spacing = with(density) { item.afterPx.toDp() }
                     when (val block = item.raw) {
                         is NovelInlineImages.InlineBlock.Image -> {
-                            Box(Modifier.fillMaxWidth().height(with(density) { item.heightPx.toDp() }).clipToBounds()) {
+                            Box(Modifier.fillMaxWidth().padding(bottom = spacing)
+                                .height(with(density) { (item.heightPx - item.afterPx).toDp() }).clipToBounds()) {
                                 NovelInlineImage(path = block.path,
                                     onTap = { onImage?.invoke(block.path) }, enabled = interactive)
                             }
@@ -103,7 +112,7 @@ internal fun ContinuousNovelBody(
                                 spans = chapter.spans, marks = marks[id].orEmpty(),
                                 spoken = if (focused) spoken else null, spokenColor = spokenColor,
                                 query = if (focused && index == searchBlock) query else null,
-                                searchStyle = searchStyle,
+                                searchStyle = searchStyle, body = body, gap = chapter.gap, autoSpace = chapter.autoSpace,
                             )
                             DisposableEffect(chapter, index) {
                                 onDispose { chapter.mounted.remove(index) }
@@ -111,7 +120,10 @@ internal fun ContinuousNovelBody(
                             BasicText(
                                 text = annotated, style = body,
                                 onTextLayout = { chapter.mounted[index] = it },
-                                modifier = Modifier.fillMaxWidth().readerTextLongPress(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
+                                    .readerMarkLines(marks[id].orEmpty(), item.offset, item.text.length) { chapter.mounted[index] }
+                                    .scrollQuoteRules(chapter, index, body.color)
+                                    .readerTextLongPress(
                                     item.text, item.offset, { chapter.mounted[index] },
                                     onSelect?.let { select ->
                                         { selected -> select(selected.copy(sourceChapter = id)) }
@@ -155,5 +167,31 @@ private fun ChapterRibbon(final: Boolean, ink: Color) {
     ) {
         if (final) BasicText(tr("全书完"),
             style = TextStyle(fontFamily = AppFonts.Serif, fontSize = 11.sp, color = tint))
+    }
+}
+
+private fun Modifier.scrollQuoteRules(chapter: ContinuousChapter, index: Int, color: Color): Modifier {
+    if (chapter.spans.isEmpty() || color == Color.Unspecified) return this
+    val item = chapter.blocks[index]
+    val end = item.offset + item.text.length
+    if (spansIn(chapter.spans, item.offset, end).none { it.style and BookTextStyle.Quote != 0 }) return this
+    return drawWithCache {
+        val layout = chapter.mounted[index]
+        val lines = sortedSetOf<Int>()
+        if (layout != null) for (span in spansIn(chapter.spans, item.offset, end)) {
+            if (span.style and BookTextStyle.Quote == 0) continue
+            val from = (span.start - item.offset).coerceAtLeast(0)
+            val to = (span.end - item.offset).coerceAtMost(item.text.length)
+            if (to <= from) continue
+            for (i in layout.getLineForOffset(from)..layout.getLineForOffset(to - 1)) lines.add(i)
+        }
+        val x = 2.dp.toPx()
+        val muted = color.copy(alpha = color.alpha * .26f)
+        onDrawBehind {
+            if (layout != null) for (i in lines) {
+                if (item.text.getOrNull(layout.getLineStart(i)) == '\n') continue
+                drawLine(muted, Offset(x, layout.getLineTop(i)), Offset(x, layout.getLineBottom(i)), x)
+            }
+        }
     }
 }

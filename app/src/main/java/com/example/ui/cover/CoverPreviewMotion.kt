@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.graphics.Typeface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -17,10 +16,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.RESTING_VOLUME_POSE
+import com.example.ui.wenku.ShelfContactShadow
 import com.example.ui.wenku.ShelfVolumeArt
+import com.example.ui.wenku.harmonizeSpineColor
 import com.example.ui.wenku.ShelfVolumePose
 import com.example.ui.wenku.WenkuMotion
-import com.example.ui.wenku.inkOn
+import com.example.ui.wenku.ShelfVolumeArtist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -118,7 +119,7 @@ internal fun coverPreviewPose(
     )
 }
 
-/** Local preview shadows only. No changes to the bookshelf's shared painter or frame pacing. */
+/** Preserve the 2D card wash while the same contact shadow as the shelf grows with depth. */
 internal class CoverPreviewShadows(private val art: ShelfVolumeArt, wash: Color) {
     private val shadow = PaperCrystal.coverShadow(wash).toArgb()
     private val shadowSize = art.coverWidth * .67f
@@ -128,13 +129,7 @@ internal class CoverPreviewShadows(private val art: ShelfVolumeArt, wash: Color)
             colorAlpha(shadow, .29f), colorAlpha(shadow, 0f), Shader.TileMode.CLAMP,
         )
     }
-    private val floorPath = Path()
-    private val floorMatrix = Matrix()
-    private val floorGradient = LinearGradient(
-        1f, 0f, 0f, 1f, colorAlpha(art.palette.floorInk, .23f),
-        colorAlpha(art.palette.floorInk, 0f), Shader.TileMode.CLAMP,
-    )
-    private val floorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = floorGradient }
+    private val contact = ShelfContactShadow()
     private val creaseMatrix = Matrix()
     private val creaseValues = FloatArray(9).apply { this[4] = 1f; this[8] = 1f }
     private val creasePath = Path()
@@ -163,28 +158,8 @@ internal class CoverPreviewShadows(private val art: ShelfVolumeArt, wash: Color)
             canvas.drawCircle(0f, 0f, shadowSize, cardPaint)
             canvas.restoreToCount(saved)
         }
-        if (morph > 0f) {
-            // The bookshelf's six-point ink footprint, using the actual live book base and
-            // the same muted palette. The length and opacity grow together with the spine.
-            val saved = canvas.save()
-            canvas.translate(pose.ox, y)
-            val tail = 10f * art.unit * morph
-            val frontY = thickness * pose.skew + 1.4f * art.unit * morph
-            floorPath.rewind()
-            floorPath.moveTo(0f, 0f)
-            floorPath.lineTo(thickness, frontY)
-            floorPath.lineTo(thickness + dx, frontY + dy)
-            floorPath.lineTo(dx, dy)
-            floorPath.lineTo(dx - tail, dy + tail)
-            floorPath.lineTo(-tail, tail)
-            floorPath.close()
-            floorMatrix.setScale(dx + thickness + tail, maxOf(tail - dy, 1f))
-            floorMatrix.postTranslate(-tail, dy)
-            floorGradient.setLocalMatrix(floorMatrix)
-            floorPaint.alpha = (255 * morph).roundToInt()
-            canvas.drawPath(floorPath, floorPaint)
-            canvas.restoreToCount(saved)
-        }
+        contact.draw(canvas, art.palette, pose.ox, y, thickness, pose.skew, dx, dy,
+            lift = 0f, ink = morph.coerceIn(0f, 1f))
     }
 
     fun drawFlatCrease(canvas: Canvas, pose: ShelfVolumePose, flat: Float) {
@@ -210,69 +185,26 @@ internal class CoverPreviewShadows(private val art: ShelfVolumeArt, wash: Color)
         (color and 0x00FFFFFF) or ((alpha * 255).roundToInt() shl 24)
 }
 
-/** Vertical preview lettering, revealed continuously with the same spine coordinate matrix. */
+/** Keep the editor’s local clipping and gesture clock, but use the rail's exact type and emboss. */
 internal class CoverPreviewLettering(private val art: ShelfVolumeArt) {
-    private val palette = art.palette
-    private val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.MONOSPACE
-        color = inkOn(art.tint)
-        textSize = minOf(palette.codeSize, art.thickness * .69f)
-        textAlign = Paint.Align.CENTER
-    }
-    private val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.DEFAULT_BOLD
-        color = inkOn(art.tint)
-        textSize = minOf(palette.titleSize, art.thickness * .63f)
-        textAlign = Paint.Align.CENTER
-    }
-    private val line = title.textSize * 1.13f
-    private val lineBaseline = -(title.ascent() + title.descent()) * .5f
-    private val numberBaseline = palette.codeLine - (number.ascent() + number.descent()) * .5f
-    private val runs = art.runs.map { run ->
-        run to if (run.latin) maxOf(line, title.measureText(run.text) + art.unit) else line
-    }
+    private val spine = harmonizeSpineColor(art.tint, art.palette.isDark)
     private val matrix = Matrix()
     private val values = FloatArray(9).apply { this[0] = 1f; this[4] = 1f; this[8] = 1f }
 
-    fun draw(canvas: Canvas, pose: ShelfVolumePose) {
-        if (pose.detail <= .002f) return
-        val spine = art.thickness * pose.thicknessScale
-        val available = ((pose.thicknessScale - .38f) / .62f).coerceIn(0f, 1f)
-        val alpha = (225f * pose.detail * available).roundToInt()
-        if (alpha == 0) return
+    fun draw(canvas: Canvas, pose: ShelfVolumePose, artist: ShelfVolumeArtist) {
+        val available = ((pose.thicknessScale - .32f) / .68f).coerceIn(0f, 1f)
+        val reveal = available * available * (3f - 2f * available)
+        val alpha = pose.alpha * (pose.detail + .15f).coerceAtMost(1f) * reveal
+        if (alpha <= 0f) return
+        val thickness = art.thickness * pose.thicknessScale
         values[2] = pose.ox
         values[3] = pose.skew
         values[5] = pose.oy + art.topInset
         matrix.setValues(values)
         val saved = canvas.save()
         canvas.concat(matrix)
-        canvas.clipRect(0f, 0f, spine, art.body)
-        val centerX = spine * .5f
-        number.alpha = alpha
-        title.alpha = alpha
-        canvas.drawText(art.number, centerX, numberBaseline, number)
-        var top = palette.codeLine * 1.8f + palette.gapAfterNumber
-        val bottom = art.body - palette.spinePadV
-        var truncated = art.truncated
-        for ((run, extent) in runs) {
-            if (top + extent > bottom - line) {
-                truncated = true
-                break
-            }
-            val centerY = top + extent * .5f
-            if (run.latin) {
-                val rotate = canvas.save()
-                canvas.rotate(90f, centerX, centerY)
-                canvas.drawText(run.text, centerX, centerY + lineBaseline, title)
-                canvas.restoreToCount(rotate)
-            } else {
-                canvas.drawText(run.text, centerX, centerY + lineBaseline, title)
-            }
-            top += extent
-        }
-        if (truncated && top + line <= bottom) {
-            canvas.drawText("·", centerX, top + line * .5f + lineBaseline, title)
-        }
+        canvas.clipRect(0f, 0f, thickness, art.body)
+        artist.drawLettering(canvas, art, spine, thickness, alpha)
         canvas.restoreToCount(saved)
     }
 }
