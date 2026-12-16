@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.7.8 release notes (297)](docs/release-1.7.8-2026-12-17.md) · Novel layout, paper, and a 3D hardcover shelf.
+
 [1.7.7.1 hotfix notes (296)](docs/release-1.7.7.1-2026-12-16.md) · Cover preview, crop navigation, and favorite artwork.
 
 [1.7.7 release notes (295)](docs/release-1.7.7-2026-12-16.md) · Custom shelf and favorite covers, 2D/3D previews, and backup support.
