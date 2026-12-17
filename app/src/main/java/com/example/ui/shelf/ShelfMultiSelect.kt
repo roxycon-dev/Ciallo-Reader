@@ -91,6 +91,9 @@ class ShelfSelectionState {
         private set
 
     /** 正在被拖拽的 key（被长按的那本在最上层） */
+    internal var workImpact by mutableStateOf(0L)
+    internal var pickup = Offset.Unspecified
+    internal var lastPose: ShelfDragPose? = null
     internal var onDragStarted: (List<String>) -> Unit = {}
     var dragging: List<String> by mutableStateOf(emptyList())
         private set
@@ -424,6 +427,9 @@ class ShelfSelectionState {
         // 被长按的那本放最上层
         val rest = selected.filter { it != picked }
         dragging = listOf(picked) + rest
+        workImpact = 0L
+        pickup = at
+        lastPose = null
         onDragStarted(dragging)
         pointer = at
         rootPointer = Offset.Unspecified
@@ -545,6 +551,8 @@ class ShelfGestureSink {
     var onTap: (String) -> Unit = {}
 }
 
+internal const val DROP_WORK = "drop::work"
+
 class DropSink {
     /**
      * @param target 命中的放置目标（null = 落在无效区域，要回弹归位）
@@ -595,8 +603,10 @@ internal fun Modifier.shelfGestures(
     // 所以在宿主协程（pointerInput 作用域）里先把 Job 取出来备用。
     val hostJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
     awaitEachGesture {
-        if (!sink.enabled()) return@awaitEachGesture
+        // Always suspend for DOWN first; an early return with all pointers up
+        // would spin inside awaitEachGesture while a landing is active.
         val down = awaitFirstDown(requireUnconsumed = false)
+        if (!sink.enabled()) return@awaitEachGesture
         // Interactive overlays/children own their downs. The grid's scrolling still
         // does not consume the initial down, so long press remains available.
         if (down.isConsumed) return@awaitEachGesture
@@ -747,11 +757,20 @@ internal fun Modifier.shelfGestures(
                 val items = state.dragging
                 val placed = exactTarget == null && dropSink.tryWorkDrop(items, release + sink.hostOffset())
                 state.endDrag()
-                if (placed) state.exitSelection()
+                if (placed) {
+                    state.exitSelection()
+                    // Emit after exitSelection: it clears any previous in-flight masks.
+                    dropSink.emit(DROP_WORK, items, release)
+                }
                 else dropSink.emit(exactTarget, items, if (release == Offset.Unspecified) Offset.Zero else release)
             }
         } finally {
-            if (state.phase == ShelfPhase.DRAGGING) state.cancelDrag()
+            if (state.phase == ShelfPhase.DRAGGING) {
+                val release = state.pointer
+                val items = state.dragging
+                state.cancelDrag()
+                if (hostJob?.isActive == true) dropSink.emit(null, items, release)
+            }
         }
     }
 }

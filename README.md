@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.7.9.3 更新说明（302）](docs/release-1.7.9.3-2026-12-17.md)：修复分类误删与拖拽瞬移。
+
 [1.7.9.2 更新说明（301）](docs/release-1.7.9.2-2026-12-17.md)：作品手排、手机收藏管理、从当前分类移除。
 
 [1.7.9.1 热修说明（300）](docs/release-1.7.9.1-2026-12-17.md)：分类管理、行内编辑与拖拽排序。

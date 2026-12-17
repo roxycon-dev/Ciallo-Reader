@@ -164,7 +164,13 @@ fun isFavShelfKey(key: String) = key.startsWith(SHELF_KEY_FAV_PREFIX)
  * 松手之后的"飞行"：UI 层据此把幽灵卡从松手点送到目的地，业务回调与动画并行。
  * 状态机本身只管选中/阶段，动画数据不进状态机（保持可单测）。
  */
+internal data class ShelfDragPose(
+    val center: Offset, val width: Float, val height: Float, val scale: Float, val rotation: Float, val shadow: Float,
+)
+
 enum class DragFlightKind {
+    /** A real landing in the previewed slot, not a category move or cancellation. */
+    WORK,
     /** 吸入分类 / 新建：飞向 chip，缩没 + 目标 chip 果冻回弹 */
     MOVE,
 
@@ -204,6 +210,9 @@ data class DragFlight(
      */
     val settleTo: Float = 1f,
     val landingTarget: String? = null,
+    val startSize: androidx.compose.ui.geometry.Size? = null,
+    val startScale: Float = 1.08f,
+    val startShadow: Float = 20f,
 )
 
 /** 多选态下条目左上角的圆形勾选框。 */
@@ -561,7 +570,7 @@ fun ShelfSelectionHost(
     content: @Composable (itemBounds: @Composable (String) -> Modifier) -> Unit,
 ) {
     val haptics = rememberAppHaptics()
-    val reduceMotion = LocalReduceMotion.current
+    val reduceMotion = com.example.ui.wenku.rememberWenkuAccessibility().reduceMotion
     val posture = rememberWindowPosture()
     val tablet = posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.TABLET_PORTRAIT || posture == WindowPosture.FOLDABLE_HINGE
     val density = LocalDensity.current
@@ -618,7 +627,8 @@ fun ShelfSelectionHost(
         } else false
     }
     dropSink.onDrop = { target, items, release ->
-        val from = Offset(release.x, release.y - ghostLiftPx)
+        val pose = state.lastPose
+        val from = pose?.center ?: Offset(release.x, release.y - ghostLiftPx)
         val picked = items.firstOrNull()
         // 归位落点必须用**封面**矩形：整卡矩形含书名那一行，中心比封面低，
         // 用它会让书飞到比原位低半张封面的地方，动画结束瞬间再"瞬移"上来。
@@ -633,7 +643,7 @@ fun ShelfSelectionHost(
             // ⇒ 上一批条目永远留在 flyingHome 里（alpha 恒为 0）= 书凭空消失。
             // 所以起飞前先把上一批交班掉。
             if (pendingFlight != null) {
-                state.endReturnFlight()
+                if (kind == DragFlightKind.MOVE) state.endReturnFlight()
                 pendingFlight = null
             }
             state.pulseTarget = null
@@ -647,8 +657,11 @@ fun ShelfSelectionHost(
                 origin = origin,
                 origins = origins,
                 // 接住松手瞬间的倾角，起飞才不会硬摆正
-                fromRotation = if (kind == DragFlightKind.MOVE) 0f else state.ghostTilt,
-                settleTo = if (kind == DragFlightKind.MOVE) {
+                fromRotation = pose?.rotation ?: state.ghostTilt,
+                startSize = pose?.let { androidx.compose.ui.geometry.Size(it.width, it.height) },
+                startScale = pose?.scale ?: 1f,
+                startShadow = pose?.shadow ?: 0f,
+                settleTo = if (kind == DragFlightKind.MOVE || kind == DragFlightKind.WORK) {
                     1f
                 } else {
                     com.example.ui.feedback.AppMotion.SELECTED_SCALE
@@ -657,6 +670,10 @@ fun ShelfSelectionHost(
         }
 
         when {
+            target == DROP_WORK -> if (!reduceMotion) {
+                state.beginReturnFlight(items)
+                launch(DragFlightKind.WORK, home, originRect)
+            }
             // ① 落在非放置区：弹回原位（保持选中）
             target == null -> {
                 haptics.perform(HapticKind.LIGHT)
@@ -780,7 +797,7 @@ fun ShelfSelectionHost(
     gestureSink.hostTop = { hostTop }
     gestureSink.hostBottom = { hostBottom }
     gestureSink.haptic = { haptics.perform(it) }
-    gestureSink.enabled = { gesturesEnabled }
+    gestureSink.enabled = { gesturesEnabled && pendingFlight?.kind != DragFlightKind.WORK }
     gestureSink.onTap = onTapItem
 
     Box(
@@ -874,6 +891,7 @@ fun ShelfSelectionHost(
                 state = state,
                 coverOf = coverOf,
                 reduceMotion = reduceMotion,
+                pickupCenter = localRect(state.coverRect(state.dragging.first()))?.center,
                 ghostSize = pickedSize?.let {
                      if (!tablet) it else {
                          val scale = shelfGhostScale(it.width, it.height, density.density)
@@ -903,6 +921,8 @@ fun ShelfSelectionHost(
                 // 快照算出来的落点会和书最终停的位置差一截（用户说的"完全不对齐"）。
                 liveOrigin = { key -> localRect(state.coverRect(key)) },
                 onLanding = {
+                    if (flight.kind == DragFlightKind.WORK && pendingFlight?.id == flight.id)
+                        state.workImpact = flight.id
                     val target = flight.landingTarget
                     if (!reduceMotion && pendingFlight?.id == flight.id && target != null && target in aliveTargets) {
                         state.pulseTarget = target to flight.id
@@ -975,6 +995,7 @@ private fun DragStack(
     state: ShelfSelectionState,
     coverOf: @Composable (String) -> Unit,
     reduceMotion: Boolean,
+    pickupCenter: Offset?,
     ghostSize: androidx.compose.ui.geometry.Size? = null,
 ) {
     val density = LocalDensity.current
@@ -984,14 +1005,16 @@ private fun DragStack(
 
     // 幽灵卡尺寸 = 真实封面尺寸（随列数变化），拿不到时退回 104x132dp。
     // 必须跟归位动画用同一套尺寸，否则松手瞬间会"换一张卡"，出现明显的尺寸跳变。
-    val ghostW = ghostSize?.width ?: with(density) { 104.dp.toPx() }
-    val ghostH = ghostSize?.height ?: with(density) { 132.dp.toPx() }
+    // Freeze pickup dimensions across the rail-to-grid exchange.
+    val initialSize = remember { ghostSize }
+    val ghostW = initialSize?.width ?: with(density) { 104.dp.toPx() }
+    val ghostH = initialSize?.height ?: with(density) { 132.dp.toPx() }
 
     // 拿起：1.0 → 1.08（阻尼偏低，带一次很轻的过冲，像"吸附到手指上"）
     var lifted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { lifted = true }
     val lift by animateFloatAsState(
-        targetValue = if (lifted) 1.08f else 1f,
+        targetValue = if (lifted && !reduceMotion) 1.08f else 1f,
         animationSpec = if (reduceMotion) tween(80) else AppMotion.springLift,
         label = "drag_lift",
     )
@@ -1003,7 +1026,8 @@ private fun DragStack(
 
     // 惯性倾斜：横向移动越快倾角越大，停手自动回正（iOS 拖图标的手感）
     var tiltTarget by remember { mutableStateOf(0f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
         var last = state.pointer.x
         while (true) {
             delay(48)
@@ -1020,7 +1044,13 @@ private fun DragStack(
     )
     // 把当前倾角回写给状态机：松手后的飞行动画要接住这个角度当起始值，
     // 否则幽灵卡会在起飞那一刻硬生生摆正一下。
-    androidx.compose.runtime.SideEffect { state.ghostTilt = tilt }
+    val hover = Offset(0f, with(density) { 10.dp.toPx() })
+    val pickupDelta = remember { (pickupCenter ?: state.pickup) - state.pickup + hover }
+    val center = pointer - hover + pickupDelta * if (reduceMotion) 0f else (1f - elevation / 20f)
+    androidx.compose.runtime.SideEffect {
+        state.ghostTilt = tilt
+        state.lastPose = ShelfDragPose(center, ghostW, ghostH, lift, tilt, elevation)
+    }
 
     val visible = list.take(3)
     // 倒序绘制：被长按的那本（index 0）压在最上层
@@ -1042,8 +1072,8 @@ private fun DragStack(
                     IntOffset(
                         // 幽灵卡中心比手指高 10dp（与 DragFlightLayer 的 ghostLiftPx 一致），
                         // 封面才不会被手指挡住。
-                        (pointer.x - ghostW / 2f + stackOffsetX).toInt(),
-                        (pointer.y - ghostH / 2f - with(density) { 10.dp.toPx() } + stackOffsetY).toInt(),
+                        (center.x - ghostW / 2f + stackOffsetX).toInt(),
+                        (center.y - ghostH / 2f + stackOffsetY).toInt(),
                     )
                 }
                 .graphicsLayer {
@@ -1053,6 +1083,7 @@ private fun DragStack(
                     alpha = if (index == 0) 1f else 0.94f
                     shadowElevation = elevation
                 }
+                .testTag("shelf_lift_$index")
                 .size(width = with(density) { ghostW.toDp() }, height = with(density) { ghostH.toDp() })
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surface),
@@ -1119,7 +1150,7 @@ private fun DragFlightLayer(
             val spec = if (returning) AppMotion.springReturn else tween<Float>(AppMotion.DROP_MS, easing = AppMotion.easeSuckIn)
             progress.animateTo(1f, spec) {
                 // Fire on actual contact even at non-standard Android animator scales.
-                if (!returning && !landed && value >= .83f) {
+                if (!landed && ((!returning && value >= .83f) || (flight.kind == DragFlightKind.WORK && value >= .88f))) {
                     landed = true
                     land()
                 }
@@ -1132,7 +1163,7 @@ private fun DragFlightLayer(
     // 归位的缩放收敛：拿起时的 1.08 → 卡片真实缩放（选中态是 0.94）。
     // ⚠️ 收到 1.0 的话，落位瞬间幽灵卡比真实卡片大一圈，看着就是"没对齐"。
     val settle by animateFloatAsState(
-        targetValue = if (started) flight.settleTo else 1.08f,
+        targetValue = if (started) flight.settleTo else flight.startScale,
         animationSpec = if (reduceMotion) tween(120) else AppMotion.springSettle,
         label = "flight_scale",
     )
@@ -1144,12 +1175,12 @@ private fun DragFlightLayer(
     )
 
     val pClamped = p.coerceIn(0f, 1f)
-    val scale = if (returning) settle else 1.08f * (1f - 0.86f * pClamped)
+    val scale = if (returning) settle else flight.startScale * (1f - 0.86f * pClamped)
     // ⚠️ 归位结束前 alpha 一直保持 1：幽灵卡必须完整飞到落点再消失。
     // 之前这里在最后阶段淡出，而真实卡片又已经提前显形，
     // 于是落位前有一小段「两个半透明的书叠在一起」，非常脏。
     val alpha = if (returning) 1f else 1f - ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)
-    val elevation = if (returning) 20f * (1f - pClamped) else 12f
+    val elevation = flight.startShadow * (1f - pClamped)
 
     // 抛物线：起飞和落地都更"有曲线"，不是一条直线
     val arcPx = with(density) { (if (returning) 26.dp else 34.dp).toPx() }
@@ -1161,7 +1192,7 @@ private fun DragFlightLayer(
     // 于是"按住时是一摞、松手瞬间塌成一本"，用户明确反馈割裂感很强。
     // 现在按条目逐个画：起点沿用松手瞬间那一摞的扇形偏移（接住手上的样子），
     // 终点是**这一本自己**的原位，落位时各自的景深/旋转/透明度一起收敛回真实卡片。
-    val ghosts = flight.items.take(4)
+    val ghosts = flight.items.take(3)
     val stackStepX = with(density) { 10.dp.toPx() }
     val stackStepY = with(density) { 6.dp.toPx() }
 
@@ -1203,8 +1234,9 @@ private fun DragFlightLayer(
         val nativeH = target?.height ?: with(density) { 132.dp.toPx() }
         val initialSize = if (tablet) shelfGhostScale(nativeW, nativeH, density.density) else 1f
         val growth = if (returning) initialSize + (1f - initialSize) * pClamped else initialSize
-        val ghostW = nativeW * growth
-        val ghostH = nativeH * growth
+        val start = flight.startSize
+        val ghostW = if (start == null) nativeW * growth else start.width + (nativeW - start.width) * pClamped
+        val ghostH = if (start == null) nativeH * growth else start.height + (nativeH - start.height) * pClamped
         Box(
             modifier = Modifier
                 .offset {
@@ -1213,10 +1245,11 @@ private fun DragFlightLayer(
                 .graphicsLayer {
                     scaleX = scale * depthNow
                     scaleY = scale * depthNow
-                    rotationZ = rotation + fanRot * (1f - pClamped)
+                    rotationZ = rotation * (1f - index * .2f) + fanRot * (1f - pClamped)
                     this.alpha = alpha * layerAlpha
                     shadowElevation = elevation
                 }
+                .testTag("shelf_flight_$index")
                 .size(
                     width = with(density) { ghostW.toDp() },
                     height = with(density) { ghostH.toDp() },

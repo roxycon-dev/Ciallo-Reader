@@ -12,7 +12,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.MainViewModel
 import com.example.data.*
 import com.example.data.favorite.FavoriteEntity
-import com.example.i18n.tr
 import com.example.ui.HomeScreen
 import com.example.ui.comic.ComicReaderTestActivity
 import com.example.ui.feedback.LocalReduceMotion
@@ -172,11 +171,13 @@ class WorkOrderDeviceTest {
             move(scroll(card(a)).fetchSemanticsNode().boundsInRoot.center)
             ui.onRoot().performTouchInput { cancel() }
             assertEquals(former, ranks())
-            // Still selected after cancel; this is the same single/multi More entry.
-            node(hasText(tr("更多")) and hasClickAction()).performClick()
-            val remove = hasText("从当前分类移除") or hasText("Remove from this category")
-            until("Local remove not available") { node(remove).isDisplayed() }
-            node(remove).performClick()
+            // Still selected after cancel. The primary work action changes membership, never files.
+            val remove = hasText("移出分类") or hasText("Remove from category")
+            until("Local remove not available") { node(remove and hasClickAction()).isDisplayed() }
+            node(remove and hasClickAction()).performClick()
+            val confirm = hasTestTag("shelf_local_confirm")
+            until("Local remove confirmation unavailable") { node(confirm).isDisplayed() }
+            node(confirm).performClick()
             until("Only source membership should disappear") { live(c).memberNames == setOf(tag.name) }
             assertEquals(c.scrollOffset, live(c).scrollOffset)
             assertEquals("Body 2", runBlocking { dao.getChaptersListForBook(c.id).single().content })
@@ -192,9 +193,10 @@ class WorkOrderDeviceTest {
             }
             scroll(hasTestTag("favorite_manage")).performClick()
             scroll(favoriteNode).performSemanticsAction(SemanticsActions.OnClick)
-            node(hasText(tr("更多")) and hasClickAction()).performClick()
-            until("Favorite category removal unavailable") { node(remove).isDisplayed() }
-            node(remove).performClick()
+            until("Favorite category removal unavailable") { node(remove and hasClickAction()).isDisplayed() }
+            node(remove and hasClickAction()).performClick()
+            until("Favorite removal confirmation unavailable") { node(confirm).isDisplayed() }
+            node(confirm).performClick()
             until("Favorite did not go to Uncategorized") {
                 runBlocking { db.favoriteDao().favorite(favorite.sourceId, favorite.comicId)?.memberNames == setOf(DEFAULT_CATEGORY) }
             }

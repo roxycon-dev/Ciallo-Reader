@@ -195,7 +195,7 @@ internal class ShelfFold(initialArchive: Boolean) {
         return WenkuFlightPose.smooth((progress - .955f) / .045f)
     }
 
-    fun draw(canvas: android.graphics.Canvas, artist: ShelfVolumeArtist) {
+    fun draw(canvas: android.graphics.Canvas, artist: ShelfVolumeArtist, liftedId: Int? = null) {
         val t = visualFlat
         val row = if (archive) sample?.invoke().orEmpty() else captured
         val ink = 1f - destinationAlpha()
@@ -208,6 +208,8 @@ internal class ShelfFold(initialArchive: Boolean) {
             val foreground = index == row.size
             if (foreground && front < 0) break
             val book = row[if (foreground) front else index]
+            // The drag overlay already owns this cover while unfolding from the rail.
+            if (book.art.id == liftedId) continue
             if (!foreground) {
                 val promotion = shelfFrontFraction(book.distance)
                 if (promotion > 0f) {
@@ -253,7 +255,9 @@ internal fun Modifier.foldDestination(fold: ShelfFold) =
     graphicsLayer { alpha = fold.destinationAlpha() }
 
 @Composable
-internal fun ShelfFoldOverlay(fold: ShelfFold, gridOrigin: Offset, gridSize: () -> androidx.compose.ui.unit.IntSize) {
+internal fun ShelfFoldOverlay(
+    fold: ShelfFold, gridOrigin: Offset, liftedId: Int? = null, gridSize: () -> androidx.compose.ui.unit.IntSize,
+) {
     if (!fold.active) return
     val artist = remember(fold) { ShelfVolumeArtist() }
     val root = remember { FloatArray(2) }
@@ -268,7 +272,7 @@ internal fun ShelfFoldOverlay(fold: ShelfFold, gridOrigin: Offset, gridSize: () 
             val save = canvas.save()
             canvas.translate(-root[0], -root[1])
             canvas.clipRect(gridOrigin.x, gridOrigin.y, gridOrigin.x + viewport.width, gridOrigin.y + viewport.height)
-            fold.draw(canvas, artist)
+            fold.draw(canvas, artist, liftedId)
             canvas.restoreToCount(save)
         }
     }

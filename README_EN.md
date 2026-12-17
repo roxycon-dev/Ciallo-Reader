@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.7.9.3 release notes (302)](docs/release-1.7.9.3-2026-12-17.md) · Safer category removal and smooth shelf reordering.
+
 [1.7.9.2 release notes (301)](docs/release-1.7.9.2-2026-12-17.md) · Manual work order, Favorites management on phones, and category-only removal.
 
 [1.7.9.1 hotfix notes (300)](docs/release-1.7.9.1-2026-12-17.md) · Category management, inline editing, and drag to reorder.

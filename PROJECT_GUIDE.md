@@ -3,9 +3,9 @@
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
 > **校准基准** 2026-12-17 · 1.7.9.2 / 301。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
-> `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **394 文件 / 2288 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
+> `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1285 个 Kotlin / Java 文件**（1275 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
 
 ***
 
@@ -446,7 +446,7 @@ python tools/check_project_guide.py --check-lines
 
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
-| `HomeScreen.kt`（2599 行） | 书架主页 | 正在阅读 → 我的书架（分类栏 + 网格）→ **我喜欢的** → 阅读统计，同一滚动容器；书架手势全收归 `ui/shelf` 宿主；`ShelfDragCover`、分享、分类/书籍操作面板。**⚠️ 主体极端长（约 1989 行）且拖拽几何与选中态强耦合，拆分风险高，历次评估均未动** |
+| `HomeScreen.kt`（3088 行） | 书架主页 | 正在阅读 → 我的书架（分类栏 + 网格）→ **我喜欢的** → 阅读统计，同一滚动容器；书架手势全收归 `ui/shelf` 宿主；`ShelfDragCover`、分享、分类/书籍操作面板。**⚠️ 主体极端长（约 1989 行）且拖拽几何与选中态强耦合，拆分风险高，历次评估均未动** |
 | `ReaderScreen.kt`（5090 行） | **文字阅读器**（最大核心文件） | 五档主题与五种翻页模式、图片命中、书签/划线/搜索/目录/TTS；章节占位仅显示加载状态，切章直接请求正文；庆祝只由主动翻到书末触发 |
 | `ReaderPagination.kt`（588 行） | **文字分页引擎** | 逐行估算后按独立页真实块高度复测，空间不足沿原有行/图片边界二分回退；见下方算法 |
 | `ComicReaderScreen.kt`（142 行） | 本地漫画阅读入口 | 委托 `ui/comic/ComicReaderCore` |
@@ -576,8 +576,8 @@ python tools/check_project_guide.py --check-lines
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
 | `ShelfChips.kt`（305 行） | 分类胶囊 | `CategoryPill`（按压缩放 + 触觉）、`AddCategoryPill`（虚线） |
-| `ShelfMultiSelect.kt`（677 行） | 多选与拖拽状态机 | `ShelfPhase` / `ShelfSelectionScope`；几何表 `itemRects` / `coverRects` / `targetRects` + **`pruneGeometry(aliveKeys, aliveTargets)`**（`onGloballyPositioned` 没有 dispose 回调 → 条目消失后矩形残留会变幽灵热区）；`pickTarget`（含 `HYSTERESIS` 滞回）；**`ShelfGestureSink` / `DropSink` 回调水槽**（`Modifier.pointerInput` 的 lambda 会被冻结，捕获的是首次组合的闭包 → 必须用 sink 传最新回调）；`endDrag()` 只把 phase 收回 SELECTING，落点分支必须再调 `exitSelection()` |
-| `ShelfSelectionHost.kt`（1484 行） | 拖拽宿主 | `DragFlight`（带 `origins: Map<key, Rect>`，多本各自归位）、`DragStack` / `DragFlightLayer`（倾斜 + 抛物线）、`MultiSelectTopBar` / `MultiSelectActionBar` / `MoreActionSheet` / `CategoryPickerSheet`、`PlaceholderBox`（原位虚线占位）、`HeartBurst`（拖到 ♡ 落点反馈）、`favShelfKey` / `isFavShelfKey` 分流 |
+| `ShelfMultiSelect.kt`（807 行） | 多选与拖拽状态机 | `ShelfPhase` / `ShelfSelectionScope`；几何表 `itemRects` / `coverRects` / `targetRects` + **`pruneGeometry(aliveKeys, aliveTargets)`**（`onGloballyPositioned` 没有 dispose 回调 → 条目消失后矩形残留会变幽灵热区）；`pickTarget`（含 `HYSTERESIS` 滞回）；**`ShelfGestureSink` / `DropSink` 回调水槽**（`Modifier.pointerInput` 的 lambda 会被冻结，捕获的是首次组合的闭包 → 必须用 sink 传最新回调）；`endDrag()` 只把 phase 收回 SELECTING，落点分支必须再调 `exitSelection()` |
+| `ShelfSelectionHost.kt`（1446 行） | 拖拽宿主 | `DragFlight`（带 `origins: Map<key, Rect>`，多本各自归位）、`DragStack` / `DragFlightLayer`（倾斜 + 抛物线）、`MultiSelectTopBar` / `MultiSelectActionBar` / `MoreActionSheet` / `CategoryPickerSheet`、`PlaceholderBox`（原位虚线占位）、`HeartBurst`（拖到 ♡ 落点反馈）、`favShelfKey` / `isFavShelfKey` 分流 |
 | `DownloadedComicShelf.kt`（106 行） | 下载作品的书架展示和排序 | 按分类、书源、作品 ID 归并卡片，目录按卷、章、分篇排序。目录使用作品键保持打开，删除当前代表章节时也能继续浏览。书架标题排序用 NFKC 和数字段比较。 |
 
 #### 4.7.8 `ui/feedback/` 动效与触觉令牌（1 文件 / 231 行）
@@ -1625,7 +1625,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/god` | `GodCoverCropScreen.kt` | 118 | 神回编辑器改走通用裁剪舞台。 |
 | `app/src/main/java/com/example/ui/wenku` | `ShelfFold.kt` | 252 | 收展交接拒绝与新版本不符的冻结贴图。 |
 | `app/src/main/java/com/example/transfer` | `ImportJournal.kt` | 107 | 恢复操作可撤销期间保留旧图引用。 |
-| `app/src/main/java/com/example/ui` | `HomeScreen.kt` | 2720 | 书架与收藏单选、更多菜单、下载章节快捷入口。 |
+| `app/src/main/java/com/example/ui` | `HomeScreen.kt` | 3088 | 书架与收藏单选、更多菜单、下载章节快捷入口。 |
 | `app/src/main/java/com/example/ui` | `StorageAccounting.kt` | 96 | 独立统计自定义书封张数、占用与清理归属。 |
 | `app/src/main/java/com/example/ui/cover` | `BookArtwork.kt` | 182 | 校验记录与目录归属，解析漫画页、正文图、旧 DOCX 和恢复目录。 |
 | `app/src/main/java/com/example/ui` | `StatisticsScreen.kt` | 831 | 可见收藏与书架实时覆盖阅读记录元数据。 |
@@ -1817,12 +1817,13 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/data` | `CategoryWorkOrder.kt` | 57 | 稳定作品键、手排比较和块插入。 |
 | `app/src/main/java/com/example/data` | `CategoryStore.kt` | 452 | 两板事务、作品局部移除、独立手排及隐私复核。 |
 | `app/src/main/java/com/example/transfer` | `ArchiveWorkOrders.kt` | 74 | 手排数据迁移、引用重映射和公开过滤。 |
-| `app/src/main/java/com/example/ui/shelf` | `ShelfWorkDrag.kt` | 43 | 手排预览卡槽命中和块移动。 |
+| `app/src/main/java/com/example/ui/shelf` | `ShelfWorkDrag.kt` | 105 | 手排插槽命中、邻书让位与落点局部回弹。 |
 | `app/src/test/java/com/example/ui/shelf` | `WorkOrderHomeTest.kt` | 162 | 运行 Home 使用的触控宿主、网格锚点与 Room，测试多选手势。 |
 | `app/src/androidTest/java/com/example/ui/shelf` | `WorkOrderDeviceTest.kt` | 216 | Home 真入口手排、取消、分类移除和手机管理的测试。 |
 | `app/src/main/java/com/example/ui/shelf` | `CategoryReorder.kt` | 234 | 分类管理的行拖拽和原子落位。 |
 | `app/src/main/java/com/example/ui/shelf` | `CategorySheetParts.kt` | 182 | 分类弹窗样式、行内编辑和减少动效轨道。 |
-
+| `app/src/test/java/com/example/ui/shelf` | `WorkDropMotionTest.kt` | 273 | Home 与 Room 手动排序触控：逐帧检查让位、快速松手与回弹。 |
+| `app/src/test/java/com/example/ui/shelf` | `CategoryRemovalEntryTest.kt` | 185 | 书架与收藏实际工作台：局部移出、全局删除隔离和取消。 |
 
 ## 5. 关键算法清单汇总
 
@@ -6094,3 +6095,24 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 - 若按动画中的相邻书位置判断插入点，会在指尖两边来回交换。使用排列前的逻辑槽位配合当前测量坐标，移动后仍命中同一锚点。
 - 若把源分类归属删除作为标签拖放的一部分，多分类已有加法语义会遭破坏。局部解除归属只允许通过专门动作。
+
+
+## 120. 分类内默认移出（2026-12-17：删除范围热修，未升版本）
+
+### 已落地
+- 2D、3D 及手机管理的作品多选共用同一个底栏。首选删除位置在自建分类显示「移出分类」，单选和批量都仅解除当前归属；无其他分类则回到默认（未分类）。事务继续校验保护分类和所有成员，保留正文、下载文件、收藏与阅读进度。
+- 自建分类确实需要全局删除时，必须打开「更多」，选择显式写明「所有分类」的独立动作，再确认。默认（未分类）不是可删归属，不显示局部移出。自建分类的下载漫画逐章列表不再显示物理删除按钮。
+- 确认前后都核对板块、分类、选择、授权和内容代数；取消不改变数据，切换分类不会把旧选择带入新类别。
+
+### 未做
+- 不引入「全部」聚合视图，不改变已有 PIN、Room 结构或版本号。
+
+## 121. 手动排序的拖拽与落位（2026-12-17）
+
+### 已落地
+- 两个板块的书卡都在 LazyGrid 的直接子节点上启用 placement。拿起的封面由浮层绘制，隐藏的本体直接标定最终槽位，不参与让位弹簧；否则快速松手时浮层会追着旧位置倒退。
+- 仅在预览空位周边触发带方向的轻摆；落位时再向相邻书传递一次阻尼冲击。不移动整页，减少动态效果时直接交接。3D 沿用长按后展开网格的交互，完成落位后才折回。
+- 松手沿用最后一帧的中心、实际大小、倾角及阴影。确认的预览等 Room 新顺序接手，拒绝或作用域变化则撤销。精确分类落点优先于重排；取消不写顺序。
+
+### 验证边界
+- WorkDropMotionTest 用隔离 Room、API 35 Robolectric 和 Compose 暂停时钟，按 16ms 步进采样 Home 触控路径。验证布局几何与写入结果，不代表真机帧率或上架构建。
