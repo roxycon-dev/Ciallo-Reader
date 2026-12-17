@@ -120,15 +120,44 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
             update(board, current(board, target, access).copy(mode = mode, descending = descending))
         }
 
+    /** Absolute position in groups(board), including the fixed system row. A drag may
+     * have outlived another edit; never apply its visual index to a different order. */
+    suspend fun move(board: CategoryBoard, target: CategoryItem, toIndex: Int, expectedIds: List<Int>? = null) =
+        write(board) { access -> moveInside(board, target, access, expectedIds) { toIndex } }
+
     suspend fun reorder(board: CategoryBoard, target: CategoryItem, direction: Int) = write(board) { access ->
-        ensureCategory(!target.system && direction in setOf(-1, 1))
-        val options = groups(board).filterNot { it.system }.toMutableList()
-        val live = current(board, target, access)
-        val index = options.indexOf(live)
-        ensureCategory(index >= 0 && index + direction in options.indices)
-        checkGroup(options[index + direction], access)
-        options.add(index + direction, options.removeAt(index))
-        options.forEachIndexed { i, item -> if (i != item.order) update(board, item.copy(order = i)) }
+        ensureCategory(direction == -1 || direction == 1)
+        moveInside(board, target, access, null) { it + direction }
+    }
+
+    private suspend fun moveInside(
+        board: CategoryBoard, target: CategoryItem, access: CoverAccess, expectedIds: List<Int>?,
+        destination: (Int) -> Int,
+    ) {
+        val rows = groups(board)
+        ensureCategory(expectedIds == null || rows.map { it.id } == expectedIds)
+        val from = rows.indexOfFirst { it.id == target.id && it.name == target.name }
+        ensureCategory(from >= 0)
+        val to = destination(from)
+        ensureCategory(to in rows.indices)
+        val span = minOf(from, to)..maxOf(from, to)
+        for (i in span) {
+            ensureCategory(!rows[i].system)
+            checkGroup(rows[i], access)
+        }
+        if (from == to) return
+        // Re-use the occupied ranks instead of renumbering a protected row outside the span.
+        val order = rows.toMutableList().apply { add(to, removeAt(from)) }
+        val ranks = span.map { rows[it].order }
+        if (ranks.distinct().size == ranks.size) {
+            for (i in span) update(board, order[i].copy(order = rows[i].order))
+        } else {
+            // Legacy backups may contain tied ranks. Repair only with full access.
+            val users = order.filterNot { it.system }
+            users.forEach { checkGroup(it, access) }
+            users.forEachIndexed { i, item -> if (item.order != i) update(board, item.copy(order = i)) }
+        }
+        ensureCategory(groups(board).map { it.id } == order.map { it.id })
     }
 
     suspend fun rename(board: CategoryBoard, target: CategoryItem, raw: String) = write(board) { access ->

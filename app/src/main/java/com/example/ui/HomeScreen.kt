@@ -71,7 +71,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
@@ -258,6 +257,7 @@ fun HomeScreen(
     onMarkFinished: (Book) -> Unit = {},
     search: ShelfSearchState = rememberShelfSearchState(),
     categoryModel: com.example.MainViewModel? = null,
+    onGoToPrivacySettings: () -> Unit = onSettingsClick,
 ) {
     val str = com.example.i18n.LocalStrings.current
     val shelfCardRadius = 6.dp
@@ -387,8 +387,10 @@ fun HomeScreen(
     }
     // Hidden work cannot disclose even the presence of an uncategorized item.
     // The manager still exposes the default group's PIN entry if it is locked.
-    val shelfTabs = remember(categories, accessibleBooks) {
+    var showEmptyDefault by rememberSaveable { mutableStateOf(false) }
+    val shelfTabs = remember(categories, accessibleBooks, showEmptyDefault, inaccessibleCategories) {
         categories.filter { it.name != DEFAULT_CATEGORY ||
+            (showEmptyDefault && it.name !in inaccessibleCategories) ||
             accessibleBooks.any { book -> book.inCategory(DEFAULT_CATEGORY) } }
     }
     val activeShelf = if (coordinator != null)
@@ -399,6 +401,7 @@ fun HomeScreen(
     fun chooseShelf(group: CategoryEntity) {
         if (group.name in inaccessibleCategories) pinVerifyFor = group
         else {
+            showEmptyDefault = group.name == DEFAULT_CATEGORY
             coordinator?.save(CategoryBoard.SHELF) { it.copy(activeId = group.item().selectionId) }
             onShelfCategoryChange(group.name)
         }
@@ -429,8 +432,8 @@ fun HomeScreen(
     val shelfCards = remember(accessibleBooks, downloadedComics) {
         com.example.ui.shelf.downloadedComicShelfCards(accessibleBooks, downloadedComics.values)
     }
-    val shelfGroupCounts = remember(shelfCards, shelfPrefsRow.showCounts) {
-        if (!shelfPrefsRow.showCounts) emptyMap()
+    val shelfGroupCounts = remember(shelfCards, shelfPrefsRow.showCounts, manager == CategoryBoard.SHELF) {
+        if (!shelfPrefsRow.showCounts && manager != CategoryBoard.SHELF) emptyMap()
         else shelfCards.asSequence().flatMap { it.memberNames.asSequence() }.groupingBy { it }.eachCount()
     }
     val filteredBooks = remember(shelfCards, selectedCategory, selectedCategoryLocked) {
@@ -616,13 +619,14 @@ fun HomeScreen(
     }
 
     // 「我喜欢的」板块：分类筛选 + 排序（与书架各自的选中项互不干涉）
-    val favoriteGroupCounts = remember(favoriteItems, favoritePrefsRow.showCounts, favoritesLocked) {
-        if (favoritesLocked || !favoritePrefsRow.showCounts) emptyMap()
+    val favoriteGroupCounts = remember(favoriteItems, favoritePrefsRow.showCounts, favoritesLocked, manager == CategoryBoard.FAVORITES) {
+        if (favoritesLocked || (!favoritePrefsRow.showCounts && manager != CategoryBoard.FAVORITES)) emptyMap()
         else favoriteItems.asSequence().flatMap { it.favorite.memberNames.asSequence() }.groupingBy { it }.eachCount()
     }
-    val favoriteTabs = remember(favoriteItems, favoriteGroups, favoritesLocked) {
+    var showEmptyFavoriteDefault by rememberSaveable { mutableStateOf(false) }
+    val favoriteTabs = remember(favoriteItems, favoriteGroups, favoritesLocked, showEmptyFavoriteDefault) {
         if (favoritesLocked) emptyList() else favoriteGroups.filter { group ->
-            !group.system || favoriteItems.any { it.favorite.inCategory(DEFAULT_CATEGORY) }
+            !group.system || showEmptyFavoriteDefault || favoriteItems.any { it.favorite.inCategory(DEFAULT_CATEGORY) }
         }
     }
     val activeFavorite = if (coordinator == null)
@@ -631,6 +635,7 @@ fun HomeScreen(
     val favoriteCategory = activeFavorite?.name ?: DEFAULT_CATEGORY
     fun chooseFavorite(item: CategoryItem) {
         if (favoritesLocked) return
+        showEmptyFavoriteDefault = item.system
         legacyFavorite = item.name
         coordinator?.save(CategoryBoard.FAVORITES) { it.copy(activeId = item.selectionId) }
     }
@@ -722,12 +727,20 @@ fun HomeScreen(
     manager?.let { board ->
         val shelf = board == CategoryBoard.SHELF
         if (coordinator != null && (shelf || !favoritesLocked)) {
+            val groups = if (shelf) shelfGroups else favoriteGroups
+            val locked = if (shelf) categories.filter { it.name in inaccessibleCategories }
+                .mapTo(hashSetOf()) { it.id } else emptySet()
+            val visibleCounts = if (shelf) shelfGroupCounts else favoriteGroupCounts
             CategoryManagerSheet(
-                board = board, groups = if (shelf) shelfGroups else favoriteGroups,
-                prefs = if (shelf) shelfPrefsRow.copy(activeId = activeShelf?.item()?.selectionId ?: 0)
-                    else favoritePrefsRow.copy(activeId = activeFavorite?.selectionId ?: 0),
-                lockedIds = if (shelf) categories.filter { it.name in inaccessibleCategories }.mapTo(hashSetOf()) { it.id }
-                    else emptySet(),
+                board = board, groups = groups,
+                prefs = if (shelf) shelfPrefsRow.copy(activeId = activeShelf?.item()?.selectionId ?: -1)
+                    else favoritePrefsRow.copy(activeId = activeFavorite?.selectionId ?: -1),
+                lockedIds = locked, privacyModeEnabled = privacyModeEnabled,
+                counts = remember(groups, locked, visibleCounts) {
+                    groups.filterNot { it.id in locked }.associate { it.id to (visibleCounts[it.name] ?: 0) }
+                },
+                onBoardChange = if (favoritesLocked) null else { target -> manager = target },
+                onUnlock = { group -> if (shelf) pinVerifyFor = categories.singleOrNull { it.id == group.id } },
                 onChoose = { group ->
                     if (shelf) categories.singleOrNull { it.id == group.id }?.let { chooseShelf(it) }
                     else chooseFavorite(group)
@@ -735,18 +748,27 @@ fun HomeScreen(
                 onPreferred = { id -> coordinator.save(board) { it.copy(preferredId = id) } },
                 onTabs = { visible -> coordinator.save(board) { it.copy(showTabs = visible) } },
                 onCounts = { visible -> coordinator.save(board) { it.copy(showCounts = visible) } },
-                onReorder = { group, step -> coordinator.action { reorder(board, group, step) } },
-                onSort = { group, mode, descending -> coordinator.action { sort(board, group, mode, descending) } },
-                onCreate = { if (shelf) showAddCategoryDialog = true else showAddFavoriteCategoryDialog = true },
-                onMore = { target ->
-                    if (shelf) {
-                        categorySheetAnchor = null
-                        categorySheetFor = categories.find { it.id == target.id }
-                    } else if (!target.system) {
-                        favCategoryAnchor = null
-                        favCategorySheetFor = target.name
+                onMove = { group, index, ids, rollback ->
+                    coordinator.action {
+                        try {
+                            move(board, group, index, ids)
+                        } catch (failure: Exception) {
+                            rollback()
+                            throw failure
+                        }
                     }
                 },
+                onSort = { group, mode, descending -> coordinator.action { sort(board, group, mode, descending) } },
+                onCreateInline = { name, done -> coordinator.action { done(create(board, name).id) } },
+                onRename = { group, name, done -> coordinator.action { rename(board, group, name); done() } },
+                onDelete = { group, done -> coordinator.action { delete(board, group); done() } },
+                onToggleProtected = { group, protect ->
+                    if (shelf && privacyModeEnabled && group.id !in locked) {
+                        if (protect) onProtectCategory(group.id)
+                        else protectionRemovalId = group.id // removal always verifies the PIN again
+                    }
+                },
+                onGoToPrivacySettings = onGoToPrivacySettings,
                 onDismiss = { manager = null },
             )
         }
@@ -1178,12 +1200,9 @@ fun HomeScreen(
                                     Text(str.t("或者 导入本地 TXT / EPUB / Comic 文件"), color = MintPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                                 if (coordinator != null) {
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        HomeActionChip(Icons.Filled.Category, if (str.isEnglish) "Shelf categories" else "书架分类", false,
-                                            WenkuSymbol.Folder) { manager = CategoryBoard.SHELF }
-                                        HomeActionChip(Icons.Filled.Category, if (str.isEnglish) "Favorite categories" else "收藏分类", false,
-                                            WenkuSymbol.Folder) { manager = CategoryBoard.FAVORITES }
-                                    }
+                                    HomeActionChip(Icons.Filled.Category,
+                                        if (str.isEnglish) "Manage categories" else "分类管理", false,
+                                        WenkuSymbol.CategoryTags) { manager = CategoryBoard.SHELF }
                                 }
                             }
                         } else {
@@ -1413,7 +1432,7 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            HomeActionChip(
+                                            if (!selectedCategoryLocked) HomeActionChip(
                                                 icon = Icons.Filled.Sort,
                                                 label = when (sortBy) { 0 -> str.t("默认排序"); 1 -> str.t("按字母"); 2 -> str.t("最近阅读"); else -> if (str.isEnglish) "Added" else "加入时间" },
                                                 emphasized = sortBy > 0,
@@ -1444,15 +1463,11 @@ fun HomeScreen(
                                                 emphasized = true,
                                                 wenkuSymbol = com.example.ui.wenku.WenkuSymbol.ImportFile
                                             ) { onImportClick(selectedCategory) }
-                                            HomeActionChip(
-                                                icon = Icons.Filled.Category,
-                                                label = str.t("新建分类"),
-                                                emphasized = false,
-                                                wenkuSymbol = com.example.ui.wenku.WenkuSymbol.FolderAdd
-                                            ) { showAddCategoryDialog = true }
-                                            if (coordinator != null) HomeActionChip(Icons.Filled.Category,
-                                                if (str.isEnglish) "Manage categories" else "分类管理", false, WenkuSymbol.Folder) {
-                                                manager = CategoryBoard.SHELF
+                                            HomeActionChip(Icons.Filled.Category,
+                                                if (str.isEnglish) "Manage categories" else "分类管理", false,
+                                                WenkuSymbol.CategoryTags) {
+                                                if (coordinator != null) manager = CategoryBoard.SHELF
+                                                else showAddCategoryDialog = true
                                             }
                                             if (!selectedCategoryLocked && sortedBooks.isNotEmpty() &&
                                                 shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE) {
@@ -1519,6 +1534,10 @@ fun HomeScreen(
                                                         shelfSelection.hoverTarget == dropId,
                                                 )
                                             }
+                                            com.example.ui.shelf.AddCategoryPill(
+                                                onClick = { showAddCategoryDialog = true },
+                                                label = if (str.isEnglish) "New" else "新建",
+                                            )
                                         }
                                     }
                                 }
@@ -1935,15 +1954,11 @@ fun HomeScreen(
                                                     favoriteRefreshing = false
                                                 }
                                             }
-                                            HomeActionChip(
-                                                icon = Icons.Filled.Category,
-                                                label = str.t("新建分类"),
-                                                emphasized = false,
-                                                wenkuSymbol = WenkuSymbol.FolderAdd,
-                                            ) { showAddFavoriteCategoryDialog = true }
-                                            if (coordinator != null) HomeActionChip(Icons.Filled.Category,
-                                                if (str.isEnglish) "Manage categories" else "分类管理", false, WenkuSymbol.Folder) {
-                                                manager = CategoryBoard.FAVORITES
+                                            HomeActionChip(Icons.Filled.Category,
+                                                if (str.isEnglish) "Manage categories" else "分类管理", false,
+                                                WenkuSymbol.CategoryTags) {
+                                                if (coordinator != null) manager = CategoryBoard.FAVORITES
+                                                else showAddFavoriteCategoryDialog = true
                                             }
                                         }
                                     }
@@ -1981,6 +1996,10 @@ fun HomeScreen(
                                                     dropHighlight = shelfSelection.hoverTarget == favDropId,
                                                 )
                                             }
+                                            com.example.ui.shelf.AddCategoryPill(
+                                                onClick = { showAddFavoriteCategoryDialog = true },
+                                                label = if (str.isEnglish) "New" else "新建",
+                                            )
                                         }
                                     }
                                 }
@@ -2195,7 +2214,7 @@ fun HomeScreen(
                                 val favActions = listOf(
                                     com.example.ui.shelf.ShelfAction(
                                         label = if (coordinator == null) str.t("移动") else str.t("分类"),
-                                        icon = androidx.compose.material.icons.Icons.Filled.Folder,
+                                        icon = Icons.Filled.Category,
                                         enabled = true,
                                         onClick = { editByKeys(shelfSelection.selected.toList(), CategoryBoard.FAVORITES) },
                                     ),
@@ -2243,7 +2262,7 @@ fun HomeScreen(
                                     actions = if (favScope) favActions else listOf(
                                         com.example.ui.shelf.ShelfAction(
                                             label = if (coordinator == null) str.t("移动") else str.t("分类"),
-                                            icon = androidx.compose.material.icons.Icons.Filled.Folder,
+                                            icon = Icons.Filled.Category,
                                             enabled = selectedBooks.isNotEmpty(),
                                             onClick = { editByKeys(shelfSelection.selected.toList(), CategoryBoard.SHELF) },
                                         ),
@@ -2356,7 +2375,7 @@ fun HomeScreen(
                     categorySheetFor = null
                     categoryToDelete = latestSheetCat
                 },
-                onGoToSettings = onSettingsClick,
+                onGoToSettings = onGoToPrivacySettings,
                 onDismiss = { categorySheetFor = null },
             )
         }
@@ -2374,8 +2393,11 @@ fun HomeScreen(
                 mode = com.example.ui.privacy.PinEntryMode.VERIFY,
                 onPinVerified = { pin -> onUnlockCategory?.invoke(cat, pin) ?: false },
                 onAccepted = {
-                    coordinator?.save(CategoryBoard.SHELF) { it.copy(activeId = cat.item().selectionId) }
-                    onShelfCategoryChange(cat.name)
+                    if (manager == null) {
+                        showEmptyDefault = cat.name == DEFAULT_CATEGORY
+                        coordinator?.save(CategoryBoard.SHELF) { it.copy(activeId = cat.item().selectionId) }
+                        onShelfCategoryChange(cat.name)
+                    }
                 },
                 onDismiss = { pinVerifyFor = null },
             )

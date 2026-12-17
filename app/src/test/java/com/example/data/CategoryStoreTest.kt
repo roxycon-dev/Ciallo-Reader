@@ -55,6 +55,47 @@ class CategoryStoreTest {
         catch (_: CategoryDenied) {}
     }
 
+    @Test fun moveUsesBoardIndicesAndRejectsStaleOrOutOfBoundsDrops() = runBlocking {
+        val items = (1..4).map { store.create(shelf, "组$it") }
+        val peers = (1..4).map { store.create(likes, "组$it") }
+        val before = store.groups(shelf)
+        val system = before.first()
+        assertTrue(system.system)
+        store.move(shelf, items[0], 4)
+        val moved = store.groups(shelf)
+        assertEquals(listOf(system.id, items[1].id, items[2].id, items[3].id, items[0].id), moved.map { it.id })
+        assertEquals(peers, store.groups(likes).filterNot { it.system })
+        denied { store.move(shelf, items[0], 2, before.map { it.id }) }
+        denied { store.move(shelf, items[0], -1) }
+        denied { store.move(shelf, items[0], 0) }
+        denied { store.move(shelf, items[0], 5) }
+        denied { store.move(shelf, system, 1) }
+        assertEquals(moved, store.groups(shelf))
+        store.move(shelf, items[0], 1)
+        store.move(likes, peers[3], store.groups(likes).indexOf(peers[0]))
+        assertEquals(before, store.groups(shelf))
+        assertEquals(peers[3].id, store.groups(likes).first { !it.system }.id)
+    }
+
+    @Test fun moveChecksEveryCrossedLockAndRollsBackIfTheGrantChangesAfterWrite() = runBlocking {
+        val rows = (1..5).map { store.create(shelf, "分类$it") }
+        books.setCategoryProtected(rows[2].id, true)
+        val before = store.groups(shelf)
+        denied { store.move(shelf, rows[0], 5) }
+        denied { store.move(shelf, rows[4], 1) }
+        denied { store.move(shelf, rows[2], 2) }
+        denied { store.move(shelf, rows[3], 3) }
+        assertEquals(before, store.groups(shelf))
+        var first = true
+        val relocking = CategoryStore(db) {
+            if (first) grant.copy(unlockedCategoryIds = setOf(rows[2].id)).also { first = false } else grant
+        }
+        denied { relocking.move(shelf, rows[0], 5) }
+        assertEquals(before, store.groups(shelf))
+        store.move(shelf, rows[0], 2)
+        assertEquals(before[3], store.groups(shelf)[3])
+    }
+
     @Test fun triStateOnlyAppliesRealDeltasAndRestoresIndividualSets() = runBlocking {
         val a = store.create(shelf, "医学").id
         val b = store.create(shelf, "阅读,::日常").id

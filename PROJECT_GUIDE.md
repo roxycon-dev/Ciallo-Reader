@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-17 · 1.7.9 / 299。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> **校准基准** 2026-12-17 · 1.7.9.1 / 300。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
 > `app` 模块含 **686 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **393 文件 / 2280 项定义**，设备测试 **126 文件 / 382 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1278 个 Kotlin / Java 文件**（1268 个不同文件名），含测试及调试代码。4.38–4.40 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -48,7 +48,7 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.9 / 299**，自定义书封见第 114 章 |
+| 当前版本 | **1.7.9.1 / 300**，自定义书封见第 114 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |

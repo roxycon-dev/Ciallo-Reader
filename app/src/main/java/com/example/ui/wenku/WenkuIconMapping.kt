@@ -95,6 +95,7 @@ fun wenkuSymbolForIconName(name: String): WenkuSymbol? {
         "Download", "FileDownload", "CloudDownload" -> WenkuSymbol.Download
         "Upload", "FileUpload", "CloudUpload" -> WenkuSymbol.Upload
         "Storage", "SdStorage", "SdCard" -> WenkuSymbol.Storage
+        "Category", "Bookmarks", "Style" -> WenkuSymbol.CategoryTags
         "Folder", "FolderOutlined" -> WenkuSymbol.Folder
         "FolderOpen" -> WenkuSymbol.FolderOpen
         "CreateNewFolder", "FolderAdd" -> WenkuSymbol.FolderAdd

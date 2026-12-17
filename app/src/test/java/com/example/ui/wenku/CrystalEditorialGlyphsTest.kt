@@ -54,6 +54,10 @@ class CrystalEditorialGlyphsTest {
             assertEquals(symbol, wenkuSymbolForIconName("AutoMirrored.Filled.$material"))
             assertEquals(symbol, WenkuIconPoses.of(symbol, false).symbol)
         }
+        for (name in listOf("Category", "Bookmarks", "Style")) {
+            assertEquals(WenkuSymbol.CategoryTags, wenkuSymbolForIconName("Filled.$name"))
+        }
+        assertEquals(WenkuSymbol.FolderAdd, wenkuSymbolForIconName("Filled.CreateNewFolder"))
         assertEquals(WenkuSymbol.Folder, wenkuSymbolForIconName("Folder"))
         assertEquals(WenkuSymbol.Portrait, wenkuSymbolForIconName("CropPortrait"))
         assertEquals(WenkuSymbol.Image, wenkuSymbolForIconName("Image"))
@@ -62,7 +66,7 @@ class CrystalEditorialGlyphsTest {
 
     @Test fun eachFoldHasIndependentLeadFollowTrailAndStaysWithinTheGrid() {
         val resting = mutableSetOf<List<Int>>()
-        for (symbol in mappings.values + listOf(WenkuSymbol.RotateRight, WenkuSymbol.MirrorHorizontal)) {
+        for (symbol in mappings.values + listOf(WenkuSymbol.CategoryTags, WenkuSymbol.RotateRight, WenkuSymbol.MirrorHorizontal)) {
             fun ink(gesture: WenkuIconGesture, active: Boolean = false) =
                 WenkuIconArt.strokes(WenkuIconPoses.of(symbol, active), gesture = gesture)
             fun contour(gesture: WenkuIconGesture) =

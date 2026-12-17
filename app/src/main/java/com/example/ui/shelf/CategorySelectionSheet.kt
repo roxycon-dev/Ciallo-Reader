@@ -1,29 +1,30 @@
 package com.example.ui.shelf
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.triStateToggleable
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.CategoryPrompt
 import com.example.MainViewModel
 import com.example.data.*
-import com.example.i18n.LocalStrings
 import com.example.ui.components.paperDismiss
-import com.example.ui.wenku.WenkuActionSheet
-import com.example.ui.wenku.WenkuSymbol
-import com.example.ui.wenku.WenkuTextButton
+import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.wenku.*
+import kotlinx.coroutines.Job
 
 @Composable
 internal fun CategoryPromptHost(model: MainViewModel) {
@@ -43,90 +44,126 @@ internal fun CategoryPromptHost(model: MainViewModel) {
         LaunchedEffect(request) { request.reply.complete(null) }
         return
     }
-    val groups = if (request.board == CategoryBoard.SHELF) shelf.map { it.item() } else favorites.map { it.item() }
+    val isShelf = request.board == CategoryBoard.SHELF
+    val groups = if (isShelf) shelf.map { it.item() } else favorites.map { it.item() }
     val locked = if (enabled) groups.filter { it.protected && it.id !in unlocked }.mapTo(hashSetOf()) { it.id }
         else emptySet()
+    // Never query all DB rows for badges. Match the privacy-filtered dashboard and
+    // collapse a downloaded manga's chapters to one work before counting memberships.
+    val counts = if (isShelf) {
+        val books by model.visibleBooks.collectAsStateWithLifecycle()
+        remember(books, shelf, enabled, unlocked) {
+            val policy = ShelfMembershipAccess(shelf)
+            val visible = if (enabled) books.filter { policy.allows(it, unlocked) } else books
+            downloadedComicShelfCards(visible, downloadedComicShelfEntries(visible))
+                .asSequence().flatMap { it.memberNames.asSequence() }.groupingBy { it }.eachCount()
+        }
+    } else {
+        val rows by model.favorites.collectAsStateWithLifecycle()
+        remember(rows) { rows.asSequence().flatMap { it.memberNames.asSequence() }.groupingBy { it }.eachCount() }
+    }
     key(request) {
-        CategorySelectionSheet(request, groups.filterNot { it.system }, locked) { name, created ->
+        val users = groups.filterNot { it.system }
+        CategorySelectionSheet(request, users, locked,
+            users.filterNot { it.id in locked }.associate { it.id to (counts[it.name] ?: 0) }) { name, created ->
             coordinator.action { created(create(request.board, name).id) }
         }
     }
 }
 
-/** Only user groups are checkboxes. For a mixed row, an untouched dash means "leave each as it is". */
+/** Mixed is preservation, not a request to add every selected work. */
 @Composable
 internal fun CategorySelectionSheet(
-    request: CategoryPrompt,
-    users: List<CategoryItem>,
-    locked: Set<Int>,
-    onCreate: (String, (Int) -> Unit) -> Unit,
+    request: CategoryPrompt, users: List<CategoryItem>, locked: Set<Int>, counts: Map<Int, Int>,
+    onCreate: (String, (Int) -> Unit) -> Job,
 ) {
-    val english = LocalStrings.current.isEnglish
-    fun label(zh: String, en: String) = if (english) en else zh
-    val initial = remember(request, users) { categoryChecks(users.map { it.id }, request.memberships) }
+    val t = categoryWords()
+    val initial = remember(request, users, locked) {
+        categoryChecks(users.map { it.id }.filterNot { it in locked }, request.memberships)
+    }
     val edits = remember(request) { mutableStateMapOf<Int, CategoryCheck>() }
     var accepted by remember { mutableStateOf<MembershipDelta?>(null) }
     var creating by remember { mutableStateOf(users.isEmpty()) }
     var name by remember { mutableStateOf("") }
-    val title = if (request.board == CategoryBoard.SHELF) label("书架分类", "Shelf categories")
-        else label("收藏分类", "Favorite categories")
+    var revealId by remember { mutableStateOf<Int?>(null) }
+    val list = rememberLazyListState()
     val mixed = CategoryCheck.MIXED in initial.values
-    WenkuActionSheet(title, onDismiss = { request.reply.complete(accepted) }, fitKeyboard = true, scrollable = false) {
-        Text(
-            if (mixed) label("半选表示仅部分作品属于该分类。保留半选不会改变原有归属。", "A dash keeps each item's existing membership.")
-            else label("可多选。不选任何分类时归入「默认」。", "Choose any number. No selection means Uncategorized."),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 440.dp).testTag("category_picker_rows")) {
-            items(users, key = { it.id }) { group ->
-                val origin = initial.getValue(group.id)
-                val value = edits[group.id] ?: origin
-                val state = when (value) {
-                    CategoryCheck.NONE -> ToggleableState.Off
-                    CategoryCheck.ALL -> ToggleableState.On
-                    CategoryCheck.MIXED -> ToggleableState.Indeterminate
-                }
-                val enabled = group.id !in locked
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("category_choice_${group.id}")
-                        .triStateToggleable(state, enabled = enabled, role = Role.Checkbox) {
-                            edits[group.id] = value.next(origin)
-                        }.padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TriStateCheckbox(state, onClick = null, enabled = enabled)
-                    Text(group.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    if (!enabled) Text(label("已锁定", "Locked"), style = MaterialTheme.typography.labelMedium)
-                }
+    val delta = membershipDelta(initial, edits)
+    val changed = delta.add.size + delta.remove.size
+    val valid = edits.keys.all { it in initial } && (!creating || name.isBlank())
+    CategorySheet(
+        title = if (request.board == CategoryBoard.SHELF) t("书架分类", "Shelf categories")
+            else t("收藏分类", "Favorite categories"),
+        subtitle = if (mixed) t("半选保留各作品原有归属。", "A dash keeps each work’s current membership.")
+            else t("可多选，不选则归入「默认」。", "Select any. None means Uncategorized."),
+        creating = creating, onNew = { creating = !creating },
+        onDismiss = { request.reply.complete(accepted) },
+    ) {
+        val reduce = LocalReduceMotion.current
+        LaunchedEffect(users, revealId) {
+            val index = users.indexOfFirst { it.id == revealId }
+            if (index >= 0) {
+                if (reduce) list.scrollToItem(index) else list.animateScrollToItem(index)
+                revealId = null
             }
-            item("create") {
-                WenkuTextButton(if (creating) label("收起新建分类", "Hide editor") else label("新建分类", "New category"),
-                    onClick = { creating = !creating }, modifier = Modifier.fillMaxWidth(), compact = true,
-                    wenkuSymbol = if (creating) WenkuSymbol.Up else WenkuSymbol.FolderAdd)
-                if (creating) {
-                    OutlinedTextField(name, { name = it }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("category_name"),
-                        label = { Text(label("分类名称", "Category name")) })
-                    WenkuTextButton(label("创建并勾选", "Create and select"), onClick = {
-                        onCreate(name.trim()) { id ->
-                            edits[id] = CategoryCheck.ALL
-                            name = ""
-                            creating = false
-                        }
-                    }, modifier = Modifier.fillMaxWidth(), compact = true,
-                        enabled = name.isNotBlank(), wenkuSymbol = WenkuSymbol.Add)
+        }
+        CategoryReveal(creating) {
+            CategoryInlineEditor(name, { name = it }, submit = { raw ->
+                onCreate(raw) { id ->
+                    edits[id] = CategoryCheck.ALL
+                    name = ""
+                    creating = false
+                    revealId = id
+                }
+            })
+        }
+        Spacer(Modifier.height(8.dp))
+        WenkuGlassSurface(Modifier.fillMaxWidth().weight(1f, fill = false),
+            shape = WenkuTokens.panelShape, blur = 0.dp) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).testTag("category_picker_rows"), state = list) {
+                itemsIndexed(users, key = { _, group -> group.id }) { index, group ->
+                    val enabled = group.id !in locked
+                    val origin = initial[group.id] ?: CategoryCheck.NONE
+                    val value = if (enabled) edits[group.id] ?: origin else CategoryCheck.NONE
+                    val state = when (value) {
+                        CategoryCheck.NONE -> ToggleableState.Off
+                        CategoryCheck.ALL -> ToggleableState.On
+                        CategoryCheck.MIXED -> ToggleableState.Indeterminate
+                    }
+                    if (index != 0) CategoryDivider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("category_choice_${group.id}")
+                        .background(if (state == ToggleableState.On) MaterialTheme.colorScheme.primary.copy(alpha = .08f)
+                            else Color.Transparent)
+                        .triStateToggleable(state, enabled = enabled, role = Role.Checkbox) {
+                            val next = value.next(origin)
+                            if (next == origin) edits.remove(group.id) else edits[group.id] = next
+                        }.padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TriStateCheckbox(state, onClick = null, enabled = enabled)
+                        Text(group.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                            color = if (enabled) wenkuColors().ink else wenkuColors().inkSecondary)
+                        if (enabled) CategoryCount(counts[group.id] ?: 0)
+                        else WenkuIcon(WenkuSymbol.Shield, size = 18.dp, tint = wenkuColors().inkSecondary,
+                            entrance = false, modifier = Modifier.semantics { contentDescription = t("已锁定", "Locked") })
+                    }
                 }
             }
         }
         val close = paperDismiss {}
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WenkuTextButton(label("取消", "Cancel"), close, Modifier.weight(1f), wenkuSymbol = WenkuSymbol.Close)
-            WenkuTextButton(label("确定", "Apply"), {
-                accepted = membershipDelta(initial, edits)
-                close()
-            }, Modifier.weight(1f).testTag("category_apply"), selected = true,
-                enabled = edits.keys.all { it in initial && it !in locked }, wenkuSymbol = WenkuSymbol.Check)
+        val apply = when {
+            !valid && creating && name.isNotBlank() -> t("请先创建", "Create first")
+            !valid -> t("请重新选择", "Reselect")
+            changed > 0 -> t("应用更改（$changed）", "Apply ($changed)")
+            request.creating -> t("确定", "Confirm")
+            else -> t("暂无更改", "No changes")
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(close, Modifier.weight(1f).heightIn(min = 46.dp)) { Text(t("取消", "Cancel")) }
+            Button(onClick = { accepted = delta; close() }, Modifier.weight(1f).heightIn(min = 46.dp).testTag("category_apply"),
+                enabled = valid && (request.creating || changed > 0), contentPadding = PaddingValues(6.dp)) {
+                Text(apply)
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
@@ -72,8 +73,102 @@ class CategoryFlowDeviceTest {
         ui.mainClock.advanceTimeBy(500)
     }
 
+    private fun managerRow(id: Int): SemanticsNodeInteraction {
+        val tag = hasTestTag("category_row_$id")
+        val list = ready(hasTestTag("category_manager_rows"))
+        if (!ui.onNode(tag).isDisplayed()) list.performScrollToNode(tag)
+        return ready(tag)
+    }
+
+    // The system IME is measured in real time, independently of Compose's paused frame clock.
+    // Inject the actual tap only once the same button is stable through the platform animation.
+    private fun tapAfterIme(tag: String) {
+        val button = ready(hasTestTag(tag)).performScrollTo().assertIsEnabled()
+        var last = button.fetchSemanticsNode().boundsInRoot
+        var since = android.os.SystemClock.uptimeMillis()
+        until("Moving button $tag") {
+            val current = button.fetchSemanticsNode().boundsInRoot
+            if (current != last) {
+                last = current
+                since = android.os.SystemClock.uptimeMillis()
+            }
+            android.os.SystemClock.uptimeMillis() - since >= 450
+        }
+        button.assertIsDisplayed().performTouchInput { click(center) }
+    }
+
+    private fun drag(id: Int, beforeDrop: () -> Unit) {
+        ui.mainClock.advanceTimeBy(700)
+        val grip = ui.onNodeWithTag("category_grip_$id", useUnmergedTree = true)
+        grip.assertIsDisplayed().performTouchInput { down(center) }
+        ui.mainClock.advanceTimeBy(800)
+        grip.performTouchInput {
+            advanceEventTime(800)
+            repeat(7) { moveBy(Offset(0f, height * .23f), 32) }
+        }
+        ui.mainClock.advanceTimeBy(80)
+        beforeDrop()
+        grip.performTouchInput { up() }
+        ui.mainClock.advanceTimeBy(600)
+    }
+
+    @Test fun lockedRowNeverPublishesItsCountSortOrMembershipAndStopsDrag() {
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") || Build.MODEL.contains("sdk", true))
+        val groups = listOf(CategoryItem(1, DEFAULT_CATEGORY, 0, "", false),
+            CategoryItem(2, "Before", 1, "0", false),
+            CategoryItem(3, "Hidden", 2, "2", true, true),
+            CategoryItem(4, "After", 3, "1", false))
+        val counts = mapOf(1 to 5, 2 to 6, 3 to 984, 4 to 7)
+        val request = com.example.CategoryPrompt(CategoryBoard.SHELF, listOf(setOf(3)), false,
+            CoverAccess(true, emptySet(), true))
+        var picker by mutableStateOf(false)
+        var unlockRequests = 0
+        var moves = 0
+        ui.mainClock.autoAdvance = false
+        ui.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides false, LocalReduceMotion provides true) {
+                    if (picker) CategorySelectionSheet(request, groups.drop(1), setOf(3), counts) { _, _ -> error("create") }
+                    else CategoryManagerSheet(
+                        board = CategoryBoard.SHELF, groups = groups, prefs = CategoryPreferences("SHELF"),
+                        lockedIds = setOf(3), counts = counts, privacyModeEnabled = true, onBoardChange = null,
+                        onChoose = { error("Do not navigate on expand") }, onUnlock = { unlockRequests++ },
+                        onPreferred = {}, onTabs = {}, onCounts = {}, onMove = { _, _, _, _ -> moves++ },
+                        onSort = { _, _, _ -> error("sort") }, onCreateInline = { _, _ -> error("create") },
+                        onRename = { _, _, _ -> error("rename") }, onDelete = { _, _ -> error("delete") },
+                        onToggleProtected = { _, _ -> error("unprotect") }, onGoToPrivacySettings = {},
+                        onDismiss = { error("dismiss") })
+                }
+            }
+        }
+        managerRow(3).assert(hasText("Hidden")).assert(!hasText("984"))
+            .assert(!hasText("↓", substring = true)).performClick()
+        ui.onNodeWithTag("category_board_FAVORITES").assertDoesNotExist()
+        ui.onNodeWithTag("category_delete").assertDoesNotExist()
+        ui.onNodeWithTag("category_protect").assertDoesNotExist()
+        ui.onNodeWithTag("category_sort_2").assertDoesNotExist()
+        ui.onNodeWithTag("category_grip_3", useUnmergedTree = true).assertDoesNotExist()
+        ready(hasTestTag("category_unlock_3")).performClick()
+        assertEquals(1, unlockRequests)
+        managerRow(3).performClick()
+        drag(2) { assertEquals(0, moves) }
+        assertEquals(0, moves)
+        val dest = hasTestTag("category_destination")
+        ready(hasTestTag("category_manager_rows")).performScrollToNode(dest)
+        ready(dest).performScrollTo().performClick()
+        ready(hasTestTag("category_preferred_2"))
+        ui.onNodeWithTag("category_preferred_3").assertDoesNotExist()
+        ui.runOnIdle { picker = true }
+        ready(hasTestTag("category_choice_3")).assertIsNotEnabled().assertIsOff().assert(!hasText("984"))
+        ready(hasTestTag("category_apply")).assertIsNotEnabled()
+    }
+
+    @Test fun firstAddBothBoardsAndEditMixedShelfSelection() = exerciseHome(reduced = true)
+
+    @Test fun animatedManagerAndPicker() = exerciseHome(reduced = false)
+
     @OptIn(ExperimentalSharedTransitionApi::class)
-    @Test fun firstAddBothBoardsAndEditMixedShelfSelection() {
+    private fun exerciseHome(reduced: Boolean) {
         check(Build.HARDWARE in setOf("ranchu", "goldfish") || Build.MODEL.contains("sdk", true))
         val context = ui.activity.application
         val db = AppDatabase.getDatabase(context)
@@ -113,7 +208,7 @@ class CategoryFlowDeviceTest {
             ui.mainClock.autoAdvance = false
             ui.setContent {
                 MyApplicationTheme {
-                    CompositionLocalProvider(LocalReduceMotion provides true, LocalWenkuReduceMotion provides true) {
+                    CompositionLocalProvider(LocalReduceMotion provides reduced, LocalWenkuReduceMotion provides reduced) {
                         english = LocalStrings.current.isEnglish
                         CategoryPromptHost(model)
                         val books by model.visibleBooks.collectAsState()
@@ -142,12 +237,54 @@ class CategoryFlowDeviceTest {
             // Set the preference through the shelf's manager, not the favorite manager.
             val manage = if (english) "Manage categories" else "分类管理"
             ui.onAllNodesWithText(manage).onFirst().assertIsDisplayed().performClick()
-            ready(hasText(if (english) "Ask every time" else "每次询问")).performClick()
-            ui.mainClock.advanceTimeBy(600)
+            // The real Home entry retains the manager for all inline edits.
+            managerRow(b.id).performClick()
+            ready(hasTestTag("category_sort_1")).performClick()
+            fun live(id: Int) = runBlocking { store.groups(shelf).single { it.id == id } }
+            until("Title sort not saved") { live(b.id).let { it.mode == "1" && !it.descending } }
+            // Room commit and the Compose collector are asynchronous; wait for BOTH before the next tap.
+            ready(hasTestTag("category_sort_1") and isSelected()).assertIsSelected().performClick()
+            until("Direction did not flip") {
+                live(b.id).descending && model.allCategories.value.any { it.id == b.id && it.descending }
+            }
+            managerRow(b.id).performClick()
+            val priorOrder = ids(shelf)
+            drag(a.id) { assertEquals("No writes before release", priorOrder, ids(shelf)) }
+            until("Release did not persist the draft") { ids(shelf).takeLast(3) == listOf(b.id, a.id, c.id) }
+            until("Reordered rows not published") {
+                model.allCategories.value.filter { it.id in priorOrder }.map { it.id } == ids(shelf)
+            }
+            val actions = managerRow(a.id).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            assertTrue(actions.size >= 2)
+            ui.runOnIdle { assertTrue(actions.first().action()) }
+            until("Accessibility move failed") { ids(shelf) == priorOrder }
+            ready(hasTestTag("category_board_FAVORITES")).performClick()
+            managerRow(other.id).assert(hasText(other.name)).performClick()
+            ui.onNodeWithTag("category_protect").assertDoesNotExist()
+            ready(hasTestTag("category_board_SHELF")).performClick()
+            ready(hasTestTag("category_new")).performClick()
+            val temporary = "Temp$stamp"
+            val renamed = "Rename$stamp"
+            ready(hasTestTag("category_name")).performTextInput(temporary)
+            ready(hasTestTag("category_name")).performImeAction()
+            until("Inline create failed") { model.allCategories.value.any { it.name == temporary } }
+            val extra = model.allCategories.value.single { it.name == temporary }.id
+            managerRow(extra).performClick()
+            ready(hasTestTag("category_rename")).performClick()
+            ready(hasTestTag("category_rename_input")).performTextReplacement(renamed)
+            tapAfterIme("category_rename_input_save")
+            until("Inline rename failed") { model.allCategories.value.any { it.name == renamed } }
+            managerRow(extra).assert(hasText(renamed))
+            tapAfterIme("category_delete")
+            assertEquals(renamed, live(extra).name)
+            ready(hasTestTag("category_confirm_delete")).performClick()
+            until("Inline delete failed") { model.allCategories.value.none { it.id == extra } }
+            assertEquals(listOf(other.id), ids(fav).filter { it == other.id })
+            val settings = hasTestTag("category_destination")
+            ready(hasTestTag("category_manager_rows")).performScrollToNode(settings)
+            ready(settings).performScrollTo().performClick()
             val destination = hasTestTag("category_preferred_${a.id}")
-            // Three fixed rows (options, selector, Ask), then the system default.
-            ui.onNodeWithTag("category_manager_rows").performScrollToIndex(4 + groupIds.indexOf(a.id))
-            ui.mainClock.advanceTimeBy(600)
+            ready(hasTestTag("category_preferred_menu")).performScrollToNode(destination)
             ready(destination).performClick()
             until("Shelf destination not saved") {
                 model.categoryUi.preferences.value.any { it.board == shelf.name && it.preferredId == a.id }
@@ -160,6 +297,16 @@ class CategoryFlowDeviceTest {
             // First favorite must still ask. A same-named shelf category is unrelated.
             groupIds = ids(fav)
             ui.runOnUiThread { model.toggleFavorite(work, true) }
+            ready(hasTestTag("category_new")).performClick()
+            val newFavorite = "Pick$stamp"
+            ready(hasTestTag("category_name")).performTextInput(newFavorite)
+            ready(hasTestTag("category_name")).performImeAction()
+            until("Picker creation") { model.favoriteCategories.value.any { it.name == newFavorite } }
+            val picked = model.favoriteCategories.value.single { it.name == newFavorite }.item()
+            groups += fav to picked
+            groupIds = ids(fav)
+            choice(picked.id).assertIsOn()
+            tapAfterIme("category_choice_${picked.id}")
             choice(other.id).assertIsOff().performClick()
             assertEquals(fav, model.categoryUi.prompt.value?.board)
             ui.onNode(hasTestTag("category_choice_${other.id}") and hasText(other.name)).assertExists()
@@ -185,6 +332,16 @@ class CategoryFlowDeviceTest {
             assertEquals(setOf(a.name, b.name, c.name), books().single { it.title == first.nameWithoutExtension }.memberNames)
             assertEquals(setOf(a.name, c.name), books().single { it.title == second.nameWithoutExtension }.memberNames)
             assertEquals(setOf(other.name), favorite()!!.memberNames)
+            ui.mainClock.advanceTimeBy(700)
+            ui.onAllNodesWithText(manage).onFirst().assertIsDisplayed().performClick()
+            managerRow(c.id).performClick()
+            assertEquals(a.id, runBlocking { store.prefs(shelf).activeId })
+            ready(hasTestTag("category_view_${c.id}")).performClick()
+            until("Explicit view did not select and close") {
+                !com.example.ui.wenku.WenkuSheetRegistry.anyOpen &&
+                    model.categoryUi.preferences.value.any { it.board == shelf.name && it.activeId == c.id }
+            }
+            assertEquals(other.id, runBlocking { store.prefs(fav).activeId })
         } finally {
             model.prefs.shelfUses3dView = old3d
             model.prefs.favoritesUse3dView = oldFav3d
@@ -196,7 +353,12 @@ class CategoryFlowDeviceTest {
                 db.favoriteDao().deleteFavorite(work.sourceId, work.id)
                 store.changePrefs(shelf) { previous.first }
                 store.changePrefs(fav) { previous.second }
-                groups.asReversed().forEach { (board, group) -> store.delete(board, group) }
+                for (board in listOf(shelf, fav)) {
+                    store.groups(board).filter { group ->
+                        groups.any { it.first == board && it.second.id == group.id } ||
+                            group.name in setOf("Temp$stamp", "Rename$stamp", "Pick$stamp")
+                    }.forEach { store.delete(board, it) }
+                }
             }
             first.delete()
             second.delete()

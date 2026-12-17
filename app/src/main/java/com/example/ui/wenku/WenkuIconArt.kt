@@ -64,6 +64,7 @@ enum class WenkuSymbol(val label: String, val group: String) {
     Speed("速度", "听书"),
     Timer("历史与定时", "听书"),
     Search("搜索", "操作"),
+    CategoryTags("分类管理", "操作"),
     Filter("筛选排序", "操作"),
     Layout("视图布局", "操作"),
     Grid("网格视图", "操作"),
@@ -590,6 +591,33 @@ private fun foldDrawing(pose: WenkuIconPose, gesture: WenkuIconGesture): List<We
                     .q(15f - 4f * q, 16.6f, 12f, 20f)
             }
             a.line(5.7f, 9.5f, 8.8f, 10.1f)
+        }
+
+        WenkuSymbol.CategoryTags -> {
+            // Two index cards, with independent paper, bookmark and ink beats.
+            a.move(1.4f * p, -1.6f * p) {
+                val back: WenkuTrace.() -> Unit = {
+                    m(6.4f, 7.5f).q(6.5f, 5.8f, 8.1f, 5.8f)
+                        .l(13.1f, 5.8f).l(14.1f, 3.5f).q(14.4f, 3f, 15.2f, 3f)
+                        .l(19.1f, 3f).q(20.8f, 3f, 20.8f, 4.7f)
+                        .l(20.8f, 15.8f).q(20.8f, 17.8f, 18.9f, 17.8f).l(17.8f, 17.8f)
+                }
+                path(fill = true, opacity = .10f + active * .10f, draw = back)
+                path(draw = back)
+            }
+            a.move(0f, -1.1f * q) {
+                path {
+                    m(3f, 9f).q(3f, 7.4f, 4.6f, 7.4f).l(9.4f, 7.4f)
+                        .l(10.9f, 9.5f).l(16.1f, 9.5f).q(17.8f, 9.5f, 17.8f, 11.2f)
+                        .l(17.8f, 19.3f).q(17.8f, 21f, 16.1f, 21f)
+                        .l(4.7f, 21f).q(3f, 21f, 3f, 19.3f).z()
+                }
+                path { m(5.3f, 7.6f).l(5.3f, 11.7f).l(7f, 10.5f).l(8.7f, 11.7f).l(8.7f, 7.6f) }
+                move(.9f * r, 0f) {
+                    line(6.4f, 14.5f, 14.2f, 14.5f)
+                    line(6.4f, 17.6f, 11.3f, 17.6f)
+                }
+            }
         }
 
         WenkuSymbol.Folder, WenkuSymbol.FolderOpen, WenkuSymbol.FolderAdd -> {

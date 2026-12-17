@@ -122,6 +122,8 @@ fun SettingsTabScreen(
     /* ── 「我喜欢的」密码保护（与受保护分类同一套 PIN） ── */
     favoritesProtected: Boolean = false,
     onSetFavoritesProtected: (Boolean) -> Unit = {},
+    requestPrivacySetup: Boolean = false,
+    onPrivacySetupHandled: () -> Unit = {},
 ) {
     val posture = rememberWindowPosture()
     var group by rememberSaveable { mutableStateOf(SettingsWorkspaceGroup.Appearance) }
@@ -164,6 +166,17 @@ fun SettingsTabScreen(
     // 用户点下去开关纹丝不动、只弹出密码框，看起来像没点上；现在点击后立即置为选中，
     // 若密码设置被取消/失败则回弹为关闭。
     var privacySwitchPending by remember { mutableStateOf(false) }
+    LaunchedEffect(requestPrivacySetup) {
+        if (requestPrivacySetup) {
+            group = SettingsWorkspaceGroup.Privacy
+            if (privacyModeEnabled) showManageVerify = true
+            else {
+                privacySwitchPending = true
+                showPinSetup = true
+            }
+            onPrivacySetupHandled()
+        }
+    }
 
     val posterLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()

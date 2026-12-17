@@ -580,6 +580,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     var selectedTab by rememberSaveable { mutableIntStateOf(2) }
+                    var requestPrivacySetup by remember { mutableStateOf(false) }
                     DisposableEffect(navController, selectedTab, themeReveal) {
                         val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, _, _ ->
                             themeReveal.interrupt()
@@ -967,6 +968,10 @@ class MainActivity : ComponentActivity() {
                                                 onAddCategory = { name ->
                                                     viewModel.addCategory(name)
                                                 },
+                                                onGoToPrivacySettings = {
+                                                    requestPrivacySetup = true
+                                                    selectedTab = 4
+                                                },
                                                 onSettingsClick = {
                                                     selectedTab = 4
                                                 },
@@ -1162,6 +1167,8 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             4 -> SettingsTabScreen(
+                                                requestPrivacySetup = requestPrivacySetup,
+                                                onPrivacySetupHandled = { requestPrivacySetup = false },
                                                     prefs = viewModel.prefs,
                                                     categories = categories,
                                                     extraBottomPadding = settingsBottomInset,
