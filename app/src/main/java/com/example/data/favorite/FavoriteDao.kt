@@ -71,8 +71,17 @@ interface FavoriteDao {
             else setOfNotNull(favoriteCategoriesSync().find { it.name == entity.categoryName })
         upsertFavoriteRow(entity.copy(categoryName =
             groups.minByOrNull { it.id }?.name ?: previous?.categoryName ?: entity.categoryName))
-        if (previous == null && groups.isNotEmpty()) setFavoriteGroups(entity.sourceId, entity.comicId, groups)
+        if (previous == null) {
+            if (groups.isNotEmpty()) setFavoriteGroups(entity.sourceId, entity.comicId, groups)
+            val key = com.example.data.remoteWorkOrderKey(entity.sourceId, entity.comicId)
+            groups.map { it.id }.ifEmpty { listOf(0) }.forEach { appendFavoriteWorkRank(it, key) }
+        }
     }
+
+    @Query("""INSERT OR IGNORE INTO category_work_order(board,categoryId,workKey,rank)
+        SELECT 'FAVORITES',:category,:key,MAX(rank)+1 FROM category_work_order
+        WHERE board='FAVORITES' AND categoryId=:category GROUP BY board,categoryId""")
+    suspend fun appendFavoriteWorkRank(category: Int, key: String)
 
     /** Source changes carry every original tag and do not erase an existing target's tags. */
     @Transaction
@@ -125,7 +134,16 @@ interface FavoriteDao {
     suspend fun recordSourceCheck(source: String, comic: String, alive: Boolean, checkedAt: Long)
 
     @Query("DELETE FROM favorites WHERE sourceId = :sourceId AND comicId = :comicId")
-    suspend fun deleteFavorite(sourceId: String, comicId: String)
+    suspend fun deleteFavoriteRow(sourceId: String, comicId: String)
+
+    @Query("DELETE FROM category_work_order WHERE board='FAVORITES' AND workKey=:key")
+    suspend fun deleteFavoriteWorkRanks(key: String)
+
+    @Transaction
+    suspend fun deleteFavorite(sourceId: String, comicId: String) {
+        deleteFavoriteRow(sourceId, comicId)
+        deleteFavoriteWorkRanks(com.example.data.remoteWorkOrderKey(sourceId, comicId))
+    }
 
     /** 批量加入收藏（多选操作栏「喜欢」） */
     @Transaction

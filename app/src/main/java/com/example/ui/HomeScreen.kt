@@ -122,6 +122,19 @@ import com.example.R
 import com.example.data.Book
 import com.example.data.CategoryEntity
 import com.example.data.CategoryBoard
+import com.example.data.SHELF_MANUAL
+import com.example.data.FAVORITES_MANUAL
+import com.example.data.ContentMutationGate
+import com.example.data.CoverAccess
+import com.example.data.WorkInsertion
+import com.example.data.orderKey
+import com.example.data.workOrder
+import com.example.data.shelfLegacyOrder
+import com.example.data.shelfArrivalOrder
+import com.example.data.favoriteLegacyOrder
+import com.example.data.favoriteArrivalOrder
+import com.example.ui.shelf.workDropAt
+import com.example.ui.shelf.previewWorkBlock
 import com.example.data.CategoryPreferences
 import com.example.data.CategoryItem
 import com.example.data.MembershipDelta
@@ -284,6 +297,8 @@ fun HomeScreen(
 
     val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val coordinator = categoryModel?.categoryUi
+    val ranks = coordinator?.ranks?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val ranksByScope = remember(ranks) { ranks.groupBy { it.board to it.categoryId } }
     val preferences = coordinator?.preferences?.collectAsStateWithLifecycle()?.value.orEmpty()
     val shelfPrefsRow = preferences.find { it.board == CategoryBoard.SHELF.name }
         ?: CategoryPreferences(CategoryBoard.SHELF.name)
@@ -349,6 +364,8 @@ fun HomeScreen(
     }
 
     var showMoreSheet by remember(shelfSelection.scope) { mutableStateOf(false) }
+    data class GlobalRemoval(val board: CategoryBoard, val keys: Set<String>, val grants: CoverAccess?, val epoch: Long)
+    var globalRemoval by remember { mutableStateOf<GlobalRemoval?>(null) }
     // Archive management unfolds into the selection grid. Keep the source posture, not the grid
     // used to display the ensuing multi-selection controls.
     var coverSelectionFromSpine by remember { mutableStateOf(false) }
@@ -460,7 +477,10 @@ fun HomeScreen(
     var shelfReflowClock by remember { mutableFloatStateOf(1f) }
     val shelfReflowScope = rememberCoroutineScope()
     var categoryToDelete by remember { mutableStateOf<com.example.data.CategoryEntity?>(null) }
-    val sortedBooks = remember(filteredBooks, sortBy, shelfDescending) {
+    val shelfRank = ranksByScope[CategoryBoard.SHELF.name to (activeShelf?.item()?.selectionId ?: 0)].orEmpty()
+    val sortedBooks = remember(filteredBooks, sortBy, shelfDescending, shelfRank) {
+        if (sortBy == SHELF_MANUAL.toInt()) return@remember workOrder(
+            filteredBooks, shelfRank, shelfDescending, Book::orderKey, shelfLegacyOrder, shelfArrivalOrder)
         val ordered = when (sortBy) {
             1 -> sortShelfBooksByTitle(filteredBooks)
             2 -> filteredBooks.sortedBy { it.lastReadTime }
@@ -487,6 +507,7 @@ fun HomeScreen(
         if ((inaccessibleCategories - previousAccess[0]).isNotEmpty() || (favoritesLocked && !previousFavoritesLock[0])) {
             com.example.ui.components.clearCoverFlights(host)
             showMoreSheet = false
+            globalRemoval = null
             shelfSelection.exitSelection()
         }
         if (shelfSelection.phase == ShelfPhase.BROWSE) coverSelectionFromSpine = false
@@ -652,7 +673,13 @@ fun HomeScreen(
     val favFiltered = remember(favoriteItems, favoriteCategory, favoritesLocked) {
         if (favoritesLocked) emptyList() else favoriteItems.filter { it.favorite.inCategory(favoriteCategory) }
     }
-    val favSorted = remember(favFiltered, favoriteSort, favoriteDesc) {
+    val favoriteRank = ranksByScope[CategoryBoard.FAVORITES.name to (activeFavorite?.selectionId ?: 0)].orEmpty()
+    val favSorted = remember(favFiltered, favoriteSort, favoriteDesc, favoriteRank) {
+        if (favoriteSort == com.example.ui.favorite.FavoriteSort.CUSTOM) {
+            val byIdentity = favFiltered.associateBy { it.favorite.orderKey() }
+            return@remember workOrder(favFiltered.map { it.favorite }, favoriteRank, favoriteDesc,
+                { it.orderKey() }, favoriteLegacyOrder, favoriteArrivalOrder).map { byIdentity.getValue(it.orderKey()) }
+        }
         val ordered = when (favoriteSort) {
             com.example.ui.favorite.FavoriteSort.RECENT_FAVORITE ->
                 favFiltered.sortedBy { it.favorite.favoritedAt }
@@ -708,10 +735,10 @@ fun HomeScreen(
     }
 
     fun editByKeys(keys: Collection<String>, board: CategoryBoard, group: CategoryItem? = null) {
-        val pickedBooks = if (board == CategoryBoard.SHELF) shelfCards.filter { it.id.toString() in keys }
+        val pickedBooks = if (board == CategoryBoard.SHELF) sortedBooks.filter { it.id.toString() in keys }
             else emptyList()
         val pickedFavorites = if (board == CategoryBoard.FAVORITES && !favoritesLocked)
-            favoriteItems.filter { com.example.ui.shelf.favShelfKey(it.key) in keys }.map { it.favorite }
+            favSorted.filter { com.example.ui.shelf.favShelfKey(it.key) in keys }.map { it.favorite }
             else emptyList()
         if (pickedBooks.size + pickedFavorites.size != keys.distinct().size) return
         if (group?.system == true) return // uncheck all explicitly, never drop onto the system group
@@ -782,7 +809,19 @@ fun HomeScreen(
     }
 
     if (showMoreSheet && shelfSelection.phase == ShelfPhase.SELECTING) {
+        val isFavorite = shelfSelection.scope == ShelfSelectionScope.FAV
+        val sourceGroup = if (isFavorite) activeFavorite else activeShelf?.item()
+        val board = if (isFavorite) CategoryBoard.FAVORITES else CategoryBoard.SHELF
         ShelfSelectionMoreSheet(
+            onRemoveFromGroup = if (coordinator == null || sourceGroup == null || sourceGroup.system ||
+                (isFavorite && favoritesLocked) || (!isFavorite && selectedCategoryLocked)) null else { keys ->
+                val local = sortedBooks.filter { it.id.toString() in keys }
+                val remote = favSorted.filter { favShelfKey(it.key) in keys }.map { it.favorite }
+                coordinator.action {
+                    if (board == CategoryBoard.SHELF && local.size == keys.size) removeBooksFromGroup(sourceGroup, local)
+                    else if (board == CategoryBoard.FAVORITES && remote.size == keys.size) removeFavoritesFromGroup(sourceGroup, remote)
+                }
+            },
             selection = shelfSelection,
             visibleBooks = sortedBooks,
             visibleFavorites = if (favoritesLocked) emptyList() else favSorted,
@@ -971,6 +1010,105 @@ fun HomeScreen(
         hit
     }
 
+    globalRemoval?.let { pending ->
+        val fav = pending.board == CategoryBoard.FAVORITES
+        val english = str.isEnglish
+        val title = if (fav) str.t("取消喜欢") else str.t("删除下载")
+        val authorized = pending.epoch == ContentMutationGate.epoch &&
+            pending.grants == categoryModel?.categoryGrants() && pending.keys == shelfSelection.selected &&
+            !(if (fav) favoritesLocked else selectedCategoryLocked)
+        WenkuActionSheet(title, onDismiss = { globalRemoval = null }) {
+            Text(
+                if (fav) {
+                    if (english) "Remove these works from Favorites in every category? Downloads and reading progress stay."
+                    else "将从所有收藏分类取消喜欢。下载和阅读进度会保留。"
+                } else {
+                    if (english) "Delete these downloads from the shelf in every category? Favorites are not removed."
+                    else "这些下载会从书架的所有分类移除，不会取消喜欢。"
+                }
+            )
+            WenkuTextButton(title, onClick = paperDismiss {
+                if (pending.epoch != ContentMutationGate.epoch || pending.grants != categoryModel?.categoryGrants() ||
+                    pending.keys != shelfSelection.selected) return@paperDismiss
+                if (fav) {
+                    val matches = favSorted.filter { favShelfKey(it.key) in pending.keys }
+                    if (matches.size != pending.keys.size) return@paperDismiss
+                    shelfMotion.remove(pending.keys.toList(), refreshScope, reduceMotion) {
+                        if (pending.grants == categoryModel?.categoryGrants() && pending.epoch == ContentMutationGate.epoch)
+                            onRemoveFavorites(matches.map { it.key })
+                    }
+                } else {
+                    val matches = booksForCards(pending.keys)
+                    if (matches.isEmpty()) return@paperDismiss
+                    shelfMotion.remove(pending.keys.toList(), refreshScope, reduceMotion) {
+                        if (pending.grants == categoryModel?.categoryGrants() && pending.epoch == ContentMutationGate.epoch)
+                            onDeleteDownloads?.invoke(matches, pending.keys.size)
+                    }
+                }
+                shelfSelection.exitSelection()
+            }, modifier = Modifier.fillMaxWidth().testTag("shelf_global_confirm"), enabled = authorized,
+                color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
+            WenkuTextButton(str.t("取消"), paperDismiss {}, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Close)
+        }
+    }
+    val shelfOrderKeys = remember(sortedBooks) { sortedBooks.associate { it.id.toString() to it.orderKey() } }
+    val favoriteOrderKeys = remember(favSorted) { favSorted.associate { favShelfKey(it.key) to it.favorite.orderKey() } }
+    data class HeldWorks(val board: CategoryBoard, val group: CategoryItem, val uiIds: Map<String, String>,
+        val picked: Set<String>, val access: CoverAccess, val epoch: Long)
+    var held by remember { mutableStateOf<HeldWorks?>(null) }
+    var placement by remember { mutableStateOf<WorkInsertion?>(null) }
+    SideEffect {
+        shelfSelection.onDragStarted = start@{ picked ->
+            placement = null
+            held = null
+            val model = categoryModel ?: return@start
+            val fav = shelfSelection.scope == ShelfSelectionScope.FAV
+            val group = (if (fav) activeFavorite else activeShelf?.item()) ?: return@start
+            if (fav && (favoritesLocked || group.mode != FAVORITES_MANUAL) ||
+                !fav && (selectedCategoryLocked || group.mode != SHELF_MANUAL)) return@start
+            val keys = if (fav) favoriteOrderKeys else shelfOrderKeys
+            if (!keys.keys.containsAll(picked) || keys.values.toSet().size != keys.size) return@start
+            held = HeldWorks(if (fav) CategoryBoard.FAVORITES else CategoryBoard.SHELF,
+                group, keys, picked.toSet(), model.categoryGrants(), ContentMutationGate.epoch)
+        }
+    }
+    val shelfShown = if (held?.board == CategoryBoard.SHELF)
+        previewWorkBlock(sortedBooks, held?.picked.orEmpty(), placement) { it.id.toString() } else sortedBooks
+    val favShown = if (held?.board == CategoryBoard.FAVORITES)
+        previewWorkBlock(favSorted, held?.picked.orEmpty(), placement) { favShelfKey(it.key) } else favSorted
+    val shownShelfKeys = remember(shelfShown) { shelfShown.map { it.id.toString() } }
+    val shownFavKeys = remember(favShown) { favShown.map { favShelfKey(it.key) } }
+    val hitPad = with(androidx.compose.ui.platform.LocalDensity.current) { 9.dp.toPx() }
+    fun workTarget(root: androidx.compose.ui.geometry.Offset): WorkInsertion? {
+        val drag = held ?: return null
+        if (categoryModel?.categoryGrants() != drag.access || ContentMutationGate.epoch != drag.epoch) return null
+        val fav = drag.board == CategoryBoard.FAVORITES
+        val current = if (fav) activeFavorite else activeShelf?.item()
+        val keys = if (fav) favoriteOrderKeys else shelfOrderKeys
+        if (current != drag.group || keys.keys.toList() != drag.uiIds.keys.toList()) return null
+        return workDropAt(root, booksGridRoot, homeGridState.layoutInfo, if (fav) shownFavKeys else shownShelfKeys,
+            drag.uiIds.keys.toList(), drag.picked, hitPad)
+    }
+    val latestWorkTarget by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> WorkInsertion?>({ workTarget(it) })
+    LaunchedEffect(shelfSelection) {
+        androidx.compose.runtime.snapshotFlow {
+            if (shelfSelection.phase != ShelfPhase.DRAGGING || shelfSelection.hoverTarget != null) null
+            else latestWorkTarget(shelfSelection.rootPointer)
+        }.collect { placement = it }
+    }
+    LaunchedEffect(shelfSelection.phase) {
+        if (shelfSelection.phase != ShelfPhase.DRAGGING) {
+            held = null
+            placement = null
+        }
+    }
+    val shelfDragHit = remember(shelfSelection) {
+        { hit: ((androidx.compose.ui.geometry.Offset) -> String?)? -> shelfSelection.archiveHit("shelf", hit) }
+    }
+    val favDragHit = remember(shelfSelection) {
+        { hit: ((androidx.compose.ui.geometry.Offset) -> String?)? -> shelfSelection.archiveHit("favorites", hit) }
+    }
+
     StarryNightBackground(showLamp = true) {
         com.example.ui.shelf.ShelfSelectionHost(
             state = shelfSelection,
@@ -978,7 +1116,21 @@ fun HomeScreen(
                 else shelfTabs.filterNot { it.name == DEFAULT_CATEGORY || it.name in inaccessibleCategories }.map { it.name },
             currentCategory = selectedCategory,
             showFavoriteTarget = !favoritesLocked && shelfSelection.scope == com.example.ui.shelf.ShelfSelectionScope.BOOK,
-            gesturesEnabled = !search.mounted && !(bookFold.archive && favoriteFold.archive),
+            gesturesEnabled = !search.mounted,
+            onWorkDrop = drop@{ _, root ->
+                val drag = held ?: return@drop false
+                val destination = workTarget(root)
+                if (destination == null) return@drop false
+                val key = drag.uiIds[destination.anchor] ?: return@drop false
+                val picked = drag.picked.mapTo(hashSetOf()) { drag.uiIds.getValue(it) }
+                val before = drag.uiIds.values.toList()
+                val after = com.example.data.insertWorkBlock(before, picked, WorkInsertion(key, destination.after))
+                if (after == null || before == after || coordinator == null) return@drop false
+                coordinator.action {
+                    reorderWorks(drag.board, drag.group, before, picked, WorkInsertion(key, destination.after), drag.access, drag.epoch)
+                }
+                true
+            },
             onDropToCategory = { keys, name ->
                 shelfGroups.singleOrNull { !it.system && it.name == name && name !in inaccessibleCategories }
                     ?.let { editByKeys(keys, CategoryBoard.SHELF, it) }
@@ -1255,6 +1407,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .absolutePadding(left = absoluteLeft, right = absoluteRight)
+                                    .testTag("shelf_work_grid")
                                     .paperOverscroll(enabled = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.BROWSE)
                                     .onGloballyPositioned { booksGridRoot = it.positionInRoot() },
                                 // 3D 书架自带标题条：不给底部留白的话，它会正好压在悬浮 Tab 栏下面。
@@ -1434,7 +1587,7 @@ fun HomeScreen(
                                         ) {
                                             if (!selectedCategoryLocked) HomeActionChip(
                                                 icon = Icons.Filled.Sort,
-                                                label = when (sortBy) { 0 -> str.t("默认排序"); 1 -> str.t("按字母"); 2 -> str.t("最近阅读"); else -> if (str.isEnglish) "Added" else "加入时间" },
+                                                label = when (sortBy) { 0 -> str.t("默认排序"); 1 -> str.t("按字母"); 2 -> str.t("最近阅读"); 3 -> if (str.isEnglish) "Added" else "加入时间"; else -> if (str.isEnglish) "Custom" else "自定义" },
                                                 emphasized = sortBy > 0,
                                                 wenkuSymbol = com.example.ui.wenku.WenkuSymbol.Filter
                                             ) {
@@ -1452,9 +1605,9 @@ fun HomeScreen(
                                                     ) { value, _ -> shelfReflowClock = value }
                                                     shelfReflow.end()
                                                 }
-                                                val next = (sortBy + 1) % 4
+                                                val next = (sortBy + 1) % if (coordinator != null) 5 else 4
                                                 if (coordinator != null && activeShelf != null) coordinator.action {
-                                                    sort(CategoryBoard.SHELF, activeShelf.item(), next.toString(), next >= 2)
+                                                    sort(CategoryBoard.SHELF, activeShelf.item(), next.toString(), next in 2..3)
                                                 } else fallbackSort = next
                                             }
                                             HomeActionChip(
@@ -1551,6 +1704,8 @@ fun HomeScreen(
                                                 modifier = Modifier.fillMaxWidth().wenkuReveal(0).foldDestination(bookFold),
                                                 scopeKey = "shelf:$selectedCategory",
                                                 downloadedComicIds = downloadedComics.keys,
+                                                registerDragHit = shelfDragHit,
+                                                dragCover = shelfSelection::archiveCover,
                                                 onManage = {
                                                     coverSelectionFromSpine = true
                                                     shelfSelection.enterSelection(it.id.toString())
@@ -1640,7 +1795,7 @@ fun HomeScreen(
                                 } else {
                                     if (!bookFold.archive) {
                                     itemsIndexed(
-                                        items = sortedBooks,
+                                        items = shelfShown,
                                         key = { _, book -> book.id },
                                         contentType = { _, _ -> "book" }
                                     ) { index, book ->
@@ -1708,7 +1863,7 @@ fun HomeScreen(
                                             .wenkuReveal(index)
                                             .animateItem(
                                                 fadeInSpec = if (reduceMotion || selectedCategoryLocked || bookFold.active) null else tween(220, easing = AppMotion.easeOutCubic),
-                                                placementSpec = if (reduceMotion || shelfSelection.phase == com.example.ui.shelf.ShelfPhase.DRAGGING) null else AppMotion.reorder(),
+                                                placementSpec = if (reduceMotion) null else AppMotion.reorder(),
                                                 fadeOutSpec = if (reduceMotion || selectedCategoryLocked || use3dShelf) null else tween(150),
                                             )
                                             .foldDestination(bookFold)
@@ -1935,11 +2090,12 @@ fun HomeScreen(
                                                         sort(CategoryBoard.FAVORITES, activeFavorite, next.name, next.name.startsWith("RECENT_"))
                                                     } else fallbackFavoriteSort = next
                                                 }
-                                                if (!selectionVisible) HomeActionChip(Icons.Filled.MoreVert,
-                                                    readerStringResource(R.string.shelf_manage), false, WenkuSymbol.More) {
-                                                    coverSelectionFromSpine = favoriteFold.archive
-                                                    shelfSelection.beginManaging(com.example.ui.shelf.favShelfKey(favSorted.first().key))
-                                                }
+                                            }
+                                            if (!selectionVisible && favSorted.isNotEmpty()) HomeActionChip(Icons.Filled.MoreVert,
+                                                readerStringResource(R.string.shelf_manage), false, WenkuSymbol.More,
+                                                modifier = Modifier.testTag("favorite_manage")) {
+                                                coverSelectionFromSpine = favoriteFold.archive
+                                                shelfSelection.beginManaging(favShelfKey(favSorted.first().key))
                                             }
                                             HomeActionChip(
                                                 icon = Icons.Filled.Refresh,
@@ -2066,6 +2222,9 @@ fun HomeScreen(
                                             catalogKey = { picked -> favById[picked.id]?.favorite?.let { it.sourceId to it.comicId } },
                                             modifier = Modifier.fillMaxWidth().wenkuReveal(0).foldDestination(favoriteFold),
                                             scopeKey = "favorites:$favoriteCategory",
+                                            registerDragHit = favDragHit,
+                                            dragKey = { book -> favById[book.id]?.let { favShelfKey(it.key) }.orEmpty() },
+                                            dragCover = shelfSelection::archiveCover,
                                             onManage = { book ->
                                                 favById[book.id]?.let {
                                                     coverSelectionFromSpine = true
@@ -2077,7 +2236,7 @@ fun HomeScreen(
                                     }
                                 }
                             } else {
-                                items(items = favSorted, key = { com.example.ui.shelf.favShelfKey(it.key) }, contentType = { "favcard" }) { item ->
+                                items(items = favShown, key = { com.example.ui.shelf.favShelfKey(it.key) }, contentType = { "favcard" }) { item ->
                                     // ⚠️ 收藏卡片也要登记几何，否则宿主的手势命中测试找不到它 ——
                                     // 「我喜欢的」长按完全没反应，就是差这一步。
                                     val favKey = com.example.ui.shelf.favShelfKey(item.key)
@@ -2090,7 +2249,7 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .animateItem(
                                                 fadeInSpec = if (reduceMotion || favoritesLocked || favoriteFold.active) null else tween(220, easing = AppMotion.easeOutCubic),
-                                                placementSpec = if (reduceMotion || shelfSelection.phase == com.example.ui.shelf.ShelfPhase.DRAGGING) null else AppMotion.reorder(),
+                                                placementSpec = if (reduceMotion) null else AppMotion.reorder(),
                                                 fadeOutSpec = if (reduceMotion || favoritesLocked || use3dFavorites) null else tween(150),
                                             )
                                             .foldDestination(favoriteFold)
@@ -2237,10 +2396,8 @@ fun HomeScreen(
                                         enabled = true,
                                         destructive = true,
                                         onClick = {
-                                            val keys = selectedFavs.map { it.key }
-                                            shelfMotion.remove(keys.map { com.example.ui.shelf.favShelfKey(it) }, refreshScope, reduceMotion) { onRemoveFavorites(keys) }
-                                            onShowUndo?.invoke("已取消喜欢 ${keys.size} 部") { }
-                                            shelfSelection.exitSelection()
+                                            if (selectedFavs.isNotEmpty()) globalRemoval = GlobalRemoval(
+                                                CategoryBoard.FAVORITES, shelfSelection.selected, categoryModel?.categoryGrants(), ContentMutationGate.epoch)
                                         },
                                     ),
                                     com.example.ui.shelf.ShelfAction(
@@ -2285,13 +2442,9 @@ fun HomeScreen(
                                             enabled = selectedBooks.isNotEmpty(),
                                             destructive = true,
                                             onClick = {
-                                                onDeleteDownloads?.let { remove ->
-                                                    val selectedKeys = shelfSelection.selected.toList()
-                                                    shelfMotion.remove(selectedKeys, refreshScope, reduceMotion) {
-                                                        remove(selectedBooks, selectedKeys.size)
-                                                    }
-                                                }
-                                                shelfSelection.exitSelection()
+                                                if (selectedBooks.isNotEmpty() && onDeleteDownloads != null)
+                                                    globalRemoval = GlobalRemoval(CategoryBoard.SHELF, shelfSelection.selected,
+                                                        categoryModel?.categoryGrants(), ContentMutationGate.epoch)
                                             },
                                         ),
                                         com.example.ui.shelf.ShelfAction(
@@ -2426,6 +2579,7 @@ private fun ShelfSelectionMoreSheet(
     initialSpine: Boolean,
     onOpenFavorite: (FavoriteItem) -> Unit,
     onMarkFinished: (Set<String>) -> Unit,
+    onRemoveFromGroup: ((Set<String>) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val editor = LocalBookCoverEditor.current
@@ -2446,11 +2600,13 @@ private fun ShelfSelectionMoreSheet(
     val open = tr("打开")
     val finish = tr("标记为已读完")
     val clear = tr("取消全选")
+    val remove = if (com.example.i18n.LocalStrings.current.isEnglish) "Remove from this category" else "从当前分类移除"
     com.example.ui.shelf.MoreActionSheet(
         actions = buildList {
             if (target != null && editor.canOpen(target)) add(edit to WenkuSymbol.Image)
             if (favorite != null) add(open to WenkuSymbol.Book)
             if (!favorites) add(finish to WenkuSymbol.Check)
+            if (onRemoveFromGroup != null && selection.selected.isNotEmpty()) add(remove to WenkuSymbol.RemoveCircle)
             add(clear to WenkuSymbol.CloseCircle)
         },
         onDismiss = onDismiss,
@@ -2463,6 +2619,7 @@ private fun ShelfSelectionMoreSheet(
                     }
                     open -> if (stillSingle) latestFavorite?.let(onOpenFavorite)
                     finish -> if (selection.scope == ShelfSelectionScope.BOOK) onMarkFinished(selection.selected)
+                    remove -> if (selection.selected.isNotEmpty()) onRemoveFromGroup?.invoke(selection.selected)
                 }
                 selection.exitSelection()
             }
@@ -2659,10 +2816,12 @@ private fun HomeActionChip(
     label: String,
     emphasized: Boolean,
     wenkuSymbol: com.example.ui.wenku.WenkuSymbol? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     com.example.ui.wenku.WenkuTextButton(
         text = label,
+        modifier = modifier,
         icon = icon,
         onClick = onClick,
         selected = emphasized,

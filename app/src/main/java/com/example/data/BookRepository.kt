@@ -357,6 +357,11 @@ class BookRepository(
         val ready = DownloadPlacement.place(context, bookDao, book, access, ids)
         bookDao.updateBook(ready)
         bookDao.setBookGroups(listOf(ready.id), ready.categoryMemberships.orEmpty())
+        if (ready.membershipIds.isNotEmpty()) {
+            if (!ready.orderKey().startsWith("w:"))
+                bookDao.removeCategoryWorkRanks(CategoryBoard.SHELF.name, 0, listOf(ready.orderKey()))
+            ready.membershipIds.forEach { bookDao.appendShelfWorkRank(it, ready.orderKey()) }
+        }
         if (access != grants()) throw CategoryDenied()
         return ready
     }

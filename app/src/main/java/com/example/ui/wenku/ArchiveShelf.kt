@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ArrowOutward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -167,6 +169,9 @@ fun ArchiveShelf(
     onManage: ((Book) -> Unit)? = null,
     onShowAll: (() -> Unit)? = null,
     catalogKey: ((Book) -> Pair<String, String>?)? = null,
+    registerDragHit: ((((Offset) -> String?)?) -> Unit)? = null,
+    dragKey: (Book) -> String = { it.id.toString() },
+    dragCover: (String, Rect) -> Unit = { _, _ -> },
 ) {
     if (books.isEmpty()) return
     val shelfBooks = remember(books) { books.take(60) }
@@ -455,6 +460,27 @@ fun ArchiveShelf(
                 }
             }
             return hit
+        }
+
+        if (registerDragHit != null) {
+            val latestDragKey by rememberUpdatedState(dragKey)
+            val latestDragCover by rememberUpdatedState(dragCover)
+            val latestSlot by rememberUpdatedState<(Offset) -> Int?>({ slotAt(it) })
+            DisposableEffect(registerDragHit, shelfBooks, metrics) {
+                registerDragHit { root ->
+                    val point = root - Offset(sceneOrigin[0], sceneOrigin[1])
+                    val slot = latestSlot(point)
+                    val book = slot?.let { shelfBooks[metrics.bookIndexOf(it, shelfBooks.size)] }
+                    if (book == null || fold?.acceptsInput == false || fold?.active == true) null else {
+                        val key = latestDragKey(book)
+                        val left = sceneOrigin[0] + point.x - metrics.coverPx / 2f
+                        val top = sceneOrigin[1] + point.y - metrics.bodyPx / 2f
+                        latestDragCover(key, Rect(left, top, left + metrics.coverPx, top + metrics.bodyPx))
+                        key
+                    }
+                }
+                onDispose { registerDragHit(null) }
+            }
         }
 
         fun tap(point: Offset) {

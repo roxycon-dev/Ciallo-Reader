@@ -557,6 +557,7 @@ fun ShelfSelectionHost(
      * 子级书架永远收不到打开/居中动作。
      */
     gesturesEnabled: Boolean = true,
+    onWorkDrop: (List<String>, Offset) -> Boolean = { _, _ -> false },
     content: @Composable (itemBounds: @Composable (String) -> Modifier) -> Unit,
 ) {
     val haptics = rememberAppHaptics()
@@ -604,11 +605,18 @@ fun ShelfSelectionHost(
     // 后台裁剪要等下一帧，那一帧里点下去就会命中已消失的旧 key。
     androidx.compose.runtime.SideEffect {
         state.aliveKeys = aliveKeys
+        state.activeDropTargets = aliveTargets
         state.fallbackHit = fallbackHit
     }
 
     val dropSink = remember { DropSink() }
     val gestureSink = remember { ShelfGestureSink() }
+    dropSink.tryWorkDrop = { items, root ->
+        if (onWorkDrop(items, root)) {
+            haptics.perform(HapticKind.LIGHT)
+            true
+        } else false
+    }
     dropSink.onDrop = { target, items, release ->
         val from = Offset(release.x, release.y - ghostLiftPx)
         val picked = items.firstOrNull()

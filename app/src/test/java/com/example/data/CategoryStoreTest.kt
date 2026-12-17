@@ -96,6 +96,108 @@ class CategoryStoreTest {
         assertEquals(before[3], store.groups(shelf)[3])
     }
 
+    @Test fun manualBlockUsesDisplayOrderAndRanksSurviveSortsAndMembershipChanges() = runBlocking {
+        val parent = store.create(shelf, "手排")
+        val second = store.create(shelf, "其他")
+        val f = store.create(likes, "手排")
+        val a = add("a")
+        val b = add("b")
+        val c = add("c")
+        val d = add("d")
+        val e = add("e")
+        store.editBooks(listOf(a,b,c,d), MembershipDelta(setOf(parent.id)))
+        store.editBooks(listOf(e), MembershipDelta(setOf(second.id)))
+        store.sort(shelf, parent, SHELF_MANUAL, false)
+        val before = listOf(a,b,c,d).map { it.orderKey() }
+        val epoch = ContentMutationGate.epoch
+        store.reorderWorks(shelf, parent, before, setOf(c.orderKey(), a.orderKey()), WorkInsertion(d.orderKey(), true), grant, epoch)
+        fun expected(book: Book) = book.orderKey()
+        assertEquals(listOf(b,d,a,c).map(::expected), books.categoryWorkRanks(shelf.name, parent.id).map { it.workKey })
+        assertTrue(books.categoryWorkRanks(shelf.name, second.id).isEmpty())
+        assertTrue(books.categoryWorkRanks(likes.name, f.id).isEmpty())
+        denied { store.reorderWorks(shelf, parent, before, setOf(b.orderKey()), WorkInsertion(d.orderKey(), true), grant, epoch) }
+        store.sort(shelf, parent, "1", false)
+        denied { store.reorderWorks(shelf, parent, listOf(b,d,a,c).map(::expected), setOf(b.orderKey()), WorkInsertion(d.orderKey(), true), grant, epoch) }
+        store.editBooks(listOf(read(e)), MembershipDelta(setOf(parent.id)))
+        val known = read(a)
+        val new = books.insertBookWithChapters(Book(title = "new", filePath = "new", categoryMemberships = known.categoryMemberships),
+            emptyList())
+        store.sort(shelf, parent, SHELF_MANUAL, false)
+        assertEquals(listOf(b,d,a,c,e,new).map(::expected), books.categoryWorkRanks(shelf.name, parent.id).map { it.workKey })
+        store.removeBooksFromGroup(parent, listOf(read(e), read(a)))
+        assertEquals(setOf(second.name), read(e).memberNames)
+        assertEquals(setOf(DEFAULT_CATEGORY), read(a).memberNames)
+        assertEquals(55, read(a).scrollOffset)
+        assertEquals("body", books.getChaptersListForBook(a.id).single().content)
+        denied { store.removeBooksFromGroup(store.groups(shelf).first(), listOf(read(a))) }
+        assertEquals(listOf(b,d,c,new).map(::expected), books.categoryWorkRanks(shelf.name, parent.id).map { it.workKey })
+    }
+
+    @Test fun bothFavoriteAndShelfOrdersHideLockedSecondaryWorksAndRollbackOnRelock() = runBlocking {
+        val public = store.create(shelf, "公开")
+        val private = store.create(shelf, "保护")
+        val fav = store.create(likes, "公开")
+        val more = store.create(likes, "另一组")
+        val a = add("a", "1", "w")
+        val a2 = add("a2", "2", "w")
+        val b = add("b")
+        val c = add("c")
+        store.editBooks(listOf(a,a2), MembershipDelta(setOf(public.id, private.id)))
+        store.editBooks(listOf(b,c), MembershipDelta(setOf(public.id)))
+        val repo = FavoriteRepository(favorites, { null }, scope).also { it.categoryStore = store }
+        repo.add(SearchBook("w", "source", "protected", "fixture"), firstGroups = setOf(fav.id))
+        repo.add(SearchBook("v", "source", "other", "fixture"), firstGroups = setOf(fav.id, more.id))
+        repo.add(SearchBook("u", "source", "third", "fixture"), firstGroups = setOf(fav.id))
+        val remote = favorites.allFavoritesSync().associateBy { it.comicId }
+        store.sort(shelf, public, SHELF_MANUAL, false)
+        store.sort(likes, fav, FAVORITES_MANUAL, false)
+        books.setCategoryProtected(private.id, true)
+        val epoch = ContentMutationGate.epoch
+        val shelfBefore = listOf(b,c).map { it.orderKey() }
+        store.reorderWorks(shelf, public, shelfBefore, setOf(c.orderKey()), WorkInsertion(b.orderKey(), false), grant, epoch)
+        assertEquals(listOf(a,c,b).map { it.orderKey() }, books.categoryWorkRanks(shelf.name, public.id).map { it.workKey })
+        denied { store.removeBooksFromGroup(public, listOf(read(b), read(a))) }
+        assertTrue(read(b).inCategory(public.name))
+        val visibleFavs = remote.values.filter { it.comicId != "w" }.sortedWith(favoriteLegacyOrder)
+        val oldAccess = grant
+        var next = true
+        val relocking = CategoryStore(db) {
+            if (next) oldAccess.also { next = false } else oldAccess.copy(favoritesLocked = true)
+        }
+        denied { relocking.reorderWorks(likes, fav, visibleFavs.map { it.orderKey() },
+            setOf(visibleFavs.last().orderKey()), WorkInsertion(visibleFavs.first().orderKey(), false), oldAccess, epoch) }
+        assertTrue(books.categoryWorkRanks(likes.name, fav.id).isEmpty())
+        store.reorderWorks(likes, fav, visibleFavs.map { it.orderKey() }, setOf(visibleFavs.last().orderKey()),
+            WorkInsertion(visibleFavs.first().orderKey(), false), grant, epoch)
+        assertEquals(visibleFavs.reversed().map { it.orderKey() },
+            books.categoryWorkRanks(likes.name, fav.id).map { it.workKey }.filterNot { it == remote.getValue("w").orderKey() })
+        store.removeFavoritesFromGroup(fav, listOf(favorites.favorite("source", "v")!!, favorites.favorite("source", "u")!!))
+        assertEquals(setOf(more.name), favorites.favorite("source", "v")!!.memberNames)
+        assertEquals(setOf(DEFAULT_CATEGORY), favorites.favorite("source", "u")!!.memberNames)
+        assertTrue(books.categoryWorkRanks(likes.name, more.id).isEmpty())
+        grant = grant.copy(unlockedCategoryIds = setOf(private.id))
+        store.removeBooksFromGroup(public, listOf(read(a)))
+        assertEquals(setOf(private.name), read(a).memberNames)
+        assertEquals(read(a).memberNames, read(a2).memberNames)
+    }
+
+    @Test fun labelDropSeedsTargetBeforeAppendingDispersedOlderWorks() = runBlocking {
+        val source = store.create(shelf, "来源")
+        val target = store.create(shelf, "目标")
+        val a = add("较早作品A")
+        val b = add("较早作品B")
+        val last = add("目标原作")
+        store.editBooks(listOf(a,b,last), MembershipDelta(setOf(source.id)))
+        store.editBooks(listOf(read(last)), MembershipDelta(setOf(target.id)))
+        store.editBooks(listOf(read(b), read(a)), MembershipDelta(setOf(target.id)), appendTo = target.id)
+        val ordered = books.categoryWorkRanks(shelf.name, target.id)
+        assertEquals(listOf(last,b,a).map { it.orderKey() }, ordered.map { it.workKey })
+        assertEquals(setOf(source.name, target.name), read(a).memberNames)
+        assertTrue(books.categoryWorkRanks(shelf.name, source.id).isEmpty())
+        store.sort(shelf, target, SHELF_MANUAL, false)
+        assertEquals(ordered, books.categoryWorkRanks(shelf.name, target.id))
+    }
+
     @Test fun triStateOnlyAppliesRealDeltasAndRestoresIndividualSets() = runBlocking {
         val a = store.create(shelf, "医学").id
         val b = store.create(shelf, "阅读,::日常").id

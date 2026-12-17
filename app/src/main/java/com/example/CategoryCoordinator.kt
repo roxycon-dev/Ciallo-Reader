@@ -33,6 +33,8 @@ internal class CategoryCoordinator(
     val store = CategoryStore(db, grants)
     val preferences = db.bookDao().observeCategoryPreferences()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val ranks = db.bookDao().observeCategoryWorkRanks()
+        .stateIn(scope, SharingStarted.WhileSubscribed(0, 0), emptyList())
     val prompt = MutableStateFlow<CategoryPrompt?>(null)
     private val dialogMutex = Mutex()
 
@@ -92,8 +94,11 @@ internal class CategoryCoordinator(
         action {
             val inputs = selectedBooks.map { it.membershipIds } + selectedFavorites.map { it.membershipIds }
             val change = direct ?: ask(board, inputs) ?: return@action
-            val edit = if (board == CategoryBoard.SHELF) editBooks(selectedBooks, change)
-                else editFavorites(selectedFavorites, change)
+            // A drop onto a label appends to that category's own baseline, even
+            // when no one has manually ordered that target before.
+            val appendTo = direct?.add?.singleOrNull()
+            val edit = if (board == CategoryBoard.SHELF) editBooks(selectedBooks, change, appendTo)
+                else editFavorites(selectedFavorites, change, appendTo)
             onDone()
             if (edit.books.isNotEmpty() || edit.favorites.isNotEmpty()) {
                 onSaved?.invoke(tr("分类已更新")) { action { undo(edit) } }

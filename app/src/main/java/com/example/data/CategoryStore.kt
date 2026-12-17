@@ -200,6 +200,7 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
             authorizeFavoriteGroup(live, access)
             favorites.deleteFavoriteCategoryAndRetag(live.name, DEFAULT_CATEGORY)
         }
+        books.clearCategoryWorkRanks(board.name, live.selectionId)
         val old = prefs(board)
         books.putCategoryPreferences(old.copy(
             preferredId = if (old.preferredId == live.id) -1 else old.preferredId,
@@ -241,11 +242,110 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
             block()
         }
 
-    suspend fun editBooks(selected: List<Book>, change: MembershipDelta): CategoryUndo =
-        write(CategoryBoard.SHELF) { access -> applyBooks(selected, access) { change.apply(it.membershipIds) } }
+    private data class OrderEntry(val key: String, val readable: Boolean)
+
+    private suspend fun orderedWorks(
+        board: CategoryBoard, group: CategoryItem, ranks: List<CategoryWorkRank>, access: CoverAccess,
+    ): List<OrderEntry> {
+        val directory = books.coverCategories()
+        val policy = ShelfMembershipAccess(directory)
+        val all = books.getAllBooksSync()
+        fun visible(row: Book) = row.id !in access.hiddenBookIds &&
+            (!access.privacyEnabled || policy.allows(row, access.unlockedCategoryIds))
+        val restrictedWorks = all.filterNot(::visible).mapNotNull {
+            val source = it.sourceId?.takeIf(String::isNotBlank)
+            val comic = it.comicId?.takeIf(String::isNotBlank)
+            if (source == null || comic == null) null else remoteWorkOrderKey(source, comic)
+        }.toHashSet()
+        return if (board == CategoryBoard.SHELF) {
+            val grouped = all.filter { it.inCategory(group.name) }.groupBy { it.orderKey() }
+            val representatives = grouped.values.map { it.minBy(Book::id) }
+            workOrder(representatives, ranks, group.mode == SHELF_MANUAL && group.descending,
+                Book::orderKey, shelfLegacyOrder, shelfArrivalOrder).map { book ->
+                val key = book.orderKey()
+                OrderEntry(key, key !in restrictedWorks && grouped.getValue(key).all(::visible))
+            }
+        } else {
+            val candidates = favorites.allFavoritesSync().filter { it.inCategory(group.name) }
+            workOrder(candidates, ranks, group.mode == FAVORITES_MANUAL && group.descending,
+                FavoriteEntity::orderKey, favoriteLegacyOrder, favoriteArrivalOrder).map {
+                OrderEntry(it.orderKey(), it.orderKey() !in restrictedWorks)
+            }
+        }
+    }
+
+    suspend fun reorderWorks(
+        board: CategoryBoard, group: CategoryItem, expected: List<String>, picked: Set<String>, drop: WorkInsertion,
+        initialAccess: CoverAccess, initialEpoch: Long,
+    ) = write(board) { access ->
+        ensureCategory(initialAccess == access && initialEpoch == ContentMutationGate.epoch)
+        val live = current(board, group, access)
+        ensureCategory(live.mode == if (board == CategoryBoard.SHELF) SHELF_MANUAL else FAVORITES_MANUAL)
+        val order = orderedWorks(board, live, books.categoryWorkRanks(board.name, live.selectionId), access)
+        val visible = order.filter(OrderEntry::readable).map(OrderEntry::key)
+        ensureCategory(visible == expected)
+        val moved = insertWorkBlock(visible, picked, drop) ?: throw CategoryDenied()
+        if (moved != visible) {
+            val next = moved.iterator()
+            saveOrder(board, live.selectionId, order.map { if (it.readable) next.next() else it.key })
+        }
+    }
+
+    private suspend fun saveOrder(board: CategoryBoard, categoryId: Int, keys: List<String>) {
+        books.clearCategoryWorkRanks(board.name, categoryId)
+        keys.mapIndexed { rank, key -> CategoryWorkRank(board.name, categoryId, key, rank) }
+            .chunked(400).forEach { books.putCategoryWorkRanks(it) }
+    }
+
+    /** Membership moves also append to the target's existing manual order, even if the
+     * current display is time/title. Freeze its pre-existing unranked arrivals first. */
+    private suspend fun rankMembershipEdits(
+        board: CategoryBoard, beforeAfter: List<Triple<String, Set<Int>, Set<Int>>>, access: CoverAccess, seedId: Int?,
+    ) {
+        val groups = groups(board).associateBy { it.selectionId }
+        fun effective(ids: Set<Int>) = ids.ifEmpty { setOf(0) }
+        val touched = beforeAfter.flatMap { (_, before, after) ->
+            val a = effective(before); val b = effective(after)
+            (a - b) + (b - a)
+        }.distinct()
+        for (id in touched) {
+            val ranks = books.categoryWorkRanks(board.name, id)
+            if (ranks.isEmpty() && id != seedId) continue
+            val group = groups[id] ?: continue
+            val removals = beforeAfter.filter { (_, before, after) -> id in effective(before) && id !in effective(after) }
+                .mapTo(hashSetOf()) { it.first }
+            val additions = beforeAfter.filter { (_, before, after) -> id !in effective(before) && id in effective(after) }
+                .map { it.first }.distinct()
+            if (additions.isEmpty()) {
+                removals.toList().chunked(400).forEach { books.removeCategoryWorkRanks(board.name, id, it) }
+            } else {
+                val old = orderedWorks(board, group, ranks, access).map { it.key }.filterNot { it in removals || it in additions }
+                saveOrder(board, id, old + additions)
+            }
+        }
+    }
+
+    suspend fun removeBooksFromGroup(group: CategoryItem, selected: List<Book>) =
+        write(CategoryBoard.SHELF) { access ->
+            val live = current(CategoryBoard.SHELF, group, access)
+            ensureCategory(!live.system && selected.all { live.id in it.membershipIds })
+            applyBooks(selected, access) { it.membershipIds - live.id }
+        }
+
+    suspend fun removeFavoritesFromGroup(group: CategoryItem, selected: List<FavoriteEntity>) =
+        write(CategoryBoard.FAVORITES) { access ->
+            val live = current(CategoryBoard.FAVORITES, group, access)
+            ensureCategory(!live.system && selected.all { live.id in it.membershipIds })
+            applyFavorites(selected, access) { it.membershipIds - live.id }
+        }
+
+    suspend fun editBooks(selected: List<Book>, change: MembershipDelta, appendTo: Int? = null): CategoryUndo =
+        write(CategoryBoard.SHELF) { access ->
+            applyBooks(selected, access, appendTo) { change.apply(it.membershipIds) }
+        }
 
     private suspend fun applyBooks(
-        selected: List<Book>, access: CoverAccess, target: (Book) -> Set<Int>,
+        selected: List<Book>, access: CoverAccess, appendTo: Int? = null, target: (Book) -> Set<Int>,
     ): CategoryUndo {
         ensureCategory(selected.isNotEmpty())
         val directory = books.coverCategories()
@@ -255,7 +355,8 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
         ensureCategory(initial.size == byId.size)
         val works = linkedSetOf<Pair<String, String>>()
         val changed = linkedMapOf<Int, Book>()
-        for (row in initial) {
+        val inputOrder = selected.withIndex().associate { it.value.id to it.index }
+        for (row in initial.sortedBy { inputOrder.getValue(it.id) }) {
             val original = byId.getValue(row.id)
             ensureCategory(row.filePath == original.filePath && row.addedTime == original.addedTime &&
                 row.sourceId == original.sourceId && row.comicId == original.comicId && row.sameShelfMembership(original))
@@ -270,6 +371,9 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
         }
         changed.values.forEach { authorizeBook(it, locks, access) }
         val undo = mutableListOf<Pair<Book, Set<Int>>>()
+        rankMembershipEdits(CategoryBoard.SHELF, changed.values.map {
+            Triple(it.orderKey(), it.membershipIds, target(it))
+        }, access, appendTo)
         val batches = changed.values.groupBy { target(it) }
         for ((ids, rows) in batches) {
             val members = requirePlacement(ids, directory, access)
@@ -282,15 +386,18 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
         return CategoryUndo(books = undo)
     }
 
-    suspend fun editFavorites(selected: List<FavoriteEntity>, change: MembershipDelta): CategoryUndo =
-        write(CategoryBoard.FAVORITES) { access -> applyFavorites(selected, access) { change.apply(it.membershipIds) } }
+    suspend fun editFavorites(selected: List<FavoriteEntity>, change: MembershipDelta, appendTo: Int? = null): CategoryUndo =
+        write(CategoryBoard.FAVORITES) { access ->
+            applyFavorites(selected, access, appendTo) { change.apply(it.membershipIds) }
+        }
 
     private suspend fun applyFavorites(
-        selected: List<FavoriteEntity>, access: CoverAccess, target: (FavoriteEntity) -> Set<Int>,
+        selected: List<FavoriteEntity>, access: CoverAccess, appendTo: Int? = null, target: (FavoriteEntity) -> Set<Int>,
     ): CategoryUndo {
         ensureCategory(selected.isNotEmpty())
         val options = favorites.favoriteCategoriesSync()
         val undo = mutableListOf<Pair<FavoriteEntity, Set<Int>>>()
+        val membershipEdits = mutableListOf<Triple<String, Set<Int>, Set<Int>>>()
         for (snapshot in selected.distinctBy { it.sourceId to it.comicId }) {
             val row = favorites.favorite(snapshot.sourceId, snapshot.comicId) ?: throw CategoryDenied()
             ensureCategory(row.sameFavoriteMembership(snapshot))
@@ -299,9 +406,15 @@ internal class CategoryStore(private val db: AppDatabase, private val grants: Ca
             val members = options.filterTo(linkedSetOf()) { it.name != DEFAULT_CATEGORY && it.id in ids }
             ensureCategory(members.size == ids.size)
             if (row.membershipIds == ids) continue
-            favorites.setFavoriteGroups(row.sourceId, row.comicId, members)
+            membershipEdits += Triple(row.orderKey(), row.membershipIds, ids)
+            // Write only after authorization of the full batch.
+
             undo += row.copy(categoryName = members.minByOrNull { it.id }?.name ?: DEFAULT_CATEGORY,
                 categoryMemberships = members) to row.membershipIds
+        }
+        rankMembershipEdits(CategoryBoard.FAVORITES, membershipEdits, access, appendTo)
+        undo.forEach { (row, _) ->
+            favorites.setFavoriteGroups(row.sourceId, row.comicId, row.categoryMemberships.orEmpty())
         }
         return CategoryUndo(favorites = undo)
     }

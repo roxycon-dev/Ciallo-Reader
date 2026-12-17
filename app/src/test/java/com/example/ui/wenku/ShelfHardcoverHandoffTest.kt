@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -128,6 +129,38 @@ class ShelfHardcoverHandoffTest {
         }
         compose.mainClock.advanceTimeBy(920)
         compose.runOnIdle { assertNull(bridge.request) }
+    }
+
+    @Test fun renderedSpineRegistersTheSameWorkAndRejectsHiddenTargets() {
+        val books = List(4) { i -> Book(id = 100 + i, title = "Synthetic Spine $i", filePath = "") }
+        val fold = ShelfFold(true)
+        var find: ((Offset) -> String?)? = null
+        var selected: Pair<String, Rect>? = null
+        val register: (((Offset) -> String?)?) -> Unit = { find = it }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalShelfFold provides fold,
+                    LocalWenkuReduceMotion provides true, LocalReduceMotion provides true) {
+                    ArchiveShelf(books, {}, initialIndex = 1, showChrome = false, scopeKey = "synthetic-drag-probe",
+                        registerDragHit = register, dragKey = { "favorite:${it.id}" },
+                        dragCover = { key, rect -> selected = key to rect })
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(920)
+        val target = compose.onNode(hasContentDescription("《Synthetic Spine 1》", substring = true))
+            .fetchSemanticsNode().boundsInRoot.center
+        compose.runOnIdle {
+            val hit = checkNotNull(find)
+            assertEquals("favorite:101", hit(target))
+            val (key, rect) = checkNotNull(selected)
+            assertEquals("favorite:101", key)
+            assertTrue(rect.contains(target))
+            assertNull(hit(Offset(-20f, -20f)))
+            fold.acceptsInput = false
+            assertNull(hit(target))
+        }
     }
 
     private fun art(dark: Boolean = false): ShelfVolumeArt {

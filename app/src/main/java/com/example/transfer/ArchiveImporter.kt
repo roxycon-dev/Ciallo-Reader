@@ -58,13 +58,16 @@ internal object ArchiveImporter {
                     val access = if (mode == ImportMode.MERGE) ArchiveAccess(sql, false,
                         context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)) else null
                     val protectedBooks = if (access == null) emptySet() else existingBooks.map { it.getInt("id") }.toSet() - access.bookIds
+                    val localRanks = ArchiveWorkOrders(db = sql, merge = mode == ImportMode.MERGE)
                     val acceptedFavorites = hashSetOf<Pair<String, String>>()
                     fun favoriteKey(row: JSONObject) = row.getString("sourceId") to row.getString("comicId")
                     if(mode==ImportMode.REPLACE) {
                         if (shelfChosen) sql.execSQL("DELETE FROM category_preferences WHERE board='SHELF'")
                         if (favoritesChosen) sql.execSQL("DELETE FROM category_preferences WHERE board='FAVORITES'")
+                        if (shelfChosen) sql.execSQL("DELETE FROM category_work_order WHERE board='SHELF'")
+                        if (favoritesChosen) sql.execSQL("DELETE FROM category_work_order WHERE board='FAVORITES'")
                         ArchiveRows.tables.asReversed().filter { table -> when(table) {
-                            "category_preferences" -> false
+                            "category_preferences", "category_work_order" -> false
                             "books","chapters","categories","book_categories" -> shelfChosen
                             "favorites","favorite_categories","favorite_memberships" -> favoritesChosen
                             "bookmarks","highlights","god_moments" -> TransferCategory.ANNOTATIONS in chosen || TransferCategory.BOOKS in chosen
@@ -213,7 +216,7 @@ internal object ArchiveImporter {
                                     originalFile?.let {existingFingerprints.getOrPut(it){mutableListOf()}.add(inserted)}
                                     localBodies[id]=incomingBody;localOriginals[id]=originalFile
                                 }
-                                if (shelfChosen && extracted.schema < ArchiveRows.SCHEMA && !envelope.optBoolean("parentOnly"))
+                                if (shelfChosen && extracted.schema < ArchiveRows.MULTI_CATEGORY_SCHEMA && !envelope.optBoolean("parentOnly"))
                                     categories.legacyBook(bookIds.getValue(original), row.getString("category"))
                                 payloads[original] = row.optString("filePath")
                                 bookIdentities[original]=identity
@@ -240,7 +243,7 @@ internal object ArchiveImporter {
                                 val old=same(table,columns.joinToString(" AND ") { "$it=?" },columns.map { row.getString(it) }.toTypedArray())
                                 if (table == "favorites") {
                                     acceptedFavorites.add(favoriteKey(row))
-                                    if (old != null && extracted.schema < ArchiveRows.SCHEMA) categories.legacyFavorite(row)
+                                    if (old != null && extracted.schema < ArchiveRows.MULTI_CATEGORY_SCHEMA) categories.legacyFavorite(row)
                                     val local = validCustomCover(context.filesDir, old?.stringOrNull("customCoverPath"))
                                     val cover = local ?: artwork.install(row.stringOrNull("customCoverPath"))
                                     if (old != null && local == null && cover != null) {
@@ -332,6 +335,7 @@ internal object ArchiveImporter {
                                 if (favoriteKey(row) !in acceptedFavorites) { skipped++; return@forEach }
                                 categories.favorite(row)
                             }
+                            "category_work_order" -> return@forEach // replay after memberships/legacy repair
                             "category_preferences" -> {
                                 val allowed = when (row.getString("board")) {
                                     "SHELF" -> shelfChosen
@@ -345,6 +349,18 @@ internal object ArchiveImporter {
                         merged++
                     }
                     if (shelfChosen || favoritesChosen) repairArchiveCategories(sql)
+                    if ("category_work_order" in preview.counts) {
+                        val scopes = ArchiveWorkOrders.exportScopes(sql, ArchiveAccess(sql, mode == ImportMode.REPLACE,
+                            access?.favoritesLocked == true))
+                        ArchiveRows.forEach(rows, "category_work_order") { _, row, _ ->
+                            val board = row.getString("board")
+                            if ((board == "SHELF" && shelfChosen) ||
+                                (board == "FAVORITES" && favoritesChosen && access?.favoritesLocked != true)) {
+                                localRanks.offer(row, categories, bookIds, scopes)
+                            }
+                        }
+                        localRanks.apply()
+                    }
                     val incomingDaily=linkedMapOf<List<String>,Long>();val incomingSessions=linkedMapOf<List<String>,Long>()
                     for(table in listOf("reading_records","reading_sessions")) ArchiveRows.forEach(rows,table) { _,row,_ ->
                         if (access?.hideUnlinkedRecord(row) == true) return@forEach

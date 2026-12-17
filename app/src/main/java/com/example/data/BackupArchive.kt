@@ -21,7 +21,7 @@ import java.util.zip.ZipInputStream
 internal object BackupArchive {
     internal val tables = listOf("books", "chapters", "bookmarks", "highlights", "categories",
         "reading_records", "reading_sessions", "favorites", "comic_progress", "comic_chapter_read",
-        "favorite_categories", "god_moments", "book_categories", "favorite_memberships", "category_preferences")
+        "favorite_categories", "god_moments", "book_categories", "favorite_memberships", "category_preferences", "category_work_order")
     internal fun safeSetting(key: String): Boolean = !Regex("(?i)(cookie|token|password|credential|secret|api.?key|pin_|salt|auth)").containsMatchIn(key)
     private val settingTypes = buildMap<String, String> {
         put(PreferencesManager.SHELF_USES_3D_VIEW, "boolean")
@@ -108,7 +108,7 @@ internal object BackupArchive {
                 tables.asReversed().forEach { db.openHelper.writableDatabase.execSQL("DELETE FROM `$it`") }
                 rows.bufferedReader().use { reader ->
                     val header = JSONObject(readBoundedLine(reader) ?: error("缺少备份元数据"))
-                    require(header.getInt("version") == 1 && header.getInt("schema") in setOf(12, ArchiveRows.SCHEMA)) { tr("不支持的备份版本") }
+                    require(header.getInt("version") == 1 && header.getInt("schema") in setOf(12, 14, ArchiveRows.SCHEMA)) { tr("不支持的备份版本") }
                     var rowCount = 0
                     while (true) {
                         currentCoroutineContext().ensureActive()

@@ -66,7 +66,7 @@ class AppDatabaseMigrationTest {
             sql.execSQL("INSERT INTO bookmarks VALUES(41, 3, 2, 121, '旧章', '留在原处', 85)")
             sql.version = 17
             seed.close()
-            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19).build()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20).build()
             try {
                 val dao = upgraded.bookDao()
                 val old = dao.getBookmarksForBook(3).first().single()
@@ -104,7 +104,7 @@ class AppDatabaseMigrationTest {
             restoreBookmarksV17(sql)
             sql.version = 12
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val book=upgraded.bookDao().getAllBooksSync().single()
@@ -158,7 +158,7 @@ class AppDatabaseMigrationTest {
 
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
+                .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -202,7 +202,7 @@ class AppDatabaseMigrationTest {
             sql.version = 15
             seed.close()
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
+                .addMigrations(AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 val saved = upgraded.bookDao().downloadedComicChapters("s", "w").associateBy { it.filePath }
@@ -236,7 +236,7 @@ class AppDatabaseMigrationTest {
             restoreBookmarksV17(sql)
             sql.version = 16
             seed.close()
-            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19).build()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20).build()
             try {
                 val book = upgraded.bookDao().getAllBooksSync().single()
                 val fav = upgraded.favoriteDao().allFavoritesSync().single()
@@ -308,7 +308,7 @@ class AppDatabaseMigrationTest {
             restoreBookmarksV17(sql)
             sql.version = 13
             seed.close()
-            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
+            val upgraded=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20)
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries().build()
             try {
                 assertEquals(.5f,upgraded.downloadTaskDao().getTaskById("active")!!.progress)

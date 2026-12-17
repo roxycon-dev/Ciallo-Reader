@@ -54,6 +54,44 @@ class PortableArchiveTest {
         return db.bookDao().insertBookWithChapters(Book(title=title,filePath="",category=category,totalChapters=1),
             listOf(Chapter(bookId=0,chapterOrder=0,title="第一章",content=body))).id
     }
+    @Test fun manualRanksExportInOrderRemapBookIdsAndNotExposingProtectedWorks() = runBlocking {
+        val dao = db.bookDao()
+        val store = com.example.data.CategoryStore(db) { com.example.data.CoverAccess(false, emptySet(), false) }
+        com.example.data.BookRepository(context, dao, db).ensureDefaultCategory()
+        val board = com.example.data.CategoryBoard.SHELF
+        val group = store.create(board, "Visible")
+        val hidden = store.create(board, "Private")
+        val first = book("First", "first")
+        val privateId = book("Hidden rank secret", "hidden")
+        val last = book("Last", "last")
+        suspend fun rows(ids: List<Int>) = ids.map { checkNotNull(dao.getBookById(it)) }
+        store.editBooks(rows(listOf(first,privateId,last)), com.example.data.MembershipDelta(setOf(group.id)))
+        store.editBooks(rows(listOf(privateId)), com.example.data.MembershipDelta(setOf(hidden.id)))
+        dao.setCategoryProtected(hidden.id, true)
+        dao.putCategoryWorkRanks(listOf(
+            com.example.data.CategoryWorkRank(board.name, group.id, "b:$last", 0),
+            com.example.data.CategoryWorkRank(board.name, group.id, "b:$privateId", 1),
+            com.example.data.CategoryWorkRank(board.name, group.id, "b:$first", 2),
+        ))
+        val archive = file()
+        PortableArchive.export(context, archive, ExportSelection(setOf(TransferCategory.BOOKS))) {}
+        java.util.zip.ZipFile(archive).use { zip ->
+            val all = zip.getInputStream(zip.getEntry("database.rows")).bufferedReader().readLines()
+            val ranks = all.filter { it.contains("category_work_order") }.map { JSONObject(it).getJSONObject("row") }
+            assertEquals(listOf("b:$last", "b:$first"), ranks.map { it.getString("workKey") })
+            assertEquals(listOf(0, 1), ranks.map { it.getInt("rank") })
+            assertTrue(all.none { it.contains("Hidden rank secret") })
+        }
+        ArchiveImporter.import(context, archive, ImportMode.REPLACE) {}
+        val remapped = store.groups(board).single { it.name == group.name }
+        val books = dao.getAllBooksSync().associateBy { "b:${it.id}" }
+        assertNotEquals(group.id, remapped.id)
+        val order = dao.categoryWorkRanks(board.name, remapped.id)
+        assertEquals(listOf("Last","First"), order.map { books.getValue(it.workKey).title })
+        archive.delete()
+        Unit
+    }
+
     @Test fun customCoversRejectUnownedOrUnselectedPaths() = runBlocking {
         val id = book()
         val dir = File(context.filesDir, "custom_covers").apply { mkdirs() }

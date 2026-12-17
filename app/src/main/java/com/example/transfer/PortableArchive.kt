@@ -206,16 +206,29 @@ internal object PortableArchive {
                         ?: bookFingerprint(context, sql, book)) }
                 rows.bufferedWriter().use { out ->
                     out.appendLine(JSONObject().put("version", if (legacy) 1 else 2).put("schema", ArchiveRows.SCHEMA).toString())
+                    val rankScopes = if (selection.categories.any { it == TransferCategory.BOOKS || it == TransferCategory.FAVORITES }
+                        && sql.query("SELECT 1 FROM category_work_order LIMIT 1").use { it.moveToFirst() })
+                        ArchiveWorkOrders.exportScopes(sql, access) else emptyMap()
+                    val rankCounts = hashMapOf<Pair<String, Int>, Int>()
                     for(table in ArchiveRows.tables) {
                         val category = tableCategory[table]
                         val needsParents = selection.categories.any { it in setOf(TransferCategory.ANNOTATIONS, TransferCategory.HISTORY, TransferCategory.SETTINGS) }
-                        if (table != "category_preferences" && category !in selection.categories &&
+                        if (table !in listOf("category_preferences", "category_work_order") && category !in selection.categories &&
                             !(table in setOf("books", "chapters") && needsParents)) continue
                         if (access.favoritesLocked && table in setOf("favorites", "favorite_categories",
                                 "favorite_memberships", "comic_progress", "comic_chapter_read")) continue
-                        sql.query("SELECT * FROM `$table`").use { c -> while(c.moveToNext()) {
+                        val order = if (table == "category_work_order") " ORDER BY board,categoryId,rank,workKey" else ""
+                        sql.query("SELECT * FROM `$table`$order").use { c -> while(c.moveToNext()) {
                             currentCoroutineContext().ensureActive()
                             val row = ArchiveRows.row(c)
+                            if (table == "category_work_order") {
+                                val scope = row.getString("board") to row.getInt("categoryId")
+                                val selected = if (scope.first == "SHELF") TransferCategory.BOOKS else TransferCategory.FAVORITES
+                                if (selected !in selection.categories || row.getString("workKey") !in rankScopes[scope].orEmpty()) continue
+                                // Compact exported ranks; a gap must not reveal a private member.
+                                row.put("rank", rankCounts.getOrDefault(scope, 0))
+                                rankCounts[scope] = row.getInt("rank") + 1
+                            }
                             if (table == "books" && row.getInt("id") !in bookIds) continue
                             if (table in setOf("chapters", "bookmarks", "highlights", "reading_records", "reading_sessions", "book_categories")
                                 && !row.isNull("bookId") && row.getInt("bookId") !in bookIds) continue
@@ -376,7 +389,7 @@ internal object PortableArchive {
             val manifest=if(manifestFile.isFile) { require(manifestFile.length()<=8*1024*1024); JSONObject(manifestFile.readText()) } else null
             val header = rows.bufferedReader().use { JSONObject(requireNotNull(ArchiveRows.boundedLine(it))) }
             val schemaVersion = header.getInt("schema")
-            if (manifest == null) require(header.getInt("version") == 1 && schemaVersion in setOf(12, ArchiveRows.SCHEMA))
+            if (manifest == null) require(header.getInt("version") == 1 && schemaVersion in setOf(12, 14, ArchiveRows.SCHEMA))
             else require(header.getInt("version") == 2 && schemaVersion == manifest.getInt("schema"))
             val rawSettings=JSONObject(settingsFile.readText())
             val settings=if(manifest==null) JSONObject().put("novel_reader_prefs",JSONObject().apply {

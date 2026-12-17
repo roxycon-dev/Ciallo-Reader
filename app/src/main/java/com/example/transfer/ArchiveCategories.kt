@@ -120,6 +120,9 @@ internal class ArchiveCategoryMerge(private val db: SupportSQLiteDatabase) {
             arrayOf(row.getString("sourceId"), row.getString("comicId"), name))
     }
 
+    fun localGroup(board: String, original: Int): Int? =
+        if (original == 0) 0 else (if (board == "SHELF") shelf else favorites)[original]
+
     fun preferences(row: JSONObject) {
         val board = row.getString("board")
         val ids = if (board == "SHELF") shelf else favorites
@@ -139,6 +142,7 @@ internal class ArchiveCategoryReferences {
     private val shelfRefs = hashSetOf<Int>()
     private val favoriteCategoryRefs = hashSetOf<Int>()
     private val boards = hashSetOf<String>()
+    private val ranks = hashSetOf<Triple<String, Int, String>>()
 
     fun accept(table: String, row: JSONObject) {
         fun id(key: String, min: Int = 1) = row.getLong(key).also {
@@ -160,6 +164,17 @@ internal class ArchiveCategoryReferences {
             "favorite_memberships" -> {
                 favoriteRefs.add(key())
                 favoriteCategoryRefs.add(id("categoryId"))
+            }
+            "category_work_order" -> {
+                val board = row.getString("board")
+                val category = id("categoryId", 0)
+                val work = row.getString("workKey")
+                require(board in setOf("SHELF", "FAVORITES") && ranks.add(Triple(board, category, work)))
+                if (category > 0) (if (board == "SHELF") shelfRefs else favoriteCategoryRefs).add(category)
+                val pair = com.example.data.decodeRemoteWorkOrderKey(work)
+                if (board == "FAVORITES") favoriteRefs.add(requireNotNull(pair))
+                else require(pair != null || work.startsWith("b:") && work.substring(2).toIntOrNull()?.let { it > 0 } == true)
+                id("rank", 0)
             }
             "category_preferences" -> {
                 val board = row.getString("board")

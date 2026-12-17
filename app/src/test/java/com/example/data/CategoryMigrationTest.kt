@@ -79,10 +79,11 @@ class CategoryMigrationTest {
             .setJournalMode(RoomDatabase.JournalMode.TRUNCATE).allowMainThreadQueries()
         try {
             seed(name, protectedDefault)
-            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_18_19).build()
+            val upgraded = builder().addMigrations(AppDatabase.MIGRATION_18_19, AppDatabase.MIGRATION_19_20).build()
             try {
                 val sql = upgraded.openHelper.writableDatabase
-                assertEquals(19, sql.version)
+                assertEquals(20, sql.version)
+                assertEquals(0, sql.scalar("SELECT COUNT(*) FROM category_work_order"))
                 val books = upgraded.bookDao().getAllBooksSync().associateBy { it.id }
                 assertEquals(6, books.size)
                 assertEquals((1..6).map { it * 10 }, (1..6).map { books.getValue(it).scrollOffset })

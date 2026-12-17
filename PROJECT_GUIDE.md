@@ -2,10 +2,10 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-17 · 1.7.9.1 / 300。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
-> `app` 模块含 **686 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **393 文件 / 2280 项定义**，设备测试 **126 文件 / 382 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
+> **校准基准** 2026-12-17 · 1.7.9.2 / 301。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **394 文件 / 2288 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1278 个 Kotlin / Java 文件**（1268 个不同文件名），含测试及调试代码。4.38–4.40 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1285 个 Kotlin / Java 文件**（1275 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
 
 ***
 
@@ -48,7 +48,7 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.9.1 / 300**，自定义书封见第 114 章 |
+| 当前版本 | **1.7.9.2 / 301**，自定义书封见第 114 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |
@@ -1722,22 +1722,22 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example` | `CategoryCoordinator.kt` | 122 | 串行首次询问和批量编辑，处理取消与撤销。 |
 | `app/src/main/java/com/example/data` | `CategoryModels.kt` | 120 | 分类联表读取、三态差量与首次去向。 |
 | `app/src/main/java/com/example/data` | `CategoryMigration.kt` | 105 | 建表、旧分类修复和漫画归属合并。 |
-| `app/src/main/java/com/example/data` | `CategoryStore.kt` | 310 | 两板事务、排序、权限复核和撤销。 |
+| `app/src/main/java/com/example/data` | `CategoryStore.kt` | 452 | 两板事务、排序、权限复核和撤销。 |
 | `app/src/main/java/com/example/data` | `DownloadPlacement.kt` | 88 | 下载任务预选分类，落库前重查。 |
 | `app/src/main/java/com/example/data` | `ShelfMembershipAccess.kt` | 56 | 核验所有成员名称、ID 与保护状态。 |
 | `app/src/main/java/com/example/data/favorite` | `FavoriteDao.kt` | 373 | 收藏归属与重复刷新、换源保留。 |
 | `app/src/main/java/com/example/library` | `LibraryPublication.kt` | 77 | 只发布可访问的下载任务与作品信息。 |
 | `app/src/main/java/com/example/transfer` | `ArchiveCategories.kt` | 179 | 旧包回填、筛选与两侧分类 ID 映射。 |
 | `app/src/main/java/com/example/transfer` | `ArchiveImporter.kt` | 395 | 合并、替换及撤销。 |
-| `app/src/main/java/com/example/ui/shelf` | `CategoryManagerSheet.kt` | 221 | 分类顺序、排序、默认目标及标签显示。 |
-| `app/src/main/java/com/example/ui/shelf` | `CategorySelectionSheet.kt` | 132 | 系统默认以外的单本、批量三态选择。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategoryManagerSheet.kt` | 416 | 分类顺序、排序、默认目标及标签显示。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategorySelectionSheet.kt` | 169 | 系统默认以外的单本、批量三态选择。 |
 | `app/src/test/java/com/example/data` | `AppDatabaseMigrationTest.kt` | 321 | 历史版本迁移回归。 |
 | `app/src/test/java/com/example/data` | `CategoryMigrationTest.kt` | 140 | 从 v18 完整结构验证迁移。 |
-| `app/src/test/java/com/example/data` | `CategoryStoreTest.kt` | 229 | 跨板隔离、三态、重锁、继承及撤销。 |
+| `app/src/test/java/com/example/data` | `CategoryStoreTest.kt` | 372 | 跨板隔离、三态、重锁、继承及撤销。 |
 | `app/src/test/java/com/example/data` | `CustomCoverRepositoryTest.kt` | 285 | 多分类封面权限及并发保护。 |
 | `app/src/test/java/com/example/transfer` | `PortableArchiveTest.kt` | 582 | 新旧包、单板替换、权限及重映射。 |
 | `app/src/test/java/com/example/ui` | `CategoryPrivacyTest.kt` | 87 | 受保护交集的可见性。 |
-| `app/src/androidTest/java/com/example/ui/shelf` | `CategoryFlowDeviceTest.kt` | 205 | 模拟器真实书架、首次加入和混合编辑入口。 |
+| `app/src/androidTest/java/com/example/ui/shelf` | `CategoryFlowDeviceTest.kt` | 367 | 模拟器真实书架、首次加入和混合编辑入口。 |
 
 ### 4.40 2026-12-17 漫画搜索与发现分类
 
@@ -1809,6 +1809,20 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/ui` | `ReaderParagraphLayoutTest.kt` | 221 | 排版投影与段落位置测试。 |
 | `app/src/test/java/com/example/ui/wenku` | `ShelfHardcoverHandoffTest.kt` | 271 | 书封过渡起止锚点。 |
 | `app/src/test/java/com/example/ui/wenku` | `ShelfHardcoverRenderTest.kt` | 179 | 装帧渲染快照。 |
+
+### 4.41 作品手排和局部归属（1.7.9.2）
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/data` | `CategoryWorkOrder.kt` | 57 | 稳定作品键、手排比较和块插入。 |
+| `app/src/main/java/com/example/data` | `CategoryStore.kt` | 452 | 两板事务、作品局部移除、独立手排及隐私复核。 |
+| `app/src/main/java/com/example/transfer` | `ArchiveWorkOrders.kt` | 74 | 手排数据迁移、引用重映射和公开过滤。 |
+| `app/src/main/java/com/example/ui/shelf` | `ShelfWorkDrag.kt` | 43 | 手排预览卡槽命中和块移动。 |
+| `app/src/test/java/com/example/ui/shelf` | `WorkOrderHomeTest.kt` | 162 | 运行 Home 使用的触控宿主、网格锚点与 Room，测试多选手势。 |
+| `app/src/androidTest/java/com/example/ui/shelf` | `WorkOrderDeviceTest.kt` | 216 | Home 真入口手排、取消、分类移除和手机管理的测试。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategoryReorder.kt` | 234 | 分类管理的行拖拽和原子落位。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategorySheetParts.kt` | 182 | 分类弹窗样式、行内编辑和减少动效轨道。 |
+
 
 ## 5. 关键算法清单汇总
 
@@ -6064,3 +6078,19 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 
 - 验证页里可以有真实推荐书卡。仅检查链接或仅检查 HTTP 200 会误报成功；需要检查同源主页面、验证标记和正常列表区域。合法会话不能被「迁移」为可粘贴或可发给其他 HTTP 客户端的凭据。
+
+
+## 119. 1.7.9.2 执行（2026-12-17：作品手排和分类局部操作）
+
+### 已落地
+- Home 长按同一触点起拖。手排预览按虚拟槽位中线命中，卡片弹簧让位；标签目标优先于手排；已选作品按显示顺序整组移动。3D 书脊按住后以原触点接入平铺排序预览。
+- 作品身份使用本地 ID 或带长度前缀的来源/作品对，同一下载漫画的章节共用手排键。Room 19→20 新增分板/分类排名；旧数据按已有基线展示，首次手排才建立独立顺序。
+- 取消、改排序、隐私重锁不能产生半写入。公开备份过滤不可见作品并压紧序号，导入时重映射本地书与分类 ID；不覆盖接收端已有顺序。
+- 手机收藏批量管理与书架入口对齐；非默认分类提供单本/多本的局部解除归属，和全局取消喜欢/删除下载的确认分开。
+
+### 未做
+- 无真机帧率量化；此轮不涉及 iOS、漫画源或阅读器重构。
+
+### 踩到的坑
+- 若按动画中的相邻书位置判断插入点，会在指尖两边来回交换。使用排列前的逻辑槽位配合当前测量坐标，移动后仍命中同一锚点。
+- 若把源分类归属删除作为标签拖放的一部分，多分类已有加法语义会遭破坏。局部解除归属只允许通过专门动作。

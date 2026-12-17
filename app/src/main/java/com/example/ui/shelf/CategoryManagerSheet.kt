@@ -186,7 +186,7 @@ internal fun CategoryManagerSheet(
                             } else {
                                 CategoryRow(group, name, if (locked) null else counts[group.id], active, open, locked,
                                     index, reorder, if (locked) t("已锁定", "Locked")
-                                    else field.name + if (desc) " ↓" else " ↑",
+                                    else field.name + if (field.manual) "" else if (desc) " ↓" else " ↑",
                                     collapse = { collapse() }, toggle = {
                                         collapse()
                                         if (!open) expanded = group.id
@@ -209,8 +209,9 @@ internal fun CategoryManagerSheet(
                                                     val chosen = mode == field
                                                     CategoryButton(mode.name, modifier = Modifier
                                                         .testTag("category_sort_${mode.key}").semantics { selected = chosen },
-                                                        selected = chosen, descending = if (chosen) desc else null) {
-                                                        onSort(group, mode.key, if (chosen) !desc else mode.descending)
+                                                        selected = chosen, descending = if (chosen && !mode.manual) desc else null) {
+                                                        if (!chosen || !mode.manual)
+                                                            onSort(group, mode.key, if (chosen) !desc else mode.descending)
                                                     }
                                                 }
                                             }
@@ -351,11 +352,14 @@ private fun ConfirmRemoval(name: String, shelf: Boolean, cancel: () -> Unit, del
     }
 }
 
-private data class SortMode(val key: String, val name: String, val descending: Boolean = key.startsWith("RECENT_"))
+private data class SortMode(val key: String, val name: String, val descending: Boolean = key.startsWith("RECENT_")) {
+    val manual get() = key == "4" || key == "CUSTOM"
+}
 
 private fun sortModes(shelf: Boolean, t: CategoryWords): List<SortMode> = if (shelf) listOf(
     SortMode("0", t("默认", "Default")), SortMode("1", t("标题", "Title")),
     SortMode("2", t("最近阅读", "Last read"), true), SortMode("3", t("加入时间", "Added"), true),
+    SortMode("4", t("自定义", "Custom")),
 ) else FavoriteSort.entries.map {
     SortMode(it.name, when (it) {
         FavoriteSort.RECENT_FAVORITE -> t("收藏时间", "Saved")

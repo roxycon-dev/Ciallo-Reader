@@ -12,13 +12,15 @@ import java.io.Reader
 internal object ArchiveRows {
     // Archive versions are independent of Room's user_version. v1/schema12 and
     // v2/schema13 both predate many-to-many memberships.
-    const val SCHEMA = 14
+    const val MULTI_CATEGORY_SCHEMA = 14
+    const val SCHEMA = 15
     val tables = BackupArchive.tables
-    val relationTables = setOf("book_categories", "favorite_memberships", "category_preferences")
-    private val literals = setOf("category", "categoryName", "name", "sourceId", "comicId", "sortMode")
+    val relationTables = setOf("book_categories", "favorite_memberships", "category_preferences", "category_work_order")
+    private val literals = setOf("category", "categoryName", "name", "sourceId", "comicId", "sortMode", "workKey")
     fun literalColumn(key: String) = key in literals
     fun normalizeLegacy(schema: Int, table: String, row: JSONObject, sequence: Int) {
-        if (schema >= SCHEMA) return
+        if (table == "category_work_order") require(schema >= SCHEMA)
+        if (schema >= MULTI_CATEGORY_SCHEMA) return
         require(table !in relationTables) { tr("不支持的数据版本，请升级应用") }
         if (table != "categories" && table != "favorite_categories") return
         // Only synthesize known, formerly absent columns. Missing required legacy
@@ -98,7 +100,7 @@ internal object ArchiveRows {
             while (true) {
                 val item = JSONObject(boundedLine(reader) ?: break)
                 if (first && item.has("schema")) {
-                    require(item.getInt("schema") == SCHEMA)
+                    require(item.getInt("schema") in MULTI_CATEGORY_SCHEMA..SCHEMA)
                     first = false
                     legacy = false
                     continue

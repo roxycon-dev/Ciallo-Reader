@@ -71,6 +71,11 @@ interface BookDao {
     @Query("DELETE FROM book_categories WHERE bookId IN (:ids)")
     suspend fun clearBookLinks(ids: List<Int>)
 
+    @Query("""INSERT OR IGNORE INTO category_work_order(board,categoryId,workKey,rank)
+        SELECT 'SHELF',:category,:key,MAX(rank)+1 FROM category_work_order
+        WHERE board='SHELF' AND categoryId=:category GROUP BY board,categoryId""")
+    suspend fun appendShelfWorkRank(category: Int, key: String)
+
     @Query("UPDATE books SET category=:name WHERE id IN (:ids)")
     suspend fun projectBookCategory(ids: List<Int>, name: String)
 
@@ -80,6 +85,8 @@ interface BookDao {
         val groups = book.categoryMemberships ?: if (book.category == DEFAULT_CATEGORY) emptySet()
             else setOfNotNull(getCategoryByName(book.category))
         if (groups.isNotEmpty()) setBookGroups(listOf(id.toInt()), groups)
+        val key = book.copy(id = id.toInt()).orderKey()
+        groups.map { it.id }.ifEmpty { listOf(0) }.forEach { appendShelfWorkRank(it, key) }
         return id
     }
 
@@ -149,7 +156,20 @@ interface BookDao {
     suspend fun markBookFinished(id: Int, path: String, added: Long): Int
 
     @Delete
-    suspend fun deleteBook(book: Book)
+    suspend fun deleteBookRow(book: Book): Int
+
+    @Query("DELETE FROM category_work_order WHERE board='SHELF' AND workKey=:key")
+    suspend fun deleteShelfWorkRanks(key: String)
+
+    @Transaction
+    suspend fun deleteBook(book: Book) {
+        if (deleteBookRow(book) == 0) return
+        val key = book.orderKey()
+        if (!key.startsWith("w:") ||
+            downloadedComicChapters(requireNotNull(book.sourceId), requireNotNull(book.comicId)).isEmpty()) {
+            deleteShelfWorkRanks(key)
+        }
+    }
 
     @Query("SELECT EXISTS(SELECT 1 FROM chapters WHERE bookId=:bookId AND length(content)>:limit)")
     suspend fun hasOversizedChapter(bookId:Int,limit:Int): Boolean
@@ -243,6 +263,21 @@ interface BookDao {
 
     @Upsert
     suspend fun putCategoryPreferences(preferences: CategoryPreferences)
+
+    @Query("SELECT * FROM category_work_order ORDER BY board,categoryId,rank,workKey")
+    fun observeCategoryWorkRanks(): Flow<List<CategoryWorkRank>>
+
+    @Query("SELECT * FROM category_work_order WHERE board=:board AND categoryId=:id ORDER BY rank,workKey")
+    suspend fun categoryWorkRanks(board: String, id: Int): List<CategoryWorkRank>
+
+    @Query("DELETE FROM category_work_order WHERE board=:board AND categoryId=:id")
+    suspend fun clearCategoryWorkRanks(board: String, id: Int)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCategoryWorkRanks(rows: List<CategoryWorkRank>)
+
+    @Query("DELETE FROM category_work_order WHERE board=:board AND categoryId=:id AND workKey IN (:keys)")
+    suspend fun removeCategoryWorkRanks(board: String, id: Int, keys: List<String>)
 
     @Query("SELECT * FROM books WHERE id IN (:ids)")
     @Transaction
@@ -390,8 +425,8 @@ data class AniListTitleEntity(
 )
 
 @Database(
-    entities = [BookCategoryLink::class, FavoriteCategoryLink::class, CategoryPreferences::class, Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
-    version = 19,
+    entities = [CategoryWorkRank::class, BookCategoryLink::class, FavoriteCategoryLink::class, CategoryPreferences::class, Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
+    version = 20,
     exportSchema = true
 )
 @TypeConverters(com.example.download.DownloadTypeConverters::class)
@@ -405,6 +440,14 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS category_work_order (
+                    board TEXT NOT NULL, categoryId INTEGER NOT NULL, workKey TEXT NOT NULL, rank INTEGER NOT NULL,
+                    PRIMARY KEY(board,categoryId,workKey))""")
+            }
+        }
 
         val MIGRATION_18_19: androidx.room.migration.Migration = CategoryMigration
 
@@ -743,7 +786,7 @@ abstract class AppDatabase : RoomDatabase() {
                         LegacyDatabaseMigration(3), LegacyDatabaseMigration(4),
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                         MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20
                     )
                     
                     .addCallback(object : RoomDatabase.Callback() {

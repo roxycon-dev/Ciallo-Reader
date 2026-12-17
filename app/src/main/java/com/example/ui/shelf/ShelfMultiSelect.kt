@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,7 @@ class ShelfSelectionState {
         private set
 
     /** 正在被拖拽的 key（被长按的那本在最上层） */
+    internal var onDragStarted: (List<String>) -> Unit = {}
     var dragging: List<String> by mutableStateOf(emptyList())
         private set
 
@@ -111,6 +113,9 @@ class ShelfSelectionState {
 
     /** 手指位置（宿主局部坐标） */
     var pointer: Offset by mutableStateOf(Offset.Unspecified)
+        private set
+
+    var rootPointer by mutableStateOf(Offset.Unspecified)
         private set
 
     /** 当前悬停的放置目标 id */
@@ -151,14 +156,16 @@ class ShelfSelectionState {
      * 手指明明停在空白处，却触发了分类（用户：「有时候拖动会触发页面上下滑动 /
      * 手指不是刚好在分类之上也触发了」）。
      */
+    internal fun exactTarget(root: Offset, top: Float, bottom: Float): String? =
+        pickTarget(root, top, bottom)
+
     private fun pickTarget(root: Offset, hostTop: Float, hostBottom: Float): String? {
-        if (dockActive) return dockRects.entries.firstOrNull { (_, rect) ->
+        if (dockActive) dockRects.entries.firstOrNull { (_, rect) ->
             rect.contains(root) && rect.top >= hostTop && rect.bottom <= hostBottom
+        }?.let { return it.key }
+        return targetRects.entries.firstOrNull { (key, rect) ->
+            activeDropTargets?.contains(key) != false && rect.contains(root) && rect.top >= hostTop && rect.bottom <= hostBottom
         }?.key
-        val hitRect = targetRects.values.firstOrNull {
-            it.contains(root) && it.top >= hostTop && it.bottom <= hostBottom
-        } ?: return null
-        return targetRects.entries.firstOrNull { it.value == hitRect }?.key
     }
 
     /**
@@ -182,8 +189,16 @@ class ShelfSelectionState {
      * 写死 104x132dp 在 4/5/6 列机型上会与真实封面差一圈。
      */
     private val coverRects = HashMap<String, Rect>()
+    private val archiveHits = LinkedHashMap<String, (Offset) -> String?>()
+    internal fun archiveHit(board: String, hit: ((Offset) -> String?)?) {
+        if (hit == null) archiveHits.remove(board) else archiveHits[board] = hit
+    }
+    internal fun hitArchive(point: Offset) = archiveHits.values.firstNotNullOfOrNull { it(point) }
+    internal fun archiveCover(key: String, bounds: Rect) { coverRects[key] = bounds }
+
     /** 放置目标几何（分类 Chip / ♡） */
-    private val targetRects = HashMap<String, Rect>()
+    private val targetRects = LinkedHashMap<String, Rect>()
+    internal var activeDropTargets: Set<String>? = null
     private val dockRects = LinkedHashMap<String, Rect>()
     private var dockActive = false
     internal fun beginDockTargets() { dockActive = true; dockRects.clear() }
@@ -257,9 +272,13 @@ class ShelfSelectionState {
         coverRects[key] = Rect(p.x, p.y, p.x + c.size.width, p.y + c.size.height)
     }
 
-    fun dropTargetModifier(id: String): Modifier = Modifier.onGloballyPositioned { c ->
-        val p = c.positionInRoot()
-        targetRects[id] = Rect(p.x, p.y, p.x + c.size.width, p.y + c.size.height)
+    @Composable
+    fun dropTargetModifier(id: String): Modifier {
+        androidx.compose.runtime.DisposableEffect(id) { onDispose { targetRects.remove(id) } }
+        return Modifier.onGloballyPositioned { c ->
+            val rect = c.boundsInRoot()
+            if (rect.width > 1f && rect.height > 1f) targetRects[id] = rect else targetRects.remove(id)
+        }
     }
 
     /**
@@ -394,6 +413,7 @@ class ShelfSelectionState {
         resetDragHitState()
         flyingHome = emptySet()
         pointer = Offset.Unspecified
+        rootPointer = Offset.Unspecified
         pressedKey = null
         // 退出多选 → 板块归属一并清空，下次长按重新按第一个条目定
         scope = null
@@ -404,7 +424,9 @@ class ShelfSelectionState {
         // 被长按的那本放最上层
         val rest = selected.filter { it != picked }
         dragging = listOf(picked) + rest
+        onDragStarted(dragging)
         pointer = at
+        rootPointer = Offset.Unspecified
         resetDragHitState()
         phase = ShelfPhase.DRAGGING
     }
@@ -421,6 +443,7 @@ class ShelfSelectionState {
         // targetRects 是用 positionInRoot() 登记的，hostTop/hostBottom 也是 root 的，
         // 而手指的 at 是宿主局部坐标 —— 三者混算会整体偏一个宿主位移量。
         val root = at + hostOffset
+        rootPointer = root
 
         // 落点命中（带迟滞：已经高亮的那个，要移出它外扩 HYSTERESIS 的范围才肯让位，
         // 否则手指停在两个胶囊的缝隙上会来回闪）
@@ -463,6 +486,7 @@ class ShelfSelectionState {
         lastDragX = 0f
         phase = ShelfPhase.SELECTING
         pointer = Offset.Unspecified
+        rootPointer = Offset.Unspecified
         return target to items
     }
 
@@ -476,6 +500,7 @@ class ShelfSelectionState {
         lastDragX = 0f
         phase = ShelfPhase.SELECTING
         pointer = Offset.Unspecified
+        rootPointer = Offset.Unspecified
     }
 
     /** 归位飞行开始：这些条目在落位前必须保持隐藏 */
@@ -527,6 +552,7 @@ class DropSink {
      * @param release 松手瞬间手指在宿主内的坐标（动画从这一点起飞）
      */
     internal var onDrop: ((String?, List<String>, Offset) -> Unit)? = null
+    internal var tryWorkDrop: (List<String>, Offset) -> Boolean = { _, _ -> false }
     internal fun emit(target: String?, items: List<String>, release: Offset) {
         onDrop?.invoke(target, items, release)
     }
@@ -577,7 +603,8 @@ internal fun Modifier.shelfGestures(
         val start = down.position
         // down 的瞬间就做命中：按压视觉要用，短按/长按都复用这个 key
         val rootStart = start + sink.hostOffset()
-        val key = state.hitTestItem(rootStart)
+        val archive = if (state.phase == ShelfPhase.BROWSE) state.hitArchive(rootStart) else null
+        val key = archive ?: state.hitTestItem(rootStart)
         var timedOut = false
         var aborted = false
         var moved = false
@@ -622,7 +649,7 @@ internal fun Modifier.shelfGestures(
         state.setPressed(null)
 
         // ① 短按 → 点击（打开书 / 多选态切换选中）
-        if (!timedOut && key != null && !moved) {
+        if (!timedOut && key != null && !moved && archive == null) {
             sink.onTap(key)
             return@awaitEachGesture
         }
@@ -631,12 +658,16 @@ internal fun Modifier.shelfGestures(
 
         // ③ 长按
         val alreadySelected = key in state.selected
+        var takeFirst = state.phase == ShelfPhase.BROWSE
 
         when {
             state.phase == ShelfPhase.BROWSE -> {
                 sink.haptic(HapticKind.MEDIUM)
-                state.enterSelection(key)
-                state.markAutoSelect()
+                // Keep the 3D child alive until this same finger actually moves or lifts.
+                if (archive == null) {
+                    state.enterSelection(key)
+                    state.markAutoSelect()
+                }
             }
             alreadySelected -> {
                 sink.haptic(HapticKind.HEAVY)
@@ -664,38 +695,63 @@ internal fun Modifier.shelfGestures(
         // 于是 slideAcross 立刻把刚选中的那本判成"滑回来了"又取消掉。
         // 这是「长按有时选中、有时像没反应」的直接来源。
         val slideSlop = slop * 1.5f
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Main)
-            val change = event.changes.firstOrNull() ?: break
-            if (!change.pressed) break
-            if (state.phase == ShelfPhase.DRAGGING) {
-                state.moveDrag(change.position, sink.hostTop(), sink.hostBottom(), sink.hostOffset(), density)
-            } else {
-                state.moveDrag(change.position, sink.hostTop(), sink.hostBottom(), sink.hostOffset(), density)
-                if ((change.position - start).getDistance() > slideSlop) {
-                    val root = change.position + sink.hostOffset()
-                    val hit = state.hitTestItem(root)
-                    // ⚠️ 连选必须**边缘触发**：只在命中条目与上一次不同时才切换。
-                    // 手指停在第二本上轻微抖动时，每个 move 事件都会命中同一本 ——
-                    // 电平触发的 slideAcross 会把它在"选中/取消"之间来回切
-                    //（用户报的"第二本一直闪"；第一本有锚点保护所以不闪）。
-                    // 划过新的 → 选中；划回已划过的 → 取消，语义不变。
-                    // 滑动连选同样按板块独立：手指从书架的书滑到「我喜欢的」卡片上时
-                    // 不能把它也划进名单（这正是用户说的"两个栏目混在一起"）。
-                    if (hit != state.lastSlideKey) {
-                        state.lastSlideKey = hit
-                        if (hit != null && state.accepts(hit)) state.slideAcross(hit)
+        try {
+            var released = false
+            while (true) {
+                // After ownership transfers, consume in Initial so the 3D rail does not pan
+                // and the lazy grid cannot intercept the first post-hold move.
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.singleOrNull { it.id == down.id } ?: break
+                if (event.changes.count { it.pressed } > 1 || change.isConsumed || !sink.enabled()) break
+                if (!change.pressed) {
+                    if (takeFirst && archive != null) state.enterSelection(key)
+                    if (state.phase == ShelfPhase.DRAGGING) {
+                        state.moveDrag(change.position, sink.hostTop(), sink.hostBottom(), sink.hostOffset(), density)
+                    }
+                    change.consume()
+                    released = true
+                    break
+                }
+                if (takeFirst && (change.position - start).getDistance() > slop) {
+                    takeFirst = false
+                    if (archive != null) state.enterSelection(key)
+                    state.beginDrag(key, start)
+                    sink.haptic(HapticKind.LIGHT)
+                }
+                if (state.phase == ShelfPhase.DRAGGING) {
+                    state.moveDrag(change.position, sink.hostTop(), sink.hostBottom(), sink.hostOffset(), density)
+                } else {
+                    state.moveDrag(change.position, sink.hostTop(), sink.hostBottom(), sink.hostOffset(), density)
+                    if ((change.position - start).getDistance() > slideSlop) {
+                        val root = change.position + sink.hostOffset()
+                        val hit = state.hitTestItem(root)
+                        // ⚠️ 连选必须**边缘触发**：只在命中条目与上一次不同时才切换。
+                        // 手指停在第二本上轻微抖动时，每个 move 事件都会命中同一本 ——
+                        // 电平触发的 slideAcross 会把它在"选中/取消"之间来回切
+                        //（用户报的"第二本一直闪"；第一本有锚点保护所以不闪）。
+                        // 划过新的 → 选中；划回已划过的 → 取消，语义不变。
+                        // 滑动连选同样按板块独立：手指从书架的书滑到「我喜欢的」卡片上时
+                        // 不能把它也划进名单（这正是用户说的"两个栏目混在一起"）。
+                        if (hit != state.lastSlideKey) {
+                            state.lastSlideKey = hit
+                            if (hit != null && state.accepts(hit)) state.slideAcross(hit)
+                        }
                     }
                 }
+                event.changes.forEach { it.consume() }
             }
-            event.changes.forEach { it.consume() }
-        }
 
-        if (state.phase == ShelfPhase.DRAGGING) {
-            // 先取松手位置：endDrag 会把 pointer 清空，而飞行动画要从这一点起飞
-            val release = state.pointer
-            val (target, items) = state.endDrag()
-            dropSink.emit(target, items, if (release == Offset.Unspecified) Offset.Zero else release)
+            if (released && state.phase == ShelfPhase.DRAGGING) {
+                val release = state.pointer
+                val exactTarget = state.exactTarget(release + sink.hostOffset(), sink.hostTop(), sink.hostBottom())
+                val items = state.dragging
+                val placed = exactTarget == null && dropSink.tryWorkDrop(items, release + sink.hostOffset())
+                state.endDrag()
+                if (placed) state.exitSelection()
+                else dropSink.emit(exactTarget, items, if (release == Offset.Unspecified) Offset.Zero else release)
+            }
+        } finally {
+            if (state.phase == ShelfPhase.DRAGGING) state.cancelDrag()
         }
     }
 }
