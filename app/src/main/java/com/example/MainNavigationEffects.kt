@@ -86,6 +86,9 @@ internal fun MainActionFeedback(model: MainViewModel, library: LibraryViewModel)
     LaunchedEffect(favorite) {
         favorite?.let { if (model.consumeFavoriteMessage(it)) AppToast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
+    com.example.ui.shelf.CategoryPromptHost(model)
+    val prompt by model.categoryUi.prompt.collectAsStateWithLifecycle()
+    if (prompt != null) return
     val add by model.favoriteAddRequest.collectAsStateWithLifecycle()
     val request = add ?: return
     val sources by library.availableSources.collectAsStateWithLifecycle()

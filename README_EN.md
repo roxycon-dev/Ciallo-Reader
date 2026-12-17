@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.7.9 release notes (299)](docs/release-1.7.9-2026-12-17.md) · Independent multi-category shelves and manga-source fixes.
+
 [1.7.8.1 hotfix notes (298)](docs/release-1.7.8.1-2026-12-17.md) · Discover layouts, text selection, and per-page bookmarks.
 
 [1.7.8 release notes (297)](docs/release-1.7.8-2026-12-17.md) · Novel layout, paper, and a 3D hardcover shelf.

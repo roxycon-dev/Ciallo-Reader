@@ -105,6 +105,14 @@ class Nineteen extends ComicSource {
                         latestChapter: latest ? latest.text.trim() : null, tags: []}));
                 }
             }
+            if (!comics.length) {
+                const malformed = doc.querySelector(".comic-item, .common-comic-item");
+                const list = doc.querySelector(".comic-sort, .comic-list");
+                const emptyList = doc.querySelector(".empty-results, .no-data, .no-result") || (list && !list.text.trim());
+                const explicit = /(?:没有找到|未找到|暂无|沒有找到|暫無)(?:相关|匹配|符合条件的|符合條件的|相關)?(?:作品|漫画|漫畫|数据|结果|結果)/.test(html);
+                if (malformed || (!emptyList && !explicit))
+                    throw new Error("19漫画未返回有效列表，请更新书源后重试");
+            }
             let maxPage = page;
             for (const link of doc.querySelectorAll("a[href]")) {
                 const match = (link.attributes.href || "").match(/(?:[?&]page=|\/page\/)(\d+)/);
@@ -138,20 +146,11 @@ class Nineteen extends ComicSource {
             const doc = new HtmlDocument(await this.page("/category/"));
             try {
                 const rows = [], seen = new Set();
-                // 新模板（2026-11）：两个 .sort-class-container，依次为 类型(list)、标签(tags)
-                const groupNames = ["类型", "标签"];
-                const blocks = doc.querySelectorAll(".sort-class-container");
-                blocks.forEach((block, bi) => {
-                    const name = groupNames[bi] || ("分组" + (bi + 1));
-                    for (const link of block.querySelectorAll("a[href]")) {
-                        const route = link.attributes.href || "", label = link.text.trim();
-                        if (!/^\/category\/(list|tags)\/\d+$/.test(route) || !label || seen.has(route)) continue;
-                        seen.add(route); rows.push({group:name, label, route});
-                    }
-                });
-                // Older desktop layout groups links by field rather than display order.
-                for (const link of doc.querySelectorAll(".cate-col a[href]")) {
-                    const route = link.attributes.href || "", label = link.text.trim();
+                // The site's mobile blocks can be reordered. Use the URL field, not
+                // the display position, and keep distinct same-label IDs intact.
+                for (const link of doc.querySelectorAll(".sort-class-container a[href], .cate-col a[href]")) {
+                    const route = String(link.attributes.href || "").replace(/^https:\/\/(?:m|www)\.sxchex\.com/, "").replace(/\/$/, "");
+                    const label = link.text.trim();
                     const match = route.match(/^\/category\/(list|tags|city)\/\d+$/);
                     if (!match || !label || seen.has(route)) continue;
                     seen.add(route);

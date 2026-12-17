@@ -69,31 +69,22 @@ async function main() {
       error => String(error).includes('page count'));
     assert.ok(repo.includes('throw error;\n            }"""'));
   });
-  await check('one-use search tickets renew for each search while fresh guards are reused', async () => {
-    const jar = new Map();
-    let calls = 0, active = 0, peak = 0;
+  await check('manual verification stops Bili search, category and chart requests without background retries', async () => {
+    const calls = [];
     const source = vm.runInNewContext(read('app/src/main/assets/js_extra/bilimanga.js') + '\nnew BiliManga()', {
       ComicSource: class {}, Network: {
-        getCookies: async () => Array.from(jar, ([name, value]) => ({name, value})),
-        setCookies: (_, cookies) => cookies.forEach(c => jar.set(c.name, c.value)),
+        getCookies: async () => [],
         get: async url => {
-          calls++; active++; peak = Math.max(peak, active);
-          await new Promise(resolve => setTimeout(resolve, 1)); active--;
-          if (url.includes('guard=css')) jar.set('jieqiSearchCss', 'fixture');
-          if (url.includes('redeem')) jar.set('jieqiSearchTicket', 'fixture');
-          return {status: 200, body: url.includes('guard=js') ? 'document.cookie="jieqiSearchJs=fixture; path=/";' : ''};
+          calls.push(url);
+          return {status: 200, body: '<html><title>搜尋驗證</title></html>'};
         }
       }
     });
-    await source.ensureSearchTicket();
-    assert.equal(calls, 3);
-    assert.equal(peak, 2);
-    assert.equal(jar.get('jieqiSearchJs'), 'fixture');
-    await source.ensureSearchTicket();
-    assert.equal(calls, 4);
-    source.searchGuardsReadyAt -= 11 * 60 * 1000;
-    await source.ensureSearchTicket();
-    assert.equal(calls, 7);
+    await assert.rejects(source.search.load('test', [], 1), /书源管理.*验证/);
+    await assert.rejects(source.categoryComics.load('校園青春', 'SchoolLife', [], 2), /书源管理.*验证/);
+    await assert.rejects(source.explore[1].load(1), /书源管理.*验证/);
+    assert.deepEqual(calls.map(url => new URL(url).pathname),
+      ['/search/test_1.html', '/filter/SchoolLife/2.html', '/top/weekvisit/1.html']);
     assert.ok(source.readerHeaders()['User-Agent'].includes('Mobile'));
   });
   await check('cookie bridge JSON keeps names, values containing equals, and deterministic writes', async () => {

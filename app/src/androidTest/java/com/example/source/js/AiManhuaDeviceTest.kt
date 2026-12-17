@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.data.AppDatabase
+import com.example.discover.DiscoverDimension
+import com.example.discover.DiscoverQuery
 import com.example.library.ComicDownloadManager
 import com.example.library.ComicDownloadStatus
 import com.example.source.SourceResult
@@ -31,6 +33,59 @@ class AiManhuaDeviceTest {
         context.assets.open("js_extra/aimanhua.js").bufferedReader().use { it.readText() },
         "aimanhua_fixture", context
     )
+
+    /** Real QuickJS/Jsoup and the search, Discover and reader entry points; original offline markup. */
+    @Test fun shelfGridSearchCategoriesFeedsAndFreePagesUseOneCanonicalWork() = runBlocking {
+        val adapter = context.assets.open("js_extra/aimanhua.js").bufferedReader().use { it.readText() }
+        val source = JsComicSource(context, "aimanhua_fixture", "fixture", "1", adapter + "\n" + """
+            Network.get = async url => {
+                const path = decodeURIComponent(url.replace(/^https:\/\/[^/]+/, ''));
+                const card = '<article class="comic-card"><a class="card-image"><img src="/cover.png"></a>' +
+                    '<h3><a href="/42.html">纸船</a></h3><p class="byline">作者甲</p><a class="chapter-link">第一话</a></article>';
+                const heading = {'/search/纸船':'搜索结果','/search/未收录':'搜索结果','/category':'漫画大全',
+                    '/category/tags/都市':'都市','/category/tags/都市/page/2':'都市','/custom/hot':'人气榜','/custom/week':'周读榜','/custom/update':'更新榜'};
+                let body = '<script>var Mcpath={};</script>';
+                if (heading[path]) {
+                    body += '<main class="shelf-main"><h1>'+heading[path]+'</h1>' +
+                        '<nav class="genre-filter"><a href="/category/tags/%E9%83%BD%E5%B8%82">都市</a></nav>' +
+                        '<div class="shelf-grid">'+(path === '/search/未收录' ? '' : card)+'</div>' +
+                        '<p class="empty-results" hidden>没有找到匹配的漫画。</p><a href="/category/tags/都市/page/2">2</a></main>';
+                } else if (path === '/') {
+                    body += '<section class="spot"><div class="slides"><a class="feature" href="/42.html">' +
+                        '<div class="feature-caption"><span class="kicker">编辑推荐</span><h2>纸船</h2></div></a></div></section>';
+                } else if (path === '/42.html') {
+                    body += '<main data-comic-id="42"><article class="work-intro"><div class="work-cover"><img src="/cover.png"></div>' +
+                        '<h1>纸船</h1><p class="credits">作者甲<span>连载中</span><time>2026-12-14</time></p>' +
+                        '<div class="synopsis">简介</div></article></main>';
+                } else if (path === '/index.php/api/comic/chapter?mid=42') {
+                    body = JSON.stringify({code:1,data:[{name:'第一话',link:'/42/1.html',pnum:1},{name:'未开放',link:'/42/2.html',vip:1}]});
+                } else if (path === '/42/1.html') {
+                    body += '<ul id="comicContain"><li class="comic-page"><img src="https://pages.invalid/one.jpg"></li></ul>';
+                } else { throw Error('unexpected path'); }
+                return {url,status:200,body};
+            };
+        """.trimIndent())
+        fun <T> value(result: SourceResult<T>): T = when (result) {
+            is SourceResult.Success -> result.data
+            is SourceResult.Error -> throw AssertionError(result.exception)
+        }
+        assertTrue(value(source.search("未收录")).isEmpty())
+        val book = value(source.search("纸船")).single()
+        assertEquals("https://www.alipaypay.com/42.html", book.id)
+        val directory = value(source.discoverCatalog(true))
+        assertEquals(setOf("编辑推荐", "最新更新", "人气榜", "周读榜"), directory.feeds.map { it.label }.toSet())
+        val tag = directory.categories.single { it.label == "都市" }
+        val query = DiscoverQuery(DiscoverDimension.UPDATES, "最新")
+        for (feed in directory.feeds)
+            assertEquals(book.id, value(source.discover(query.copy(feedId = feed.id))).entries.single().book.id)
+        val first = value(source.discover(query.copy(categoryId = tag.id)))
+        assertTrue(first.hasMore)
+        assertEquals(book.id, first.entries.single().book.id)
+        assertFalse(value(source.discover(query.copy(categoryId = tag.id, page = 2))).hasMore)
+        assertEquals("作者甲", value(source.getDetail(book.id)).author)
+        val chapter = value(source.getChapters(book.id)).single()
+        assertEquals(listOf("https://pages.invalid/one.jpg"), value(source.getChapterImages(chapter.id)))
+    }
 
     @Test fun imageListExcludesAdsAndRejectsIncompleteChapters() = runBlocking {
         val engine = engine()

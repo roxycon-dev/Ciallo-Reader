@@ -72,6 +72,24 @@ class ComicAggregateSearchTest {
         assertEquals(SourceException.LoginRequired, final!!.failure)
     }
 
+    @Test fun networkRefusalStopsOnlyThatSiteWhileEmptyPeersStillReceiveAliases() = runTest {
+        val calls = mutableListOf<Pair<String, String>>()
+        val groups = mutableMapOf<String, LibraryUiState.AggregateGroup>()
+        val blocked = FakeSource("blocked") {
+            calls += "blocked" to it
+            SourceResult.Error(SourceException.NetworkError("HTTP 403"))
+        }
+        val alias = FakeSource("alias") {
+            calls += "alias" to it
+            SourceResult.Success(if (it == "alias") listOf(book("1")) else emptyList())
+        }
+        runner().search(listOf(blocked, alias), "original", { listOf("original", "alias") }) { groups[it.sourceId] = it }
+        assertEquals(listOf("blocked" to "original"), calls.filter { it.first == "blocked" })
+        assertEquals("HTTP 403", groups.getValue("blocked").error)
+        assertEquals("1", groups.getValue("alias").books.single().id)
+        assertTrue(groups.values.none { it.loading })
+    }
+
     private class FakeSource(
         override val id: String,
         private val searchBlock: suspend (String) -> SourceResult<List<SearchBook>>,

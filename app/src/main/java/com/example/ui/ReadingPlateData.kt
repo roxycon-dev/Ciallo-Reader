@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.data.Book
+import com.example.data.ShelfMembershipAccess
+import com.example.data.sameShelfMembership
 import com.example.data.CategoryEntity
 import com.example.data.ReadingRecord
 import com.example.ui.components.dateStrOf
@@ -76,15 +78,6 @@ internal fun readingPlate(
 
 internal data class PlateCover(val bookId: Int, val title: String, val path: String?)
 
-internal fun publicPlateCategories(categories: List<CategoryEntity>): Set<String> {
-    val ids = categories.groupingBy { it.id }.eachCount()
-    return categories.groupBy { it.name }.filterValues { group ->
-        group.singleOrNull()?.let {
-            it.id > 0 && ids[it.id] == 1 && !it.isProtected && it.name.isNotBlank()
-        } == true
-    }.keys
-}
-
 /**
  * Cold by design. Opening the preview, resuming it and handing off a PNG re-read
  * the database, never a lifecycle-paused UI snapshot. Keep the UI list only as
@@ -96,15 +89,15 @@ internal fun livePlateEligibility(model: MainViewModel, shown: List<Book>): Flow
         model.incognitoBrowsingEnabled, model.allBooks,
     ) { books, categories, incognito, visible ->
         if (incognito || categories.isEmpty()) return@combine emptySet<Int>()
-        val groups = publicPlateCategories(categories)
+        val groups = ShelfMembershipAccess(categories)
         val prior = shown.groupBy { it.id }
         val kept = visible.mapTo(hashSetOf()) { it.id }
         val counts = books.groupingBy { it.id }.eachCount()
         buildSet {
             for (book in books) {
                 val old = prior[book.id]?.singleOrNull() ?: continue
-                if (book.id !in kept || counts[book.id] != 1 || book.category !in groups) continue
-                if (old.category != book.category || old.title != book.title) continue
+                if (book.id !in kept || counts[book.id] != 1 || !groups.allows(book)) continue
+                if (!old.sameShelfMembership(book) || old.title != book.title) continue
                 if (old.effectiveCoverUri != null && old.effectiveCoverUri != book.effectiveCoverUri) continue
                 add(book.id)
             }
@@ -118,14 +111,14 @@ internal fun plateCoverChoices(
     categories: List<CategoryEntity>, incognito: Boolean,
 ): List<PlateCover> {
     if (incognito || categories.isEmpty() || books.isEmpty()) return emptyList()
-    val allowed = publicPlateCategories(categories)
+    val allowed = ShelfMembershipAccess(categories)
     val byId = books.groupBy { it.id }
     val seconds = mutableMapOf<Int, Long>()
     for (record in records) {
         if (record.durationSeconds <= 0L || record.dateStr !in plate.firstDay..plate.lastDay) continue
         val id = record.bookId?.takeIf { it > 0 } ?: continue
         val book = byId[id]?.singleOrNull() ?: continue
-        if (book.category !in allowed || book.title.isBlank() || record.bookTitle != book.title) continue
+        if (!allowed.allows(book) || book.title.isBlank() || record.bookTitle != book.title) continue
         seconds[id] = (seconds[id] ?: 0L) + record.durationSeconds
     }
     return seconds.entries.sortedByDescending { it.value }.take(5).map { (id, _) ->

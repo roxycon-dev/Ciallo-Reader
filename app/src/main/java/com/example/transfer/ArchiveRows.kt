@@ -10,7 +10,23 @@ import java.io.File
 import java.io.Reader
 
 internal object ArchiveRows {
+    // Archive versions are independent of Room's user_version. v1/schema12 and
+    // v2/schema13 both predate many-to-many memberships.
+    const val SCHEMA = 14
     val tables = BackupArchive.tables
+    val relationTables = setOf("book_categories", "favorite_memberships", "category_preferences")
+    private val literals = setOf("category", "categoryName", "name", "sourceId", "comicId", "sortMode")
+    fun literalColumn(key: String) = key in literals
+    fun normalizeLegacy(schema: Int, table: String, row: JSONObject, sequence: Int) {
+        if (schema >= SCHEMA) return
+        require(table !in relationTables) { tr("不支持的数据版本，请升级应用") }
+        if (table != "categories" && table != "favorite_categories") return
+        // Only synthesize known, formerly absent columns. Missing required legacy
+        // fields or unknown columns must still fail the regular schema checks.
+        if (table == "categories") row.put("sortOrder", row.getInt("id"))
+        else row.put("id", sequence) // Stable per archive, remapped by name on merge.
+        row.put("sortMode", "").put("descending", 0)
+    }
     val journalTables = tables + listOf("transfer_identities", "transfer_receipts")
     fun row(cursor: Cursor): JSONObject = JSONObject().apply {
         for (i in 0 until cursor.columnCount) put(cursor.getColumnName(i), when(cursor.getType(i)) {
@@ -49,25 +65,51 @@ internal object ArchiveRows {
     fun forEach(file: File, table: String? = null, action: (String, JSONObject, JSONObject) -> Unit) {
         file.bufferedReader().use { reader ->
             val header = JSONObject(boundedLine(reader) ?: error(com.example.i18n.tr("缺少数据头")))
-            require(header.getInt("version") in 1..2 && header.getInt("schema") in 12..13) { tr("不支持的数据版本，请升级应用") }
+            require(header.getInt("version") in 1..2 && header.getInt("schema") in 12..SCHEMA) { tr("不支持的数据版本，请升级应用") }
             var count = 0
             while(true) { val line = boundedLine(reader) ?: break
                 require(++count <= 1_000_000) { tr("数据条目过多") }
                 val envelope = JSONObject(line); val name = envelope.getString("table")
                 require(name in tables) { tr("包含未知数据表") }
-                if(table == null || name == table) action(name, envelope.getJSONObject("row"), envelope)
+                if(table == null || name == table) {
+                    val data = envelope.getJSONObject("row")
+                    normalizeLegacy(header.getInt("schema"), name, data, count)
+                    action(name, data, envelope)
+                }
             }
         }
     }
     fun snapshot(db: SupportSQLiteDatabase, destination: File) {
-        destination.bufferedWriter().use { out -> for(table in journalTables) db.query("SELECT * FROM `$table`").use { c ->
-            while(c.moveToNext()) out.appendLine(JSONObject().put("table", table).put("row", row(c)).toString())
-        } }
+        destination.bufferedWriter().use { out ->
+            out.appendLine(JSONObject().put("schema", SCHEMA).toString())
+            for(table in journalTables) db.query("SELECT * FROM `$table`").use { c ->
+                while(c.moveToNext()) out.appendLine(JSONObject().put("table", table).put("row", row(c)).toString())
+            }
+        }
     }
     fun restoreSnapshot(db: SupportSQLiteDatabase, source: File) {
         journalTables.asReversed().forEach { db.execSQL("DELETE FROM `$it`") }
-        source.bufferedReader().use { reader -> while(true) { val line = boundedLine(reader) ?: break
-            val item = JSONObject(line); insert(db, item.getString("table"), item.getJSONObject("row"))
-        } }
+        // A pending journal or an undo snapshot can outlive an app update.
+        // Previous journals had no header and used the v18 single-name projection.
+        var legacy = true
+        source.bufferedReader().use { reader ->
+            var first = true
+            var count = 0
+            while (true) {
+                val item = JSONObject(boundedLine(reader) ?: break)
+                if (first && item.has("schema")) {
+                    require(item.getInt("schema") == SCHEMA)
+                    first = false
+                    legacy = false
+                    continue
+                }
+                first = false
+                val table = item.getString("table")
+                val row = item.getJSONObject("row")
+                if (legacy) normalizeLegacy(13, table, row, ++count)
+                insert(db, table, row)
+            }
+        }
+        if (legacy) repairArchiveCategories(db)
     }
 }

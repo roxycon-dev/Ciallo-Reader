@@ -24,6 +24,7 @@ class BookRepository(
     private val database: AppDatabase? = null
 ) {
     private val progressWriteMutex = Mutex()
+    internal var categoryGrants: CategoryGrants? = null
 
     // 无阅读管线的格式（PDF 不在此列：走 ComicParser 逐页渲染）
     private val unsupportedBinaryExtensions = listOf(
@@ -289,7 +290,8 @@ class BookRepository(
     companion object { private val importMutex = ContentMutationGate.mutex }
 
     suspend fun importBookFromUri(
-        uri: Uri, fileName: String, sourceId: String? = null, resourceId: String? = null
+        uri: Uri, fileName: String, sourceId: String? = null, resourceId: String? = null,
+        firstGroups: Set<Int>? = null,
     ): Result<Book> = withContext(Dispatchers.IO) {
         importMutex.lock()
         var privateCopy: Uri? = null
@@ -301,7 +303,12 @@ class BookRepository(
             } else bookDao.getBookByFilePath(uri.toString())
             if (existing != null) {
                 val linked = if (sourceId != null && resourceId != null) existing.copy(sourceId = sourceId, comicId = resourceId) else existing
-                if (linked != existing) db.withTransaction { bookDao.updateBook(linked) }
+                db.withTransaction {
+                    requireCurrent(existing)
+                    if (linked != existing) bookDao.updateBook(linked)
+                    requireCurrent(linked)
+                }
+                DownloadPlacement.consumed(context, linked)
                 return@withContext Result.success(linked)
             }
             privateCopy = if (uri.scheme == "content") {
@@ -310,10 +317,11 @@ class BookRepository(
             val effectiveUri = privateCopy ?: uri
             val imported = db.withTransaction {
                 val parsed = importBookUnchecked(effectiveUri, fileName).getOrThrow()
-                if (sourceId != null && resourceId != null) {
-                    parsed.copy(sourceId = sourceId, comicId = resourceId).also { bookDao.updateBook(it) }
-                } else parsed
+                val linked = if (sourceId != null && resourceId != null)
+                    parsed.copy(sourceId = sourceId, comicId = resourceId) else parsed
+                placeImported(linked, firstGroups)
             }
+            DownloadPlacement.consumed(context, imported)
             // Comics read their extracted pages, so the input copy has no remaining owner.
             if (imported.isComic) privateCopy?.path?.let { File(it).delete() }
             Result.success(imported)
@@ -331,6 +339,28 @@ class BookRepository(
         } finally { importMutex.unlock() }
     }
 
+    private fun grants(): CoverAccess = categoryGrants?.invoke() ?: DownloadPlacement.access(context)
+
+    private suspend fun requireCurrent(expected: Book, allowPendingDeletion: Boolean = false) {
+        val access = grants()
+        val live = bookDao.getBookById(expected.id) ?: throw CategoryDenied()
+        if (live.addedTime != expected.addedTime || live.filePath != expected.filePath ||
+            !live.sameShelfMembership(expected) || (!allowPendingDeletion && live.id in access.hiddenBookIds) ||
+            (access.privacyEnabled && !ShelfMembershipAccess(bookDao.coverCategories()).allows(live, access.unlockedCategoryIds)))
+            throw CategoryDenied()
+    }
+
+    /** Parser inserts are invisible outside the surrounding Room transaction. Never publish
+     * a temporary public/default book while a protected destination is being resolved. */
+    private suspend fun placeImported(book: Book, ids: Set<Int>?): Book {
+        val access = grants()
+        val ready = DownloadPlacement.place(context, bookDao, book, access, ids)
+        bookDao.updateBook(ready)
+        bookDao.setBookGroups(listOf(ready.id), ready.categoryMemberships.orEmpty())
+        if (access != grants()) throw CategoryDenied()
+        return ready
+    }
+
     /** Opt-in whole-book refresh. Parse first and commit replacement with annotations atomically. */
     suspend fun importDownloadedNovel(uri: Uri, snapshot: com.example.source.SearchBook, replace: Boolean): Result<Book> = withContext(Dispatchers.IO) {
         require(com.example.source.WholeBookNovelSources.contains(snapshot.sourceId)) { tr("该书源不使用小说更新流程") }
@@ -340,15 +370,14 @@ class BookRepository(
             val db = database ?: AppDatabase.getDatabase(context)
             val book = db.withTransaction {
                 val old = bookDao.getBookBySourceResource(snapshot.sourceId, snapshot.id)
+                val access = grants()
+                if (old != null) requireCurrent(old)
                 if (old != null && (!replace || old.filePath == uri.toString())) return@withTransaction old
                 val parsed = importBookUnchecked(uri, "${snapshot.title}.${snapshot.format}").getOrThrow()
                 require(!parsed.isComic) { tr("下载内容不是文字小说") }
                 val linked = parsed.copy(sourceId = snapshot.sourceId, comicId = snapshot.id,
                     author = snapshot.author.ifBlank { parsed.author }, coverUri = parsed.coverUri ?: snapshot.cover)
-                if (old == null) {
-                    bookDao.updateBook(linked)
-                    return@withTransaction linked
-                }
+                if (old == null) return@withTransaction placeImported(linked, null)
                 val before = bookDao.getChaptersMetadataList(old.id)
                 val after = bookDao.getChaptersListForBook(parsed.id)
                 require(after.isNotEmpty()) { tr("新版没有可读正文，保留旧书") }
@@ -375,8 +404,12 @@ class BookRepository(
                 highlights.forEach { bookDao.insertHighlight(it.copy(chapterIndex = mapped(it.chapterIndex))) }
                 old.copy(filePath = linked.filePath, author = linked.author, coverUri = linked.coverUri,
                     totalChapters = linked.totalChapters, currentChapterIndex = mapped(old.currentChapterIndex),
-                    isFinished = if (newTitles.size > oldTitles.size) false else old.isFinished).also { bookDao.updateBook(it) }
+                    isFinished = if (newTitles.size > oldTitles.size) false else old.isFinished).also {
+                    bookDao.updateBook(it)
+                    if (access != grants()) throw CategoryDenied()
+                }
             }
+            DownloadPlacement.consumed(context, book)
             Result.success(book)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -614,7 +647,14 @@ class BookRepository(
         ContentMutationGate.mutex.lock()
         try {
             if (expectedEpoch == ContentMutationGate.epoch) {
-                bookDao.markBookFinished(book.id, book.filePath, book.addedTime)
+                try {
+                    (database ?: AppDatabase.getDatabase(context)).withTransaction {
+                        val access = grants()
+                        requireCurrent(book)
+                        bookDao.markBookFinished(book.id, book.filePath, book.addedTime)
+                        if (access != grants()) throw CategoryDenied()
+                    }
+                } catch (_: CategoryDenied) { return }
             }
         } finally {
             ContentMutationGate.mutex.unlock()
@@ -639,6 +679,7 @@ class BookRepository(
     suspend fun deleteBook(book: Book) = withContext(Dispatchers.IO) {
         com.example.download.DownloadManager.withControlLock {
         com.example.library.ComicDownloadManager.withControlLock deletion@ {
+        try { requireCurrent(book, allowPendingDeletion = true) } catch (_: CategoryDenied) { return@deletion }
         val tasks = (database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync()
             .filter { matchesBookDownload(book, it) }
         for(task in tasks) {
@@ -651,7 +692,9 @@ class BookRepository(
         try {
         val db=database ?: AppDatabase.getDatabase(context)
         var godCovers=emptyList<String>()
-        val deleted = db.withTransaction {
+        val deleted = try { db.withTransaction {
+            val access = grants()
+            requireCurrent(book, allowPendingDeletion = true)
             val current = bookDao.getBookById(book.id) ?: return@withTransaction null
             if (current.filePath != book.filePath || current.addedTime != book.addedTime) return@withTransaction null
             val local="local_${book.id}"
@@ -664,8 +707,9 @@ class BookRepository(
             bookDao.deleteChaptersForBook(book.id)
             // Download history is retained independently of shelf files.
             bookDao.deleteBook(current)
+            if (access != grants()) throw CategoryDenied()
             current
-        } ?: return@deletion
+        } } catch (_: CategoryDenied) { null } ?: return@deletion
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
             CustomCoverFiles.deleteUnused(context.filesDir, bookDao, deleted.customCoverUri)
             godCovers.forEach { com.example.god.GodCoverEngine.deleteQuietly(it) }
@@ -872,34 +916,35 @@ class BookRepository(
     suspend fun deleteHighlight(id: Int) = bookDao.deleteHighlight(id)
 
     suspend fun addCategory(name: String) {
-        // 重名防护：同名分类不再重复插入（旧表 name 无唯一索引）
-        val existing = bookDao.getCategoryByName(name)
-        if (existing == null) bookDao.insertCategory(CategoryEntity(name = name))
+        val db = database ?: AppDatabase.getDatabase(context)
+        db.withTransaction {
+            val value = name.trim()
+            val all = bookDao.coverCategories()
+            if (value.isNotBlank() && value !in setOf("全部", "未分类") &&
+                all.none { it.name.equals(value, ignoreCase = true) })
+                bookDao.insertCategory(CategoryEntity(name = value, sortOrder = all.count { it.name != DEFAULT_CATEGORY }))
+        }
     }
 
-    /** 幂等种子：确保"默认"分类始终存在（迁移兜底 + 新装库） */
+    /** Rows store display options and the existing privacy bit; they are never membership targets. */
     suspend fun ensureDefaultCategory() {
-        if (bookDao.getCategoryByName(DEFAULT_CATEGORY) == null) {
-            bookDao.insertCategory(CategoryEntity(name = DEFAULT_CATEGORY))
+        val db = database ?: AppDatabase.getDatabase(context)
+        db.withTransaction {
+            if (bookDao.getCategoryByName(DEFAULT_CATEGORY) == null)
+                bookDao.insertCategory(CategoryEntity(name = DEFAULT_CATEGORY, sortOrder = -1))
+            if (db.favoriteDao().favoriteCategoriesSync().none { it.name == DEFAULT_CATEGORY })
+                db.favoriteDao().insertFavoriteCategory(com.example.data.favorite.FavoriteCategoryEntity(DEFAULT_CATEGORY, -1, 0))
         }
     }
 
-    /**
-     * 第七轮第 6.1/6.2 条：删除分类。
-     * - "默认"分类不可删除（书架必须始终存在至少一个分类）；
-     * - 删除用户分类时，其书籍迁回"默认"（不再产生只在聚合视图可见的孤儿书）。
-     * 隐私模式开启时，受保护分类不能直接删除或迁回默认分类。
-     */
-    suspend fun deleteCategory(category: CategoryEntity, requireUnprotected: Boolean = true): Boolean =
-        (database ?: AppDatabase.getDatabase(context)).withTransaction {
-            val current = bookDao.getCategoryById(category.id) ?: return@withTransaction false
-            if (current.name == DEFAULT_CATEGORY || (requireUnprotected && current.isProtected)) {
-                return@withTransaction false
-            }
-            bookDao.migrateBooksCategory(current.name, DEFAULT_CATEGORY)
-            bookDao.deleteCategory(current)
+    suspend fun deleteCategory(category: CategoryEntity, requireUnprotected: Boolean = true): Boolean {
+        val db = database ?: AppDatabase.getDatabase(context)
+        val store = CategoryStore(db) { categoryGrants?.invoke() ?: CoverAccess(requireUnprotected, emptySet(), false) }
+        return try {
+            store.delete(CategoryBoard.SHELF, category.item())
             true
-        }
+        } catch (_: CategoryDenied) { false }
+    }
 
     /** 第七轮第 6.3 条：设置分类的密码保护标记 */
     suspend fun setCategoryProtected(categoryId: Int, isProtected: Boolean): Boolean =

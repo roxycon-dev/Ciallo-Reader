@@ -10,6 +10,10 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.room.withTransaction
+import com.example.data.PrivacyManager
+import com.example.data.ShelfMembershipAccess
+import com.example.data.sameShelfMembership
 import com.example.data.AppDatabase
 import com.example.data.Book
 import com.example.download.DownloadStatus
@@ -75,10 +79,38 @@ object BookShareHelper {
      */
     suspend fun shareBook(context: Context, book: Book): String? = shareBooks(context, listOf(book))
 
-    suspend fun shareBooks(context: Context, books: List<Book>): String? = withContext(Dispatchers.IO) {
+    suspend fun shareBooks(
+        context: Context, books: List<Book>, stillAllowed: (() -> Boolean)? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        suspend fun validSnapshot(): Boolean {
+            val privacy = PrivacyManager(context).isEnabled()
+            if (stillAllowed == null && !privacy) return true
+            val db = AppDatabase.getDatabase(context)
+            return db.withTransaction {
+                val dao = db.bookDao()
+                val policy = ShelfMembershipAccess(dao.coverCategories())
+                val byId = books.map { it.id }.distinct().chunked(500)
+                    .flatMap { dao.bookRowsByIds(it) }.associate { it.book.id to it.materialize() }
+                books.isNotEmpty() && books.all { book ->
+                    val live = byId[book.id] ?: return@all false
+                    if (book.filePath != live.filePath || book.addedTime != live.addedTime ||
+                        !live.sameShelfMembership(book)) return@all false
+                    if (!privacy) return@all true
+                    val required = policy.requiredLocks(live) ?: return@all false
+                    // For protected entries the UI grant must bind the very same
+                    // lock state; the default category has no persisted links.
+                    required.isEmpty() || (stillAllowed != null &&
+                        (live.categoryMemberships.isNullOrEmpty() || live.categoryMemberships == book.categoryMemberships))
+                }
+            }
+        }
         try {
+            if (!withContext(Dispatchers.Main.immediate) { stillAllowed?.invoke() != false } || !validSnapshot())
+                return@withContext tr("已锁定")
             val intent = prepareShareIntent(context, books)
+            if (!validSnapshot()) return@withContext tr("已锁定")
             withContext(Dispatchers.Main) {
+                check(stillAllowed?.invoke() != false) { tr("已锁定") }
                 val chooser = Intent.createChooser(intent, if (books.size == 1) "分享「${books.first().title}」" else "分享 ${books.size} 本原文件")
                 if (context !is Activity) {
                     chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -92,6 +124,7 @@ object BookShareHelper {
         } catch (e: ActivityNotFoundException) {
             "没有找到可分享的应用"
         } catch (e: Exception) {
+            if (!withContext(Dispatchers.Main.immediate) { stillAllowed?.invoke() != false }) return@withContext tr("已锁定")
             Log.w(TAG, "Unable to prepare book share", e)
             e.message ?: "分享失败"
         }

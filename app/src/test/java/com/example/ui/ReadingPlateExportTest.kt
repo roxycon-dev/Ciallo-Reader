@@ -273,7 +273,7 @@ class ReadingPlateExportTest {
         awaitTag("plate_revoke")
         assertNotNull(captured.get())
         assertNotEquals(image.name, png().single().name)
-        compose.onNodeWithTag("plate_close").performScrollTo().performClick()
+        clickTag("plate_close")
         compose.waitUntil(10_000) { !open && png().isEmpty() }
     }
 
@@ -324,7 +324,12 @@ class ReadingPlateExportTest {
         }
     }
 
-    private fun clickTag(tag: String) = compose.onNodeWithTag(tag).performScrollTo().performClick()
+    private fun clickTag(tag: String) {
+        val node = compose.onNodeWithTag(tag)
+        // Close lives in the fixed header, outside both scrollable SheetColumns.
+        if (tag == "plate_close") node.assertIsDisplayed().performClick()
+        else node.performScrollTo().performClick()
+    }
 
     private fun awaitFile(picker: FakeChooser): File {
         compose.waitUntil(15_000) { picker.file.get() != null }

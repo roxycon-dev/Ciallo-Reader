@@ -132,6 +132,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         onDispose { lifecycle.removeObserver(observer) }
     }
     val state by model.state.collectAsStateWithLifecycle()
+    val categoryStatus by model.categoryStatus.collectAsStateWithLifecycle()
     val all by manager.allSources.collectAsStateWithLifecycle()
     val enabled by manager.enabledStates.collectAsStateWithLifecycle()
     val sources = all.filter(partition::accepts)
@@ -640,7 +641,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             activeSources.mapNotNull { s -> state.catalogs[s.id]?.let { s to it } },
             { store.put("categories", it); expanded = false }, { id, category ->
                 sourceId = id; nativeFeed = null; nativeCategory = category; store.put("categories", emptySet()); expanded = false
-            }, { expanded = false }, model::loadCategories, partition = partition)
+            }, { expanded = false }, model::loadCategories, partition = partition, categoryStatus = categoryStatus)
 
     }
 }

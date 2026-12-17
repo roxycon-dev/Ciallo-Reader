@@ -107,7 +107,7 @@ fun ComicReaderScreen(
     val editor = LocalBookCoverEditor.current
     val target = CoverTarget.Shelf(book)
     val series = !book.sourceId.isNullOrBlank() && !book.comicId.isNullOrBlank()
-    val (prevBook, nextBook) = remember(book.id, book.category, libraryBooks) {
+    val (prevBook, nextBook) = remember(book.id, book.category, book.categoryMemberships, libraryBooks) {
         val byNumber = series && com.example.source.DownloadChapterOrder.byNumber(
             context, book.sourceId.orEmpty(), book.comicId.orEmpty()
         )

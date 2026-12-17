@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.7.9 更新说明（299）](docs/release-1.7.9-2026-12-17.md)：独立多分类、旧数据迁移与漫画源修复。
+
 [1.7.8.1 热修说明（298）](docs/release-1.7.8.1-2026-12-17.md)：修复发现布局、跨段选字与逐页书签。
 
 [1.7.8 更新说明（297）](docs/release-1.7.8-2026-12-17.md)：小说排版、纸张护眼与 3D 精装书架。

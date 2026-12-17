@@ -27,7 +27,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val backupManager by lazy { BackupManager(application, prefs, godRepository) }
     val ttsManager = TtsManager(application)
     private val readingTimeMutex = kotlinx.coroutines.sync.Mutex()
-    val repository = BookRepository(application, database.bookDao())
+    val repository: BookRepository = BookRepository(application, database.bookDao()).also { it.categoryGrants = ::categoryGrants }
+    internal val categoryUi by lazy {
+        CategoryCoordinator(viewModelScope, database, ::categoryGrants) { _favoriteActionMessage.value = it }
+    }
+
+    internal fun categoryGrants(): CoverAccess = CoverAccess(
+        privacyEnabled = privacyModeEnabled.value,
+        unlockedCategoryIds = unlockedCategoryIds.value,
+        favoritesLocked = privacyModeEnabled.value && favoritesProtected.value && !favoritesUnlocked.value,
+        hiddenBookIds = pendingBookDeletions.hiddenSnapshot(),
+    )
 
     /* ══════════════ 神回（GodMoment） ══════════════
      * 与 GodMomentViewModel 共享同一个 Room 库：统计页 / 全屏排行榜用这里的
@@ -78,50 +88,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dao = database.favoriteDao(),
         comicSourceOf = { sourceId -> comicSourceProvider?.invoke(sourceId) },
         scope = viewModelScope,
-    ).also { it.catalogContext = application.applicationContext }
+    ).also {
+        it.catalogContext = application.applicationContext
+        it.categoryStore = categoryUi.store
+    }
 
-    /** 收藏列表（Room Flow） */
-    val favorites: StateFlow<List<com.example.data.favorite.FavoriteEntity>> = favoriteRepository.favorites
+    private val privacyAccess by lazy {
+        combine(privacyModeEnabled, unlockedCategoryIds, favoritesProtected, favoritesUnlocked,
+            pendingBookDeletions.hiddenBookIds) { enabled, unlocked, protected, favoritesOpen, hidden ->
+            CoverAccess(enabled, unlocked, enabled && protected && !favoritesOpen, hidden)
+        }
+    }
 
-    /** 收藏主键集合："sourceId::comicId" —— 书架卡片右下角小心形用 */
-    val favoriteKeys: StateFlow<Set<String>> = favoriteRepository.favoriteKeys
+    /** Never expose a previous session's keys or counts while re-subscribing to a locked board. */
+    val favorites by lazy {
+        combine(favoriteRepository.favorites, privacyAccess, publicationIndex) { entries, access, index ->
+            when {
+                access.favoritesLocked -> emptyList()
+                !access.privacyEnabled -> entries
+                else -> entries.filter { index?.allowsOnline(
+                    com.example.data.favorite.favoriteKey(it.sourceId, it.comicId), access.unlockedCategoryIds,
+                ) == true }
+            }
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptyList())
+    }
 
-    /**
-     * 收藏 + 进度 + 已下载章节数的聚合流：书架「我喜欢的」栏直接消费。
-     * 已下载话数用 sourceId/comicId 反查本地 books（一个已下载章节 = 一本本地漫画）。
-     */
-    val favoriteItems: StateFlow<List<com.example.data.favorite.FavoriteItem>> =
-        combine(favorites, favoriteRepository.progressByKey,
-            database.bookDao().getDownloadedComicCounts().distinctUntilChanged()) { favs, progressMap, counts ->
-            val key = { s: String, c: String -> com.example.data.favorite.favoriteKey(s, c) }
-            val downloadedByKey = counts
-                .filter { !it.sourceId.isNullOrBlank() && !it.comicId.isNullOrBlank() }
-                .associate { key(it.sourceId!!, it.comicId!!) to it.chapterCount }
+    val favoriteKeys: StateFlow<Set<String>> by lazy {
+        favorites.map { items -> items.mapTo(linkedSetOf()) {
+            com.example.data.favorite.favoriteKey(it.sourceId, it.comicId)
+        }.toSet() }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptySet())
+    }
+
+    val visibleBooks: StateFlow<List<Book>> by lazy {
+        combine(allBooks, allCategories, privacyAccess, publicationIndex) { rows, groups, access, index ->
+            if (!access.privacyEnabled) rows else {
+                val policy = ShelfMembershipAccess(groups)
+                rows.filter { row -> policy.allows(row, access.unlockedCategoryIds) &&
+                    index?.allowsLocal(row.id, row.isComic, access.unlockedCategoryIds) == true }
+            }
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptyList())
+    }
+
+    val favoriteItems: StateFlow<List<com.example.data.favorite.FavoriteItem>> by lazy {
+        val counts = visibleBooks.map { rows ->
+            rows.asSequence().filter { it.isComic && !it.sourceId.isNullOrBlank() && !it.comicId.isNullOrBlank() }
+                .groupingBy { it.sourceId to it.comicId }.eachCount()
+        }.distinctUntilChanged()
+        combine(favorites, favoriteRepository.progressByKey, counts) { favs, progressMap, downloaded ->
             favs.map { fav ->
                 com.example.data.favorite.FavoriteItem(
                     favorite = fav,
-                    progress = progressMap[key(fav.sourceId, fav.comicId)],
-                    downloadedChapters = downloadedByKey[key(fav.sourceId, fav.comicId)] ?: 0,
+                    progress = progressMap[com.example.data.favorite.favoriteKey(fav.sourceId, fav.comicId)],
+                    downloadedChapters = downloaded[fav.sourceId to fav.comicId] ?: 0,
                 )
             }
-        }.flowOn(Dispatchers.Default)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptyList())
+    }
+
+    private suspend fun finishFavorite(
+        book: com.example.source.SearchBook,
+        category: String,
+        chapters: List<com.example.source.ComicChapter>,
+        chosen: Set<Int>?,
+    ): Boolean {
+        if (categoryGrants().favoritesLocked) throw CategoryDenied()
+        val existing = favoriteRepository.isFavorite(book.sourceId, book.id)
+        val groups = if (existing) null else chosen ?: categoryUi.first(CategoryBoard.FAVORITES, category) ?: return false
+        favoriteRepository.add(book, category.ifBlank { DEFAULT_CATEGORY }, chapters, groups)
+        return true
+    }
+
+    fun chooseFavoriteGroups(book: com.example.source.SearchBook, chapters: List<com.example.source.ComicChapter>) {
+        categoryUi.action {
+            val current = favoriteWrite(listOf(book.sourceId to book.id)) {
+                database.favoriteDao().favorite(book.sourceId, book.id)
+            }
+            if (current != null) categoryUi.edit(selectedFavorites = listOf(current))
+            else {
+                val ids = categoryUi.first(CategoryBoard.FAVORITES, forceAsk = true) ?: return@action
+                toggleFavorite(book, true, chapters = chapters, chosenGroups = ids)
+            }
+        }
+    }
 
     fun toggleFavorite(
         book: com.example.source.SearchBook,
         next: Boolean,
-        category: String = com.example.data.favorite.FAV_DEFAULT_CATEGORY,
+        category: String = "",
         chapters: List<com.example.source.ComicChapter> = emptyList(),
+        chosenGroups: Set<Int>? = null,
     ) {
+        if (categoryGrants().favoritesLocked) {
+            _favoriteActionMessage.value = tr("请先解锁「我喜欢的」")
+            return
+        }
         if (!next) {
-            viewModelScope.launch(Dispatchers.IO) { favoriteRepository.remove(book.sourceId, book.id) }
+            categoryUi.action { favoriteRepository.remove(book.sourceId, book.id) }
             return
         }
         if (favoriteAddJob?.isActive == true || _favoriteAddRequest.value != null) {
             val key = "${book.sourceId}::${book.id}"
             if (_favoriteAddRequest.value?.book?.let { "${it.sourceId}::${it.id}" } != key &&
                 favoriteAddQueue.none { "${it.book.sourceId}::${it.book.id}" == key }) {
-                favoriteAddQueue.add(QueuedFavorite(book, category, chapters))
+                favoriteAddQueue.add(QueuedFavorite(book, category, chapters, chosenGroups))
             }
             return
         }
@@ -129,12 +199,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val source = comicSourceProvider?.invoke(book.sourceId)
                 if (source?.isComicSource != true || favoriteRepository.isFavorite(book.sourceId, book.id)) {
-                    favoriteRepository.add(book, category, chapters)
+                    finishFavorite(book, category, chapters, chosenGroups)
                     return@launch
                 }
-                val existing = favoriteRepository.favoritesSnapshot().filter { it.sourceId != book.sourceId }
+                val access = categoryGrants()
+                if (access.favoritesLocked) throw CategoryDenied()
+                categoryUi.store.authorizeWork(book.sourceId, book.id, access)
+                val index = if (access.privacyEnabled) PublicationIndex.build(
+                    database.bookDao().getAllBooksSync(), database.bookDao().coverCategories(), emptyList()) else null
+                val existing = favoriteRepository.favoritesSnapshot().filter {
+                    it.sourceId != book.sourceId && (!access.privacyEnabled ||
+                        index?.allowsOnline(com.example.data.favorite.favoriteKey(it.sourceId, it.comicId),
+                            access.unlockedCategoryIds) == true)
+                }
                 if (existing.isEmpty()) {
-                    favoriteRepository.add(book, category, chapters)
+                    finishFavorite(book, category, chapters, chosenGroups)
                     return@launch
                 }
                 val titleDao = database.anilistDao()
@@ -146,11 +225,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val aliases = if (mediaIds.size == 1) titleDao.getRawTitlesFor(mediaIds) else emptyList()
                 val candidates = com.example.data.favorite.ComicFavoriteMatching.candidates(book, existing, aliases)
                 if (candidates.isEmpty()) {
-                    favoriteRepository.add(book, category, chapters)
+                    finishFavorite(book, category, chapters, chosenGroups)
                     return@launch
                 }
+                if (categoryGrants() != access) throw CategoryDenied()
                 _favoriteAddRequest.value = com.example.data.favorite.FavoriteAddRequest(
-                    book, category, chapters, existing, candidates,
+                    book, category, chapters, existing, candidates, chosenGroups = chosenGroups,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -161,11 +241,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private data class QueuedFavorite(val book: com.example.source.SearchBook, val category: String,
-        val chapters: List<com.example.source.ComicChapter>)
+        val chapters: List<com.example.source.ComicChapter>, val chosen: Set<Int>?)
     private val favoriteAddQueue = java.util.concurrent.ConcurrentLinkedQueue<QueuedFavorite>()
     private fun processFavoriteAddQueue() {
         if (_favoriteAddRequest.value != null || favoriteAddJob?.isActive == true) return
-        favoriteAddQueue.poll()?.let { toggleFavorite(it.book, true, it.category, it.chapters) }
+        favoriteAddQueue.poll()?.let { toggleFavorite(it.book, true, it.category, it.chapters, it.chosen) }
     }
     private var favoriteAddJob: Job? = null
     private val _favoriteAddRequest = MutableStateFlow<com.example.data.favorite.FavoriteAddRequest?>(null)
@@ -186,7 +266,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         favoriteAddJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 if (replace == null) {
-                    favoriteRepository.add(request.book, request.category, request.chapters)
+                    if (!finishFavorite(request.book, request.category, request.chapters, request.chosenGroups)) {
+                        _favoriteAddRequest.value = null
+                        return@launch
+                    }
                     _favoriteActionMessage.value = "已收进「我喜欢的」♡"
                 } else {
                     val source = comicSourceProvider?.invoke(request.book.sourceId)
@@ -226,33 +309,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         favoriteRepository.favoriteCategories
 
     fun addFavoriteCategory(name: String) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            favoriteRepository.addFavoriteCategory(name)
-        }
+        categoryUi.action { create(CategoryBoard.FAVORITES, name) }
     }
 
     fun renameFavoriteCategory(oldName: String, newName: String) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            favoriteRepository.renameFavoriteCategory(oldName, newName)
-        }
+        val item = favoriteCategories.value.singleOrNull { it.name == oldName }?.item() ?: return
+        categoryUi.action { rename(CategoryBoard.FAVORITES, item, newName) }
     }
 
     fun deleteFavoriteCategory(name: String) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            favoriteRepository.deleteFavoriteCategory(name)
-        }
+        val item = favoriteCategories.value.singleOrNull { it.name == name }?.item() ?: return
+        categoryUi.action { delete(CategoryBoard.FAVORITES, item) }
     }
 
     fun moveFavoritesToCategory(keys: List<String>, category: String) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            favoriteRepository.moveToCategory(keys, category)
-        }
+        val item = favoriteCategories.value.singleOrNull { it.name == category }?.item() ?: return
+        val targets = favorites.value.filter { com.example.data.favorite.favoriteKey(it.sourceId, it.comicId) in keys }
+        if (targets.size != keys.distinct().size) return
+        val change = if (item.system) MembershipDelta(remove = targets.flatMap { it.membershipIds }.toSet())
+            else MembershipDelta(add = setOf(item.id))
+        categoryUi.edit(selectedFavorites = targets, direct = change)
     }
 
     fun removeFavorites(keys: List<String>) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            favoriteRepository.removeByKeys(keys)
-        }
+        categoryUi.action { favoriteRepository.removeByKeys(keys) }
     }
 
     /* ───────── 阅读进度：翻页防抖保存，退出/进后台强制保存 ───────── */
@@ -508,7 +588,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 退出书架界面协程就被取消，且隐藏状态也应由 ViewModel 统一持有。
      * 每批一个独立 token，连续删多批互不覆盖。 */
     private val deletionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pendingBookDeletions = PendingBookDeletions(
+    private val pendingBookDeletions: PendingBookDeletions = PendingBookDeletions(
         scope = deletionScope,
         delayMs = 10_500L,
         deleteBook = { repository.deleteBook(it) },
@@ -564,9 +644,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
-    val readingTitles: StateFlow<Set<String>> = database.bookDao().getReadingTitles()
-        .map { it.toSet() }.distinctUntilChanged().flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    val readingTitles: StateFlow<Set<String>> by lazy {
+        combine(database.bookDao().getReadingTitles(), visibleBooks, privacyAccess) { titles, visible, grant ->
+            if (!grant.privacyEnabled) titles.toSet() else titles.toSet().intersect(visible.mapTo(hashSetOf()) { it.title })
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptySet())
+    }
     val allReadingSessions: StateFlow<List<ReadingSession>> = repository.allReadingSessions.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -690,8 +773,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun restoreReader(bookId: Int): Boolean {
-        if (_selectedBook.value?.id == bookId) return true
         val book = database.bookDao().getBookById(bookId) ?: return false
+        val access = categoryGrants()
+        if (book.id in access.hiddenBookIds) return false
+        if (access.privacyEnabled && !ShelfMembershipAccess(database.bookDao().coverCategories())
+                .allows(book, access.unlockedCategoryIds)) return false
+        if (access != categoryGrants()) return false
+        if (_selectedBook.value?.let { it.id == bookId && it.filePath == book.filePath && it.addedTime == book.addedTime } == true) return true
         selectBook(book)
         return true
     }
@@ -848,9 +936,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun moveBookToCategory(book: Book, newCategory: String) {
-        viewModelScope.launch {
-            database.bookDao().moveBookCategory(book.id, book.filePath, book.addedTime, newCategory)
-        }
+        val group = allCategories.value.singleOrNull { it.name == newCategory }?.item() ?: return
+        val delta = if (group.system) MembershipDelta(remove = book.membershipIds)
+            else MembershipDelta(add = setOf(group.id))
+        categoryUi.edit(selectedBooks = listOf(book), direct = delta)
     }
 
     private val _importProgress = MutableStateFlow<BookImportProgress?>(null)
@@ -860,13 +949,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val importReport: StateFlow<BookImportReport?> = _importReport
     fun clearImportReport() { _importReport.value = null }
 
-    fun importBooks(uris: List<Uri>, category: String = DEFAULT_CATEGORY) {
-        if (uris.isEmpty() || _importProgress.value != null) return
+    private var importJob: kotlinx.coroutines.Job? = null
+
+    fun importBooks(uris: List<Uri>, category: String = "") {
+        if (uris.isEmpty() || importJob?.isActive == true) return
         val files = uris.distinct()
-        _importProgress.value = BookImportProgress(0, files.size, "准备导入")
-        viewModelScope.launch {
+        importJob = viewModelScope.launch {
             try {
-                val normalizedCategory = if (category == "全部" || category == "未分类") DEFAULT_CATEGORY else category
+                repository.ensureDefaultCategory()
+                val destination = categoryUi.first(CategoryBoard.SHELF, category.takeUnless { it in setOf("全部", "未分类") })
+                    ?: return@launch
+                _importProgress.value = BookImportProgress(0, files.size, "准备导入")
                 val report = withContext(Dispatchers.IO) {
                     importBookBatch(files, onProgress = { _importProgress.value = it }) { uri, reportName ->
                         val resolver = getApplication<Application>().contentResolver
@@ -876,14 +969,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (cursor.moveToFirst() && index >= 0) name = cursor.getString(index) ?: name
                         }
                         reportName(name)
-                        val book = repository.importBookFromUri(uri, name).getOrThrow()
-                        if (normalizedCategory != book.category) {
-                            database.bookDao().moveBookCategory(book.id, book.filePath, book.addedTime, normalizedCategory)
-                        }
+                        repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
                     }
                 }
                 if (files.size > 1) _importReport.value = report
                 else _importStatusMessage.value = report.message()
+            } catch (failure: CategoryDenied) {
+                _importStatusMessage.value = failure.message
             } finally {
                 _importProgress.value = null
             }
@@ -1067,9 +1159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addCategory(name: String) {
-        viewModelScope.launch {
-            repository.addCategory(name)
-        }
+        categoryUi.action { create(CategoryBoard.SHELF, name) }
     }
 
     /**
@@ -1141,7 +1231,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_incognitoBrowsingEnabled.value) return true
         if (!_privacyModeEnabled.value) return false
         val book = _selectedBook.value ?: return false
-        return protectedCategoryNames.value.contains(book.category)
+        return book.inaccessible(protectedCategoryNames.value) ||
+            book.categoryMemberships.orEmpty().any { it.isProtected }
     }
 
     /* ── 第九轮：全局无痕浏览开关 ── */
@@ -1185,6 +1276,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFavoritesProtected(enabled: Boolean) {
+        if (enabled) {
+            favoriteAddQueue.clear()
+            favoriteAddJob?.cancel()
+            _favoriteAddRequest.value = null
+            categoryUi.prompt.value?.takeIf { it.board == CategoryBoard.FAVORITES }?.reply?.complete(null)
+        }
         _favoritesUnlocked.value = false
         _favoritesProtected.value = enabled
         prefs.favoritesProtected = enabled

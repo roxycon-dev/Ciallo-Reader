@@ -96,7 +96,7 @@ object JsSourceRepo {
     )
 
     /** 需要账号的源（picacg 账密、爱看漫匿名可搜但部分功能需登录、vomic 免费注册后可读）。
-     *  mycomic 无账号系统：Cloudflare 盾由 CfWebViewSolver 在网络层自动过，不算登录。 */
+     *  MYCOMIC／嗶哩漫畫的站点验证由用户在浏览器完成，不属于账号登录。 */
     val LOGIN_KEYS = setOf("picacg", "ikmmh", "vomic")
 
     /** 与 App 内置源重复、同 key 多账号、或需要用户自建服务器的源。 */

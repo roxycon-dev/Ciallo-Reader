@@ -495,7 +495,12 @@ class MainActivity : ComponentActivity() {
                         onDispose {}
                     }
 
-                    var selectedCategoryForImport by rememberSaveable { mutableStateOf("全部") }
+                    DisposableEffect(viewModel, libraryViewModel) {
+                        val handle = java.lang.ref.WeakReference(viewModel)
+                        libraryViewModel.categoryHost.value = handle
+                        com.example.data.DownloadPlacement.bind(viewModel)
+                        onDispose { libraryViewModel.categoryHost.compareAndSet(handle, null) }
+                    }
 
                     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
                     importProgress?.let { progress ->
@@ -571,7 +576,7 @@ class MainActivity : ComponentActivity() {
                     val fileLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.OpenMultipleDocuments()
                     ) { uris ->
-                        viewModel.importBooks(uris, selectedCategoryForImport)
+                        viewModel.importBooks(uris)
                     }
 
                     var selectedTab by rememberSaveable { mutableIntStateOf(2) }
@@ -698,6 +703,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel.selectBook(book); navController.openPaperPage("reader/${book.id}")
                                 })
                             val books by viewModel.allBooks.collectAsStateWithLifecycle()
+                            val visibleShelfBooks by viewModel.visibleBooks.collectAsStateWithLifecycle()
                             val categories by viewModel.allCategories.collectAsStateWithLifecycle()
                             /* 神回的三个订阅**刻意不放这里**：统计页/设置页才需要，
                                放到 home 顶部会让冷启动就去读 DataStore + 查库 ——
@@ -896,7 +902,6 @@ class MainActivity : ComponentActivity() {
                                                         navController.openPaperPage("source_management")
                                                     },
                                                     onImportLocalBook = {
-                                                        selectedCategoryForImport = "全部"
                                                         fileLauncher.launch(arrayOf("*/*"))
                                                     },
                                                     /* 搜索结果卡片上的 ♡：直接收进「我喜欢的」 */
@@ -936,7 +941,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                             2 -> HomeScreen(
                                                 search = shelfSearch,
-                                                books = remember(books, dockCovers) { dockCovers.shelf(books) },
+                                                books = remember(visibleShelfBooks, dockCovers) { dockCovers.shelf(visibleShelfBooks) },
+                                                categoryModel = viewModel,
                                                 categories = categories,
                                                 shelfCategory = shelfCategory,
                                                 onShelfCategoryChange = { shelfCategory = it },
@@ -955,8 +961,7 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                     }
                                                 },
-                                                onImportClick = { category ->
-                                                    selectedCategoryForImport = category
+                                                onImportClick = {
                                                     fileLauncher.launch(arrayOf("*/*"))
                                                 },
                                                 onAddCategory = { name ->
@@ -1010,9 +1015,6 @@ class MainActivity : ComponentActivity() {
                                                     navController.navigate(libraryViewModel.workRoute())
                                                 },
                                                 onCheckFavoriteUpdates = { viewModel.checkFavoriteUpdates(false) },
-                                                onMoveFavoritesToCategory = { keys, cat ->
-                                                    viewModel.moveFavoritesToCategory(keys, cat)
-                                                },
                                                 onRemoveFavorites = { keys -> viewModel.removeFavorites(keys) },
                                                 onFavoriteSelectedBooks = { selected ->
                                                     val withSource = selected.filter {
@@ -1030,25 +1032,6 @@ class MainActivity : ComponentActivity() {
                                                             true,
                                                         )
                                                     }
-                                                     withSource.size to (selected.size - withSource.size)
-                                                 },
-                                                 onFavoriteSelectedBooksToCategory = { selected, cat ->
-                                                     val withSource = selected.filter {
-                                                         !it.sourceId.isNullOrBlank() && !it.comicId.isNullOrBlank()
-                                                     }
-                                                     withSource.forEach {
-                                                         viewModel.toggleFavorite(
-                                                             com.example.source.SearchBook(
-                                                                 id = it.comicId!!,
-                                                                 sourceId = it.sourceId!!,
-                                                                 title = it.title,
-                                                                 author = it.author,
-                                                                 cover = it.coverUri,
-                                                             ),
-                                                             true,
-                                                             cat,
-                                                         )
-                                                     }
                                                      withSource.size to (selected.size - withSource.size)
                                                  },
                                                 onDeleteDownloads = { list, cardCount ->
@@ -1091,6 +1074,7 @@ class MainActivity : ComponentActivity() {
                                                     .collectAsStateWithLifecycle(initialValue = true)
                                                 val recordCovers by libraryViewModel.recordCovers.collectAsStateWithLifecycle()
                                                 StatisticsScreen(
+                                                    privacyModel = viewModel,
                                                     visibleFavorites = remember(favoriteItems, dockPrivacy.favoritesProtected, dockCovers) {
                                                         if (dockPrivacy.favoritesProtected) emptyList()
                                                         else dockCovers.favorites(favoriteItems).map { it.favorite }
@@ -1388,18 +1372,26 @@ class MainActivity : ComponentActivity() {
                             val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
                             val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
 
-                            val currentShelf by viewModel.allBooks.collectAsStateWithLifecycle()
+                            val currentShelf by viewModel.visibleBooks.collectAsState()
+                            val privacyEnabled by viewModel.privacyModeEnabled.collectAsState()
+                            val publication by viewModel.publicationIndex.collectAsState()
+                            val grants by viewModel.unlockedCategoryIds.collectAsState()
                             val revisedBook = currentShelf.firstOrNull { it.id == selectedBook?.id }
                             // Keep the session's reading position, but follow cover changes immediately.
                             val displayBook = selectedBook?.let { opened ->
                                 val live = revisedBook?.takeIf {
-                                    it.addedTime == opened.addedTime && it.filePath == opened.filePath &&
-                                        it.category == opened.category
+                                    it.addedTime == opened.addedTime && it.filePath == opened.filePath
                                 }
-                                if (live == null) opened else opened.copy(
-                                    coverUri = live.coverUri, customCoverUri = live.customCoverUri,
-                                    isCoverValid = live.isCoverValid,
-                                )
+                                when {
+                                    privacyEnabled && (live == null ||
+                                        publication?.allowsLocal(opened.id, comic = false, unlocked = grants) != true) -> null
+                                    live == null -> opened
+                                    else -> opened.copy(
+                                        category = live.category, categoryMemberships = live.categoryMemberships,
+                                        coverUri = live.coverUri, customCoverUri = live.customCoverUri,
+                                        isCoverValid = live.isCoverValid,
+                                    )
+                                }
                             }
                             LaunchedEffect(revisedBook?.filePath) {
                                 if (selectedBook != null && com.example.source.WholeBookNovelSources.contains(selectedBook?.sourceId) &&
@@ -1446,9 +1438,9 @@ class MainActivity : ComponentActivity() {
                                 motion = motion, animate = canReturnVolume,
                                 closing = closingReader, onBack = closeReader
                             ) {
-                                ReaderScreen(
+                                if (!privacyEnabled || displayBook != null) ReaderScreen(
                                     book = displayBook,
-                                    bookTitle = selectedBook?.title ?: "本地阅读",
+                                    bookTitle = displayBook?.title ?: "本地阅读",
                                     chapters = chapters,
                                     readerLoading = readerLoading,
                                     loadedChapterIndices = loadedChapterIndices,
@@ -1580,7 +1572,6 @@ class MainActivity : ComponentActivity() {
                                     onBookImported = { selectedTab = 2 },
                                     onOpenSourceManagement = { navController.openPaperPage("source_management") },
                                     onImportLocalBook = {
-                                        selectedCategoryForImport = "全部"
                                         fileLauncher.launch(arrayOf("*/*"))
                                     },
                                     favoriteKeys = favoriteKeys,
@@ -1634,13 +1625,11 @@ class MainActivity : ComponentActivity() {
                             val comicProgress = readingState?.third
                             val comicFavoriteKeys by viewModel.favoriteKeys.collectAsStateWithLifecycle()
                             val comicFavorite = comicFavoriteKeys.contains("$comicSourceId::$comicId")
-                            val comicFavoriteCategories by viewModel.favoriteCategories.collectAsStateWithLifecycle()
-                            val allBooksForChapters by viewModel.allBooks.collectAsStateWithLifecycle()
+                            val allBooksForChapters by viewModel.visibleBooks.collectAsStateWithLifecycle()
                             val downloadedChapterIds = remember(comicBook, comicChapters, allBooksForChapters) {
                                 com.example.library.ComicDownloadCatalog.downloadedIds(comicBook, comicChapters, allBooksForChapters)
                             }
                             /** 继续阅读 / 点击章节时的起始页 */
-                            var favoriteCategorySheet by remember { mutableStateOf(false) }
 
                             /* ── 神回：本话是否被标记为神回 + 排行榜跳转定位 ── */
                             // Room flow 首帧前 collectAsState 的初始值是空 map：这几百毫秒里
@@ -1709,33 +1698,6 @@ class MainActivity : ComponentActivity() {
                                         ).show()
                                     },
                                     onDismiss = { migrateSheet = false },
-                                )
-                            }
-
-                            if (favoriteCategorySheet) {
-                                val putInFavoriteCategory: (String) -> Unit = { name ->
-                                    comicBook?.let { book ->
-                                        if (comicFavorite) {
-                                            viewModel.moveFavoritesToCategory(
-                                                listOf(com.example.data.favorite.favoriteKey(book.sourceId, book.id)), name,
-                                            )
-                                        } else {
-                                            viewModel.toggleFavorite(book, true, name, comicChapters)
-                                        }
-                                    }
-                                    favoriteCategorySheet = false
-                                }
-                                com.example.ui.shelf.CategoryPickerSheet(
-                                    categories = (listOf(com.example.data.favorite.FAV_DEFAULT_CATEGORY) +
-                                        comicFavoriteCategories.map { it.name }
-                                            .filter { it != com.example.data.favorite.ALL_FAV_CATEGORY_NAME }).distinct(),
-                                    title = tr("放入「我喜欢的」哪个分类？"),
-                                    onPick = putInFavoriteCategory,
-                                    onDismiss = { favoriteCategorySheet = false },
-                                    onCreate = { name ->
-                                        viewModel.addFavoriteCategory(name)
-                                        putInFavoriteCategory(name)
-                                    },
                                 )
                             }
 
@@ -1823,7 +1785,9 @@ class MainActivity : ComponentActivity() {
                                 onToggleFavorite = { next ->
                                     comicBook?.let { b -> viewModel.toggleFavorite(b, next, chapters = comicChapters) }
                                 },
-                                onFavoriteLongPress = { favoriteCategorySheet = true },
+                                onFavoriteLongPress = {
+                                    comicBook?.let { viewModel.chooseFavoriteGroups(it, comicChapters) }
+                                },
                                 onFavoriteDisabledClick = {
                                     AppToast.makeText(
                                         comicContext, "这本书没有来源信息，无法加入「我喜欢的」",

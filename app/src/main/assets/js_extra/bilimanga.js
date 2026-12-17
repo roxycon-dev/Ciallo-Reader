@@ -54,12 +54,6 @@ class BiliManga extends ComicSource {
         return res;
     }
 
-    async cookieHeader() {
-        // 显式组装 Cookie 头：不依赖宿主自动携带，App 与桌面 harness 行为一致
-        const cookies = await Network.getCookies(this.baseUrl);
-        return (cookies || []).map(c => `${c.name}=${c.value}`).join("; ");
-    }
-
     isCaptchaPage(body) {
         return typeof body === "string" &&
             (body.indexOf("search_challenge") !== -1 || body.indexOf("搜尋驗證") !== -1 || body.indexOf("搜索验证") !== -1);
@@ -68,10 +62,8 @@ class BiliManga extends ComicSource {
     search = {
         load: async (keyword, options, page) => {
             page = Math.max(1, Number(page) || 1);
-            const cookie = await this.cookieHeader();
             const res = await this.page(
-                `${this.baseUrl}/search/${encodeURIComponent(keyword)}_${page}.html`,
-                Object.assign({}, this.headers, cookie ? { Cookie: cookie } : {})
+                `${this.baseUrl}/search/${encodeURIComponent(keyword)}_${page}.html`, this.headers
             );
             return this.parseSearch(res, page);
         }
@@ -111,12 +103,20 @@ class BiliManga extends ComicSource {
                     author: author?.text.replace(/^作者\s*/, '').trim() || '', status: status?.text.trim() || null,
                     clicks, tags: [...new Set([...tags,...categoryTags])] });
             }
-            if (!comics.length && doc.querySelector(".aui-ver-form")) throw new Error("原站需要验证，请在书源管理中打开网站");
+            if (!comics.length) this.requireEmptyList(doc);
             const prefix = path.slice(0, path.lastIndexOf('/') + 1);
             const pages = doc.querySelectorAll('a[href]').map(a => a.attributes.href || '')
                 .filter(href => href.startsWith(prefix)).map(href => Number(href.slice(prefix.length).match(/^(\d+)\.html/)?.[1] || 0));
             return { comics, maxPage: Math.max(page, ...pages) };
         } finally { doc.dispose(); }
+    }
+
+    requireEmptyList(doc) {
+        if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
+        const body = doc.querySelector("body")?.text || "";
+        if (!doc.querySelector(".empty-results, .no-result, .no-data") &&
+            !/(?:没有找到|未找到|暂无|沒有找到|找不到|未能找到|未搜尋到|沒有符合|暫無|查無)(?:相关|匹配|符合条件的|相關|符合條件的)?(?:漫画|漫畫|内容|內容|作品|结果|結果|资料|資料)/.test(body))
+            throw new Error("哔哩漫画未返回有效列表，请更新书源后重试");
     }
 
     parseSearch(res, page) {
@@ -150,6 +150,7 @@ class BiliManga extends ComicSource {
                     cover: this.absUrl(img?.attributes["data-src"] || img?.attributes.src || ""), tags: []
                 }));
             }
+            if (!comics.length) this.requireEmptyList(doc);
             let maxPage = page;
             const pageEl = doc.querySelector("#pagelink > span");
             if (pageEl) {
@@ -193,8 +194,7 @@ class BiliManga extends ComicSource {
         loadInfo: async id => {
             const mangaId = this.workId(id);
             const url = this.baseUrl + "/detail/" + mangaId + ".html";
-            const cookie = await this.cookieHeader();
-            const res = await this.page(url, Object.assign({}, this.headers, cookie ? {Cookie: cookie} : {}));
+            const res = await this.page(url, this.headers);
             const doc = new HtmlDocument(res.body);
             let metadata;
             try {
@@ -227,8 +227,7 @@ class BiliManga extends ComicSource {
             // Old saved #prev/#next placeholders have no stable chapter identity.
             // Never guess IDs or serve an adjacent chapter in their place.
             if (!url) throw new Error("哔哩漫画章节地址不匹配，请刷新目录");
-            const cookie = await this.cookieHeader();
-            const res = await this.page(url, Object.assign({}, this.readerHeaders(), cookie ? {Cookie:cookie} : {}));
+            const res = await this.page(url, this.readerHeaders());
             if (res.url && this.episode(res.url, mangaId).split("?")[0] !== url.split("?")[0])
                 throw new Error("哔哩漫画返回了其他章节");
             const doc = new HtmlDocument(res.body);

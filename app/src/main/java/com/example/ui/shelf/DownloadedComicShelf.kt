@@ -1,6 +1,7 @@
 package com.example.ui.shelf
 
 import com.example.data.Book
+import com.example.data.sameShelfMembership
 import com.example.data.ComicParser
 import com.example.source.ComicChapterTitle
 import com.example.source.DownloadChapterOrder
@@ -15,7 +16,10 @@ internal fun sortShelfBooksByTitle(books: List<Book>): List<Book> =
         }
         .map { it.first }
 
-internal data class DownloadedComicShelfKey(val category: String, val sourceId: String, val comicId: String)
+internal data class DownloadedComicShelfKey(
+    val category: String, val sourceId: String, val comicId: String,
+    val categoryNames: Set<String> = setOf(category),
+)
 
 internal data class DownloadedComicShelfEntry(
     val key: DownloadedComicShelfKey,
@@ -68,7 +72,7 @@ internal data class DownloadedComicShelfEntry(
 internal fun localComicNeighbours(book: Book, library: List<Book>, byNumber: Boolean): Pair<Book?, Book?> {
     val comics = if (!book.sourceId.isNullOrBlank() && !book.comicId.isNullOrBlank()) {
         val series = library.filter {
-            it.isComic && it.category == book.category && it.sourceId == book.sourceId && it.comicId == book.comicId
+            it.isComic && it.sameShelfMembership(book) && it.sourceId == book.sourceId && it.comicId == book.comicId
         }
         downloadedComicShelfEntries(series).singleOrNull()?.orderedChapters(byNumber).orEmpty()
     } else {
@@ -85,7 +89,7 @@ internal fun downloadedComicShelfEntries(books: List<Book>): List<DownloadedComi
         val sourceId = book.sourceId
         val comicId = book.comicId
         if (book.isComic && !sourceId.isNullOrBlank() && !comicId.isNullOrBlank()) {
-            val key = DownloadedComicShelfKey(book.category, sourceId, comicId)
+            val key = DownloadedComicShelfKey(book.category, sourceId, comicId, book.memberNames)
             groups.getOrPut(key) { ArrayList() }.add(book)
         }
     }

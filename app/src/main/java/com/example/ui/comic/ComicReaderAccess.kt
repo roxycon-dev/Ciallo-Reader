@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import com.example.MainViewModel
 import com.example.data.Book
+import com.example.data.sameShelfMembership
 import com.example.data.PublicationIndex
 import com.example.i18n.tr
 
@@ -51,7 +52,7 @@ internal class ComicReaderAccess(
         if (!current.isComic || !neighbor.isComic || current.id == neighbor.id ||
             current.sourceId.isNullOrBlank() || current.comicId.isNullOrBlank() ||
             current.sourceId != neighbor.sourceId || current.comicId != neighbor.comicId ||
-            current.category != neighbor.category) return null
+            !current.sameShelfMembership(neighbor)) return null
         val now = latest()
         if (!shown.allows(current.id) || !now.allows(current.id) ||
             !shown.allows(neighbor.id, preview = true) || !now.allows(neighbor.id, preview = true)) return null
@@ -64,8 +65,8 @@ internal class ComicReaderAccess(
             !selected.isComic || !candidate.isComic || candidate.id == requested) return null
         val source = latestBooks.singleOrNull { it.id == requested } ?: return null
         val target = latestBooks.singleOrNull { it.id == candidate.id } ?: return null
-        if (!source.isComic || source.category != selected.category ||
-            !target.isComic || target.category != candidate.category ||
+        if (!source.isComic || !source.sameShelfMembership(selected) ||
+            !target.isComic || !target.sameShelfMembership(candidate) ||
             target.sourceId != candidate.sourceId || target.comicId != candidate.comicId) return null
         return target.takeIf { permitsNow(source.id) && permitsNow(target.id) }
     }

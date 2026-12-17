@@ -93,12 +93,18 @@ class BackupManager(
     }
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val archive = exportBackupArchive(File(context.cacheDir, "backup_${java.util.UUID.randomUUID()}.zip"))
-        val encoded = try {
+        val (encoded, exportedBooks) = try {
             require(archive.length() <= 16L * 1024 * 1024) { tr("备份超过 JSON 容量，请使用 ZIP 备份接口") }
-            android.util.Base64.encodeToString(archive.readBytes(), android.util.Base64.NO_WRAP)
+            // Count the filtered snapshot, not every live (possibly locked) shelf row.
+            val count = java.util.zip.ZipFile(archive).use { zip ->
+                zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().use {
+                    JSONObject(it.readText()).getJSONObject("counts").optInt("books", 0)
+                }
+            }
+            android.util.Base64.encodeToString(archive.readBytes(), android.util.Base64.NO_WRAP) to count
         } finally { archive.delete() }
         val payload = BackupPayload(
-            booksCount = AppDatabase.getDatabase(context).bookDao().getBooksCount(),
+            booksCount = exportedBooks,
             preferences = mapOf(
                 "fontSize" to prefs.fontSize.toString(),
                 "lineHeight" to prefs.lineHeight.toString(),

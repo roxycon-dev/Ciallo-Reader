@@ -55,6 +55,8 @@ class JsMessageHandler(
     private val userImported: Boolean = false,
 ) {
     private val cookieScope = sourceKey.takeIf { userImported }
+    private val browserOnlyCookies = !userImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey)
+    private val verifiedBrowserSettings by lazy { context.getSharedPreferences("js_source_website_verification", Context.MODE_PRIVATE) }
     private val dataPrefs = context.getSharedPreferences(if (userImported) "js_source_data_$sourceKey" else "js_source_data", Context.MODE_PRIVATE)
     val htmlStore = JsHtmlStore()
 
@@ -405,11 +407,12 @@ class JsMessageHandler(
         val httpMethod = (msg["http_method"] as? String ?: "GET").uppercase()
         val bytes = msg["bytes"] == true
         return try {
-            if (MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes)) {
-                val userAgent = context.getSharedPreferences("js_source_website_verification", Context.MODE_PRIVATE)
-                    .getString("mycomic_user_agent", null)
-                    ?: android.webkit.WebSettings.getDefaultUserAgent(context)
-                return MyComicBrowserReader.read(context, url, userAgent, requestJob)
+            if (!userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes)) {
+                val verifiedAgent = verifiedBrowserSettings.getString("${sourceKey}_user_agent", null)
+                if (sourceKey == "mycomic" || !verifiedAgent.isNullOrBlank()) {
+                    val userAgent = verifiedAgent ?: android.webkit.WebSettings.getDefaultUserAgent(context)
+                    return MyComicBrowserReader.read(context, url, userAgent, requestJob, sourceKey)
+                }
             }
             val effectiveHeaders = LinkedHashMap<String, String>()
             val sourceHeaders = msg["headers"] as? Map<*, *>
@@ -438,7 +441,7 @@ class JsMessageHandler(
                 ?.firstOrNull { it.key.toString().equals("Cookie", ignoreCase = true) }
                 ?.value?.toString()?.trim()
             val jarCookie = getCookiesFor(url).trim()
-            val mergedCookie = JsCookieJar.mergeHeaders(scriptCookie, jarCookie)
+            val mergedCookie = if (browserOnlyCookies) "" else JsCookieJar.mergeHeaders(scriptCookie, jarCookie)
             effectiveHeaders.keys.filter { it.equals("Cookie", true) }.forEach { effectiveHeaders.remove(it) }
             if (mergedCookie.isNotBlank()) effectiveHeaders["Cookie"] = mergedCookie
             requireSecureCredentials(url, effectiveHeaders.keys)
@@ -577,23 +580,37 @@ class JsMessageHandler(
         // These public sources work directly while some system proxy routes
         // return empty HTML or truncate the response. Consume the direct reply
         // completely before falling back to the configured proxy/Chromium.
-        val scopedDirectFirst = sourceKey in setOf("wnacg", "nineteen", "aimanhua", "bilimanga")
+        val scopedDirectFirst = sourceKey == "wnacg"
+        // 19漫画 and 爱漫画 already try two official origins in their adapters.
+        // Respect the configured client on each instead of repeating three
+        // transports per origin. 爱漫画's OkHttp client also carries its CA chain.
+        val dualOrigin = sourceKey == "nineteen" && host in setOf("m.sxchex.com", "www.sxchex.com") ||
+            sourceKey == "aimanhua" && host in setOf("mh.iqtao.cn", "www.alipaypay.com")
         val publicMirror = sourceKey == "pufei" && host in setOf("www.guoman.net", "m.guoman.net") ||
             sourceKey == "ikmmh" && host == "ymcdnyfqdapp.ikmmh.com"
         val directMirrorRetry = httpFirst && publicMirror
         val preferDirect = publicMirror && (publicDirectRoutes[host] ?: 0L) > android.os.SystemClock.elapsedRealtime()
         // Bili's search ticket redemption deliberately returns an empty 200 response.
         val allowEmpty = sourceKey == "bilimanga" && url.toHttpUrl().queryParameter("search_guard") == "redeem"
-        // Leave time for the alternate 19 Manga origin within aggregate search's 60 s budget.
-        val routeTimeoutSeconds = if (sourceKey == "nineteen") 8L else 18L
+        val routeTimeoutSeconds = when {
+            dualOrigin && sourceKey == "nineteen" -> 8L
+            sourceKey == "pufei" && host == "www.pufeimh.com" -> 10L
+            sourceKey == "aimanhua" && !bytes -> 10L
+            else -> 18L
+        }
+        val lastAttempt = when {
+            dualOrigin -> 0
+            scopedDirectFirst -> 2
+            else -> 1
+        }
         var requestUrl = url
         var lastError = "源站连接失败"
         val requestHeaders = LinkedHashMap(headers)
-        for (attempt in 0..(if (scopedDirectFirst) 2 else 1)) {
+        for (attempt in 0..lastAttempt) {
             requestJob?.ensureActive()
             val directMirror = if (scopedDirectFirst) attempt == 0
                 else if (preferDirect) attempt == 0 else attempt == 1 && directMirrorRetry
-            val http = if (scopedDirectFirst) attempt < 2
+            val http = if (dualOrigin) true else if (scopedDirectFirst) attempt < 2
                 else directMirror || if (preferDirect) true else if (attempt == 0) httpFirst else !httpFirst
             if (attempt != 0) {
                 requestHeaders["Cache-Control"] = "no-cache"
@@ -834,6 +851,7 @@ class JsMessageHandler(
     // ------------------------------------------------------------------
 
     private fun handleCookie(msg: Map<*, *>): Any? {
+        if (browserOnlyCookies) return if (msg["function"] == "get") "[]" else null
         val url = msg["url"] as? String ?: return null
         return when (msg["function"] as? String) {
             "set" -> {
@@ -1011,13 +1029,14 @@ class JsMessageHandler(
         }
     }
 
-    private fun getCookiesFor(url: String): String = JsCookieJar.cookieHeader(context, url, cookieScope)
+    private fun getCookiesFor(url: String): String =
+        if (browserOnlyCookies) "" else JsCookieJar.cookieHeader(context, url, cookieScope)
 
     private fun saveCookieList(host: String, cookies: List<String>) {
-        JsCookieJar.saveCookiePairs(context, host, cookies, cookieScope)
+        if (!browserOnlyCookies) JsCookieJar.saveCookiePairs(context, host, cookies, cookieScope)
     }
 
     private fun saveCookies(url: String, setCookies: List<String>) {
-        JsCookieJar.saveSetCookies(context, url, setCookies, cookieScope)
+        if (!browserOnlyCookies) JsCookieJar.saveSetCookies(context, url, setCookies, cookieScope)
     }
 }

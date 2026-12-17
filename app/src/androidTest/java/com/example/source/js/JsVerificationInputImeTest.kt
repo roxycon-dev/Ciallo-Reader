@@ -114,6 +114,44 @@ class JsVerificationInputImeTest {
         }
     }
 
+    @Test
+    fun verificationNeedsARealCatalogueAndRejectsRecommendationLinksOnChallengePage() {
+        val host = "www.bilimanga.net"
+        val url = "https://$host/search/fixture_1.html"
+        ActivityScenario.launch(com.example.ui.comic.ComicReaderTestActivity::class.java).use { scenario ->
+            fun inspect(title: String, html: String): String {
+                val reply = AtomicReference<String>()
+                val loaded = CountDownLatch(1)
+                lateinit var browser: WebView
+                scenario.onActivity { activity ->
+                    browser = WebView(activity).apply {
+                        settings.javaScriptEnabled = true
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String) {
+                                view.evaluateJavascript(websiteVerificationProbe(host)) { result ->
+                                    reply.set(result)
+                                    loaded.countDown()
+                                }
+                            }
+                        }
+                        loadDataWithBaseURL(url, "<html><head><title>$title</title></head><body>$html</body></html>",
+                            "text/html", "UTF-8", null)
+                    }
+                }
+                try {
+                    assertTrue(loaded.await(10, TimeUnit.SECONDS))
+                    return reply.get()
+                } finally { scenario.onActivity { browser.destroy() } }
+            }
+            val publicResult = "<a class='book-layout' href='/detail/42.html'>纸船</a>"
+            assertEquals("false", inspect("搜尋驗證", publicResult))
+            assertEquals("false", inspect("普通页面", "$publicResult<form class='aui-ver-form'></form>"))
+            assertEquals("false", inspect("普通页面", "<a href='/detail/42.html'>广告</a>"))
+            assertEquals("true", inspect("搜尋結果", publicResult))
+            assertEquals("true", inspect("搜尋結果", "<p class='no-result'>暂无结果</p>"))
+        }
+    }
+
     private fun prepareActivity(instrumentation: Instrumentation) {
         val context = instrumentation.targetContext
         context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE)

@@ -16,6 +16,7 @@ data class FavoriteAddRequest(
     val candidates: List<DuplicateComicCandidate>,
     val busy: Boolean = false,
     val error: String? = null,
+    val chosenGroups: Set<Int>? = null,
 )
 
 object ComicFavoriteMatching {

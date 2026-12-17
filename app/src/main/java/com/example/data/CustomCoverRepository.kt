@@ -128,7 +128,7 @@ internal object CustomCoverFiles {
 }
 
 /**
- * A work on the shelf is (category, sourceId, comicId), not a title or a chapter id.
+ * A work on the shelf is (memberships, sourceId, comicId), not a title or a chapter id.
  * Re-resolve identities and privacy grants inside the write transaction; UI snapshots
  * are never written back wholesale. Imported books remain single-row edits.
  */
@@ -146,15 +146,10 @@ class CustomCoverRepository(
 
     /** Match PublicationIndex: an arbitrary orphan or ambiguous category never inherits default access. */
     private suspend fun shelfGrant(grants: CoverAccess): (Book) -> Boolean {
-        val names = if (grants.privacyEnabled) books.coverCategories().groupBy { it.name } else emptyMap()
+        val policy = if (grants.privacyEnabled) ShelfMembershipAccess(books.coverCategories()) else null
         return { book ->
-            val raw = book.category
-            val legacy = raw == "" || raw == "未分类" || raw == "全部"
-            val name = if (legacy && raw !in names) DEFAULT_CATEGORY else raw
-            val category = names[name]?.singleOrNull()
-            book.id > 0 && book.id !in grants.hiddenBookIds && (!grants.privacyEnabled ||
-                (category != null && category.id > 0 &&
-                    (!category.isProtected || category.id in grants.unlockedCategoryIds)))
+            book.id > 0 && book.id !in grants.hiddenBookIds &&
+                (policy == null || policy.allows(book, grants.unlockedCategoryIds))
         }
     }
 
@@ -189,7 +184,7 @@ class CustomCoverRepository(
                     add(CoverTarget.Favorite(it.validatedCover(root)))
                 }
                 books.downloadedComicChapters(sourceId, comicId).filter(allowed)
-                    .groupBy { it.category }.values.forEach { group ->
+                    .groupBy { it.memberNames }.values.forEach { group ->
                         add(CoverTarget.Shelf(represent(group.minBy { it.id }, group)))
                     }
             }.takeIf { grants == access() }.orEmpty()
@@ -198,7 +193,7 @@ class CustomCoverRepository(
 
     private fun Book.sameRecord(snapshot: Book): Boolean =
         id == snapshot.id && filePath == snapshot.filePath && addedTime == snapshot.addedTime &&
-            category == snapshot.category && sourceId == snapshot.sourceId && comicId == snapshot.comicId &&
+            sameShelfMembership(snapshot) && sourceId == snapshot.sourceId && comicId == snapshot.comicId &&
             contentType == snapshot.contentType
 
     private suspend fun resolveRows(target: CoverTarget, grants: CoverAccess): CoverRows? {
@@ -211,14 +206,14 @@ class CustomCoverRepository(
                 if (!row.downloaded()) return CoverRows.Shelf(listOf(row))
                 val source = requireNotNull(row.sourceId)
                 val comic = requireNotNull(row.comicId)
-                val group = books.downloadedComicChapters(source, comic).filter { it.category == row.category && allowed(it) }
+                val group = books.downloadedComicChapters(source, comic).filter { it.sameShelfMembership(row) && allowed(it) }
                 CoverRows.Shelf(group)
             }
             is CoverTarget.Favorite -> {
                 if (grants.favoritesLocked) return null
                 val snapshot = target.favorite
                 val row = favorites.favorite(snapshot.sourceId, snapshot.comicId) ?: return null
-                if (row.favoritedAt != snapshot.favoritedAt || row.categoryName != snapshot.categoryName) return null
+                if (!row.sameFavoriteMembership(snapshot)) return null
                 CoverRows.Favorite(row)
             }
         }
@@ -350,8 +345,7 @@ class CustomCoverRepository(
                         val byId = liveRows.associateBy { it.id }
                         for (book in old.books) {
                             val live = byId[book.id] ?: return@withTransaction false
-                            if (live.filePath != book.filePath || live.addedTime != book.addedTime ||
-                                live.category != book.category) return@withTransaction false
+                            if (!live.sameRecord(book)) return@withTransaction false
                         }
                         old.books.groupBy { it.customCoverUri }.forEach { (path, group) ->
                             if (path != null) writeRows(CoverRows.Shelf(group), path)
@@ -359,7 +353,7 @@ class CustomCoverRepository(
                     }
                     is CoverRows.Favorite -> {
                         val live = (current as? CoverRows.Favorite)?.row ?: return@withTransaction false
-                        if (live.favoritedAt != old.row.favoritedAt || live.categoryName != old.row.categoryName)
+                        if (!live.sameFavoriteMembership(old.row))
                             return@withTransaction false
                         writeRows(old, old.row.customCoverPath)
                     }

@@ -2,10 +2,10 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-17 · 1.7.8.1 / 298。自定义书封的功能入口、数据契约、验证与边界见第 114 章。历史 1.7.1 发布见 112–113 章。
-> `app` 模块含 **658 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **381 文件 / 2190 项定义**，设备测试 **121 文件 / 363 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
+> **校准基准** 2026-12-17 · 1.7.9 / 299。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> `app` 模块含 **686 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **393 文件 / 2280 项定义**，设备测试 **126 文件 / 382 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1233 个 Kotlin / Java 文件**（1223 个不同文件名），含测试及调试代码。4.38 节列本轮路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1278 个 Kotlin / Java 文件**（1268 个不同文件名），含测试及调试代码。4.38–4.40 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
 
 ***
 
@@ -48,7 +48,7 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.8.1 / 298**，自定义书封见第 114 章 |
+| 当前版本 | **1.7.9 / 299**，自定义书封见第 114 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |
@@ -268,7 +268,7 @@ python tools/check_project_guide.py --check-lines
 | --- | --- | --- |
 | `LibraryScreen.kt`（3100 行） | 书库页（**最大 UI 文件**） | `LibraryCollapsingHeader`、`UnifiedSearchField`、`SearchHistoryPanel` + `HistoryChips`/`HistoryChip`、`SourcePickerSheet`（书源选择 + 聚合选项 + `AggregateJumpSheet` 速跳）、`LibraryBookCard`、`StaggeredComicCard`（瀑布流）、`ComicDownloadGlassCard` / `ComicDownloadTaskRow`、`LibraryWelcomeScreen`、`SearchResultFavoriteButton`、`AggregateSourceHeader` / `AggregateSourceError`、`rememberCoverHeaders`；聚合已有书卡立即显示，后台补别名不再用骨架遮挡，速跳计数与显示同步；独立标签搜索页提供 `onBack` 按钮，输入与滚动位置使用导航记录下的 `rememberSaveable`；并行封面转场见 4.20 |
 | `LibraryViewModel.kt`（1532 行） | 书库 ViewModel | 漫画 / 小说聚合和单源共用分批关键词扩展；原词先发、搜索用词 StateFlow、独立在线补词开关；漫画 8 路 / 小说 4 路，Z-Library 聚合保留 55 秒预算，单源沿用传输层超时；章节、图片、下载及搜索历史功能保留；新增共享服务的导航级构造入口，各搜索层隔离搜索 / 选源 / 作品状态，根实例负责一次性服务初始化；关键词仓库、下载管理与全局偏好共享 |
-| `ComicAggregateSearch.kt`（137 行） | 聚合 / 单源搜索调度 | 原词先排队；有界源内队列重放本地与在线新增查询，同源串行、全轮最多 6 词；逐批显示、仅同源 ID 去重；保留类型化登录 / 网络错误 |
+| `ComicAggregateSearch.kt`（148 行） | 聚合 / 单源搜索调度 | 原词先排队；有界源内队列重放本地与在线新增查询，同源串行、全轮最多 6 词；逐批显示、仅同源 ID 去重；保留类型化登录 / 网络错误 |
 | `KeywordSearchPreview.kt`（177 行） | 多语言用词可视反馈 | 书源管理同款 GlassKitCard / 名称标签 / 来源及提交状态；提供者失败原因与手动重新查词；生产 Lazy 列表 / 瀑布流条目随结果滚走；展开可复制；两项开关自适应文字高度 |
 | `SourceSearchCoordinator.kt`（50 行） | 同源搜索协调 | 源内互斥，完成后 1.1 秒间隔；60 秒正结果缓存（每源最多 8 个关键词），源实例更换失效；空结果与错误不缓存，冷却不占跨站 8 路槽位 |
 | `ReadingRecordMetadata.kt`（50 行） | 阅读目的地快照 | 记录原源 ID、资源 ID、封面和作者；按阅读记录 ID 保存，删除本地书后仍保留可用的在线目的地；旧缓存解码核对完整标题 |
@@ -349,7 +349,7 @@ python tools/check_project_guide.py --check-lines
 | 文件 | 作用 | 关键算法 |
 | --- | --- | --- |
 | `JsonBookSource.kt`（665 行） | 自定义 JSON 书源（原生 + Legado 兼容） | 模板 `{keyword}` / `{keyword_b64}`；URL 模板 `{{$.id}}` 取值；`insecureTls` 时 trust-all SSLContext；**漫画源判定** `isComicLike`（配置优先，否则看 imageSelector 是否含 `@src`/`data-src`/`img`）；`extractImageUrls` 支持纯 URL 列表与 `<img>` 片段（`data-src`/`data-original`/`data-lazy-src`/`src` 优先级）；`searchHtml` / `searchHtmlJson` 双通道 |
-| `MangaDexSource.kt`（950 行） | MangaDex 源 | `searchOfficialApi` + `searchMirror` 双路（镜像 ↔ 官方 UUID 与 slug 互查缓存）、`officialChapterImages` / `mirrorFallbackImages`、`parseJsonLdAuthor` 补作者、`languageLabel` |
+| `MangaDexSource.kt`（977 行） | MangaDex 源 | `searchOfficialApi` 官方搜索，`searchMirror` 仅用于旧资源恢复、`officialChapterImages` / `mirrorFallbackImages`、`parseJsonLdAuthor` 补作者、`languageLabel` |
 | `MockBookSource.kt`（93 行） | 测试用假源 | 样例书（生产构建会被过滤隐藏） |
 | `XbookcnSource.kt`（502 行） | 书阁（xbookcn.app）成人小说源 | 搜索 `/search?q=` 取 `#search-books li`；详情与目录同页解析，只保存 12 位 hex 作品 id；正文 `article.reading-text p`；整本下载返回 `#ciallo-xbookcn-epub-v1` 标记由 `XbookcnEpub` 打包；有界重试 + CF 过盾（403/503 先读 body 判挑战再 `CfWebViewSolver`）；`login` 支持内置 WebView 真人过盾或粘贴 `cf_clearance`，`currentUserAgent()` 保证过盾/请求 UA 一致，`isLoggedIn` 查 JsCookieJar 的 `cf_clearance` |
 
@@ -365,14 +365,14 @@ python tools/check_project_guide.py --check-lines
 | --- | --- | --- |
 | `JsSourceEngine.kt`（558 行） | 单源 QuickJS 运行环境 | 注入 Venera 运行时 + 源脚本；同步/异步桥；同源互斥与异步收尾；bootstrap 取消时完成一次性 guard 注册，缓存原 runtime；像素级 modifyImage |
 | `AimanhuaTls.kt`（54 行） | 爱漫画证书链兼容 | 系统 CA→官方 ISRG Root X2 CA→已知公钥到期后 14 天缓冲；保留域名验证，其他书源不启用此策略 |
-| `JsMessageHandler.kt`（1035 行） | JS↔Kotlin 消息桥 | `load_data`/`save_data`/`load_setting`、`convert`（utf8/gbk/base64/md5/sha1/sha256/sha512/hmac/aes-ecb·cbc·cfb·ofb/rsa/hex）、`http`（Cronet 实现）、`cookie`、`html`（DOM）、`image`、`ui`、`async`、`random` |
-| `JsComicSource.kt`（937 行） | JS 漫画源封装 | 包装成 `ComicSource`；`numericIdFallback`（**号码牌直达**：纯数字 ID 搜索无结果时按 ID 直接加载详情）、`resolveEhentaiImage`、`resolveImageConfig`、`extractComicId`、`VeneraRuntime`；bilimanga 验证成功写 `setLoggedIn(true)` |
+| `JsMessageHandler.kt`（1042 行） | JS↔Kotlin 消息桥 | `load_data`/`save_data`/`load_setting`、`convert`（utf8/gbk/base64/md5/sha1/sha256/sha512/hmac/aes-ecb·cbc·cfb·ofb/rsa/hex）、`http`（Cronet 实现）、`cookie`、`html`（DOM）、`image`、`ui`、`async`、`random` |
+| `JsComicSource.kt`（919 行） | JS 漫画源封装 | 包装成 `ComicSource`；`numericIdFallback`（**号码牌直达**：纯数字 ID 搜索无结果时按 ID 直接加载详情）、`resolveEhentaiImage`、`resolveImageConfig`、`extractComicId`、`VeneraRuntime`；bilimanga 验证成功写 `setLoggedIn(true)` |
 | `JsSourceRepo.kt`（1552 行） | JS 源仓库 | `ADULT_KEYS` / `LOGIN_KEYS` / `EXCLUDED_KEYS` / `INSECURE_KEYS` 四张策略表；`LOCAL_EXTRA_SOURCES`（`assets/js_extra/` 下的 `bilimanga.js` / `vomic.js`）；索引镜像 `INDEX_MIRRORS`、`fetchIndex` / `fetchScript` / `parseIndex`（891 行的 `patchScript` 做兼容补丁）、`healthCheck` / `needsRepair`；`PATCH_VERSION=51` 触发拉取上游 goda v1.2.1 |
 | `CfWebViewSolver.kt`（293 行） | **Cloudflare 挑战求解** | `isChallengeResponse` 识别 → 隐藏 WebView 求解 → `clearanceOf` 提取 cf_clearance → `syncToJsCookieJar` 回写；`inflight` 去重 + `lastFailAt` 冷却 |
 | `WebViewPageLoader.kt`（168 行） | **通用 WebView 取页兜底** | `loadHtml`：隐藏 WebView 加载目标 URL，等页面非拦截后取 `outerHTML`，并把 Cookie 同步进 `JsCookieJar`；适配非 CF 的 TLS 指纹/Cookie 门（如爱下 Tengine WAF）；`looksBlocked` 判拦截页、`lastFailAt` 每 host 5 分钟冷却 |
 | `JsHtmlStore.kt`（185 行） | JS HTML DOM 存储 | Jsoup DOM；按所属文档释放元素与节点句柄，最多 8 文档 / 4MiB 估算驻留，身份映射避免线性查找 |
 | `QuickJsAsyncLifecycle.kt`（39 行） | 固定 alpha13 的异步任务收尾 | 同源互斥锁内等待 native 桥任务完成，删除已完成 Job、恢复取消的内部 scope、清理异常并 GC；现有 ProGuard 保留 QuickJs 字段 |
-| `JsUiDialogs.kt`（209 行） | JS 输入及站点验证弹窗 | `JsActivityTracker` 获取当前 Activity，`awaitJsInputDialog` 等待用户输入。站点 WebView 弹窗显示后清除窗口的 IME 排除标记，网页表单可接收软键盘输入。 |
+| `JsUiDialogs.kt`（280 行） | JS 输入及站点验证弹窗 | `JsActivityTracker` 获取当前 Activity，`awaitJsInputDialog` 等待用户输入。站点 WebView 弹窗显示后清除窗口的 IME 排除标记，网页表单可接收软键盘输入。 |
 | `SourceDns.kt`（66 行） | JS 源 DNS | `pinnedCandidates` 固定候选 + 解析缓存 |
 | `JsSourceProxy.kt`（227 行） | JS 源代理 | `PICACG_DOMAINS` 独占域名路由、`cachedSystemProxy`、`failoverClient` |
 | `JsCookieJar.kt`（114 行） | JS 源 Cookie | Cookie header 拼装 |
@@ -1206,7 +1206,7 @@ python tools/check_project_guide.py --check-lines
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `app/src/main/java/com/example/source/js/MyComicBrowserReader.kt` | 135 | MYCOMIC 同源 HTTPS GET 的 Chromium HTML 读取，与可见验证共享 UA/Cookie；大小、状态、超时、取消与销毁约束 |
+| `app/src/main/java/com/example/source/js/MyComicBrowserReader.kt` | 146 | MYCOMIC 与已手动验证的嗶哩漫畫同源 HTTPS GET，与可见验证共享 WebView 配置及会话；错误页不导出正文/查询令牌 |
 | `app/src/test/java/com/example/source/js/MyComicBrowserReaderTest.kt` | 40 | 3 项读路由边界、挑战/错误不冒充成功、章节属性与引号标题保持回归 |
 | `app/src/androidTest/java/com/example/source/js/MyComicVerificationDeviceTest.kt` | 85 | 1 项显式真实链路：可见人工验证→发现目录→详情→章节→首尾图片实际阅读器解码；未执行 |
 | `app/src/main/java/com/example/source/js/JsSourceRepo.kt` | 1549 | 补丁 42；MYCOMIC 图片身份复用、解码 DOM 属性与平衡章节 JSON，支持引号和 ]，保留真实链接回退 |
@@ -1488,7 +1488,7 @@ python tools/check_project_guide.py --check-lines
 | 文件 | 行数 | 用途 |
 | --- | --- | --- |
 | `app/src/test/java/com/example/ui/shelf/DownloadedComicShelfTest.kt` | 123 | 归并键隔离、数字和全角标题排序、卷章及分篇顺序 |
-| `app/src/androidTest/java/com/example/source/js/JsVerificationInputImeTest.kt` | 153 | 真正弹出原生和 WebView 键盘，并验证网页输入框收到了字符 |
+| `app/src/androidTest/java/com/example/source/js/JsVerificationInputImeTest.kt` | 191 | 系统键盘、网页输入，以及正常/异常目录的真实 WebView DOM 判定 |
 
 ### 4.37 2026-12-12 作品编号、离线顺序、长图、封面与在线小说
 
@@ -1709,7 +1709,110 @@ python tools/check_project_guide.py --check-lines
 
 </details>
 
+### 4.39 2026-12-17 书架与收藏的独立多分类
+
+按 Mihon 的分类语义接入原有 2D/3D 书架，参考提交 `e432937015fd6a8ba91f9cfec4e1692e6a265c3c`。两板独立管理同名分类、顺序、每组排序方向、当前页、标签和计数、首次加入目标（询问 / 默认 / 指定分类）；不跟随另一板，也不把“全部”作为分类保存。没有用户分类时跳过首次询问。默认仅表示无用户归属，空时隐藏，唯一系统标签不占一行；锁定默认仍可在管理中验证。
+
+- 长按卡片 → 分类。勾选添加、取消移除，原半选按“半选 → 不选 → 全选 → 半选”循环；保留半选不影响逐本归属。拖到本板分类只追加，撤销按每本原集合恢复。删分类只去掉对应关系，最后一个归属消失就回默认。漫画按来源和作品 ID 统一章节归属，新下载继承；同一本书、封面和进度不因分类重复。
+- Room 18 → 19：书架 `book_categories`、收藏 `favorite_memberships` 分表，`category_preferences` 按板保存 ID，-1 为询问、0 为默认、正数为用户分类。原单分类字段只作兼容投影。旧漫画章节取并集，默认带锁的混合作品保留受保护归属。迁移与恢复同步修复旧数据；传输 schema 14 兼容 12/13，合并按本地 ID 重映射。
+- 书籍须通过所有成员分类的访问检查，任一未解锁都不能从公开分类、搜索、分享、封面、阅读记录或下载信息绕过。收藏整板 PIN 单独生效。事务内重查身份、权限及数据代际，重新上锁或过期即回滚。
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example` | `CategoryCoordinator.kt` | 122 | 串行首次询问和批量编辑，处理取消与撤销。 |
+| `app/src/main/java/com/example/data` | `CategoryModels.kt` | 120 | 分类联表读取、三态差量与首次去向。 |
+| `app/src/main/java/com/example/data` | `CategoryMigration.kt` | 105 | 建表、旧分类修复和漫画归属合并。 |
+| `app/src/main/java/com/example/data` | `CategoryStore.kt` | 310 | 两板事务、排序、权限复核和撤销。 |
+| `app/src/main/java/com/example/data` | `DownloadPlacement.kt` | 88 | 下载任务预选分类，落库前重查。 |
+| `app/src/main/java/com/example/data` | `ShelfMembershipAccess.kt` | 56 | 核验所有成员名称、ID 与保护状态。 |
+| `app/src/main/java/com/example/data/favorite` | `FavoriteDao.kt` | 373 | 收藏归属与重复刷新、换源保留。 |
+| `app/src/main/java/com/example/library` | `LibraryPublication.kt` | 77 | 只发布可访问的下载任务与作品信息。 |
+| `app/src/main/java/com/example/transfer` | `ArchiveCategories.kt` | 179 | 旧包回填、筛选与两侧分类 ID 映射。 |
+| `app/src/main/java/com/example/transfer` | `ArchiveImporter.kt` | 395 | 合并、替换及撤销。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategoryManagerSheet.kt` | 221 | 分类顺序、排序、默认目标及标签显示。 |
+| `app/src/main/java/com/example/ui/shelf` | `CategorySelectionSheet.kt` | 132 | 系统默认以外的单本、批量三态选择。 |
+| `app/src/test/java/com/example/data` | `AppDatabaseMigrationTest.kt` | 321 | 历史版本迁移回归。 |
+| `app/src/test/java/com/example/data` | `CategoryMigrationTest.kt` | 140 | 从 v18 完整结构验证迁移。 |
+| `app/src/test/java/com/example/data` | `CategoryStoreTest.kt` | 229 | 跨板隔离、三态、重锁、继承及撤销。 |
+| `app/src/test/java/com/example/data` | `CustomCoverRepositoryTest.kt` | 285 | 多分类封面权限及并发保护。 |
+| `app/src/test/java/com/example/transfer` | `PortableArchiveTest.kt` | 582 | 新旧包、单板替换、权限及重映射。 |
+| `app/src/test/java/com/example/ui` | `CategoryPrivacyTest.kt` | 87 | 受保护交集的可见性。 |
+| `app/src/androidTest/java/com/example/ui/shelf` | `CategoryFlowDeviceTest.kt` | 205 | 模拟器真实书架、首次加入和混合编辑入口。 |
+
+### 4.40 2026-12-17 漫画搜索与发现分类
+
+补充（第 117 章）：`JsUiDialogs.kt` 280 行保证手动验证使用实际作品卡或明确空列表；`MyComicBrowserReader.kt` 146 行保留同浏览器会话、处理 HTTP 及验证页；`JsSourceRepo.kt` 1644 行仅更正验证入口说明。`MyComicBrowserReaderTest.kt` 91 行覆盖禁用独立 Cookie 存储和验证终止，`JsVerificationInputImeTest.kt` 191 行新增真实 WebView 的界面判定。
+
+| 源码目录 | 文件 | 行数 | 职责 |
+|---|---|---:|---|
+| `app/src/main/assets/js_extra` | `aimanhua.js` | 335 | 新旧列表与详情、规范化作品 ID、按源站标签筛选、更新/编辑推荐/人气榜/周读榜。 |
+| `app/src/main/assets/js_extra` | `nineteen.js` | 305 | 按类型、标签、地区的实际 URL 参数分组，识别空列表与异常页。 |
+| `app/src/main/assets/js_extra` | `pufei.js` | 659 | JSONP 完整性、索引截断检测和类别、标签参数映射。 |
+| `app/src/main/assets/js_extra` | `bilimanga.js` | 251 | 仅匿名 GET 或宿主浏览器会话，区分真实空结果、模板异常与验证限制。 |
+| `app/src/main/assets` | `keyword_seed.tsv` | 146 | 漫画本地别名表，新增败犬女主的简繁、日文及英文标题。 |
+| `app/src/main/java/com/example/source/impl` | `MangaDexSource.kt` | 977 | 官方 API 响应校验、请求取消、静态榜单和动态 UUID 标签。 |
+| `app/src/main/java/com/example/source/js` | `JsComicSource.kt` | 919 | 手动验证、源状态与错误类型；不接受或往媒体请求附带站点 Session Cookie。 |
+| `app/src/main/java/com/example/source/js` | `JsMessageHandler.kt` | 1042 | 有界线路、访问拒绝终止及手动验证后的同浏览器读取。 |
+| `app/src/main/java/com/example/library` | `ComicAggregateSearch.kt` | 148 | 网络失败停止该漫画源的后续别名请求，正常空列表继续扩词。 |
+| `app/src/main/java/com/example/discover` | `DiscoverScreen.kt` | 694 | 把分类状态连接到发现筛选窗口。 |
+| `app/src/main/java/com/example/discover` | `DiscoverPanels.kt` | 286 | 原站分类加载中、搜索无匹配、失败和重试入口。 |
+| `app/src/main/java/com/example/discover` | `DiscoverViewModel.kt` | 356 | 源目录可重试、异常不退回未筛选页面，漫画页缓存隔离。 |
+| `app/src/test/java/com/example/source/impl` | `MangaDexNativeFlowTest.kt` | 266 | 官方纯 JSON、误标 MIME、拦截页、空集、无效目录和榜单。 |
+| `app/src/test/java/com/example/source/js` | `JsMangaContractTest.kt` | 147 | 网络、人工验证与解析失败分类及脱敏。 |
+| `app/src/test/java/com/example/source/keyword` | `KeywordLocalDataTest.kt` | 206 | 本地标题别名回归。 |
+| `app/src/test/java/com/example/library` | `ComicAggregateSearchTest.kt` | 348 | 聚合查询失败时按源停止扩展。 |
+| `app/src/test/java/com/example/discover` | `DiscoverViewModelTest.kt` | 432 | 分类加载失败后重试，不冒用其他列表。 |
+| `app/src/androidTest/java/com/example/source/js` | `AiManhuaDeviceTest.kt` | 225 | 离线 QuickJS/Jsoup 两套模板，发现翻页、目录、公开页和授权过滤。 |
+| `tools` | `native-manga-flow.test.cjs` | 465 | 原生 JS 脚本离线协议与 HTML 解析。 |
+| `tools` | `verify-comic-discover-routes.cjs` | 395 | 发现桥的离线路由及新旧栏目 ID 合约。 |
+| `tools` | `verify-reported-comic-sources.cjs` | 50 | 19 漫画线路切换与嗶哩漫畫拒绝后显式重试。 |
+| `tools` | `verify-comic-source-host.cjs` | 138 | 宿主协议回归，验证页中止搜索、分类和榜单的后台请求。 |
+
+**旧索引校准**：以下为 1.7.8.1 基线中已有的阅读器与封面文件，补齐未收录条目及行数；本次漫画源改动未编辑这些文件。
+
+| 源码目录 | 文件 | 行数 | 职责 |
+|---|---|---:|---|
+| `app/src/androidTest/java/com/example/ui/cover` | `BookCoverCropDeviceTest.kt` | 201 | 封面裁剪设备回归。 |
+| `app/src/androidTest/java/com/example/ui/cover` | `BookCoverFlowDeviceTest.kt` | 330 | 封面设置设备回归。 |
+| `app/src/androidTest/java/com/example/ui/cover` | `BookCoverPreviewMotionDeviceTest.kt` | 146 | 设备端封面预览动效。 |
+| `app/src/androidTest/java/com/example/ui/reader` | `ReaderHotfixDeviceTest.kt` | 349 | 阅读入口修复设备回归。 |
+| `app/src/androidTest/java/com/example/ui/reader` | `ReaderRichVerticalDeviceTest.kt` | 262 | 纵排富文本及注音定位。 |
+| `app/src/androidTest/java/com/example/ui/reader` | `ReaderTypesettingDeviceTest.kt` | 211 | 私有字体与阅读位置恢复。 |
+| `app/src/main/java/com/example/data` | `FormattedBookText.kt` | 329 | 格式化文字、样式与区间。 |
+| `app/src/main/java/com/example/data` | `NovelTextProjection.kt` | 150 | 小说显示文字与原文位置映射。 |
+| `app/src/main/java/com/example/ui/cover` | `BookArtworkPickerSheet.kt` | 367 | 书内素材选择状态。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverCropScreen.kt` | 421 | 封面旋转、翻转和裁剪。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverPreview.kt` | 416 | 封面预览与目标书。 |
+| `app/src/main/java/com/example/ui/cover` | `BookCoverSheet.kt` | 282 | 封面编辑窗口。 |
+| `app/src/main/java/com/example/ui/cover` | `CoverPreviewMotion.kt` | 210 | 预览拖动与转场。 |
+| `app/src/main/java/com/example/ui/reader` | `InlineSelectionAnchor.kt` | 162 | 行内选区锚点刷新。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderAnnotations.kt` | 177 | 标注类型与记录。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderChineseConversion.kt` | 85 | 阅读显示繁简转换。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderChineseTables.kt` | 270 | 本地繁简对照表。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderFontManager.kt` | 174 | 字体加载和缓存。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderFonts.kt` | 251 | 字体来源及字面定义。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderGlyphInk.kt` | 92 | 字形与标记轮廓。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderPageBookmarks.kt` | 72 | 可视页书签片段。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderParagraphBlocks.kt` | 89 | 分段与段距。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderSelectionSurface.kt` | 116 | 跨页文字选区。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderTextCursor.kt` | 66 | 位置锚点还原。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderTypesettingControls.kt` | 233 | 版式设置与保存。 |
+| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 754 | 小说纵排布局。 |
+| `app/src/main/java/com/example/ui/wenku` | `ShelfContactShadow.kt` | 63 | 书架贴地阴影。 |
+| `app/src/test/java/com/example/ui/cover` | `BookArtworkEntryTest.kt` | 388 | 素材选择入口。 |
+| `app/src/test/java/com/example/ui/cover` | `OnlineCoverArtworkTest.kt` | 349 | 在线封面素材回归。 |
+| `app/src/test/java/com/example/ui/reader` | `Reader1781EntryTest.kt` | 324 | 阅读器版本入口回归。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderGlyphInkTest.kt` | 108 | 字形选区与透明度回归。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderRichTypographyTest.kt` | 174 | 章节标题和富文本排版。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderTypesettingFlowTest.kt` | 101 | 快速改动与排版重置。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderTypographyUpgradeTest.kt` | 266 | 排版偏好兼容及归档。 |
+| `app/src/test/java/com/example/ui` | `ReaderParagraphLayoutTest.kt` | 221 | 排版投影与段落位置测试。 |
+| `app/src/test/java/com/example/ui/wenku` | `ShelfHardcoverHandoffTest.kt` | 271 | 书封过渡起止锚点。 |
+| `app/src/test/java/com/example/ui/wenku` | `ShelfHardcoverRenderTest.kt` | 179 | 装帧渲染快照。 |
+
 ## 5. 关键算法清单汇总
+
+- **漫画源响应与分类（第 116 章）**：源站明确空列表才走无结果语义。目录独立报错、重试时重新解析源站路由；已撤销的栏目 ID 不复用。MangaDex 仅对无鉴权提示的空或 HTML 成功响应重验同一官方 GET 一次，拒绝、限流、验证和取消均停止。
 
 - **自定义书封（第 114 章）**：按书籍 ID，或分类 + 来源 + 作品 ID 定位章节；收藏默认独立。EXIF 纠偏后有界采样，在归一化选区执行 5:7 满版或自由构图留白，书脊色取左侧 16%。同目录临时文件写完同步、重命名后，Room 事务重查身份/权限并只更新独立列。换图不覆写旧文件，4 秒内可撤销恢复默认，延迟 5 秒重新检查双表与导入撤销引用。详情见 4.38。
 
@@ -1735,7 +1838,7 @@ python tools/check_project_guide.py --check-lines
 | 平板热路径去重与缓存预算 | `ReaderChapterWindow.kt` / `ReaderProgressEffect.kt` / `AppDatabase.kt` / `ReaderPagination.kt` | 只加载新入窗章；快变偏移在组合外观察；数据库返回计数 / 标题；分页同时受条目与字节预算约束 |
 | Z-Library 下载容灾 | `ZLibrarySource.kt` / `ZLibraryEndpointProvider.kt` / `DownloadWorker.kt` | 保留搜索卡下载链接和实际来源；数字书号直接提取 API key；直连阶段先于系统代理。失败节点排除并冷却，持久保存成功节点；跨节点重新按书名/作者/格式唯一匹配，额度/频率/存储错误终止；文件仍须完整性校验与入库成功。 |
 | 下载任务可见性 | `LibraryViewModel.kt` / `NovelDownloadPanel.kt` / `LibraryScreen.kt` | 准备阶段与持久 Room 任务合并，右侧单一图标与任务数/进度环，切页后不丢历史；失败不伪报空列表，未知大小不伪报 0%。 |
-| MYCOMIC 浏览器会话读链路 | `MyComicBrowserReader.kt` / `JsComicSource.kt` / `JsSourceRepo.kt` | 可见验证与后续 HTML 同 Chromium/UA/Cookie；只允许同源 HTTPS GET、20s/2M 字符预算及取消，图像同步身份；DOM 解码和平衡 JSON 避免带引号/方括号章节名截断。代码通过不代替真实链路验收 |
+| 漫画手动验证与浏览器会话 | `MyComicBrowserReader.kt` / `JsUiDialogs.kt` / `JsComicSource.kt` | MYCOMIC、嗶哩漫畫在可见 WebView 中手动验证，正常站内 HTML 使用同一 WebView 配置与 CookieManager；不导出 Cookie、拦截页内容或查询令牌，尊重后续拒绝。代码通过不代替真实链路验收 |
 | 原站故障隔离与只读切线 | `JsSourceRepo.kt` / `JsSourceEngine.kt` / `discover-live-audit.cjs` | 明确元数据白名单；官方已知线路最多 5 路、18 秒重试预算、解密 JSON 验证后学习线路，401 不切线；DOM 文档和元素 ID 分域，防止校验器制造假故障 |
 | 发现实时在线分层验证 | `discover-live-prepare.py` / `discover-live-audit.cjs` / `discover-live-http.py` / `discover-live-report.py` | 使用生产补丁与真实 HTTP，分别记录站点响应和作品解析；默认匿名、独立重试、防护与账号不冒充解析失败，桌面结果不冒充 Android 全链路验收 |
 | 旧 Android 发布兼容性 | `EpubParser.kt` / `JsDiscoverAdapter.kt` / `LiquidGlass.kt` / `ProducedState.kt` | canonicalPath 加分隔符校验导入边界；BigDecimal 先校验整数和 Long 范围；玻璃效果创建/清理按 API 防护；标准 remember/LaunchedEffect 保持异步状态可观察 |
@@ -1994,6 +2097,8 @@ adb logcat -b crash
 - **改提示文案**：统一走 `AppToast`（不要再用 `Toast.makeText`）；错误语义用 `AppSnackKind.ERROR`，其余中性。
 
 ### 6.4 工程约定与已知陷阱（**改代码前必读**）
+
+- **漫画目录校验**：爱漫画搜索和分类使用相同的网格样式，详情也可能含推荐卡。只读取正确栏目主列表，按真实标签链接和标题核对，不要按出现顺序猜类别。服务器返回 HTTP 200 不代表 JSON 或可读章节，原词无匹配、需验证、权限限制、网络和解析错误要分别处理。
 
 - **封面所有权**：`coverUri` / `coverUrl` 是原图，私有自定义图绝不能写回远端元数据。单章删除、书架和收藏不同步、恢复撤销时需双表引用复核。严禁把 `custom_covers` 放入一键缓存；路径必须取自应用私有白名单，不能信任旧档绝对路径或公用 `docx_images/0`。
 - **Compose/D8**：此项目编译链下，`key { return@key }` 可能通过 Kotlin 编译但在 dex 阶段产生非法 `NON_LOCAL_RETURN` 标记。条件提前退出放在独立 Composable 中，或使用 if/else；交付前还需验证组装，不能只看 Kotlin 编译结果。
@@ -5916,3 +6021,46 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 114.8 · 1.7.7.1 选图与封面预览热修
 
 移除跨板块同步；裁剪返回保留原图库章节与滚动，收藏选图仅保存到收藏。新增连续 2D/3D 形变与窄屏按钮重排。最终定向 JVM 130 项连续三轮通过，Android 15 模拟器 15 项通过；未做实体机与真实在线源回归。
+
+## 115. 第一百二十一轮执行（2026-12-17：书架与收藏分类）
+
+- 入口：两板各自的「分类管理」设置首次加入、标签、计数、顺序与分类内排序；长按卡片后点「分类」多选或批量改归属。新书加入不再跟随当前标签，取消询问不导入。合并漫画章节按作品显示在多个分组中，不复制章节、书籍或阅读进度。没有用户分类时保留原空态导入入口。
+- 数据与保护：见 4.39。升级仅增加关系和管理元数据，不改源文件路径。全成员验证覆盖公开标签、搜索、封面、分享、阅读记录和下载信息；收藏分类名与本地同名也不互相绑定。迁移、撤销及跨设备归档按对应板的稳定 ID 处理，不向归档写入会话解锁授权。
+- 测试：`CategoryFlowDeviceTest.kt` 使用新建的 Android 15 离线模拟器与合成 TXT，覆盖首次询问多选、管理中改为指定目标、同名收藏独立询问、书架长按和三态批量编辑。此测试从本地 URI 交接处开始，无真实网站请求，不等于实体手机或完整网络源回归。
+- 验收：分类、权限、归档及关联入口定向 19 个 JVM/Robolectric 类共 133 项通过，无跳过。最后补充横向标签定位后重编两个 Debug APK，API 35 复跑分类入口、旧档合并、跨目录封面归档 3 项均通过；同次运行另含第 116 节的 5 项离线书源用例。
+
+## 116. 第一百二十二轮执行（2026-12-17：漫画源搜索、原站分类与失败重试）
+
+### 已落地
+
+- 爱漫画保留历史 `.bookList_3` 与作品 ID，新增 `.shelf-grid`、`.work-intro`、站内题材、更新榜、编辑推荐和两个排行；旧「新作上架」「完结」不再冒充独立栏目。19 漫画与扑飞按真实分类链接分派；双地址源收紧超时。MYCOMIC、嗶哩漫畫遇验证提示手动入口；GoDa 403 明示拒绝，不承诺存在验证入口。
+- MangaDex 搜索、标签、列表、详情与章节使用可取消的官方请求。保留原始关键词，只有启用扩词时才追加本地别名。发现的分类加载错误独立显示并可重试；漫画发现缓存格式标记调整，小说缓存不变。
+- Windows 匿名在线抽查及生产脚本响应回放（非 Android 联网实机）：爱漫画「败犬女主」无匹配，对照书 1 个匹配、40 话、首话 19 页，首图为 JPEG；全部和 8 个题材首屏各 30，都市第二页 30，更新 30、编辑推荐 2、人气榜与周读榜各 99。MangaDex 原词 1 个非目标结果，Makeine 与「敗北女角太多了」匹配同一作品；77 个标签、冒险/热门/新作/完结各 30，更新接口 30 条章节，公开英文样章 15 页且首图可读。
+- 对照：Vomic 搜索 12、更新 40、校园 12，首条作品仅有资料；拷贝官网同词搜索首屏 12、总数 30，校园分类页及详情可打开，公开阅读入口返回网页外壳，未验证正文。匿名默认应用接口与网页返回存在差异，不能把网页结果当成 Android 返回值。
+- Windows 定向 JVM/Robolectric 13 类 132 项均通过，无跳过；Debug APK 和测试 APK 组装通过，包内 4 个修改脚本及本地别名表与工作区一致。Android 15 隔离模拟器离线 5/5：爱漫画新版搜索至阅读链路、旧模板与完整目录、19 漫画真实参数映射、扑飞首字母索引、嗶哩漫畫单结果跳转。站点响应均为合成样本。
+
+### 未做
+
+- 19 漫画两个地址、扑飞在本机网络未取得有效 HTTPS 响应；GoDa、MYCOMIC、嗶哩漫畫匿名请求返回 403 后停止。未绕过验证、使用私人账号、获取付费内容或对上述站点声明搜索到阅读全链路可用。未升版、未发布。
+
+### 踩到的坑
+
+- 同一标题的站点别名不同，搜索结果数不是命中证明。题材按钮必须跟随原站的有效参数；目录失败时退回首页会让选中的分类看似成功但内容不符。协议离线检查与真实访问分开记录：`tools/native-manga-flow.test.cjs` 22 项、`tools/verify-comic-discover-routes.cjs` 203 次、`tools/verify-latest-comic-discovery.cjs` 3 项均通过。`tools/verify-reported-comic-sources.cjs` 及 `tools/verify-comic-source-host.cjs` 也已更新为手动验证契约并通过离线检查。
+
+## 117. 第一百二十三轮执行（2026-12-17：五个受限漫画源复查与手动验证返回）
+
+### 已落地
+
+- 嗶哩漫畫手动验证通过后，搜索、分类、榜单、详情与章节 HTML 留在同一个应用 WebView 配置及会话下，不再发给按其他线路运行的独立客户端。MYCOMIC 同样把站点会话保留在浏览器中。只允许同源 HTTPS GET；拒绝及再次验证终止，不导出或重放验证令牌。无需将站点 cookie 粘贴到应用。
+- 「书源管理 → 对应书源 → 验证 → 打开站点验证」由用户操作。只在浏览器出现正常作品列表或可识别的明确空结果后返回。页面异步更新时，可点「已完成验证」重新检查；403 及带广告/推荐链接的验证页不当作完成。
+- Windows 本地回归 6 类 74/74，两个 Debug APK 组装成功；Android 15 隔离离线模拟器 5/5，覆盖真实 WebView 的正常列表、明确空结果和验证页判定，以及爱漫画、19 漫画、扑飞、嗶哩的定向用例。Node 22 项与发现桥 203 次通过。
+
+### 未做
+
+- 19 漫画移动、桌面和裸域 HTTPS 请求均未取得 HTTP 响应；扑飞桌面、移动 HTTPS 连接失败，未找到站方已确认的新接口。两源均未验证在线分类、目录或正文。
+- GoDa 由[官方发布页](https://n.telltome.net/)公布主站改为 `m.g-mh.org`。[新站公开搜索](https://m.g-mh.org/s/%E8%B4%A5%E7%8A%AC%E5%A5%B3%E4%B8%BB?page=1)的索引含目标，以及站方类型分类；但 Windows 上新旧均为 Cloudflare 403，发布页明确部分地区线路不支持，故不自动改动默认地址或切换线路。公开索引不等同实际获准读取。
+- MYCOMIC 及嗶哩漫畫有公开分类/榜单索引，后者有目标的详情页。Windows 当前访问仍 403；未使用账号、未代为通过验证，未声称 Android 已在线验证、能读正文或所有源恢复。未升版，也未发布。
+
+### 踩到的坑
+
+- 验证页里可以有真实推荐书卡。仅检查链接或仅检查 HTTP 200 会误报成功；需要检查同源主页面、验证标记和正常列表区域。合法会话不能被「迁移」为可粘贴或可发给其他 HTTP 客户端的凭据。

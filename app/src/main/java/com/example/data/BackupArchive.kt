@@ -3,7 +3,10 @@ package com.example.data
 import com.example.i18n.tr
 
 import android.content.Context
-import android.database.Cursor
+import com.example.transfer.ArchiveRows
+import com.example.transfer.ExportSelection
+import com.example.transfer.PortableArchive
+import com.example.transfer.TransferCategory
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,18 +15,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 /** Portable, streamed user data backup. Auth stores, models and active downloads are excluded. */
 internal object BackupArchive {
     internal val tables = listOf("books", "chapters", "bookmarks", "highlights", "categories",
         "reading_records", "reading_sessions", "favorites", "comic_progress", "comic_chapter_read",
-        "favorite_categories", "god_moments")
-    private val ownedNames = setOf("imports", "epub_images", "docx_images", "fb2_images", "mobi_images",
-        "custom_covers", "epub_covers", "fb2_covers", "mobi_covers", "comic_covers", "download_covers", "god_covers", "sample_comic", "chapter_catalogs")
-    private fun owned(name: String) = name in ownedNames || name.startsWith("comics_") || name.startsWith("restored_") || name.startsWith("custom_poster_") || name.startsWith("custom_background_") || name.startsWith("custom_app_bg_") || name.startsWith("custom_font_")
+        "favorite_categories", "god_moments", "book_categories", "favorite_memberships", "category_preferences")
     internal fun safeSetting(key: String): Boolean = !Regex("(?i)(cookie|token|password|credential|secret|api.?key|pin_|salt|auth)").containsMatchIn(key)
     private val settingTypes = buildMap<String, String> {
         put(PreferencesManager.SHELF_USES_3D_VIEW, "boolean")
@@ -40,70 +38,12 @@ internal object BackupArchive {
         listOf("custom_splash_poster_uri","custom_app_background_uri","custom_font_path","js_source_repo_url","search_history_v1").forEach { put(it,"string") }
     }
     internal fun settingType(key: String) = settingTypes[key] ?: "long".takeIf { Regex("daily_read_time_\\d{4}-\\d{2}-\\d{2}").matches(key) }
-    private fun encode(value:Any?):JSONObject {
-        val type=when(value) { is Boolean -> "boolean"; is Int -> "int"; is Long -> "long"; is Float -> "float"; is Set<*> -> "set"; else -> "string" }
-        return JSONObject().put("type",type).put("value",if(value is Set<*>) org.json.JSONArray(value.toList()) else value)
-    }
-    suspend fun export(context: Context, target: File): File = withContext(Dispatchers.IO) {
-        val db = AppDatabase.getDatabase(context)
-        val stage = File(context.cacheDir, "backup_${UUID.randomUUID()}.rows")
-        val temp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
-        try {
-            target.parentFile?.mkdirs()
-            val root = context.filesDir.canonicalPath
-            val artwork = linkedMapOf<String, File>()
-            db.withTransaction {
-                stage.bufferedWriter().use { out ->
-                    out.appendLine(JSONObject().put("version", 1).put("schema", 12).toString())
-                    for (table in tables) {
-                        db.openHelper.writableDatabase.query("SELECT * FROM `$table`").use { c ->
-                            while (c.moveToNext()) {
-                                currentCoroutineContext().ensureActive()
-                                val row = JSONObject()
-                                for (i in 0 until c.columnCount) row.put(c.getColumnName(i), when(c.getType(i)) {
-                                    Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
-                                    Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
-                                    Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
-                                    Cursor.FIELD_TYPE_STRING -> if (isArtworkColumn(c.getColumnName(i))) {
-                                        archiveArtwork(context.filesDir, c.getString(i), artwork) ?: JSONObject.NULL
-                                    } else c.getString(i).replace(root, "@FILES@")
-                                    else -> error("Unsupported backup column")
-                                })
-                                out.appendLine(JSONObject().put("table", table).put("row", row).toString())
-                            }
-                        }
-                    }
-                }
-            }
-            ZipOutputStream(temp.outputStream().buffered()).use { zip ->
-                var expanded = 0L
-                suspend fun entry(name: String, file: File) {
-                    require(file.length() <= 512L*1024*1024 && expanded + file.length() <= 4L*1024*1024*1024) { tr("备份内容超过容量限制") }
-                    expanded += file.length()
-                    zip.putNextEntry(ZipEntry(name)); file.inputStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) { currentCoroutineContext().ensureActive(); val n = input.read(buffer); if (n < 0) break; zip.write(buffer, 0, n) }
-                    }; zip.closeEntry()
-                }
-                entry("database.rows", stage)
-                val settings = JSONObject()
-                context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE).all
-                    .filterKeys(::safeSetting).forEach { (key, value) -> settings.put(key, encode(if (value is String) value.replace(root, "@FILES@") else value)) }
-                zip.putNextEntry(ZipEntry("settings.json")); zip.write(settings.toString().toByteArray()); zip.closeEntry()
-                artwork.forEach { (path, file) -> entry(path, file) }
-                context.filesDir.listFiles().orEmpty().filter { owned(it.name) && it.name != "custom_covers" }.forEach { dir ->
-                    dir.walkTopDown().filter { it.isFile }.forEach resource@ { file ->
-                        currentCoroutineContext().ensureActive()
-                        require(file.canonicalPath.startsWith(context.filesDir.canonicalPath+File.separator))
-                        if ("/custom_covers/" in file.canonicalPath) return@resource
-                        if (!file.name.endsWith(".part") && !file.name.endsWith(".tmp")) entry("files/" + file.relativeTo(context.filesDir).invariantSeparatorsPath, file)
-                    }
-                }
-            }
-            check(temp.renameTo(target)) { "备份保存失败" }
-            target
-        } finally { stage.delete(); temp.delete() }
-    }
+    // Keep the legacy ZIP envelope for older callers, but share the privacy filter and
+    // reference-based asset selection. Never walk all private book directories.
+    suspend fun export(context: Context, target: File): File =
+        PortableArchive.write(context, target, ExportSelection(TransferCategory.entries.toSet() - TransferCategory.SOURCES),
+            legacy = true) {}
+
     suspend fun restore(context: Context, archive: File): Boolean = withContext(Dispatchers.IO) {
         val stage = File(context.filesDir, "restored_${UUID.randomUUID()}").apply { mkdirs() }
         val artwork = IncomingArtwork(context.filesDir, File(stage, "files"))
@@ -135,11 +75,13 @@ internal object BackupArchive {
             val columnCache=tables.associateWith { table -> db.openHelper.writableDatabase.query("PRAGMA table_info(`$table`)").use { c ->
                 buildMap { while(c.moveToNext()) put(c.getString(1),c.getString(2) to (c.getInt(3)!=0)) }
             } }
+            if (settings.optJSONObject("favorites_protected")?.optBoolean("value") == true)
+                require(PrivacyManager(context).isEnabled()) { tr("请先在接收设备设置隐私 PIN") }
             val editor = context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE).edit()
             context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE).all.keys
-                .filter { safeSetting(it) && settingType(it)!=null }.forEach { editor.remove(it) }
+                .filter { safeSetting(it) && settingType(it)!=null && it != "favorites_protected" }.forEach { editor.remove(it) }
             settings.keys().forEach { key ->
-                if(safeSetting(key)) {
+                if(safeSetting(key) && (key != "favorites_protected" || settings.optJSONObject(key)?.optBoolean("value") == true)) {
                     val expected=settingType(key) ?: return@forEach
                     val item=settings.getJSONObject(key)
                     require(item.getString("type")==expected) { "备份设置类型不符: $key" }
@@ -161,11 +103,12 @@ internal object BackupArchive {
                     }
                 }
             }
+            val categoryRefs = com.example.transfer.ArchiveCategoryReferences()
             db.withTransaction {
                 tables.asReversed().forEach { db.openHelper.writableDatabase.execSQL("DELETE FROM `$it`") }
                 rows.bufferedReader().use { reader ->
                     val header = JSONObject(readBoundedLine(reader) ?: error("缺少备份元数据"))
-                    require(header.getInt("version") == 1 && header.getInt("schema") == 12) { tr("不支持的备份版本") }
+                    require(header.getInt("version") == 1 && header.getInt("schema") in setOf(12, ArchiveRows.SCHEMA)) { tr("不支持的备份版本") }
                     var rowCount = 0
                     while (true) {
                         currentCoroutineContext().ensureActive()
@@ -175,6 +118,9 @@ internal object BackupArchive {
                         val table = item.getString("table")
                         require(table in tables)
                         val row = item.getJSONObject("row")
+                        ArchiveRows.normalizeLegacy(header.getInt("schema"), table, row, rowCount)
+                        if (table == "categories" && row.getInt("isProtected") != 0)
+                            require(PrivacyManager(context).isEnabled()) { tr("请先在接收设备设置隐私 PIN") }
                         if(table=="chapters") require(row.getString("content").length<=256_000) { tr("备份章节超过存储安全限制") }
                         if(table in setOf("reading_records","reading_sessions")) require(row.getLong("durationSeconds")>=0)
                         val columns = columnCache.getValue(table)
@@ -188,14 +134,17 @@ internal object BackupArchive {
                             when (value) {
                                 JSONObject.NULL -> null
                                 is String -> if (isArtworkColumn(name)) artwork.install(value)
-                                    else value.replace("@FILES@", root)
+                                    else if (ArchiveRows.literalColumn(name)) value else value.replace("@FILES@", root)
                                 is Number -> value
                                 else -> error("无效备份字段")
                             }
                         }.toTypedArray()
+                        categoryRefs.accept(table, row)
                         db.openHelper.writableDatabase.execSQL("INSERT INTO `$table` (${names.joinToString { "`$it`" }}) VALUES (${names.joinToString { "?" }})", values)
                     }
                 }
+                categoryRefs.validate()
+                com.example.transfer.repairArchiveCategories(db.openHelper.writableDatabase)
                 for(table in listOf("chapters","bookmarks","highlights")) {
                     val orphan=db.openHelper.writableDatabase.query("SELECT COUNT(*) FROM `$table` x LEFT JOIN books b ON x.bookId=b.id WHERE b.id IS NULL").use { it.moveToFirst(); it.getLong(0) }
                     require(orphan==0L) { tr("备份包含孤立的书籍关联") }

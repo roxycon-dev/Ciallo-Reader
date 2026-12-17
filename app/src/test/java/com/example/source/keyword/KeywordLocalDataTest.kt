@@ -82,6 +82,9 @@ class KeywordLocalDataTest {
         assertEquals(eye.id, index.find("戴眼镜").single().id)
         assertTrue(index.find("博丽灵梦").single().names.any { it.text == "Reimu Hakurei" })
         assertTrue(index.find("鸟山明").single().names.any { it.text == "Akira Toriyama" })
+        val series = index.find("败犬女主").single()
+        assertEquals(series.id, index.find("敗北女角太多了").single().id)
+        assertTrue(KeywordVariants.prioritized(series.names).take(3).any { it.text == "Makeine" })
         assertTrue(index.find("不存在的测试词条").isEmpty())
     }
 

@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import com.example.data.Book
 import com.example.data.BookDao
+import com.example.data.sameShelfMembership
 import com.example.data.validCustomCover
 import com.example.data.Chapter
 import com.example.data.readImportBytes
@@ -72,8 +73,11 @@ object ComicLocalImporter {
     /** Called while ContentMutationGate is held, just before the insert. Never consult favorites. */
     internal suspend fun inheritCustomCover(context: Context, dao: BookDao, book: Book): Book {
         if (!book.isComic || book.sourceId.isNullOrBlank() || book.comicId.isNullOrBlank()) return book
-        val path = dao.downloadedCoverCandidates(book.category, book.sourceId, book.comicId)
-            .distinct().firstNotNullOfOrNull { validCustomCover(context.filesDir, it) } ?: return book
+        val path = dao.downloadedComicChapters(book.sourceId, book.comicId)
+            .filter { it.hasCustomCover && it.sameShelfMembership(book) }
+            .sortedWith(compareByDescending<Book> { it.addedTime }.thenByDescending { it.id })
+            .mapNotNull { it.customCoverUri }.distinct()
+            .firstNotNullOfOrNull { validCustomCover(context.filesDir, it) } ?: return book
         return book.copy(customCoverUri = path)
     }
 
@@ -296,13 +300,13 @@ object ComicLocalImporter {
             val inserted = withContext(NonCancellable) {
                 com.example.data.ContentMutationGate.mutex.lock()
                 try {
-                    bookDao.getBookByFilePath(chapterDir.absolutePath) ?: bookDao.insertBookWithChapters(
-                        inheritCustomCover(context, bookDao, newBook),
+                    bookDao.insertDownloadedChapter(context, newBook,
                         pageFiles.mapIndexed { index, file -> Chapter(bookId=0,chapterOrder=index,title="第 ${index+1} 页",content=file.absolutePath) })
                 } finally { com.example.data.ContentMutationGate.mutex.unlock() }
             }
 
             if (inserted.coverUri == coverFile.absolutePath) pendingCover = null
+            com.example.data.DownloadPlacement.consumed(context, inserted)
             Log.i(TAG, "downloaded chapter ${chapter.title} -> ${pageFiles.size} pages")
             Result.success(inserted)
         } catch (e: CancellationException) {

@@ -432,6 +432,13 @@ fun CacheManagementScreen(
                         .distinct().sumOf { path -> measuredStorageBytes(File(path)) }
                 }
                 if (installAndSystemSize > 0) rows += StorageRow("install", "安装包与系统文件", "应用安装及系统编译文件", installAndSystemSize, 2, false)
+                if (com.example.data.PrivacyManager(context).isEnabled()) {
+                    for (idx in rows.indices) {
+                        val row = rows[idx]
+                        if (row.key in setOf("downloads", "comics", CUSTOM_COVER_ROW))
+                            rows[idx] = row.copy(countLabel = null)
+                    }
+                }
                 rows.forEach { targets[it.key] = targetsFor(it.key) }
             }
         } catch (e: CancellationException) {
@@ -586,7 +593,7 @@ fun CacheManagementScreen(
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            if (row.key == CUSTOM_COVER_ROW) "${row.name} · ${row.countLabel}" else row.name,
+                                            if (row.key == CUSTOM_COVER_ROW && row.countLabel != null) "${row.name} · ${row.countLabel}" else row.name,
                                             fontWeight = FontWeight.SemiBold, fontSize = 15.sp
                                         )
                                         Text(row.desc, fontSize = 12.sp, maxLines = 1,

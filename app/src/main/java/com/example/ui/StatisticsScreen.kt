@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.Book
+import com.example.data.ShelfMembershipAccess
+import com.example.data.PublicationIndex
 import com.example.data.ReadingRecord
 import com.example.data.ReadingSession
 import com.example.ui.wenku.WenkuSheetDialog
@@ -87,6 +89,29 @@ import com.example.ui.adaptive.AdaptiveSpec
 import com.example.ui.design.DesignTokens
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+internal data class VisibleStatistics(
+    val books: List<Book>,
+    val records: List<ReadingRecord>,
+    val sessions: List<ReadingSession>,
+)
+
+/** History is not a PIN surface. Filter before merging by title, resolving remote
+ * covers or computing totals. An online title alone cannot prove a public origin. */
+internal fun publicStatistics(
+    books: List<Book>, records: List<ReadingRecord>, sessions: List<ReadingSession>,
+    categories: List<com.example.data.CategoryEntity>, index: PublicationIndex?, favoritesProtected: Boolean,
+): VisibleStatistics {
+    if (index == null || categories.isEmpty()) return VisibleStatistics(emptyList(), emptyList(), emptyList())
+    val policy = ShelfMembershipAccess(categories)
+    val visible = books.filter { policy.allows(it) && index.allowsLocal(it.id, it.isComic) }
+    val byId = visible.associateBy { it.id }
+    val allowUnattributed = !favoritesProtected && !index.hasPrivateCopies && categories.none { it.isProtected }
+    fun allowed(id: Int?, title: String): Boolean =
+        if (id == null) allowUnattributed else byId[id]?.title == title
+    return VisibleStatistics(visible, records.filter { allowed(it.bookId, it.bookTitle) },
+        sessions.filter { allowed(it.bookId, it.bookTitle) })
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatisticsScreen(
@@ -118,31 +143,40 @@ fun StatisticsScreen(
     plateIncognito: Boolean = true,
     visibleFavorites: List<com.example.data.favorite.FavoriteEntity> = emptyList(),
     plateEligibleIds: kotlinx.coroutines.flow.Flow<Set<Int>>? = null,
+    privacyModel: com.example.MainViewModel? = null,
 ) {
-    val totalReadTimeSeconds by totalReadTimeSecondsFlow.collectAsStateWithLifecycle()
-    val finishedCount = books.count { it.isFinished }
+    val privacy = privacyModel?.privacyModeEnabled?.collectAsState()?.value == true
+    val index = if (privacy) privacyModel?.publicationIndex?.collectAsState()?.value else null
+    val favoritesProtected = privacy && privacyModel?.favoritesProtected?.collectAsState()?.value == true
+    val shown = remember(privacy, books, readingRecords, readingSessions, plateCategories, index, favoritesProtected) {
+        if (privacy) publicStatistics(books, readingRecords, readingSessions, plateCategories, index, favoritesProtected)
+        else VisibleStatistics(books, readingRecords, readingSessions)
+    }
+    val totalReadTimeSeconds = if (privacy) remember(shown.records) { shown.records.sumOf { it.durationSeconds } }
+        else totalReadTimeSecondsFlow.collectAsStateWithLifecycle().value
+    val finishedCount = shown.books.count { it.isFinished }
 
     // Statistics is not an unlock surface. Never expose a private custom image
     // while Room is loading categories or after the shelf has been relocked.
-    val recordShelf = remember(books, plateCategories) {
-        if (books.none { it.hasCustomCover }) books else {
-            val publicNames = publicPlateCategories(plateCategories)
-            books.map { book ->
-                if (book.hasCustomCover && book.category !in publicNames) book.copy(customCoverUri = null) else book
+    val recordShelf = remember(shown.books, plateCategories) {
+        if (shown.books.none { it.hasCustomCover }) shown.books else {
+            val policy = ShelfMembershipAccess(plateCategories)
+            shown.books.map { book ->
+                if (book.hasCustomCover && !policy.allows(book)) book.copy(customCoverUri = null) else book
             }
         }
     }
 
     // Keep custom artwork out of persisted history and remote detail requests.
     // Only an exact, currently visible favorite may override an online record.
-    val shownCovers = remember(visibleFavorites, recordBooks, recordCovers, readingRecords) {
+    val shownCovers = remember(visibleFavorites, recordBooks, recordCovers, shown.records) {
         val artwork = visibleFavorites.mapNotNull { favorite ->
             favorite.customCoverPath?.takeIf { it.isNotBlank() }?.let {
                 (favorite.sourceId to favorite.comicId) to it
             }
         }.toMap()
         if (artwork.isEmpty()) recordCovers else recordCovers.toMutableMap().apply {
-            for (record in readingRecords) {
+            for (record in shown.records) {
                 if (record.bookId != null) continue
                 val work = recordBooks[record.id] ?: continue
                 val id = work.comicId?.takeIf(String::isNotBlank) ?: work.id
@@ -153,18 +187,18 @@ fun StatisticsScreen(
 
     // 已删除书籍的封面补抓
     val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(readingRecords, paneLifecycle) {
+    LaunchedEffect(shown.records, paneLifecycle) {
         paneLifecycle.awaitPaneSelection()
-        onResolveRecordCovers(readingRecords)
+        onResolveRecordCovers(shown.records)
     }
 
-    LaunchedEffect(readingRecords, recordBooks, paneLifecycle) {
+    LaunchedEffect(shown.records, recordBooks, paneLifecycle) {
         paneLifecycle.awaitPaneSelection()
-        onResolveRecordCoverHeaders(readingRecords)
+        onResolveRecordCoverHeaders(shown.records)
     }
 
-    val dailyTotals = remember(readingRecords) {
-        readingRecordsToDailyTotals(readingRecords)
+    val dailyTotals = remember(shown.records) {
+        readingRecordsToDailyTotals(shown.records)
     }
 
     var selectedDate by remember { mutableStateOf<String?>(null) }
@@ -233,8 +267,8 @@ fun StatisticsScreen(
                         Box(Modifier.fillMaxWidth().wenkuPagePart(1)) {
                             PeriodOverviewCard(
                                 dailyTotals = dailyTotals,
-                                books = books,
-                                plateRecords = readingRecords,
+                                books = shown.books,
+                                plateRecords = shown.records,
                                 plateCategories = plateCategories,
                                 plateIncognito = plateIncognito,
                                 plateEligibleIds = plateEligibleIds,
@@ -267,7 +301,7 @@ fun StatisticsScreen(
                         Box(Modifier.fillMaxWidth().wenkuPagePart(3)) {
                             ReadingTrendCard(
                                 dailyTotals = dailyTotals,
-                                sessions = readingSessions
+                                sessions = shown.sessions
                             )
                         }
                     }
@@ -311,8 +345,8 @@ fun StatisticsScreen(
                         // 整个塞进“今天”那一格（表现为“今天读了 197 分钟，但我根本没看”），
                         // 并凭空把书架第一本书当成今天读的书。这是凭空伪造数据，一律删除：
                         // 没有记录就是 0，空状态交给 WeeklyReadingChart 自己呈现。
-                        val recordsByDay = remember(readingRecords, weekDates) {
-                            com.example.ui.components.readingRecordsForDates(readingRecords, weekDates)
+                        val recordsByDay = remember(shown.records, weekDates) {
+                            com.example.ui.components.readingRecordsForDates(shown.records, weekDates)
                         }
                         val minutesList = remember(recordsByDay, weekDates) {
                             weekDates.map { date ->
@@ -360,8 +394,8 @@ fun StatisticsScreen(
         DayDetailSheet(
             date = date,
             totalSeconds = dailyTotals[date] ?: 0L,
-            records = readingRecords.filter { it.dateStr == date }.let { mergeDuplicateReadingRecords(it) },
-            sessions = readingSessions.filter { it.dateStr == date }.sortedBy { it.startTimeMs },
+            records = shown.records.filter { it.dateStr == date }.let { mergeDuplicateReadingRecords(it) },
+            sessions = shown.sessions.filter { it.dateStr == date }.sortedBy { it.startTimeMs },
             recordCovers = shownCovers,
             recordBooks = recordBooks,
             recordCoverHeaders = recordCoverHeaders,

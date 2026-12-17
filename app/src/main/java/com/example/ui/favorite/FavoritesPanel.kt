@@ -137,10 +137,13 @@ fun FavoritesPanel(
     selectedKeys: Set<String> = emptySet(),
     sourceOf: (String) -> com.example.source.BookSource? = { null },
 ) {
-    val filtered = remember(items, selectedCategory) {
-        if (selectedCategory == ALL_FAV_CATEGORY) items
-        else items.filter { it.favorite.categoryName == selectedCategory }
+    val displayed = remember(items, categories) {
+        (listOf(FAV_DEFAULT_CATEGORY) + categories).distinct().filter { name ->
+            name != ALL_FAV_CATEGORY && (name != FAV_DEFAULT_CATEGORY || items.any { it.favorite.inCategory(name) })
+        }
     }
+    val active = selectedCategory.takeIf { it in displayed } ?: displayed.firstOrNull() ?: FAV_DEFAULT_CATEGORY
+    val filtered = remember(items, active) { items.filter { it.favorite.inCategory(active) } }
     val sorted = remember(filtered, sortMode) {
         when (sortMode) {
             FavoriteSort.RECENT_FAVORITE -> filtered.sortedByDescending { it.favorite.favoritedAt }
@@ -161,17 +164,11 @@ fun FavoritesPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            com.example.ui.shelf.CategoryPill(
-                name = ALL_FAV_CATEGORY,
-                selected = selectedCategory == ALL_FAV_CATEGORY,
-                count = items.size,
-                onClick = { onCategorySelected(ALL_FAV_CATEGORY) },
-            )
-            categories.forEach { name ->
+            if (displayed.any { it != FAV_DEFAULT_CATEGORY }) displayed.forEach { name ->
                 com.example.ui.shelf.CategoryPill(
                     name = name,
-                    selected = selectedCategory == name,
-                    count = items.count { it.favorite.categoryName == name },
+                    selected = active == name,
+                    count = items.count { it.favorite.inCategory(name) },
                     onClick = { onCategorySelected(name) },
                     // 「默认」不允许删除/改名：它是收藏的兜底分类
                     onLongClick = { if (name != FAV_DEFAULT_CATEGORY) onCategoryLongPress(name) },

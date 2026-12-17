@@ -102,14 +102,15 @@ internal class ComicAggregateSearch(
                 }
 
                 accept(originals[index].await())
-                // A missing session blocks every query only on explicitly login-gated sites.
-                // An otherwise public source may return different access rules for aliases.
-                fun loginBlocked() = source.capabilities.searchRequiresLogin &&
-                    lastFailure === SourceException.LoginRequired
-                if (!loginBlocked()) {
+                // The transport already retried these requests. A new spelling cannot
+                // clear a site-wide network or verification failure; don't queue up to five
+                // more full timeouts. Valid empty results can still be expanded normally.
+                fun blocked() = (source.capabilities.searchRequiresLogin && lastFailure === SourceException.LoginRequired) ||
+                    (source.capabilities.supportComic && lastFailure is SourceException.NetworkError)
+                if (!blocked()) {
                     for (variant in queues[index]) {
                         accept(request(source, variant))
-                        if (loginBlocked()) break
+                        if (blocked()) break
                     }
                 }
                 publish(loading = false)

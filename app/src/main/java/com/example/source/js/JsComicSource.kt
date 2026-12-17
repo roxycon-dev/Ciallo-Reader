@@ -28,8 +28,11 @@ private val refusalStatus = Regex("""(?i)(?:status(?:\s+code)?|HTTP)[:：=\s]*(4
 private val signInRequired = Regex(
     """(?i)not logged in|login (?:expired|required)|invalid account data|请先(?:在(?:书)?源管理中?)?登录|需要登录|未登录|登录已过期|请重新登录|请确认登录状态"""
 )
+private val verificationBarrier = Regex(
+    """(?i)captcha|cloudflare|verification required|浏览器验证|源站验证|站点验证|需要验证|验证或拦截|站点访问受限"""
+)
 private val accessBarrier = Regex(
-    """(?i)cloudflare|captcha|forbidden|too many requests|verification required|验证或拦截|需要验证|需要年龄验证|站点验证|当前区域禁止访问|需要购买|登录或购买|付费|需要会员"""
+    """(?i)cloudflare|captcha|forbidden|too many requests|verification required|验证或拦截|需要验证|需要年龄验证|站点验证|浏览器验证|源站验证|站点访问受限|当前区域禁止访问|需要购买|登录或购买|付费|需要会员"""
 )
 
 internal fun jsAccessDenied(raw: String): Boolean =
@@ -66,13 +69,28 @@ internal fun friendlyJsSourceError(raw: String): String {
     }
 }
 
-internal fun jsSourceFailure(raw: String): SourceException {
+internal fun jsSourceFailure(raw: String, sourceKey: String? = null): SourceException {
     val status = refusalStatus.find(raw)?.groupValues?.get(1)
     if (status == "401" || status == null && signInRequired.containsMatchIn(raw))
         return SourceException.LoginRequired
+    val verification = status == "403" || status == null && verificationBarrier.containsMatchIn(raw)
+    if (verification && sourceKey in setOf("mycomic", "bilimanga")) {
+        val name = if (sourceKey == "mycomic") "MYCOMIC" else "嗶哩漫畫"
+        val code = if (status == "403") "（HTTP 403）" else ""
+        return SourceException.NetworkError("$name 需要源站验证$code，请在书源管理中点击该源的「验证」后重试")
+    }
+    if (status == "403" && sourceKey == "goda")
+        return SourceException.NetworkError("GoDa 源站拒绝访问（HTTP 403），请稍后重试或选择其他漫画源")
+    if (raw.contains("19漫画两个站点线路均不可用")) {
+        if (raw.contains("无效页面") || raw.contains("JSON.parse") || raw.contains("SyntaxError"))
+            return SourceException.ParseError("19漫画返回了无效页面，请更新书源后重试")
+        return SourceException.NetworkError("19漫画网络连接失败，请稍后重试或切换书源")
+    }
+    if (raw.contains("扑飞接口暂时无法连接"))
+        return SourceException.NetworkError("扑飞漫画网络连接失败，请稍后重试或切换书源")
     val message = friendlyJsSourceError(raw)
-    return if (status != null || message.startsWith("源站返回网页") || message.startsWith("源站返回验证") ||
-        message.startsWith("源站返回空响应") || message.startsWith("网络连接失败") || message.contains("拦截请求"))
+    return if (status != null || verification || message.startsWith("源站返回网页") || message.startsWith("源站返回验证") ||
+        message.startsWith("源站返回空响应") || message.contains("网络连接失败") || message.contains("拦截请求"))
         SourceException.NetworkError(message) else SourceException.ParseError(message)
 }
 
@@ -89,6 +107,7 @@ class JsComicSource(
     private val importedSearch: Boolean = true,
 ) : ComicSource {
 
+    private fun sourceFailure(raw: String) = jsSourceFailure(raw, sourceKey)
     override val id: String get() = "js_$sourceKey"
     val isUserImported: Boolean get() = importedClassName != null
     val supportsImportedLogin: Boolean get() = isUserImported && importedAccount
@@ -97,7 +116,7 @@ class JsComicSource(
         if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
         try {
             val result = callJsWithRetry("typeof src.discoverMetadata === 'function' ? src.discoverMetadata(${q(bookId)}) : src.comic?.loadInfo(${q(bookId)})")
-            if (result?.optBoolean("ok") != true) SourceResult.Error(jsSourceFailure(result?.optString("error") ?: tr("轻量元数据暂时不可用")))
+            if (result?.optBoolean("ok") != true) SourceResult.Error(sourceFailure(result?.optString("error") ?: tr("轻量元数据暂时不可用")))
             else SourceResult.Success(sourceBook(result.optJSONObject("data") ?: JSONObject(), bookId))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { SourceResult.Error(SourceException.Unknown(tr("轻量元数据加载失败"), e)) }
@@ -113,7 +132,7 @@ class JsComicSource(
                 val canResolve = resolveDynamic && !needsSignIn()
                 val result = discoverCall(JSONObject().put("catalogOnly", true).put("resolveDynamic", canResolve))
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("书源目录无响应")))
-                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(jsSourceFailure(result.optString("error")))
+                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(sourceFailure(result.optString("error")))
                 SourceResult.Success(JsDiscoverAdapter.catalog(result.optJSONObject("data") ?: JSONObject()))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SourceResult.Error(SourceException.Unknown("书源目录加载失败：${e.message}", e)) }
@@ -128,7 +147,7 @@ class JsComicSource(
                     .put("feedId", query.feedId).put("categoryId", query.categoryId).put("includeAdult", query.includeAdult)
                     .put("categoryIds", org.json.JSONArray(query.categoryIds)).put("status", query.status)
                 val result = discoverCall(request) ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("书源无响应")))
-                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(jsSourceFailure(result.optString("error")))
+                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(sourceFailure(result.optString("error")))
                 SourceResult.Success(JsDiscoverAdapter.page(result.optJSONObject("data") ?: JSONObject(), id, query))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SourceResult.Error(SourceException.Unknown("发现加载失败：${e.message}", e)) }
@@ -270,7 +289,7 @@ class JsComicSource(
         return try {
             JSONObject(raw).also { result ->
                 if (capabilities.downloadRequiresLogin && !result.optBoolean("ok") &&
-                    jsSourceFailure(result.optString("error")) === SourceException.LoginRequired
+                    sourceFailure(result.optString("error")) === SourceException.LoginRequired
                 ) {
                     synchronized(chapterCacheMonitor) {
                         if (epoch == chapterCacheEpoch) {
@@ -290,8 +309,8 @@ class JsComicSource(
     /** 网络类错误（超时/断连/重置）自动重试一次，源站抽风时大幅提高成功率。 */
     private suspend fun callJsWithRetry(jsCall: String): JSONObject? {
         var result = callJs(jsCall)
-        // These adapters already retry a complete GET through the other transport.
-        if (sourceKey in setOf("pufei", "bilimanga")) return result
+        // These adapters already handle complete GET retries, multiple origins or manual verification.
+        if (sourceKey in setOf("pufei", "bilimanga", "nineteen", "aimanhua", "mycomic")) return result
         val err = result?.optString("error", "") ?: ""
         if (jsAccessDenied(err)) return result
         val retryable = (sourceKey in setOf("copy_manga", "copy_manga_multi_accounts") && result?.optBoolean("ok") == false) ||
@@ -331,12 +350,12 @@ class JsComicSource(
                 }
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
-                    if (jsAccessDenied(err)) return@withContext SourceResult.Error(jsSourceFailure(err))
+                    if (jsAccessDenied(err)) return@withContext SourceResult.Error(sourceFailure(err))
                     // 号码牌直达：源搜索接口报错（部分源对纯数字 ID 无搜索结果甚至报错）时，按 ID 直接加载详情
                     numericIdFallback(keyword)?.let {
                         return@withContext SourceResult.Success(listOf(it))
                     }
-                    return@withContext SourceResult.Error(jsSourceFailure(err))
+                    return@withContext SourceResult.Error(sourceFailure(err))
                 }
                 val comics = JsSourcePayload.requiredArray(obj.optJSONObject("data"), "comics")
                 val books = (0 until comics.length()).mapNotNull { i ->
@@ -436,7 +455,7 @@ class JsComicSource(
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
-                    return@withContext SourceResult.Error(jsSourceFailure(err))
+                    return@withContext SourceResult.Error(sourceFailure(err))
                 }
                 val data = obj.optJSONObject("data") ?: return@withContext SourceResult.Error(
                     SourceException.ParseError(tr("JS 源无数据"))
@@ -505,7 +524,7 @@ class JsComicSource(
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
-                    return@withContext SourceResult.Error(jsSourceFailure(err))
+                    return@withContext SourceResult.Error(sourceFailure(err))
                 }
                 val rawUrls = JsSourcePayload.pages(obj.optJSONObject("data"), isUserImported)
                 if (rawUrls.isEmpty()) {
@@ -651,7 +670,7 @@ class JsComicSource(
                 "(src.comic.onImageLoad ? src.comic.onImageLoad.call(src, ${q(url)}, ${q(pair.first)}, ${q(pair.second)}$nlArg) : null)"
             )
             if (obj?.optBoolean("ok") != true)
-                throw jsSourceFailure(obj?.optString("error") ?: tr("JS 源无响应"))
+                throw sourceFailure(obj?.optString("error") ?: tr("JS 源无响应"))
             obj.optJSONObject("data")
         }
         val headers = LinkedHashMap<String, String>()
@@ -697,48 +716,11 @@ class JsComicSource(
     override suspend fun login(credential: LoginCredential): SourceResult<Boolean> =
         withContext(Dispatchers.IO) {
             try {
-                if (sourceKey == "bilimanga") {
+                if (MyComicBrowserReader.sessionIsBrowserOnly(sourceKey)) {
+                    // Interactive verification never accepts pasted or exported session tokens.
                     val verification = verifyWebsite()
-                    if (verification is SourceResult.Success && verification.data) {
-                        getEngine().setLoggedIn(true)
-                    }
+                    if (verification is SourceResult.Success && verification.data) getEngine().setLoggedIn(true)
                     return@withContext verification
-                }
-                if (sourceKey == "mycomic") {
-                    var supplied = credential.cookie.orEmpty().trim()
-                    if (supplied.isBlank()) {
-                        // Interactive challenges need the real, visible browser. Its cookies and
-                        // UA stay together; a headless session under a different UA is not reusable.
-                        val verification = verifyWebsite()
-                        if (verification is SourceResult.Success && verification.data) {
-                            getEngine().setLoggedIn(true)
-                            return@withContext SourceResult.Success(true)
-                        }
-                        return@withContext verification
-                    }
-                    val clearance = supplied
-                        .ifBlank { credential.cookie.orEmpty() }
-                        .substringAfter("cf_clearance=", supplied)
-                        .substringBefore(';').trim()
-                    if (clearance.isBlank()) {
-                        return@withContext SourceResult.Error(
-                            SourceException.Unknown(
-                                "自动过 Cloudflare 盾失败：请先用浏览器打开 mycomic.com 过盾，" +
-                                    "在 DevTools→Cookies 复制 cf_clearance 值粘贴到 Cookie 输入框"
-                            )
-                        )
-                    }
-                    val cookieResult = callJs(
-                        "src.account.loginWithCookies.validate.call(src, [${q(clearance)}])"
-                    )
-                    if (cookieResult?.optBoolean("ok") == true && cookieResult?.optBoolean("data") == true) {
-                        getEngine().setLoggedIn(true)
-                        invalidateChapterCache()
-                        return@withContext SourceResult.Success(true)
-                    }
-                    return@withContext SourceResult.Error(
-                        SourceException.Unknown(tr("Cloudflare 验证未通过，请更新 cf_clearance 后重试"))
-                    )
                 }
                 val obj = callJs(
                     """src.account && typeof src.account.login === 'function' ? src.account.login.call(src, ${q(credential.username)}, ${q(credential.password)}) : Promise.resolve(false)"""
@@ -870,6 +852,8 @@ class JsComicSource(
         JsComicMetadata.book(data, id, bookId).let { if (isUserImported) it.copy(cover = coverUrl(it.cover.orEmpty())) else it }
 
     private fun mediaHeaders(url: String, headers: Map<String, String>): Map<String, String> {
+        if (!isUserImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey))
+            return headers.filterKeys { !it.equals("Cookie", true) }
         if (!isUserImported) return headers
         val explicit = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
         val cookie = JsCookieJar.mergeHeaders(explicit, JsCookieJar.cookieHeader(context, url, sourceKey))

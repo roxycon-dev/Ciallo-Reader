@@ -66,7 +66,8 @@ class HomeEntryCompatibilityTest {
             }
         }
         compose.onNodeWithText("我的书架").assertExists()
-        compose.onNodeWithText("「书架空空如也」").assertExists()
+        // MascotEmptyState trims the legacy presentation brackets after localization.
+        compose.onNodeWithText("书架空空如也").assertExists()
     }
 
     @Test fun defaultQualityCanComposeCardsAndBottomTabs() {

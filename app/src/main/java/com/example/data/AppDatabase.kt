@@ -2,14 +2,19 @@ package com.example.data
 
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 @Dao
 interface BookDao {
+    @Transaction
     @Query("SELECT * FROM books ORDER BY lastReadTime DESC")
-    fun getAllBooks(): Flow<List<Book>>
+    fun observeBookRows(): Flow<List<CategorizedBook>>
+    fun getAllBooks(): Flow<List<Book>> = observeBookRows().map { it.map(CategorizedBook::materialize) }
 
+    @Transaction
     @Query("SELECT * FROM books")
-    suspend fun getAllBooksSync(): List<Book>
+    suspend fun getAllBooksSyncRows(): List<CategorizedBook>
+    suspend fun getAllBooksSync(): List<Book> = getAllBooksSyncRows().map(CategorizedBook::materialize)
 
     @Query("SELECT sourceId, comicId, COUNT(*) AS chapterCount FROM books WHERE contentType = 'COMIC' GROUP BY sourceId, comicId")
     fun getDownloadedComicCounts(): Flow<List<DownloadedComicCount>>
@@ -17,23 +22,34 @@ interface BookDao {
     @Query("SELECT b.* FROM books b WHERE b.contentType != 'COMIC' AND EXISTS (SELECT 1 FROM chapters c WHERE c.bookId = b.id AND length(c.content) > :limit)")
     suspend fun getBooksWithOversizedChapters(limit: Int): List<Book>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM favorites WHERE sourceId=:source AND comicId=:work)")
+    suspend fun isFavoriteWork(source: String, work: String): Boolean
+
     @Query("SELECT COUNT(*) FROM books")
     suspend fun getBooksCount(): Int
 
     @Query("SELECT COUNT(*) FROM books WHERE filePath = :filePath")
     suspend fun getBookCountByFilePath(filePath: String): Int
 
+    @Transaction
     @Query("SELECT * FROM books WHERE filePath = :filePath LIMIT 1")
-    suspend fun getBookByFilePath(filePath: String): Book?
+    suspend fun getBookByFilePathRows(filePath: String): CategorizedBook?
+    suspend fun getBookByFilePath(filePath: String): Book? = getBookByFilePathRows(filePath)?.materialize()
 
+    @Transaction
     @Query("SELECT * FROM books WHERE sourceId = :sourceId AND comicId = :resourceId LIMIT 1")
-    suspend fun getBookBySourceResource(sourceId: String, resourceId: String): Book?
+    suspend fun getBookBySourceResourceRows(sourceId: String, resourceId: String): CategorizedBook?
+    suspend fun getBookBySourceResource(sourceId: String, resourceId: String): Book? = getBookBySourceResourceRows(sourceId, resourceId)?.materialize()
 
+    @Transaction
     @Query("SELECT * FROM books WHERE sourceId = :sourceId AND comicId = :resourceId ORDER BY id")
-    suspend fun coverArtworkBooks(sourceId: String, resourceId: String): List<Book>
+    suspend fun coverArtworkBooksRows(sourceId: String, resourceId: String): List<CategorizedBook>
+    suspend fun coverArtworkBooks(sourceId: String, resourceId: String): List<Book> = coverArtworkBooksRows(sourceId, resourceId).map(CategorizedBook::materialize)
 
+    @Transaction
     @Query("SELECT * FROM books WHERE contentType = 'COMIC' AND sourceId = :sourceId AND comicId = :comicId")
-    suspend fun downloadedComicChapters(sourceId: String, comicId: String): List<Book>
+    suspend fun downloadedComicChaptersRows(sourceId: String, comicId: String): List<CategorizedBook>
+    suspend fun downloadedComicChapters(sourceId: String, comicId: String): List<Book> = downloadedComicChaptersRows(sourceId, comicId).map(CategorizedBook::materialize)
 
     @Query("""UPDATE books SET comicChapterId = :chapterId, comicChapterIndex = :chapterIndex,
         comicVolume = :volume, comicChapterTitle = :chapterTitle, comicWorkTitle = :workTitle
@@ -41,17 +57,55 @@ interface BookDao {
     suspend fun updateComicCatalog(id: Int, path: String, chapterId: String, chapterIndex: Int,
         volume: String?, chapterTitle: String, workTitle: String)
 
+    @Transaction
     @Query("SELECT * FROM books WHERE id = :id")
-    suspend fun getBookById(id: Int): Book?
+    suspend fun getBookByIdRows(id: Int): CategorizedBook?
+    suspend fun getBookById(id: Int): Book? = getBookByIdRows(id)?.materialize()
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertBook(book: Book): Long
+    @Insert
+    suspend fun insertBookRow(book: Book): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun linkBook(rows: List<BookCategoryLink>)
+
+    @Query("DELETE FROM book_categories WHERE bookId IN (:ids)")
+    suspend fun clearBookLinks(ids: List<Int>)
+
+    @Query("UPDATE books SET category=:name WHERE id IN (:ids)")
+    suspend fun projectBookCategory(ids: List<Int>, name: String)
+
+    @Transaction
+    suspend fun insertBook(book: Book): Long {
+        val id = insertBookRow(book)
+        val groups = book.categoryMemberships ?: if (book.category == DEFAULT_CATEGORY) emptySet()
+            else setOfNotNull(getCategoryByName(book.category))
+        if (groups.isNotEmpty()) setBookGroups(listOf(id.toInt()), groups)
+        return id
+    }
+
+    @Transaction
+    suspend fun setBookGroups(ids: List<Int>, groups: Set<CategoryEntity>) {
+        require(groups.none { it.name == DEFAULT_CATEGORY || it.id <= 0 })
+        val first = groups.minByOrNull { it.id }?.name ?: DEFAULT_CATEGORY
+        for (batch in ids.chunked(500)) {
+            clearBookLinks(batch)
+            if (groups.isNotEmpty()) linkBook(batch.flatMap { id -> groups.map { BookCategoryLink(id, it.id) } })
+            projectBookCategory(batch, first)
+        }
+    }
 
     @Update
     suspend fun updateBook(book: Book)
 
-    @Query("UPDATE books SET category = :category WHERE id = :id AND filePath = :path AND addedTime = :added")
-    suspend fun moveBookCategory(id: Int, path: String, added: Long, category: String): Int
+    @Transaction
+    suspend fun moveBookCategory(id: Int, path: String, added: Long, category: String): Int {
+        val row = getBookById(id)?.takeIf { it.filePath == path && it.addedTime == added } ?: return 0
+        val groups = if (category == DEFAULT_CATEGORY) emptySet() else setOf(getCategoryByName(category) ?: return 0)
+        val targets = if (row.isComic && !row.sourceId.isNullOrBlank() && !row.comicId.isNullOrBlank())
+            downloadedComicChapters(row.sourceId, row.comicId).filter { it.sameShelfMembership(row) }.map { it.id } else listOf(id)
+        setBookGroups(targets, groups)
+        return targets.size
+    }
 
     @Query("SELECT * FROM categories")
     suspend fun coverCategories(): List<CategoryEntity>
@@ -59,8 +113,10 @@ interface BookDao {
     @Query("UPDATE books SET customCoverUri = :path WHERE id IN (:ids)")
     suspend fun setCustomCovers(ids: List<Int>, path: String?): Int
 
+    @Transaction
     @Query("SELECT * FROM books WHERE customCoverUri IS NOT NULL")
-    suspend fun booksWithCustomCover(): List<Book>
+    suspend fun booksWithCustomCoverRows(): List<CategorizedBook>
+    suspend fun booksWithCustomCover(): List<Book> = booksWithCustomCoverRows().map(CategorizedBook::materialize)
 
     @Query("UPDATE books SET customCoverUri = NULL WHERE customCoverUri IS NOT NULL")
     suspend fun clearCustomCovers()
@@ -132,6 +188,17 @@ interface BookDao {
         return book.copy(id = id)
     }
 
+    /** Choose the work, its category links and its custom artwork in one SQLite transaction. */
+    @Transaction
+    suspend fun insertDownloadedChapter(context: android.content.Context, book: Book, chapters: List<Chapter>): Book {
+        val access = DownloadPlacement.access(context)
+        val placed = DownloadPlacement.place(context, this, book, access)
+        val ready = com.example.library.ComicLocalImporter.inheritCustomCover(context, this, placed)
+        val result = getBookByFilePath(ready.filePath) ?: insertBookWithChapters(ready, chapters)
+        if (access != DownloadPlacement.access(context)) throw CategoryDenied()
+        return result
+    }
+
     @Query("DELETE FROM bookmarks WHERE bookId = :bookId")
     suspend fun deleteBookmarksForBook(bookId: Int)
 
@@ -159,11 +226,30 @@ interface BookDao {
     @Query("DELETE FROM highlights WHERE id = :id")
     suspend fun deleteHighlight(id: Int)
 
-    @Query("SELECT * FROM categories ORDER BY id ASC")
+    @Query("SELECT * FROM categories ORDER BY name='默认' DESC, sortOrder, id")
     fun getAllCategories(): Flow<List<CategoryEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertCategory(category: CategoryEntity)
+    @Insert
+    suspend fun insertCategory(category: CategoryEntity): Long
+
+    @Update
+    suspend fun updateCategory(category: CategoryEntity)
+
+    @Query("SELECT * FROM category_preferences")
+    fun observeCategoryPreferences(): Flow<List<CategoryPreferences>>
+
+    @Query("SELECT * FROM category_preferences WHERE board=:board")
+    suspend fun categoryPreferences(board: String): CategoryPreferences?
+
+    @Upsert
+    suspend fun putCategoryPreferences(preferences: CategoryPreferences)
+
+    @Query("SELECT * FROM books WHERE id IN (:ids)")
+    @Transaction
+    suspend fun bookRowsByIds(ids: List<Int>): List<CategorizedBook>
+
+    @Query("SELECT bookId FROM book_categories WHERE categoryId=:id")
+    suspend fun categoryBookIds(id: Int): List<Int>
 
     @Delete
     suspend fun deleteCategory(category: CategoryEntity)
@@ -177,10 +263,6 @@ interface BookDao {
     /** 第七轮第 6.3 条：切换分类密码保护标记（参数名避开 Java 保留字 protected） */
     @Query("UPDATE categories SET isProtected = :isProtected WHERE id = :id")
     suspend fun setCategoryProtected(id: Int, isProtected: Boolean): Int
-
-    /** 第七轮第 6.2 条：删除分类时将其书籍迁回默认分类（防孤儿 category 字符串） */
-    @Query("UPDATE books SET category = :to WHERE category = :from")
-    suspend fun migrateBooksCategory(from: String, to: String)
 
     @Query("SELECT * FROM reading_records WHERE dateStr IN (:dates)")
     suspend fun getReadingRecordsForDates(dates: List<String>): List<ReadingRecord>
@@ -308,8 +390,8 @@ data class AniListTitleEntity(
 )
 
 @Database(
-    entities = [Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
-    version = 18,
+    entities = [BookCategoryLink::class, FavoriteCategoryLink::class, CategoryPreferences::class, Book::class, Chapter::class, Bookmark::class, Highlight::class, CategoryEntity::class, ReadingRecord::class, ReadingSession::class, com.example.download.DownloadTaskEntity::class, AniListTitleEntity::class, com.example.data.favorite.FavoriteEntity::class, com.example.data.favorite.ComicProgressEntity::class, com.example.data.favorite.ChapterReadEntity::class, com.example.data.favorite.FavoriteCategoryEntity::class, com.example.god.GodMomentEntity::class, com.example.transfer.TransferIdentityEntity::class, com.example.transfer.TransferReceiptEntity::class],
+    version = 19,
     exportSchema = true
 )
 @TypeConverters(com.example.download.DownloadTypeConverters::class)
@@ -323,6 +405,8 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_18_19: androidx.room.migration.Migration = CategoryMigration
 
         // A chapter may have several page bookmarks. Never rebuild or rewrite legacy rows:
         // a null source anchor retains their original navigation convention.
@@ -659,7 +743,7 @@ abstract class AppDatabase : RoomDatabase() {
                         LegacyDatabaseMigration(3), LegacyDatabaseMigration(4),
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                         MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19
                     )
                     
                     .addCallback(object : RoomDatabase.Callback() {

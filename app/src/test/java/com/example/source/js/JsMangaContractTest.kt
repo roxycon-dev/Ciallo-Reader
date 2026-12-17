@@ -66,6 +66,25 @@ class JsMangaContractTest {
         assertFalse(jsAccessDenied("Connection reset"))
     }
 
+    @Test fun siteDenialsOfferOnlyRealVerificationEntrypointsAndNoResponseContents() {
+        for (source in listOf("mycomic", "bilimanga")) {
+            val e = jsSourceFailure("HTTP 403 body=do_not_display", source)
+            assertTrue(e is SourceException.NetworkError)
+            assertTrue(e.message!!.contains("「验证」"))
+            assertFalse(e.message!!.contains("do_not_display"))
+            assertTrue(jsAccessDenied("原站需要浏览器验证"))
+            assertTrue(jsSourceFailure("HTTP 429", source).message!!.contains("HTTP 429"))
+        }
+        val goda = jsSourceFailure("Invalid status code: 403", "goda")
+        assertTrue(goda.message!!.contains("HTTP 403"))
+        assertFalse(goda.message!!.contains("验证"))
+        assertTrue(jsSourceFailure("19漫画两个站点线路均不可用：timeout", "nineteen") is SourceException.NetworkError)
+        assertTrue(jsSourceFailure("扑飞接口暂时无法连接，请重试", "pufei") is SourceException.NetworkError)
+        assertTrue(jsSourceFailure("19漫画两个站点线路均不可用：无效页面") is SourceException.ParseError)
+        assertTrue(jsSourceFailure("爱漫画线路暂时不可用：网络连接失败") is SourceException.NetworkError)
+        assertTrue(jsSourceFailure("19漫画站点访问受限，请在源站确认") is SourceException.NetworkError)
+    }
+
     @Test fun galleryAndEpisodicSourcesHaveDifferentEmptyDirectorySemantics() {
         for (key in listOf("nhentai", "ehentai", "hitomi", "wnacg", "import_fixture"))
             assertFalse(key, JsSourcePayload.requiresCatalogue(key))

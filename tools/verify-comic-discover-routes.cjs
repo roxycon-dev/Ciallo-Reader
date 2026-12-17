@@ -273,8 +273,18 @@ async function randomIsNotCurated() {
     assert.deepEqual((await request(grouped,{feedId:'recommend'})).entries.map(e=>e.id),['pick']);
 }
 async function localCatalogues() {
+    // Keep the old new/finished identifiers vacant. Only the real editor-picked
+    // slot can supply recommended works, independently of the two charts.
+    const ai = nativeRanks(named('aimanhua',['最新更新','','','编辑推荐']),['hot-人气榜','week-周读榜']);
+    ai.explore[1] = ai.explore[2] = null;
+    assert.deepEqual((await directory(ai)).feeds.map(f=>f.label).sort(), ['最新更新','编辑推荐','人气榜','周读榜'].sort());
+    for (const index of [1,2]) assert.equal((await request(ai,{feedId:'explore:'+index})).supported,false);
+    assert.equal((await request(ai)).entries[0].id,'最新更新');
+    assert.equal((await request(ai,{feedId:'recommend'})).entries[0].id,'编辑推荐');
+    assert.equal((await ranking(ai,'热门')).entries[0].id,'hot');
+    assert.equal((await request(ai,{feedId:'ranking:week'})).entries[0].id,'week');
     for (const [key,labels] of Object.entries({
-        aimanhua:['最新更新','新作上架','完结'], bilimanga:['最新更新','点击周榜'],
+        bilimanga:['最新更新','点击周榜'],
         nineteen:['最新更新','热门','完结'], xipi:['最新更新','热门','新作','完结'],
         pufei:['点击总榜'], vomic:['vomic 账号','vomic 最新更新']
     })) {
@@ -291,7 +301,6 @@ async function localCatalogues() {
             assert.equal(chart.entries[0].id,key==='pufei'?'点击总榜':'点击周榜');
             assert.equal(chart.entries[0].clicks,undefined);
         }
-        if (key === 'aimanhua') assert.equal((await ranking(src,'热门')).supported,false);
         if (key !== 'vomic') assert.equal((await request(src,{feedId:'recommend'})).supported,false);
         for (const feed of (await directory(src)).feeds) {
             const page = await request(src,{feedId:feed.id});

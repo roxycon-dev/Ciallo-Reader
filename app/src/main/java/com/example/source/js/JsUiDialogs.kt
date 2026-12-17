@@ -151,11 +151,12 @@ suspend fun awaitJsInputDialog(
     }
 }
 
-internal fun createWebsiteVerificationDialog(activity: Activity, browser: WebView): AlertDialog {
+internal fun createWebsiteVerificationDialog(activity: Activity, browser: WebView, allowFinish: Boolean = false): AlertDialog {
     browser.isFocusableInTouchMode = true
     return AlertDialog.Builder(activity)
         .setTitle(tr("站点验证"))
         .setView(browser)
+        .apply { if (allowFinish) setPositiveButton(tr("已完成验证"), null) }
         .setNegativeButton(tr("取消"), null)
         .create().apply {
             setOnShowListener {
@@ -173,10 +174,34 @@ internal fun createWebsiteVerificationDialog(activity: Activity, browser: WebVie
         }
 }
 
-/** A user-operated site verification, with cookies kept in the app's browser jar. */
+/** A 200 interstitial with recommendation links isn't evidence of access. Only examine visible-page DOM markers. */
+internal fun websiteVerificationProbe(host: String): String {
+    val usable = when (host) {
+        "www.bilimanga.net" -> """
+            (/^\/(?:search|detail)\//.test(path)) &&
+                pick('a.book-layout[href*="/detail/"], #bookDetailWrapper .book-title, .page-book-detail .book-title, .empty-results:not([hidden]), .no-result:not([hidden])')
+        """.trimIndent()
+        "mycomic.com" -> """(/^\/cn\/comics(?:\/|$)/.test(path)) && pick('a[href*="/cn/comics/"]')"""
+        "xbookcn.app" -> """pick('a[href*="/book/"], article.reading-text, #search-books')"""
+        else -> """pick('a[href^="/g/"], div.gallery')"""
+    }
+    return """
+        (() => {
+            const path=location.pathname, title=document.title || "", pick=q=>!!document.querySelector(q);
+            if (/Just a moment|Attention Required|Access Denied|Forbidden|搜尋驗證|搜索验证/i.test(title) ||
+                pick('#challenge-form,.cf-browser-verification,.aui-ver-form,input[name="search_challenge"]')) return false;
+            return Boolean($usable);
+        })()
+    """.trimIndent()
+}
+
+/** A user-operated site verification; supported comics keep their session in the WebView profile. */
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = withContext(Dispatchers.Main) {
-    require(android.net.Uri.parse(url).host in setOf("mycomic.com", "nhentai.net", "www.bilimanga.net", "xbookcn.app"))
+    val host = android.net.Uri.parse(url).host.orEmpty()
+    require(host in setOf("mycomic.com", "nhentai.net", "www.bilimanga.net", "xbookcn.app") &&
+        MyComicBrowserReader.matchesOrigin(url, host))
+    val browserOnly = host == "mycomic.com" || host == "www.bilimanga.net"
     val activity = JsActivityTracker.currentActivity()
         ?: throw IllegalStateException(tr("请回到应用后打开站点验证"))
     suspendCancellableCoroutine { continuation ->
@@ -189,16 +214,34 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.userAgentString = userAgent
         }
+        if (browserOnly) cookies.setAcceptThirdPartyCookies(browser, false)
         var mainPageOk = false
-        val dialog = createWebsiteVerificationDialog(activity, browser)
-        fun complete(success: Boolean) {
+        var navigation = 0
+        var finishedUrl: String? = null
+        val dialog = createWebsiteVerificationDialog(activity, browser, allowFinish = browserOnly)
+        fun complete() {
             if (!continuation.isActive) return
-            if (success) {
-                cookies.flush()
-                CfWebViewSolver.syncToJsCookieJar(activity, url)
-            }
-            continuation.resume(success)
+            cookies.flush()
+            if (!browserOnly) CfWebViewSolver.syncToJsCookieJar(activity, url)
+            continuation.resume(true)
             dialog.dismiss()
+        }
+        fun inspect(manual: Boolean = false) {
+            val loaded = finishedUrl
+            fun incomplete() {
+                if (manual && continuation.isActive) android.widget.Toast.makeText(activity,
+                    tr("还未打开正常页面，请先在网页内完成验证"), android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if (loaded.isNullOrBlank() || !mainPageOk || browser.url != loaded ||
+                !MyComicBrowserReader.matchesOrigin(loaded, host)) {
+                incomplete()
+                return
+            }
+            val currentNavigation = navigation
+            browser.evaluateJavascript(websiteVerificationProbe(host)) { value ->
+                if (currentNavigation != navigation || !mainPageOk || browser.url != loaded) return@evaluateJavascript
+                if (value == "true") complete() else incomplete()
+            }
         }
         browser.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -206,24 +249,22 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
                 if (!request.isForMainFrame) {
                     return destination.scheme != "https" && destination.toString() != "about:blank"
                 }
-                return destination.scheme != "https" || destination.host != android.net.Uri.parse(url).host
+                return !MyComicBrowserReader.matchesOrigin(destination.toString(), host)
             }
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                mainPageOk = true
+                mainPageOk = MyComicBrowserReader.matchesOrigin(url.orEmpty(), host)
+                navigation++
+                finishedUrl = null
             }
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 if (request.isForMainFrame) mainPageOk = false
             }
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame) mainPageOk = false
+            }
             override fun onPageFinished(view: WebView, currentUrl: String?) {
-                if (!mainPageOk || android.net.Uri.parse(currentUrl.orEmpty()).host != android.net.Uri.parse(url).host) return
-                val selector = when (android.net.Uri.parse(url).host) {
-                    "www.bilimanga.net" -> "a[href*=\"/detail/\"]"
-                    "xbookcn.app" -> "a[href*=\"/book/\"],article.reading-text,#search-books"
-                    else -> "a[href*=\"/cn/comics/\"],a[href^=\"/g/\"],div.gallery"
-                }
-                view.evaluateJavascript("Boolean(document.querySelector('$selector'))") { value ->
-                    if (value == "true") complete(true)
-                }
+                finishedUrl = currentUrl
+                inspect()
             }
         }
         dialog.setOnDismissListener {
@@ -233,6 +274,7 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
         }
         continuation.invokeOnCancellation { dialog.dismissAfterCancellation() }
         dialog.show()
+        if (browserOnly) dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { inspect(manual = true) }
         browser.loadUrl(url)
     }
 }

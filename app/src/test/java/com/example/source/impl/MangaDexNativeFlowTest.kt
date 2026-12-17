@@ -174,6 +174,49 @@ class MangaDexNativeFlowTest {
         assertEquals(3, requests.size)
     }
 
+    @Test fun plainHtmlRevalidatesOnlyTheSameApiAndAcceptsMislabeledJson() = runBlocking {
+        val src = source { request ->
+            assertEquals("api.mangadex.org", request.url.host)
+            assertEquals("application/json", request.header("Accept"))
+            if (request.header("Cache-Control") == null) Reply("<html><title>MangaDex</title></html>", 200, "text/html")
+            else Reply("""{"data":[$book]}""", 200, "text/html")
+        }
+        assertEquals("画室", src.search("原词").getOrNull()!!.single().title)
+        assertEquals(2, requests.size)
+        assertEquals(requests[0].url, requests[1].url)
+        assertEquals("原词", requests.single { it.header("Cache-Control") == "no-cache" }.url.queryParameter("title"))
+    }
+
+    @Test fun validEmptyIsFinalAndRejectedOrMalformedApiResponsesCannotBecomeEmpty() = runBlocking {
+        val empty = source { Reply("""{"data":[]}""") }
+        assertTrue(empty.search("没有").getOrNull()!!.isEmpty())
+        val rejected = listOf(Reply("", 403), Reply("", 429), Reply("", 302),
+            Reply("<html><form>captcha</form></html>"), Reply("""{"data":[{}]}"""),
+            Reply("""{"result":"error","data":[]}"""))
+        rejected.forEach { reply ->
+            val src = source { reply }
+            assertTrue(src.search("原词") is SourceResult.Error)
+        }
+        assertEquals(1 + rejected.size, requests.size)
+        assertTrue(requests.all { it.url.host == "api.mangadex.org" })
+    }
+
+    @Test fun failedTagDirectoryCanRecoverWithoutCachingAnEmptyOrMalformedList() = runBlocking {
+        val tag = "391b0423-d847-456f-aff0-8b0cfc03066b"
+        val src = source {
+            when (requests.size) {
+                1 -> Reply("{}", 403)
+                2 -> Reply("""{"data":[{"id":"bad","attributes":{"name":{"en":"bad"}}}]}""")
+                else -> Reply("""{"data":[{"id":"$tag","attributes":{"name":{"en":"Adventure"}}}]}""")
+            }
+        }
+        assertTrue(src.discoverCatalog(false).getOrNull()!!.dynamicCategories)
+        assertTrue(src.discoverCatalog(true) is SourceResult.Error)
+        assertEquals("md:tag:$tag", src.discoverCatalog(true).getOrNull()!!.categories.single().id)
+        assertFalse(src.discoverCatalog(true).getOrNull()!!.dynamicCategories)
+        assertEquals(3, requests.size)
+    }
+
     @Test fun legacyCataloguesUseOnlyTheSelectedWorkAndResolveLazyPages() = runBlocking {
         val src = source { request ->
             when (request.url.encodedPath) {
@@ -188,6 +231,13 @@ class MangaDexNativeFlowTest {
         assertEquals("read/fixture/en/1", chapter.id)
         assertEquals(listOf("https://images.example/chapter/a.png", "https://images.example/chapter/b.png"),
             src.getChapterImages(chapter.id).getOrNull())
+    }
+
+    @Test fun malformedDiscoveryRowsAreNotConfirmedEmptyAndEmptyWarningsAreNotErrors() = runBlocking {
+        val query = DiscoverQuery(DiscoverDimension.RANKING, "热门")
+        assertTrue(source { Reply("""{"data":[{"id":"bad"}]}""") }.discover(query) is SourceResult.Error)
+        assertTrue(source { Reply("""{"result":"ok","errors":[],"data":[]}""") }.discover(query)
+            .getOrNull()!!.entries.isEmpty())
     }
 
     @Test fun staleFeedsAndTagsNeverFallBackToAnUnrelatedList() = runBlocking {

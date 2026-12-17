@@ -71,6 +71,35 @@ class CustomCoverRepositoryTest {
 
     private suspend fun get(id: Int) = checkNotNull(dao.getBookById(id))
 
+    @Test fun secondaryLockSeparatesGroupsAndRevokesAStaleResetWithoutChangingThePrimary() = runBlocking {
+        val open = CategoryEntity(3, "public")
+        val secondary = CategoryEntity(4, "secondary", true)
+        dao.insertCategory(open)
+        dao.insertCategory(secondary)
+        create(1, open.name)
+        create(2, open.name)
+        dao.setBookGroups(listOf(2), setOf(open, secondary))
+        val public = CoverTarget.Shelf(get(1))
+        val locked = CoverTarget.Shelf(get(2))
+        assertEquals(public.book.category, locked.book.category)
+        assertNull(covers.inspect(locked))
+        assertEquals(listOf(1), covers.inspect(public)!!.chapters.map { it.id })
+        covers.save(public, jpeg)
+        assertNull(get(2).customCoverUri)
+        val undo = covers.reset(public)
+        dao.setBookGroups(listOf(1), setOf(open, secondary))
+        assertFalse(covers.undo(undo))
+        grants = grants.copy(unlockedCategoryIds = setOf(secondary.id))
+        assertFalse(covers.undo(undo))
+        assertNull(covers.inspect(public))
+        assertEquals(setOf(1, 2), covers.inspect(locked)!!.chapters.map { it.id }.toSet())
+        val updated = covers.save(locked, jpeg)
+        assertEquals(updated, get(1).customCoverUri)
+        grants = grants.copy(unlockedCategoryIds = emptySet())
+        assertTrue(runCatching { covers.reset(locked) }.isFailure)
+        assertTrue(runCatching { covers.clearAll() }.isFailure)
+    }
+
     @Test fun localCoversEditOnlyTheSelectedBookAndNeverOverwriteTheOriginal() = runBlocking {
         val novel = CoverTarget.Shelf(create(1, comic = false))
         val localComic = CoverTarget.Shelf(create(2, source = null))

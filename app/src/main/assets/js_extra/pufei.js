@@ -48,12 +48,18 @@ class Pufei extends ComicSource {
 
     async json(url) {
         const r = await this.request(url, this.headers);
-        if (!r || r.status !== 200) throw new Error("扑飞接口暂时无法连接，请重试");
+        if (!r) throw new Error("扑飞接口暂时无法连接，请重试");
+        if (r.status !== 200) throw new Error("扑飞接口 HTTP " + r.status + "，请稍后重试");
         if (typeof r.body !== "string" || !r.body.trim()) throw new Error("扑飞接口返回空响应，请重试");
         let text = r.body.trim();
-        if (text.startsWith("pufei(")) text = text.slice(6, text.lastIndexOf(")"));
+        if (text.startsWith("pufei(")) {
+            if (!/\)\s*;?\s*$/.test(text)) throw new Error("扑飞接口返回了不完整的列表");
+            text = text.slice(6, text.lastIndexOf(")"));
+        }
         const data = JSON.parse(text);
-        if (data.code !== 1 || !Array.isArray(data.data)) throw new Error(data.msg || "扑飞接口未返回列表");
+        if (data?.code !== 1 || !Array.isArray(data.data)) throw new Error("扑飞接口未返回列表");
+        if (data.data.length && !data.data.some(item => item && item.url && item.name))
+            throw new Error("扑飞接口返回的作品列表格式已变化");
         return data.data;
     }
 
@@ -77,11 +83,21 @@ class Pufei extends ComicSource {
     }
 
     category = {title:"扑飞分类",parts:[{name:"全部分类",type:"dynamic",loader:async()=>{
-        const doc=new HtmlDocument(await this.html(this.baseUrl+'/category'));
-        try{return doc.querySelectorAll('a[href]').map(a=>({label:a.text.trim(),href:a.attributes.href||''}))
-            .filter(a=>/^\/category\/(tags|list)\/\d+$/.test(a.href))
-            .map(a=>({label:a.label,target:{page:'category',attributes:{category:a.label,param:a.href}}}));
-        }finally{doc.dispose()}
+        const html = await this.html(this.baseUrl + "/category");
+        if (!html) throw new Error("扑飞接口暂时无法连接，请重试");
+        const doc = new HtmlDocument(html);
+        try {
+            const rows = [], seen = new Set();
+            for (const a of doc.querySelectorAll("a[href]")) {
+                const label = a.text.trim();
+                const param = String(a.attributes.href || "").replace(/^https:\/\/(?:m|www)\.pufeimh\.com/, "").replace(/\/$/, "");
+                if (!label || !/^\/category\/(tags|list)\/\d+$/.test(param) || seen.has(param)) continue;
+                seen.add(param);
+                rows.push({label, target:{page:"category", attributes:{category:label, param}}});
+            }
+            if (!rows.length) throw new Error("扑飞漫画未返回源站分类，请稍后刷新");
+            return rows;
+        } finally { doc.dispose(); }
     }}]};
     categoryComics={load:async(category,param,options,page)=>{
         const route=String(param||'').match(/^\/category\/(tags|list)\/(\d+)$/);
@@ -199,6 +215,8 @@ class Pufei extends ComicSource {
                 const complete = rows.length < 300;
                 if (comics.length || complete || p === 16) {
                     this.saveData(cacheKey, { at: Date.now(), items, complete });
+                    if (!comics.length && !complete)
+                        throw new Error("扑飞索引尚未搜完，请使用更完整的作品名或其他书源");
                     return { comics, maxPage: 1 };
                 }
             }
@@ -232,7 +250,9 @@ class Pufei extends ComicSource {
             /<title[^>]*>\s*(?:Just a moment|Access denied|Forbidden)|\/cdn-cgi\/challenge-platform\//i
                 .test(String(response.body || "").slice(0,32768)));
         if (blocked) {
-            const error = new Error("扑飞站点访问受限，请在源站确认");
+            const status = String(response.status || "").match(/^(401|403|407|429|451)$/) ||
+                String(response.error || "").match(/HTTP (401|403|407|429|451)/);
+            const error = new Error("扑飞站点访问受限" + (status ? "（HTTP " + status[1] + "）" : "") + "，请在源站确认");
             error.accessDenied = true;
             throw error;
         }

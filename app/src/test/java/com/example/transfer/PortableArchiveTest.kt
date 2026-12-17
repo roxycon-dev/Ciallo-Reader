@@ -409,6 +409,168 @@ class PortableArchiveTest {
         ArchiveImporter.import(context,archive,ImportMode.MERGE){}
         assertFalse(context.getSharedPreferences("comic_reader_store",0).contains("book_cfg_$id"))
     }
+    private suspend fun categorizedWork(): Int {
+        val id = book(title = "同作", category = "同名")
+        val sql = db.openHelper.writableDatabase
+        db.favoriteDao().insertFavorite(com.example.data.favorite.FavoriteEntity(
+            sourceId = "source", comicId = "work", title = "同作", categoryName = "同名"))
+        // Deliberately collide numeric keys and names across boards.
+        for (table in listOf("book_categories", "favorite_memberships", "categories",
+                "favorite_categories", "category_preferences")) sql.execSQL("DELETE FROM $table")
+        sql.execSQL("UPDATE books SET sourceId='source',comicId='work',category='同名',scrollOffset=37,lastReadTime=500 WHERE id=?", arrayOf(id))
+        sql.execSQL("UPDATE favorites SET categoryName='同名'")
+        sql.execSQL("INSERT INTO categories(id,name,isProtected,sortOrder,sortMode,descending) VALUES(41,'同名',0,4,'TITLE',1),(42,'书架|@FILES@',0,7,'',0)")
+        sql.execSQL("INSERT INTO favorite_categories(id,name,sortOrder,createdAt) VALUES(41,'同名',5,2),(42,'收藏|@FILES@',6,3)")
+        sql.execSQL("INSERT INTO book_categories VALUES(?,41),(?,42)", arrayOf(id,id))
+        sql.execSQL("INSERT INTO favorite_memberships VALUES('source','work',41),('source','work',42)")
+        sql.execSQL("INSERT INTO category_preferences VALUES('SHELF',42,41,0,1),('FAVORITES',41,42,1,0)")
+        return id
+    }
+
+    private fun attachedNames(favorite: Boolean): Set<String> {
+        val query = if (favorite) "SELECT c.name FROM favorite_memberships m JOIN favorite_categories c ON c.id=m.categoryId"
+            else "SELECT c.name FROM book_categories m JOIN categories c ON c.id=m.categoryId"
+        return db.openHelper.writableDatabase.query(query).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+    }
+
+    @Test fun categoryIdsRemapPerBoardWithOneProgressAndUndoSnapshot() = runBlocking {
+        val original = categorizedWork()
+        val sql = db.openHelper.writableDatabase
+        val archive = PortableArchive.export(context, file(), ExportSelection()) {}
+        sql.execSQL("UPDATE categories SET name='本机' WHERE id=42")
+        sql.execSQL("UPDATE category_preferences SET showTabs=1 WHERE board='SHELF'")
+        ArchiveImporter.import(context, archive, ImportMode.REPLACE) {}
+        val restored = db.bookDao().getAllBooksSync().single()
+        assertNotEquals(original, restored.id)
+        assertEquals(37, restored.scrollOffset)
+        assertEquals(setOf("同名","书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("同名","收藏|@FILES@"), attachedNames(true))
+        val shelf = ArchiveRows.all(sql, "category_preferences", "board='SHELF'").single()
+        val favorites = ArchiveRows.all(sql, "category_preferences", "board='FAVORITES'").single()
+        assertEquals(0, shelf.getInt("showTabs"))
+        assertEquals(0, favorites.getInt("showCounts"))
+        val shelfCategory = ArchiveRows.all(sql,"categories","name='同名'").single()
+        assertEquals("TITLE", shelfCategory.getString("sortMode"))
+        assertEquals(1, shelfCategory.getInt("descending"))
+        assertEquals(shelfCategory.getInt("id"), shelf.getInt("activeId"))
+        assertEquals(ArchiveRows.all(sql,"favorite_categories","name='收藏|@FILES@'").single().getInt("id"),
+            favorites.getInt("activeId"))
+        ImportJournal.activateUndo(context)
+        ImportJournal.recover(context, sql)
+        assertEquals(setOf("同名","本机"), attachedNames(false))
+        assertEquals(1, ArchiveRows.all(sql,"category_preferences","board='SHELF'").single().getInt("showTabs"))
+        // Merge the same package into the pre-replacement state. The local 42 now
+        // denotes a different category; do not overwrite it or fork the book.
+        sql.execSQL("UPDATE books SET lastReadTime=10,scrollOffset=1")
+        ArchiveImporter.import(context, archive, ImportMode.MERGE) {}
+        assertEquals(setOf("同名","本机","书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("同名","收藏|@FILES@"), attachedNames(true))
+        assertEquals(37, db.bookDao().getAllBooksSync().single().scrollOffset)
+        assertEquals(1, ArchiveRows.all(sql,"category_preferences","board='SHELF'").single().getInt("showTabs"))
+    }
+
+    @Test fun legacySingleNamesSeedIndependentMembershipsAndUndoAfterUpgrade() = runBlocking {
+        categorizedWork()
+        val sql = db.openHelper.writableDatabase
+        val old = file()
+        val snapshot = file()
+        rewrite(BackupArchive.export(context, file()), old) { name, bytes ->
+            if (name != "database.rows") bytes else {
+                val rows = bytes.toString(Charsets.UTF_8).lineSequence().filter(String::isNotBlank).drop(1)
+                    .map(::JSONObject).filter { it.getString("table") !in ArchiveRows.relationTables }.map { envelope ->
+                        val row = envelope.getJSONObject("row")
+                        when (envelope.getString("table")) {
+                            "categories" -> { row.remove("sortOrder"); row.remove("sortMode"); row.remove("descending") }
+                            "favorite_categories" -> { row.remove("id"); row.remove("sortMode"); row.remove("descending") }
+                            "books" -> row.put("category","书架|@FILES@")
+                            "favorites" -> row.put("categoryName","收藏|@FILES@")
+                        }
+                        envelope.toString()
+                    }.joinToString("\n", postfix = "\n")
+                snapshot.writeText(rows)
+                (JSONObject().put("version",1).put("schema",12).toString()+"\n"+rows).toByteArray()
+            }
+        }
+        assertTrue(BackupArchive.restore(context, old))
+        assertEquals(setOf("书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("收藏|@FILES@"), attachedNames(true))
+        ArchiveImporter.import(context, old, ImportMode.REPLACE) {}
+        assertEquals(setOf("书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("收藏|@FILES@"), attachedNames(true))
+        // The pre-migration transfer envelope used the same rows but schema 13
+        // and a manifest. Verify its checksums before exercising the merge path.
+        val wire = file()
+        val payloads = linkedMapOf(
+            "database.rows" to (JSONObject().put("version", 2).put("schema", 13).toString() + "\n" + snapshot.readText()).toByteArray(),
+            "settings.json" to "{}".toByteArray(),
+        )
+        val counts = snapshot.readLines().groupingBy { JSONObject(it).getString("table") }.eachCount()
+        val entries = org.json.JSONArray()
+        payloads.forEach { (path, bytes) ->
+            entries.put(JSONObject().put("path", path).put("size", bytes.size).put("sha256", sha256(bytes)))
+        }
+        val manifest = JSONObject().put("format","ciallo-transfer").put("version",2).put("schema",13)
+            .put("packageId",UUID.randomUUID().toString()).put("entries",entries).put("counts",JSONObject(counts))
+            .put("categories",org.json.JSONArray(listOf("BOOKS","FAVORITES")))
+            .put("expandedBytes",payloads.values.sumOf { it.size })
+        payloads["manifest.json"] = manifest.toString().toByteArray()
+        ZipOutputStream(wire.outputStream()).use { zip ->
+            payloads.forEach { (path, bytes) -> zip.putNextEntry(ZipEntry(path)); zip.write(bytes); zip.closeEntry() }
+        }
+        sql.execSQL("DELETE FROM book_categories")
+        sql.execSQL("DELETE FROM favorite_memberships")
+        sql.execSQL("UPDATE books SET category='默认'")
+        sql.execSQL("UPDATE favorites SET categoryName='默认'")
+        ArchiveImporter.import(context, wire, ImportMode.MERGE) {}
+        assertEquals(setOf("书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("收藏|@FILES@"), attachedNames(true))
+        db.runInTransaction(Runnable { ArchiveRows.restoreSnapshot(sql, snapshot) })
+        assertEquals(setOf("书架|@FILES@"), attachedNames(false))
+        assertEquals(setOf("收藏|@FILES@"), attachedNames(true))
+    }
+
+    @Test fun secondaryLockOmitsWholeWorkItsFavoriteAndHistoryFromEveryExport() = runBlocking {
+        val id = categorizedWork()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("UPDATE categories SET isProtected=1 WHERE id=42")
+        sql.execSQL("UPDATE books SET contentType='COMIC',comicChapterId='a'")
+        val sibling = book("另一章", "另一段")
+        sql.execSQL("UPDATE books SET contentType='COMIC',comicChapterId='b',sourceId='source',comicId='work' WHERE id=?",arrayOf(sibling))
+        sql.execSQL("INSERT INTO reading_records(bookId,bookTitle,dateStr,durationSeconds) VALUES(?,'同作','2026-01-01',60),(NULL,'同作','2026-01-01',60)", arrayOf(id))
+        db.favoriteDao().upsertChapterStates(listOf(ChapterReadEntity("source","work","a",bookmarked=true)))
+        db.godMomentDao().insert(com.example.god.GodMomentEntity(bookId="local_$sibling", chapterId=sibling.toString(),
+            title="受保护的神回"))
+        val estimate = PortableArchive.estimate(context, ExportSelection())
+        assertEquals(0, estimate.books)
+        assertEquals(0, estimate.favorites)
+        for (archive in listOf(PortableArchive.export(context, file(), ExportSelection()) {}, BackupArchive.export(context, file()))) {
+            val extracted = PortableArchive.extract(context, archive)
+            try {
+                for (name in listOf("books","chapters","favorites","book_categories","favorite_memberships",
+                        "comic_chapter_read","reading_records","god_moments")) assertNull(extracted.preview.counts[name])
+                assertFalse(File(extracted.directory, "database.rows").readText().contains("书架|@FILES@"))
+            } finally { extracted.directory.deleteRecursively() }
+        }
+        val unlocked = PortableArchive.export(context, file(), ExportSelection(protectedAuthorized=true)) {}
+        val preview = PortableArchive.inspect(context, unlocked)
+        assertTrue(preview.containsProtected)
+        assertEquals(2, preview.counts["books"])
+        assertEquals(2, preview.counts["book_categories"])
+    }
+
+    @Test fun shelfOnlyReplacementPreservesFavoriteMembershipsAndPreferences() = runBlocking {
+        categorizedWork()
+        val sql = db.openHelper.writableDatabase
+        val archive = PortableArchive.export(context, file(), ExportSelection(setOf(TransferCategory.BOOKS))) {}
+        sql.execSQL("UPDATE favorite_categories SET name='保留本机收藏' WHERE id=42")
+        ArchiveImporter.import(context, archive, ImportMode.REPLACE) {}
+        assertEquals(setOf("同名","保留本机收藏"), attachedNames(true))
+        assertEquals(42, ArchiveRows.all(sql,"category_preferences","board='FAVORITES'").single().getInt("activeId"))
+        assertEquals(setOf("同名","书架|@FILES@"), attachedNames(false))
+    }
+
     private suspend fun assertFails(action:suspend()->Unit) {
         var failed=false;try{action()}catch(_:Exception){failed=true};assertTrue("Expected validation failure",failed)
     }

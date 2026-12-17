@@ -45,15 +45,28 @@ internal object ArchiveImporter {
             val bodyFingerprint=BookBodyFingerprint(context)
             fun online(book:JSONObject)=book.stringOrNull("sourceId")!=null && book.stringOrNull("comicId")!=null
             val total=preview.counts.values.sum().toLong(); var completed=0L
-            ImportJournal.prepare(context,sql,stage.name,mode==ImportMode.REPLACE); prepared=true
             // No cancellation across the commit boundary: a cancellation is observed before it, or after a complete commit.
             withContext(NonCancellable) {
                 db.withTransaction {
+                    // Journal the same snapshot the import mutates, including both membership tables.
+                    ImportJournal.prepare(context,sql,stage.name,mode==ImportMode.REPLACE)
+                    prepared = true
+                    val chosen = preview.categories
+                    val shelfChosen = TransferCategory.BOOKS in chosen
+                    val favoritesChosen = TransferCategory.FAVORITES in chosen
+                    val categories = ArchiveCategoryMerge(sql)
+                    val access = if (mode == ImportMode.MERGE) ArchiveAccess(sql, false,
+                        context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)) else null
+                    val protectedBooks = if (access == null) emptySet() else existingBooks.map { it.getInt("id") }.toSet() - access.bookIds
+                    val acceptedFavorites = hashSetOf<Pair<String, String>>()
+                    fun favoriteKey(row: JSONObject) = row.getString("sourceId") to row.getString("comicId")
                     if(mode==ImportMode.REPLACE) {
-                        val chosen=preview.categories
+                        if (shelfChosen) sql.execSQL("DELETE FROM category_preferences WHERE board='SHELF'")
+                        if (favoritesChosen) sql.execSQL("DELETE FROM category_preferences WHERE board='FAVORITES'")
                         ArchiveRows.tables.asReversed().filter { table -> when(table) {
-                            "books","chapters","categories" -> TransferCategory.BOOKS in chosen
-                            "favorites","favorite_categories" -> TransferCategory.FAVORITES in chosen
+                            "category_preferences" -> false
+                            "books","chapters","categories","book_categories" -> shelfChosen
+                            "favorites","favorite_categories","favorite_memberships" -> favoritesChosen
                             "bookmarks","highlights","god_moments" -> TransferCategory.ANNOTATIONS in chosen || TransferCategory.BOOKS in chosen
                             else -> TransferCategory.HISTORY in chosen || TransferCategory.BOOKS in chosen
                         } }.forEach { sql.execSQL("DELETE FROM `$it`") }
@@ -95,7 +108,7 @@ internal object ArchiveImporter {
                     fun relocated(row: JSONObject): JSONObject {
                         row.keys().asSequence().toList().forEach { key -> (row.opt(key) as? String)?.let { text ->
                             // Install only for accepted rows, after merge conflict resolution.
-                            if (isArtworkColumn(key)) return@let
+                            if (isArtworkColumn(key) || ArchiveRows.literalColumn(key)) return@let
                             var value=text.replace("@FILES@",files)
                             if(key in setOf("filePath","coverUri","localThumbPath","coverPath") && !portablePath(value))value=""
                             if(key=="content" && row.has("bookId"))
@@ -107,12 +120,10 @@ internal object ArchiveImporter {
                     fun bookArtwork(row: JSONObject, old: JSONObject?): String? {
                         val local = old?.let { validCustomCover(context.filesDir, it.stringOrNull("customCoverUri")) }
                         if (local != null) return local
-                        val category = row.getString("category")
-                        if (old != null && category != old.getString("category")) return null
                         if (mode == ImportMode.MERGE && online(row) && row.getString("contentType") == "COMIC") {
                             // An incoming chapter joins the local work, not a second cover group.
-                            val args = arrayOf(category, row.getString("sourceId"), row.getString("comicId"))
-                            val where = "category=? AND sourceId=? AND comicId=? AND contentType='COMIC'"
+                            val args = arrayOf(row.getString("sourceId"), row.getString("comicId"))
+                            val where = "sourceId=? AND comicId=? AND contentType='COMIC'"
                             sql.query("SELECT customCoverUri FROM books WHERE $where AND customCoverUri IS NOT NULL ORDER BY addedTime DESC, id DESC", args).use { c ->
                                 while (c.moveToNext()) validCustomCover(context.filesDir, c.getString(0))?.let { return it }
                             }
@@ -134,14 +145,16 @@ internal object ArchiveImporter {
                         }
                         progress(TransferProgress(TransferPhase.IMPORTING,completed,total,message="合并${tableLabel(table)}"))
                         when(table) {
-                            "categories" -> {
-                                val old=same(table,"name=?",arrayOf(row.getString("name")))
-                                row.remove("id")
-                                if(old==null) { ArchiveRows.insert(sql,table,row); added++ }
-                                else { if(row.getInt("isProtected")!=0) sql.execSQL("UPDATE categories SET isProtected=1 WHERE id=?",arrayOf(old.getInt("id"))); merged++ }
+                            "categories", "favorite_categories" -> {
+                                val allowed = if (table == "categories") shelfChosen else favoritesChosen && access?.favoritesLocked != true
+                                if (!allowed) skipped++
+                                else if (categories.category(table, row)) added++ else merged++
                             }
-                            "favorite_categories" -> if(same(table,"name=?",arrayOf(row.getString("name")))==null) { ArchiveRows.insert(sql,table,row); added++ } else skipped++
                             "books" -> {
+                                if (access != null && row.workKey() in access.hiddenWorks) {
+                                    skipped++
+                                    return@forEach
+                                }
                                 val original=row.getInt("id")
                                 val identity=envelope.optString("identity").takeIf { it.isNotBlank() } ?: run {
                                     val source=row.stringOrNull("sourceId");val remote=row.stringOrNull("comicId")
@@ -158,6 +171,8 @@ internal object ArchiveImporter {
                                 val candidates=if(mode==ImportMode.MERGE)mapped+existingFingerprints[identity].orEmpty()+existingFingerprints[originalFile].orEmpty()+
                                     (if(online(row))ArchiveRows.all(sql,"books","sourceId=? AND comicId=?",arrayOf(row.getString("sourceId"),row.getString("comicId")))else emptyList())else emptyList()
                                 val old=candidates.firstOrNull {
+                                    if (row.getString("contentType") == "COMIC" && online(row) &&
+                                        row.stringOrNull("comicChapterId") != it.stringOrNull("comicChapterId")) return@firstOrNull false
                                     if(envelope.optBoolean("parentOnly")) envelope.optString("bodyVersion").let { version -> version.isBlank() || version==PortableArchive.chapterVersion(sql,it.getInt("id")) }
                                     else insertedOrigins[it.getInt("id")]?.let {previous ->incomingIndex.compatibleIncoming(original,previous)}
                                         ?:incomingIndex.compatible(sql,original,it.getInt("id"))
@@ -167,6 +182,10 @@ internal object ArchiveImporter {
                                         (originalFile==null || localOriginals.getOrPut(localId){PortableArchive.originalFileFingerprint(context,local)}==null) &&
                                         localBodies.getOrPut(localId){bodyFingerprint.local(sql,localId,local.getString("contentType"))}==incomingBody
                                 } else null
+                                if (old != null && old.getInt("id") in protectedBooks) {
+                                    skipped++
+                                    return@forEach
+                                }
                                 if(old==null && envelope.optBoolean("parentOnly")) {
                                     warnings.add(com.example.i18n.archiveMissingBook(row.getString("title")))
                                     skipped++;return@forEach
@@ -194,6 +213,8 @@ internal object ArchiveImporter {
                                     originalFile?.let {existingFingerprints.getOrPut(it){mutableListOf()}.add(inserted)}
                                     localBodies[id]=incomingBody;localOriginals[id]=originalFile
                                 }
+                                if (shelfChosen && extracted.schema < ArchiveRows.SCHEMA && !envelope.optBoolean("parentOnly"))
+                                    categories.legacyBook(bookIds.getValue(original), row.getString("category"))
                                 payloads[original] = row.optString("filePath")
                                 bookIdentities[original]=identity
                                 putIdentity("books:${bookIds.getValue(original)}",identity)
@@ -211,9 +232,15 @@ internal object ArchiveImporter {
                                 else { row.remove("id"); chapterIds[oldId]=ArchiveRows.insert(sql,table,row).toInt(); added++ }
                             }
                             "favorites","comic_progress","comic_chapter_read" -> {
+                                if (access?.hideOnline(row) == true || (table == "favorites" && !favoritesChosen)) {
+                                    skipped++
+                                    return@forEach
+                                }
                                 val columns=if(table=="comic_chapter_read") listOf("sourceId","comicId","chapterId") else listOf("sourceId","comicId")
                                 val old=same(table,columns.joinToString(" AND ") { "$it=?" },columns.map { row.getString(it) }.toTypedArray())
                                 if (table == "favorites") {
+                                    acceptedFavorites.add(favoriteKey(row))
+                                    if (old != null && extracted.schema < ArchiveRows.SCHEMA) categories.legacyFavorite(row)
                                     val local = validCustomCover(context.filesDir, old?.stringOrNull("customCoverPath"))
                                     val cover = local ?: artwork.install(row.stringOrNull("customCoverPath"))
                                     if (old != null && local == null && cover != null) {
@@ -256,12 +283,25 @@ internal object ArchiveImporter {
                                 else if(table=="bookmarks" && row.getLong("createdTime")>old.getLong("createdTime")) { row.put("id",old.getInt("id")); ArchiveRows.insert(sql,table,row,true); merged++ } else skipped++
                             }
                             "god_moments" -> {
-                                row.getString("bookId").toIntOrNull()?.let { old ->
+                                val key = row.getString("bookId")
+                                if (access != null && (key in access.hiddenWorks || ("::" in key && access.favoritesLocked))) {
+                                    skipped++
+                                    return@forEach
+                                }
+                                key.removePrefix("local_").toIntOrNull()?.let { old ->
                                     val mapped=bookIds[old]
                                     if(mapped==null){skipped++;return@forEach}
-                                    row.put("bookId",mapped.toString())
+                                    if (key.startsWith("local_")) {
+                                        // ComicReaderScreen uses the book itself as one chapter.
+                                        row.put("bookId", "local_$mapped")
+                                        if (row.getString("chapterId") == old.toString()) row.put("chapterId", mapped.toString())
+                                    } else {
+                                        row.put("bookId", mapped.toString())
+                                        row.getString("chapterId").toIntOrNull()?.let {
+                                            chapterIds[it]?.let { id -> row.put("chapterId", id.toString()) }
+                                        }
+                                    }
                                 }
-                                row.getString("chapterId").toIntOrNull()?.let { chapterIds[it]?.let { id -> row.put("chapterId",id.toString()) } }
                                 val old=same(table,"bookId=? AND chapterId=?",arrayOf(row.getString("bookId"),row.getString("chapterId")))
                                 if(old==null || row.getLong("updatedAt")>old.getLong("updatedAt")) {
                                     row.remove("id"); old?.let { row.put("id",it.getLong("id")) }; ArchiveRows.insert(sql,table,row,true)
@@ -269,6 +309,7 @@ internal object ArchiveImporter {
                                 } else skipped++
                             }
                             "reading_sessions" -> {
+                                if (access?.hideUnlinkedRecord(row) == true) { skipped++; return@forEach }
                                 if(!row.isNull("bookId")) row.put("bookId",bookIds.getValue(row.getInt("bookId")))
                                 val old=same(table,"bookId IS ? AND bookTitle=? AND startTimeMs=?",arrayOf(if(row.isNull("bookId"))null else row.getInt("bookId"),row.getString("bookTitle"),row.getLong("startTimeMs")))
                                 if(old==null) { row.remove("id"); ArchiveRows.insert(sql,table,row); added++ }
@@ -276,8 +317,37 @@ internal object ArchiveImporter {
                             }
                         }
                     }
+                    // Parent IDs are now final. Never resolve an incoming link against a
+                    // coincidentally equal receiver ID or a favourite missing from the package.
+                    if (preview.counts.keys.any { it in ArchiveRows.relationTables }) ArchiveRows.forEach(rows) { table, row, _ ->
+                        if (table !in ArchiveRows.relationTables) return@forEach
+                        completed++
+                        when (table) {
+                            "book_categories" -> {
+                                val local = bookIds[row.getInt("bookId")]
+                                if (!shelfChosen || local == null) { skipped++; return@forEach }
+                                categories.book(local, row)
+                            }
+                            "favorite_memberships" -> {
+                                if (favoriteKey(row) !in acceptedFavorites) { skipped++; return@forEach }
+                                categories.favorite(row)
+                            }
+                            "category_preferences" -> {
+                                val allowed = when (row.getString("board")) {
+                                    "SHELF" -> shelfChosen
+                                    "FAVORITES" -> favoritesChosen && access?.favoritesLocked != true
+                                    else -> false
+                                }
+                                if (!allowed) { skipped++; return@forEach }
+                                categories.preferences(row)
+                            }
+                        }
+                        merged++
+                    }
+                    if (shelfChosen || favoritesChosen) repairArchiveCategories(sql)
                     val incomingDaily=linkedMapOf<List<String>,Long>();val incomingSessions=linkedMapOf<List<String>,Long>()
                     for(table in listOf("reading_records","reading_sessions")) ArchiveRows.forEach(rows,table) { _,row,_ ->
+                        if (access?.hideUnlinkedRecord(row) == true) return@forEach
                         if(!row.isNull("bookId") && row.getInt("bookId") !in bookIds)return@forEach
                         if(!row.isNull("bookId"))row.put("bookId",bookIds.getValue(row.getInt("bookId")))
                         val key=dayKey(row);val sums=if(table=="reading_records")incomingDaily else incomingSessions

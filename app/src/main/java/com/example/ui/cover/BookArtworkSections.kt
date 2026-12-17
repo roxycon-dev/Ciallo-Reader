@@ -2,6 +2,7 @@ package com.example.ui.cover
 
 import android.content.Context
 import com.example.data.Book
+import com.example.data.sameShelfMembership
 import com.example.data.CoverInfo
 import com.example.data.CoverTarget
 import com.example.source.DownloadChapterOrder
@@ -35,7 +36,7 @@ internal fun allowedCoverArtworkBooks(
             val book = target.book
             if (!book.isComic || book.sourceId.isNullOrBlank() || book.comicId.isNullOrBlank()) listOf(book)
             else (info.chapters + book).distinctBy(Book::id).filter {
-                it.isComic && it.category == book.category && it.sourceId == book.sourceId &&
+                it.isComic && it.sameShelfMembership(book) && it.sourceId == book.sourceId &&
                     it.comicId == book.comicId && visible(it)
             }
         }
@@ -108,7 +109,7 @@ internal suspend fun coverArtworkPlan(
         val comic = card.comicId
         val (ordered, preferred) = if (card.isComic && !source.isNullOrBlank() && !comic.isNullOrBlank()) {
             val group = DownloadedComicShelfEntry(
-                DownloadedComicShelfKey(card.category, source, comic),
+                DownloadedComicShelfKey(card.category, source, comic, card.memberNames),
                 card,
                 representatives,
             )

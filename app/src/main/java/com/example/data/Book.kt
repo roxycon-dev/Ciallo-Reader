@@ -45,6 +45,8 @@ data class Book @androidx.room.Ignore constructor(
     val comicWorkTitle: String? = null,
     @field:androidx.room.Ignore val isCoverValid: Boolean = false,
     val customCoverUri: String? = null,
+    /** A single Room snapshot, never stored in the compatibility string column. */
+    @field:androidx.room.Ignore val categoryMemberships: Set<CategoryEntity>? = null,
 ) {
     // Cover availability is derived on the IO dispatcher, never persisted in Room.
     constructor(
@@ -62,6 +64,11 @@ data class Book @androidx.room.Ignore constructor(
         comicChapterId, comicChapterIndex, comicVolume, comicChapterTitle, comicWorkTitle,
         isCoverValid = false, customCoverUri = customCoverUri,
     )
+    val memberNames: Set<String>
+        get() = categoryMemberships?.mapTo(linkedSetOf()) { it.name }
+            ?.ifEmpty { setOf(DEFAULT_CATEGORY) } ?: setOf(category)
+    fun inCategory(name: String): Boolean = name in memberNames
+    fun inaccessible(hidden: Set<String>): Boolean = hidden.isNotEmpty() && memberNames.any { it in hidden }
     val hasCustomCover: Boolean get() = !customCoverUri.isNullOrBlank()
     val effectiveCoverUri: String? get() = customCoverUri?.takeIf { it.isNotBlank() } ?: coverUri
 
@@ -117,8 +124,7 @@ data class Highlight(
     val markStyle: String? = null
 )
 
-/** 第七轮第 6.1 条：默认分类名——书架不再有聚合视图"全部"，所有书籍必须归属
- *  一个真实分类；默认分类不可删除。 */
+/** No user links = uncategorized. Its existing row retains the user's privacy lock. */
 const val DEFAULT_CATEGORY = "默认"
 
 @Entity(tableName = "categories")
@@ -126,7 +132,10 @@ data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     /** 第七轮第 6.3 条：密码保护标记（隐私模式开启时生效；长按分类或隐私窗口切换） */
-    val isProtected: Boolean = false
+    val isProtected: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0") val sortOrder: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "''") val sortMode: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val descending: Boolean = false,
 )
 
 @Entity(tableName = "reading_records")

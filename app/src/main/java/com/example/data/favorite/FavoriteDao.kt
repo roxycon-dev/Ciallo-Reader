@@ -1,6 +1,11 @@
 package com.example.data.favorite
 
 import com.example.i18n.tr
+import com.example.data.FAVORITE_GROUP_QUERY
+import com.example.data.CategorizedFavorite
+import com.example.data.FavoriteCategoryLink
+import com.example.data.favoritesWithCategories
+import kotlinx.coroutines.flow.map
 
 import androidx.room.Dao
 import androidx.room.Insert
@@ -15,24 +20,68 @@ interface FavoriteDao {
 
     /* ─────────────── 收藏 ─────────────── */
 
-    @Query("SELECT * FROM favorites ORDER BY favoritedAt DESC")
-    fun allFavorites(): Flow<List<FavoriteEntity>>
+    @Query(FAVORITE_GROUP_QUERY + " ORDER BY f.favoritedAt DESC")
+    fun observeFavoriteRows(): Flow<List<CategorizedFavorite>>
+    fun allFavorites(): Flow<List<FavoriteEntity>> = observeFavoriteRows().map { it.favoritesWithCategories() }
 
-    @Query("SELECT * FROM favorites ORDER BY favoritedAt DESC")
-    suspend fun allFavoritesSync(): List<FavoriteEntity>
+    @Query(FAVORITE_GROUP_QUERY + " ORDER BY f.favoritedAt DESC")
+    suspend fun favoriteRows(): List<CategorizedFavorite>
+    suspend fun allFavoritesSync(): List<FavoriteEntity> = favoriteRows().favoritesWithCategories()
 
-    @Query("SELECT * FROM favorites WHERE sourceId = :sourceId AND comicId = :comicId LIMIT 1")
-    suspend fun favorite(sourceId: String, comicId: String): FavoriteEntity?
+    @Query(FAVORITE_GROUP_QUERY + " WHERE f.sourceId=:sourceId AND f.comicId=:comicId")
+    suspend fun favoriteRowsById(sourceId: String, comicId: String): List<CategorizedFavorite>
+    suspend fun favorite(sourceId: String, comicId: String): FavoriteEntity? =
+        favoriteRowsById(sourceId, comicId).favoritesWithCategories().singleOrNull()
 
-    @Query("SELECT * FROM favorites WHERE sourceId = :sourceId AND comicId = :comicId LIMIT 1")
-    fun favoriteFlow(sourceId: String, comicId: String): Flow<FavoriteEntity?>
+    @Query(FAVORITE_GROUP_QUERY + " WHERE f.sourceId=:sourceId AND f.comicId=:comicId")
+    fun observeFavoriteById(sourceId: String, comicId: String): Flow<List<CategorizedFavorite>>
+    fun favoriteFlow(sourceId: String, comicId: String): Flow<FavoriteEntity?> =
+        observeFavoriteById(sourceId, comicId).map { it.favoritesWithCategories().singleOrNull() }
 
     /** 收藏的 id 集合（书架卡片右下角小心形用；一次查询避免 N 次单查） */
     @Query("SELECT sourceId || '::' || comicId AS k FROM favorites")
     fun favoriteKeys(): Flow<List<String>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertFavorite(entity: FavoriteEntity)
+    @androidx.room.Upsert
+    suspend fun upsertFavoriteRow(entity: FavoriteEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun linkFavorites(rows: List<FavoriteCategoryLink>)
+
+    @Query("DELETE FROM favorite_memberships WHERE sourceId=:source AND comicId=:comic")
+    suspend fun clearFavoriteLinks(source: String, comic: String)
+
+    @Query("UPDATE favorites SET categoryName=:name WHERE sourceId=:source AND comicId=:comic")
+    suspend fun projectFavoriteCategory(source: String, comic: String, name: String)
+
+    @Transaction
+    suspend fun setFavoriteGroups(source: String, comic: String, groups: Set<FavoriteCategoryEntity>) {
+        require(groups.none { it.name == FAV_DEFAULT_CATEGORY || it.id <= 0 })
+        clearFavoriteLinks(source, comic)
+        if (groups.isNotEmpty()) linkFavorites(groups.map { FavoriteCategoryLink(source, comic, it.id) })
+        projectFavoriteCategory(source, comic, groups.minByOrNull { it.id }?.name ?: FAV_DEFAULT_CATEGORY)
+    }
+
+    @Transaction
+    suspend fun insertFavorite(entity: FavoriteEntity) {
+        val previous = favorite(entity.sourceId, entity.comicId)
+        val groups = previous?.let { it.categoryMemberships.orEmpty() }
+            ?: entity.categoryMemberships
+            ?: if (entity.categoryName == FAV_DEFAULT_CATEGORY) emptySet()
+            else setOfNotNull(favoriteCategoriesSync().find { it.name == entity.categoryName })
+        upsertFavoriteRow(entity.copy(categoryName =
+            groups.minByOrNull { it.id }?.name ?: previous?.categoryName ?: entity.categoryName))
+        if (previous == null && groups.isNotEmpty()) setFavoriteGroups(entity.sourceId, entity.comicId, groups)
+    }
+
+    /** Source changes carry every original tag and do not erase an existing target's tags. */
+    @Transaction
+    suspend fun transferGroups(origin: FavoriteEntity, updated: FavoriteEntity) {
+        val target = favorite(updated.sourceId, updated.comicId)
+        val groups = origin.categoryMemberships.orEmpty() + target?.categoryMemberships.orEmpty()
+        upsertFavoriteRow(updated)
+        setFavoriteGroups(updated.sourceId, updated.comicId, groups)
+    }
 
     @Query("UPDATE favorites SET customCoverPath = :path WHERE sourceId = :sourceId AND comicId = :comicId")
     suspend fun setCustomCover(sourceId: String, comicId: String, path: String?): Int
@@ -53,8 +102,9 @@ interface FavoriteDao {
     @Transaction
     suspend fun addOrRefresh(entity: FavoriteEntity) {
         val current = favorite(entity.sourceId, entity.comicId)
-        insertFavorite(entity.copy(customCoverPath = current?.customCoverPath,
-            categoryName = current?.categoryName ?: entity.categoryName))
+        if (current == null) insertFavorite(entity)
+        else updateFavorite(entity.copy(customCoverPath = current.customCoverPath,
+            categoryName = current.categoryName, favoritedAt = current.favoritedAt, sortOrder = current.sortOrder))
     }
 
     // The network can finish after a cover edit, a category move or a removal.
@@ -78,29 +128,40 @@ interface FavoriteDao {
     suspend fun deleteFavorite(sourceId: String, comicId: String)
 
     /** 批量加入收藏（多选操作栏「喜欢」） */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertFavorites(entities: List<FavoriteEntity>)
+    @Transaction
+    suspend fun insertFavorites(entities: List<FavoriteEntity>) { entities.forEach { insertFavorite(it) } }
 
     @Query("DELETE FROM favorites WHERE sourceId || '::' || comicId IN (:keys)")
     suspend fun deleteFavoritesByKeys(keys: List<String>)
 
-    /** 批量移动到分类（多选拖拽「放入 XXX」） */
-    @Query("UPDATE favorites SET categoryName = :category WHERE sourceId || '::' || comicId IN (:keys)")
-    suspend fun moveFavoritesToCategory(keys: List<String>, category: String)
+    @Transaction
+    suspend fun moveFavoritesToCategory(keys: List<String>, category: String) {
+        require(category.isNotBlank() && category != ALL_FAV_CATEGORY_NAME)
+        if (category != FAV_DEFAULT_CATEGORY)
+            insertFavoriteCategory(FavoriteCategoryEntity(category, favoriteCategoriesSync().size))
+        val groups = favoriteCategoriesSync().filterTo(linkedSetOf()) {
+            it.name == category && it.name != FAV_DEFAULT_CATEGORY
+        }
+        val targets = keys.toSet()
+        allFavoritesSync().filter { favoriteKey(it.sourceId, it.comicId) in targets }
+            .forEach { setFavoriteGroups(it.sourceId, it.comicId, groups) }
+    }
 
-    @Query("SELECT COUNT(*) FROM favorites WHERE categoryName = :category")
-    suspend fun countInCategory(category: String): Int
+    suspend fun countInCategory(category: String): Int = allFavoritesSync().count { it.inCategory(category) }
 
     /* ───────────── 收藏分类（独立于书架 categories） ───────────── */
 
-    @Query("SELECT * FROM favorite_categories ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM favorite_categories ORDER BY name='默认' DESC, sortOrder ASC, createdAt ASC, id ASC")
     fun favoriteCategories(): Flow<List<FavoriteCategoryEntity>>
 
-    @Query("SELECT * FROM favorite_categories ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM favorite_categories ORDER BY name='默认' DESC, sortOrder ASC, createdAt ASC, id ASC")
     suspend fun favoriteCategoriesSync(): List<FavoriteCategoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertFavoriteCategory(entity: FavoriteCategoryEntity)
+    suspend fun insertFavoriteCategory(entity: FavoriteCategoryEntity): Long
+
+    @Update
+    suspend fun updateFavoriteCategory(entity: FavoriteCategoryEntity)
 
     @Query("DELETE FROM favorite_categories WHERE name = :name")
     suspend fun deleteFavoriteCategory(name: String)
@@ -114,6 +175,8 @@ interface FavoriteDao {
     /** 重命名分类：分类表与收藏记录一起改（否则收藏会指向一个不存在的分类）。 */
     @Transaction
     suspend fun renameFavoriteCategoryCascade(oldName: String, newName: String) {
+        require(oldName != FAV_DEFAULT_CATEGORY && newName.isNotBlank() &&
+            newName != FAV_DEFAULT_CATEGORY && newName != ALL_FAV_CATEGORY_NAME)
         renameFavoriteCategory(oldName, newName)
         retagFavorites(oldName, newName)
     }
@@ -121,8 +184,13 @@ interface FavoriteDao {
     /** 删除分类：其中的收藏退回默认分类，绝不连带删除收藏本身。 */
     @Transaction
     suspend fun deleteFavoriteCategoryAndRetag(name: String, fallback: String) {
-        retagFavorites(name, fallback)
+        require(name != FAV_DEFAULT_CATEGORY && fallback == FAV_DEFAULT_CATEGORY)
+        val affected = allFavoritesSync().filter { it.inCategory(name) }
         deleteFavoriteCategory(name)
+        affected.forEach { item ->
+            val next = item.categoryMemberships.orEmpty().filterNot { it.name == name }.minByOrNull { it.id }
+            projectFavoriteCategory(item.sourceId, item.comicId, next?.name ?: fallback)
+        }
     }
 
     /* ─────────────── 漫画级进度 ─────────────── */
@@ -206,7 +274,7 @@ interface FavoriteDao {
         if (fav != null) {
             deleteFavorite(fromSourceId, fromComicId)
             val destination = favorite(toSourceId, toComicId)
-            insertFavorite(fav.copy(sourceId = toSourceId, comicId = toComicId,
+            transferGroups(fav, fav.copy(sourceId = toSourceId, comicId = toComicId,
                 customCoverPath = destination?.customCoverPath ?: fav.customCoverPath))
         }
         val prog = progress(fromSourceId, fromComicId)
@@ -237,7 +305,7 @@ interface FavoriteDao {
         if (favorite != null) {
             val origin = this.favorite(from.sourceId, from.comicId)
             val destination = this.favorite(to.sourceId, to.comicId)
-            if (origin != null) insertFavorite(favorite.copy(
+            if (origin != null) transferGroups(origin, favorite.copy(
                 customCoverPath = destination?.customCoverPath ?: origin.customCoverPath))
         }
         if(clearOld) {
@@ -291,7 +359,7 @@ interface FavoriteDao {
         }
         if (mapped.isNotEmpty()) upsertChapterStates(mapped)
         val targetFavorite = favorite(replacement.sourceId, replacement.comicId)
-        insertFavorite(replacement.copy(
+        transferGroups(oldFavorite, replacement.copy(
             customCoverPath = targetFavorite?.customCoverPath ?: oldFavorite.customCoverPath,
             categoryName = targetFavorite?.categoryName ?: oldFavorite.categoryName,
             favoritedAt = targetFavorite?.favoritedAt ?: oldFavorite.favoritedAt,

@@ -236,7 +236,8 @@ private fun ShelfSearchResults(
     }
     val localResults = remember(books, downloadedComics, inaccessibleCategories, field, searchTerm) {
         books.filter { book ->
-            book.category !in inaccessibleCategories && (
+            !book.inaccessible(inaccessibleCategories) &&
+                downloadedComics[book.id]?.chapters.orEmpty().none { it.inaccessible(inaccessibleCategories) } && (
                 field.matches(searchTerm, book.title, book.author) ||
                     downloadedComics[book.id]?.chapters.orEmpty().any { field.matches(searchTerm, it.title, it.author) }
                 )

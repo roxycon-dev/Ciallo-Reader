@@ -81,18 +81,21 @@ class LibraryViewModel private constructor(
     val sourceManager: SourceManager = sharedLibrary?.sourceManager ?: SourceManager(SharedPreferencesSourceStorage(application))
     private val _sourcesReady: MutableStateFlow<Boolean> = sharedLibrary?._sourcesReady ?: MutableStateFlow(false)
     val sourcesReady = _sourcesReady.asStateFlow()
+    internal val categoryHost: MutableStateFlow<java.lang.ref.WeakReference<com.example.MainViewModel>?> =
+        sharedLibrary?.categoryHost ?: MutableStateFlow(null)
     val downloadManager: DownloadManager = sharedLibrary?.downloadManager ?: DownloadManager(application)
-    internal val downloadedCovers = AppDatabase.getDatabase(application).bookDao().getAllBooks()
-        .map { books ->
-            books.mapNotNull { book ->
-                book.coverUri?.let { book.filePath.removePrefix("file://") to it }
-            }.toMap()
-        }
-    val downloadedNovelKeys = AppDatabase.getDatabase(application).bookDao().getAllBooks().map { books ->
-        books.filter { !it.isComic && it.sourceId != null && it.comicId != null }
-            .map { DownloadManager.taskId(it.sourceId.orEmpty(), it.comicId.orEmpty()) }.toSet()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     private val database = AppDatabase.getDatabase(application)
+    private val publication: StateFlow<LibraryPublication?> = sharedLibrary?.publication
+        ?: libraryPublications(application, database, categoryHost).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    internal val downloadedCovers = publication.map { snapshot ->
+        snapshot?.visible.orEmpty().mapNotNull { book ->
+            book.coverUri?.let { book.filePath.removePrefix("file://") to it }
+        }.toMap()
+    }
+    val downloadedNovelKeys = publication.map { snapshot ->
+        snapshot?.visible.orEmpty().filter { !it.isComic && it.sourceId != null && it.comicId != null }
+            .map { DownloadManager.taskId(it.sourceId.orEmpty(), it.comicId.orEmpty()) }.toSet()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), emptySet())
     private val repository = BookRepository(application, database.bookDao())
 
     private val sessionSource = MutableStateFlow(sharedLibrary?.currentSource?.value)
@@ -141,8 +144,14 @@ class LibraryViewModel private constructor(
             val missing = records.filter { it.id !in _recordBooks.value }
             if (missing.isEmpty()) return@launch
             val sources = sourceManager.availableSources.value
-            recordResolver.resolve(missing, database.bookDao().getAllBooksSync(),
-                database.favoriteDao().allFavoritesSync(), sources,
+            val privacy = categoryHost.value?.get()?.privacyModeEnabled?.value
+                ?: com.example.data.PrivacyManager(context).isEnabled()
+            val groups = com.example.data.ShelfMembershipAccess(database.bookDao().coverCategories())
+            val rows = database.bookDao().getAllBooksSync().filter { !privacy || groups.allows(it) }
+            val visibleIds = rows.mapTo(hashSetOf()) { it.id }
+            val favorites = if (privacy && prefs.favoritesProtected) emptyList() else database.favoriteDao().allFavoritesSync()
+            recordResolver.resolve(missing.filter { !privacy || it.bookId == null || it.bookId in visibleIds },
+                rows, favorites, sources,
                 cached = { record ->
                     ReadingRecordMetadata.find(context, record)
                         ?: ReadingRecordMetadata.decode(legacy.getString(record.id.toString(), null), record.bookTitle)
@@ -230,17 +239,20 @@ class LibraryViewModel private constructor(
     val activeComicChapter: StateFlow<ComicChapter?> = _activeComicChapter.asStateFlow()
 
     /** 漫画下载统一由应用级 ComicDownloadManager 管理：切页面不中断、失败可重试。 */
-    val comicDownloadTasks: StateFlow<Map<String, ComicDownloadTask>> = ComicDownloadManager.tasks
+    val comicDownloadTasks: StateFlow<Map<String, ComicDownloadTask>> = sharedLibrary?.comicDownloadTasks
+        ?: ComicDownloadManager.tasks.combine(publication) { tasks, policy ->
+            if (policy == null) emptyMap() else tasks.filterValues { policy.allows(it.book) }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    val comicDownloading: StateFlow<Set<String>> = ComicDownloadManager.tasks
+    val comicDownloading: StateFlow<Set<String>> = comicDownloadTasks
         .combine(comicBook) { tasks, book -> tasks.values.filter { it.book.sourceId == book?.sourceId && it.book.id == book?.id && it.status == ComicDownloadStatus.DOWNLOADING }.map { it.chapterId }.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
-    val comicDownloadProgress: StateFlow<Map<String, Float>> = ComicDownloadManager.tasks
+    val comicDownloadProgress: StateFlow<Map<String, Float>> = comicDownloadTasks
         .combine(comicBook) { tasks, book -> tasks.values.filter { it.book.sourceId == book?.sourceId && it.book.id == book?.id }.associate { it.chapterId to it.progress } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    val comicPaused: StateFlow<Set<String>> = ComicDownloadManager.tasks
+    val comicPaused: StateFlow<Set<String>> = comicDownloadTasks
         .combine(comicBook) { tasks, book -> tasks.values.filter { it.book.sourceId == book?.sourceId && it.book.id == book?.id && it.status == ComicDownloadStatus.PAUSED }.map { it.chapterId }.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
@@ -782,8 +794,16 @@ class LibraryViewModel private constructor(
             ).show()
             return
         }
-        ComicDownloadManager.start(getApplication(), database, book, chapter, source, catalogFor(book))
+        val catalog = catalogFor(book)
+        viewModelScope.launch {
+            if (prepareShelfPlacement(book))
+                ComicDownloadManager.start(getApplication(), database, book, chapter, source, catalog)
+        }
     }
+
+    private suspend fun prepareShelfPlacement(book: SearchBook): Boolean =
+        categoryHost.value?.get()?.categoryUi?.prepareDownload(getApplication(), book)
+            ?: database.bookDao().coverCategories().none { it.name != com.example.data.DEFAULT_CATEGORY }
 
     private fun catalogFor(book: SearchBook): List<ComicChapter> {
         val current = _comicBook.value
@@ -796,7 +816,11 @@ class LibraryViewModel private constructor(
             AppToast.makeText(getApplication(), tr("当前书源不支持漫画"), android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        ComicDownloadManager.startBatch(getApplication(), database, book, chapters, source, catalogFor(book))
+        val catalog = catalogFor(book)
+        viewModelScope.launch {
+            if (prepareShelfPlacement(book))
+                ComicDownloadManager.startBatch(getApplication(), database, book, chapters, source, catalog)
+        }
     }
 
     fun retryComicChapter(book: SearchBook, chapter: ComicChapter) {
@@ -889,15 +913,20 @@ class LibraryViewModel private constructor(
     data class DownloadPreparation(val book: SearchBook, val state: DownloadState = DownloadState.Pending, val selected: Set<String>? = null)
     private val preparations: MutableStateFlow<Map<String, DownloadPreparation>> = sharedLibrary?.preparations ?: MutableStateFlow(emptyMap())
     private val downloadJobs: MutableMap<String, Job> = sharedLibrary?.downloadJobs ?: mutableMapOf()
-    val preparingDownloads = preparations.asStateFlow()
+    val preparingDownloads: StateFlow<Map<String, DownloadPreparation>> = sharedLibrary?.preparingDownloads
+        ?: preparations.combine(publication) { items, policy ->
+            if (policy == null) emptyMap() else items.filterValues { policy.allows(it.book) }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     private val downloadScope get() = sharedLibrary?.viewModelScope ?: viewModelScope
 
     // One eagerly shared ledger prevents a cold sheet from anchoring on comics
     // before Room's novel records arrive, and avoids duplicate Room observers.
     val allDownloadTasks: StateFlow<List<DownloadTaskEntity>> = sharedLibrary?.allDownloadTasks
-        ?: downloadManager.allTasksFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        ?: downloadManager.allTasksFlow.combine(publication) { tasks, policy ->
+            if (policy == null) emptyList() else tasks.filter { policy.allows(it) }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val downloadStates: StateFlow<Map<String, DownloadState>> = kotlinx.coroutines.flow.combine(
-        downloadManager.downloadStates, allDownloadTasks, preparations
+        downloadManager.downloadStates, allDownloadTasks, preparingDownloads
     ) { states, tasks, preparing ->
         tasks.associate { task ->
             DownloadManager.taskId(task.sourceId, DownloadManager.originalBookId(task.id, task.sourceId)) to
@@ -1129,6 +1158,11 @@ class LibraryViewModel private constructor(
         preparations.update { it + (key to DownloadPreparation(book, selected = chapterIds)) }
         downloadJobs[key] = downloadScope.launch {
             try {
+            if (!prepareShelfPlacement(book)) {
+                preparations.update { it - key }
+                waitingNovelChapters.update { it - key }
+                return@launch
+            }
             // A freshly opened detail sheet already holds the metadata needed for this task.
             // Search cards, retries with incomplete data and stale sheets still fetch a fresh snapshot.
             val detailed = lastNovelDetail?.takeIf {
@@ -1203,7 +1237,7 @@ class LibraryViewModel private constructor(
     }
 
     suspend fun localNovel(book: SearchBook): com.example.data.Book? = withContext(Dispatchers.IO) {
-        AppDatabase.getDatabase(getApplication()).bookDao().getBookBySourceResource(book.sourceId, book.id)
+        visibleLocalNovel(getApplication(), database, categoryHost.value?.get(), book)
     }
 
     data class NovelUpdate(val local: com.example.data.Book, val sourceName: String, val loading: Boolean = true,
@@ -1262,11 +1296,13 @@ class LibraryViewModel private constructor(
             format = format,
             coverUrl = book.cover
         )
-        downloadManager.enqueueDownload(
-            request,
-            referer = "https://${ZLibraryNodeConfig.domain}/",
-            headers = mapOf("Cookie" to cookieHeader)
-        )
+        viewModelScope.launch {
+            if (prepareShelfPlacement(book)) downloadManager.enqueueDownload(
+                request,
+                referer = "https://${ZLibraryNodeConfig.domain}/",
+                headers = mapOf("Cookie" to cookieHeader)
+            )
+        }
     }
 
     fun pauseDownload(bookId: String) {

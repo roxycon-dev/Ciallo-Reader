@@ -45,7 +45,7 @@ enum class SerialStatus(val code: String) {
         Index(value = ["lastCheckedAt"]),
     ]
 )
-data class FavoriteEntity(
+data class FavoriteEntity @androidx.room.Ignore constructor(
     /** 书源 id（无来源的本地书不能被喜欢） */
     val sourceId: String,
     /** 源内的漫画 id */
@@ -68,7 +68,21 @@ data class FavoriteEntity(
     val favoritedAt: Long = System.currentTimeMillis(),
     val sortOrder: Int = 0,
     val customCoverPath: String? = null,
+    @field:androidx.room.Ignore val categoryMemberships: Set<FavoriteCategoryEntity>? = null,
 ) {
+    constructor(
+        sourceId: String, comicId: String, title: String, author: String, coverUrl: String?,
+        localThumbPath: String?, serialStatus: String, latestChapterId: String?, latestChapterTitle: String?,
+        latestChapterUpdateAt: Long, lastCheckedAt: Long, sourceAlive: Boolean, categoryName: String,
+        favoritedAt: Long, sortOrder: Int, customCoverPath: String?,
+    ) : this(sourceId, comicId, title, author, coverUrl, localThumbPath, serialStatus, latestChapterId,
+        latestChapterTitle, latestChapterUpdateAt, lastCheckedAt, sourceAlive, categoryName,
+        favoritedAt, sortOrder, customCoverPath, categoryMemberships = null)
+
+    val memberNames: Set<String>
+        get() = categoryMemberships?.mapTo(linkedSetOf()) { it.name }
+            ?.ifEmpty { setOf(FAV_DEFAULT_CATEGORY) } ?: setOf(categoryName)
+    fun inCategory(name: String): Boolean = name in memberNames
     val hasCustomCover: Boolean get() = !customCoverPath.isNullOrBlank()
     val effectiveCoverPath: String? get() = customCoverPath?.takeIf { it.isNotBlank() }
         ?: localThumbPath?.takeIf { it.isNotBlank() } ?: coverUrl
@@ -111,11 +125,14 @@ data class ComicProgressEntity(
  * 书架（本地下载制）和我喜欢的（在线收藏制）是两套系统，分类也各过各的：
  * 在书架里改/删一个分类，不会牵动我喜欢的的任何分组。
  */
-@Entity(tableName = "favorite_categories")
+@Entity(tableName = "favorite_categories", indices = [Index(value = ["name"], unique = true)])
 data class FavoriteCategoryEntity(
-    @PrimaryKey val name: String,
+    val name: String,
     val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "''") val sortMode: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val descending: Boolean = false,
 )
 
 /** 章节级阅读状态。 */

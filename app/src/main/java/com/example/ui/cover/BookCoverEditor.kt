@@ -12,14 +12,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MainViewModel
 import com.example.data.Book
 import com.example.data.CategoryEntity
 import com.example.data.CoverInfo
 import com.example.data.CoverTarget
 import com.example.data.CoverUndo
-import com.example.data.DEFAULT_CATEGORY
+import com.example.data.ShelfMembershipAccess
+import com.example.data.sameShelfMembership
+import com.example.data.sameFavoriteMembership
 import com.example.data.favorite.FavoriteEntity
 import com.example.i18n.tr
 import com.example.source.SourceManager
@@ -58,15 +59,8 @@ internal data class EditorGrants(
     val enabled: Boolean, val groups: List<CategoryEntity>,
     val protected: Set<String>, val unlocked: Set<Int>, val favoritesLocked: Boolean,
 ) {
-    fun canRead(book: Book): Boolean {
-        if (!enabled) return true
-        val name = when (book.category) {
-            "", "全部", "未分类" -> if (groups.none { it.name == book.category }) DEFAULT_CATEGORY else book.category
-            else -> book.category
-        }
-        val row = groups.singleOrNull { it.name == name } ?: return false
-        return row.id > 0 && (row.id in unlocked || (!row.isProtected && name !in protected))
-    }
+    private val policy = ShelfMembershipAccess(groups)
+    fun canRead(book: Book): Boolean = !enabled || policy.allows(book, unlocked, protected)
 }
 
 /** A separate stable handle keeps unrelated reading progress out of NavHost recomposition. */
@@ -86,8 +80,7 @@ private class LiveEditor(
         }
         is CoverTarget.Favorite -> !grants.value.favoritesLocked && favorites.value.any { live ->
             val expected = target.favorite
-            live.sourceId == expected.sourceId && live.comicId == expected.comicId &&
-                live.favoritedAt == expected.favoritedAt && live.categoryName == expected.categoryName
+            live.sameFavoriteMembership(expected)
         }
     }
 
@@ -101,7 +94,7 @@ private class LiveEditor(
     }
 
     private fun Book.sameRecord(other: Book) = filePath == other.filePath && addedTime == other.addedTime &&
-        category == other.category && contentType == other.contentType &&
+        sameShelfMembership(other) && contentType == other.contentType &&
         sourceId == other.sourceId && comicId == other.comicId
 
     override fun canOpenOnline(sourceId: String, comicId: String): Boolean {
@@ -130,8 +123,8 @@ internal fun BookCoverHost(
     sources: SourceManager,
     content: @Composable () -> Unit,
 ) {
-    val books = model.allBooks.collectAsStateWithLifecycle()
-    val favorites = model.favorites.collectAsStateWithLifecycle()
+    val books = model.allBooks.collectAsState()
+    val favorites = model.favorites.collectAsState()
     val groups = model.allCategories.collectAsState()
     val protected = model.protectedCategoryNames.collectAsState()
     val unlocked = model.unlockedCategoryIds.collectAsState()
@@ -238,7 +231,7 @@ private fun EditRequestDialog(
                 visible.forEach { item ->
                     val text = when (item) {
                         is CoverTarget.Favorite -> tr("我喜欢的")
-                        is CoverTarget.Shelf -> tr("我的书架") + " · " + item.book.category
+                        is CoverTarget.Shelf -> tr("我的书架") + " · " + item.book.memberNames.joinToString(" / ")
                     }
                     val symbol = if (item is CoverTarget.Favorite) WenkuSymbol.FavoriteHeart else WenkuSymbol.Book
                     CoverPillButton(text, symbol) {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.AppDatabase
 import com.example.data.Book
+import com.example.data.sameShelfMembership
 import com.example.data.BookDao
 import com.example.ui.reader.NovelInlineImages
 import kotlinx.coroutines.CancellationException
@@ -127,7 +128,7 @@ internal suspend fun loadBookArtwork(
     try {
         val books = dao ?: AppDatabase.getDatabase(context.applicationContext).bookDao()
         val stored = books.getBookById(book.id) ?: return@withContext emptyList()
-        if (stored.addedTime != book.addedTime || stored.category != book.category || stored.filePath != book.filePath ||
+        if (stored.addedTime != book.addedTime || !stored.sameShelfMembership(book) || stored.filePath != book.filePath ||
             stored.sourceId != book.sourceId || stored.comicId != book.comicId ||
             stored.isComic != book.isComic) return@withContext emptyList()
         val root = context.filesDir

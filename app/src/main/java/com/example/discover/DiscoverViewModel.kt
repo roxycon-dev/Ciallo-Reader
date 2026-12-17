@@ -50,7 +50,10 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private val refreshTimes = mutableMapOf<String, Long>()
     private val catalogOwners = mutableMapOf<String, BookSource>()
     private val dynamicResolved = mutableSetOf<String>()
-    private val categoryLoading = mutableSetOf<String>()
+    // Directory loading is independent of the current feed and must survive a
+    // concurrent page finishing. Do not persist transient errors in page caches.
+    private val _categoryStatus = MutableStateFlow<Map<String, String>>(emptyMap())
+    val categoryStatus = _categoryStatus.asStateFlow()
     private val catalogLocks = mutableMapOf<String, Mutex>()
     private val viewports = mutableMapOf<String, Pair<Int, Int>>()
     private val metadataJobs = mutableMapOf<String, Job>()
@@ -96,20 +99,26 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     fun saveViewport(key: String, index: Int, offset: Int) { viewports[key] = index to offset }
     fun viewport(key: String): Pair<Int, Int>? = viewports[key]
     fun loadCategories(sourceId: String) {
-        if (sourceId in categoryLoading) return
+        if (_categoryStatus.value[sourceId] == "") return
         val source = manager.availableSources.value.firstOrNull { it.id == sourceId && partition.accepts(it) } ?: return
         if (sourceId in dynamicResolved && catalogOwners[sourceId] === source) return
-        categoryLoading.add(sourceId)
+        _categoryStatus.update { it + (sourceId to "") }
         viewModelScope.launch {
+            var failure: String? = null
             try {
-                val result = directorySlots.withPermit { catalogFor(source, true) }
-                if (result is SourceResult.Success && manager.availableSources.value.any { it === source })
-                    _state.update { it.copy(catalogs = catalogs.toMap()) }
+                when (val result = directorySlots.withPermit { catalogFor(source, true) }) {
+                    is SourceResult.Success -> if (manager.availableSources.value.any { it === source })
+                        _state.update { it.copy(catalogs = catalogs.toMap()) }
+                    is SourceResult.Error -> failure = result.exception.message ?: tr("分类加载失败")
+                }
             } catch (_: TimeoutCancellationException) {
-                // Keep existing rows; a subsequent open can retry this category directory.
+                failure = tr("分类加载超时，请稍后重试")
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { }
-            finally { categoryLoading.remove(sourceId) }
+            catch (_: Exception) { failure = tr("分类加载失败，请稍后重试") }
+            finally {
+                val error = failure?.takeIf { manager.availableSources.value.any { it === source } }
+                _categoryStatus.update { if (error == null) it - sourceId else it + (sourceId to error) }
+            }
         }
     }
     private suspend fun catalogFor(source: BookSource, resolveDynamic: Boolean): SourceResult<DiscoverCatalog> =
@@ -123,7 +132,10 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 val sameOwner = catalogOwners[source.id]?.let { it === source } != false
                 catalogs[source.id] = result.data.withDirectory(previous.takeIf { sameOwner }, resolveDynamic)
                 catalogOwners[source.id] = source
-                if (resolveDynamic) dynamicResolved.add(source.id) else dynamicResolved.remove(source.id)
+                if (resolveDynamic) {
+                    dynamicResolved.add(source.id)
+                    _categoryStatus.update { it - source.id }
+                } else dynamicResolved.remove(source.id)
             }
             result
         }
@@ -151,7 +163,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         query = DiscoverQuery(dimension, range, feedId = feedId, categoryId = categoryId, includeAdult = true,
             standardCategories = standardCategories, status = status)
         cacheKey = nextKey
-        val schema = if (partition == DiscoverPartition.COMIC) "v6" else "v5"
+        val schema = if (partition == DiscoverPartition.COMIC) "v7" else "v5"
         diskCacheKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:${com.example.BuildConfig.VERSION_CODE}:$status:$window:$schema"
         pages.clear(); cursors.clear(); cursorHistory.clear(); noProgress.clear()
         val session = sessions[nextKey]
@@ -224,7 +236,9 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 val dynamic = (!keepList && requested.standardCategories.isNotEmpty()) ||
                     requested.categoryId?.startsWith("dynamic:") == true
                 if (catalogOwners[source.id] !== source || (dynamic && source.id !in dynamicResolved && catalogs[source.id]?.dynamicCategories == true)) {
-                    directorySlots.withPermit { catalogFor(source, dynamic) }
+                    val directory = directorySlots.withPermit { catalogFor(source, dynamic) }
+                    // A failed category resolution cannot be replaced with the default feed.
+                    if (dynamic && directory is SourceResult.Error) throw directory.exception
                 }
                 val catalog = catalogs[source.id]
                 val routes = if (!keepList && requested.categoryId == null)
@@ -241,6 +255,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             }
                 catch (_: TimeoutCancellationException) { SourceResult.Error(SourceException.NetworkError(tr("连接较慢，请稍后重试"))) }
                 catch (e: CancellationException) { throw e }
+                catch (e: SourceException) { SourceResult.Error(e) }
                 catch (e: Exception) { SourceResult.Error(SourceException.Unknown(e.message ?: "网络异常", e)) }
             completed.send(Triple(source.id, page, result))
         } }

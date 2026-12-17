@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import com.example.data.AppDatabase
 import com.example.data.Book
+import com.example.data.PrivacyManager
+import com.example.data.ShelfMembershipAccess
+import androidx.room.withTransaction
 import com.example.download.DownloadManager
 import com.example.download.DownloadTaskEntity
 
@@ -48,6 +51,30 @@ data class StorageFileEntry(
     val sublabel: String = "",
     val deletable: Boolean = true,
 )
+
+private val shelfStorageKeys = setOf("downloads", "imports", "comics", "covers", "book_images")
+
+/** Never fall through to task titles or raw filenames after filtering out a
+ * restricted owner. A shared path must have no restricted owners. */
+internal fun storageFileGrant(
+    key: String, books: List<Book>, policy: ShelfMembershipAccess,
+): (File) -> Boolean {
+    fun path(raw: String?) = raw?.removePrefix("file://")?.takeIf { it.isNotBlank() }
+    val allowed = hashSetOf<String>()
+    val denied = hashSetOf<String>()
+    for (book in books) {
+        val asset = when (key) {
+            "covers" -> path(book.coverUri)
+            "book_images" -> book.id.toString()
+            else -> path(book.filePath)
+        } ?: continue
+        if (policy.allows(book)) allowed += asset else denied += asset
+    }
+    return { file ->
+        val asset = if (key == "book_images") file.name else file.absolutePath
+        asset in allowed && asset !in denied
+    }
+}
 
 object StorageDetailIndex {
 
@@ -236,19 +263,30 @@ fun StorageDetailDialog(
     val checked = remember { mutableStateMapOf<File, Boolean>() }
     var pendingDeletion by remember { mutableStateOf<List<File>?>(null) }
 
+    suspend fun visibleEntries(): List<StorageFileEntry> = withContext(Dispatchers.IO) {
+        if (rowKey !in shelfStorageKeys) return@withContext StorageDetailIndex.scan(rowKey, targets)
+        try {
+            val db = AppDatabase.getDatabase(context)
+            val privacy = PrivacyManager(context).isEnabled()
+            val (books, tasks, grant) = db.withTransaction {
+                val rows = db.bookDao().getAllBooksSync()
+                val policy = ShelfMembershipAccess(db.bookDao().coverCategories())
+                Triple(rows, if (privacy) emptyList() else db.downloadTaskDao().getAllTasksSync(),
+                    if (privacy) storageFileGrant(rowKey, rows, policy) else null)
+            }
+            StorageDetailIndex.scan(rowKey, targets, books, tasks).filter { grant == null || grant(it.file) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun refresh() {
         scope.launch {
             scanning = true
             try {
-                val (books, tasks) = if (rowKey in setOf("downloads", "imports", "comics", "covers", "book_images")) {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            val db = AppDatabase.getDatabase(context)
-                            db.bookDao().getAllBooksSync() to db.downloadTaskDao().getAllTasksSync()
-                        }
-                    }.getOrDefault(emptyList<Book>() to emptyList<DownloadTaskEntity>())
-                } else emptyList<Book>() to emptyList<DownloadTaskEntity>()
-                entries = StorageDetailIndex.scan(rowKey, targets, books, tasks).map {
+                entries = visibleEntries().map {
                     if (allowDelete) it else it.copy(deletable = false)
                 }
                 checked.keys.retainAll(entries.filter { it.deletable }.map { it.file }.toSet())
@@ -262,6 +300,13 @@ fun StorageDetailDialog(
         deleting = true
         scope.launch {
             try {
+                if (rowKey in shelfStorageKeys && PrivacyManager(context).isEnabled()) {
+                    val eligible = visibleEntries().filter { it.deletable }.mapTo(hashSetOf()) { it.file }
+                    if (!eligible.containsAll(files)) {
+                        refresh()
+                        return@launch
+                    }
+                }
                 StorageDetailIndex.delete(files, rowKey)
                 onChanged()
                 refresh()

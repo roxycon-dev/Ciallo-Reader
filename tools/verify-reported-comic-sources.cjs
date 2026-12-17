@@ -20,25 +20,31 @@ function source(file, name, Network) {
   const unavailable = source('nineteen', 'Nineteen', {get: async () => ({status: 200, body: 'blocked page'})});
   await assert.rejects(unavailable.page('/comic/123'), /两个站点线路均不可用/);
 
-  const jar = new Map(); let searches = 0, guards = 0, tickets = 0;
+  // A denial must be terminal for that request, without any background guard
+  // requests. An explicit retry can only follow the ordinary source URL.
+  const searches = [];
+  let denied = true;
   const bili = source('bilimanga', 'BiliManga', {
-    getCookies: async () => [...jar].map(([name, value]) => ({name, value})),
-    setCookies: async (_, cookies) => cookies.forEach(c => jar.set(c.name, c.value)),
+    getCookies: async () => [],
     get: async url => {
-      if (url.includes('guard=css')) { guards++; jar.set('jieqiSearchCss', 'css'); return {status: 200}; }
-      if (url.includes('guard=js')) return {status: 200, body: 'document.cookie="jieqiSearchJs=a=b; path=/";'};
-      if (url.includes('guard=redeem')) { tickets++; jar.set('jieqiSearchTicket', 'ticket'); return {status: 200}; }
-      return {status: ++searches === 1 ? 403 : 200, body: 'valid-results'};
+      searches.push(url);
+      return denied ? {status: 403} : {status: 200, body: 'valid-results'};
     }
   });
-  bili.parseSearch = () => ({comics: [{id: 'fixture'}]});
+  bili.parseSearch = res => {
+    assert.equal(res.body, 'valid-results');
+    return {comics: [{id: 'fixture'}]};
+  };
+  await assert.rejects(bili.search.load('fixture', [], 1), /HTTP 403.*验证/);
+  assert.deepEqual(searches, ['https://www.bilimanga.net/search/fixture_1.html']);
+  denied = false;
   assert.equal((await bili.search.load('fixture', [], 1)).comics.length, 1);
-  assert.equal(guards, 2); assert.equal(tickets, 2); assert.equal(jar.get('jieqiSearchJs'), 'a=b');
+  assert.deepEqual(searches, [searches[0], searches[0]]);
   bili.headers['User-Agent'] = 'verified-browser';
   assert.equal(bili.readerHeaders()['User-Agent'], 'verified-browser');
   assert.equal(bili.comic.onImageLoad().headers['User-Agent'], 'verified-browser');
   const blocked = source('bilimanga', 'BiliManga', {getCookies: async () => [], get: async () => ({status: 403})});
   await assert.rejects(blocked.search.load('fixture', [], 1), /验证/);
   await assert.rejects(blocked.page('https://www.bilimanga.net/'), /HTTP 403/);
-  console.log('PASS 19 mirror fallback, canonical IDs, invalid pages; Bili expired tickets, 403 guidance and verified image identity');
+  console.log('PASS 19 mirror fallback, canonical IDs, invalid pages; Bili terminal denials, manual retry and verified image identity');
 })().catch(error => { console.error(error); process.exitCode = 1; });

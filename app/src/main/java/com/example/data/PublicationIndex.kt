@@ -22,10 +22,12 @@ internal class PublicationIndex private constructor(
     private val favorites: Set<String>,
 ) {
     private data class Location(
-        val categoryId: Int, val protected: Boolean, val comic: Boolean, val work: String?,
+        val requiredLocks: Set<Int>, val comic: Boolean, val work: String?,
     ) {
-        fun visible(unlocked: Set<Int>) = !protected || categoryId in unlocked
+        fun visible(unlocked: Set<Int>) = unlocked.containsAll(requiredLocks)
     }
+
+    val hasPrivateCopies: Boolean = byId.values.any { it == null || it.requiredLocks.isNotEmpty() }
 
     fun allowsLocal(
         id: Int, comic: Boolean, unlocked: Set<Int> = emptySet(), favoritesLocked: Boolean = false,
@@ -47,24 +49,16 @@ internal class PublicationIndex private constructor(
             books: List<Book>, categories: List<CategoryEntity>, favoriteKeys: List<String>,
         ): PublicationIndex? {
             if (categories.isEmpty()) return null
-            val names = categories.groupBy { it.name }
-            val ids = categories.groupingBy { it.id }.eachCount()
+            val access = ShelfMembershipAccess(categories)
             val byId = HashMap<Int, Location?>()
             val byWork = HashMap<String, MutableList<Location?>>()
             val copies = books.groupingBy { it.id }.eachCount()
             for (book in books) {
-                val name = book.category
-                // Same sentinels as the legacy Room migration. An arbitrary orphan
-                // does not inherit default visibility during a category update.
-                val legacy = name == "" || name == "未分类" || name == "全部"
-                val effective = if (legacy && name !in names) DEFAULT_CATEGORY else name
-                val category = names[effective]?.singleOrNull()?.takeIf {
-                    it.id > 0 && ids[it.id] == 1 && book.id > 0 && copies[book.id] == 1
-                }
+                val locks = if (book.id > 0 && copies[book.id] == 1) access.requiredLocks(book) else null
                 val source = book.sourceId
                 val work = book.comicId
                 val key = if (source.isNullOrBlank() || work.isNullOrBlank()) null else favoriteKey(source, work)
-                val location = category?.let { Location(it.id, it.isProtected, book.isComic, key) }
+                val location = locks?.let { Location(it, book.isComic, key) }
                 byId[book.id] = location
                 if (key != null) byWork.getOrPut(key) { mutableListOf() }.add(location)
             }

@@ -1,5 +1,7 @@
 package com.example.source.js
 
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -18,6 +20,55 @@ class MyComicBrowserReaderTest {
         assertFalse(MyComicBrowserReader.accepts("mycomic", "POST", "https://mycomic.com/cn", false))
         assertFalse(MyComicBrowserReader.accepts("mycomic", "GET", "https://mycomic.com/cn", true))
         assertFalse(MyComicBrowserReader.accepts("another-source", "GET", "https://mycomic.com/cn", false))
+    }
+
+    @Test fun verifiedBiliBrowsingOnlyReadsFirstPartyPublicHtml() {
+        for (path in listOf("/search/word_1.html", "/filter/SchoolLife/1.html", "/top/weekvisit/1.html",
+            "/detail/54.html", "/read/54/1.html")) {
+            val url = "https://www.bilimanga.net" + path
+            assertTrue(MyComicBrowserReader.accepts("bilimanga", "GET", url, false))
+            assertFalse(MyComicBrowserReader.accepts("mycomic", "GET", url, false))
+            assertFalse(MyComicBrowserReader.accepts("bilimanga", "GET", url, true))
+            assertFalse(MyComicBrowserReader.accepts("bilimanga", "POST", url, false))
+        }
+        for (url in listOf("https://www.bilimanga.net/account", "http://www.bilimanga.net/search/word_1.html",
+            "https://www.bilimanga.net.evil.invalid/search/word_1.html", "https://user@www.bilimanga.net/search/test_1.html")) {
+            assertFalse(MyComicBrowserReader.accepts("bilimanga", "GET", url, false))
+        }
+    }
+
+    @Test fun browserOnlySitesNeverExposeOldIndependentCookieStorage() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for ((source, url) in mapOf("mycomic" to "https://mycomic.com/cn/comics",
+            "bilimanga" to "https://www.bilimanga.net/search/test_1.html")) {
+            val host = android.net.Uri.parse(url).host!!
+            JsCookieJar.saveCookiePairs(context, host, listOf("synthetic=old"))
+            try {
+                assertTrue(JsCookieJar.cookieHeader(context, url).contains("synthetic=old"))
+                val handler = JsMessageHandler(context, source)
+                val get = mapOf("method" to "cookie", "function" to "get", "url" to url)
+                assertEquals("[]", handler.handle(get))
+                handler.handle(get + mapOf("function" to "set", "cookies" to "synthetic=new"))
+                assertEquals("[]", handler.handle(get))
+                assertFalse(JsCookieJar.cookieHeader(context, url).contains("synthetic=new"))
+            } finally {
+                JsCookieJar.clear(context, host)
+            }
+        }
+    }
+
+    @Test fun biliChallengesDoNotPublishContentsOrExecuteAnything() {
+        val url = "https://www.bilimanga.net/search/fixture_1.html"
+        val html = "<h1>synthetic</h1><a class='book-layout' href='/detail/54.html'>Public</a>"
+        val accepted = JSONObject(MyComicBrowserReader.response(url, "列表", html, 200, "bilimanga"))
+        assertEquals(200, accepted.getInt("status"))
+        assertEquals(html, accepted.getString("body"))
+        for ((status, challenge) in listOf(200 to "<form class='aui-ver-form'>DO_NOT_FORWARD</form>", 403 to html, 429 to html)) {
+            val rejected = JSONObject(MyComicBrowserReader.response("$url?token=fixture-secret", "", challenge, status, "bilimanga"))
+            assertEquals(if (status == 200) 403 else status, rejected.getInt("status"))
+            assertEquals("", rejected.getString("body"))
+            assertEquals(url, rejected.getString("url"))
+        }
     }
 
     @Test fun challengeAndHttpErrorsNeverBecomeSuccessfulCatalogueResponses() {

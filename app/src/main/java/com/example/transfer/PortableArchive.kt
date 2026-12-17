@@ -72,9 +72,13 @@ internal object PortableArchive {
     }
 
     suspend fun estimate(context:Context,selection:ExportSelection):TransferEstimate=withContext(Dispatchers.IO) {
-        val sql=AppDatabase.getDatabase(context).openHelper.writableDatabase
-        val hidden=if(selection.protectedAuthorized)emptySet()else ArchiveRows.all(sql,"categories","isProtected=1").map {it.getString("name")}.toSet()
-        val books=if(TransferCategory.BOOKS in selection.categories)ArchiveRows.all(sql,"books").filter {it.getString("category") !in hidden}else emptyList()
+        val db = AppDatabase.getDatabase(context)
+        val sql = db.openHelper.writableDatabase
+        val access = db.withTransaction {
+            ArchiveAccess(sql, selection.protectedAuthorized,
+                context.getSharedPreferences("novel_reader_prefs",0).getBoolean("favorites_protected",false))
+        }
+        val books = if (TransferCategory.BOOKS in selection.categories) access.books else emptyList()
         val paths=linkedSetOf<String>();var bytes=0L;val warnings=mutableListOf<String>()
         for(book in books) {
             currentCoroutineContext().ensureActive()
@@ -91,13 +95,15 @@ internal object PortableArchive {
         if(TransferCategory.RESOURCES in selection.categories)context.getSharedPreferences("novel_reader_prefs",0).let {prefs ->
             for(key in listOf("custom_splash_poster_uri","custom_app_background_uri","custom_font_path"))prefs.getString(key,null)?.takeIf {it.isNotBlank()}?.let(paths::add)
         }
-        val protectedFavorites=context.getSharedPreferences("novel_reader_prefs",0).getBoolean("favorites_protected",false)
-        val favorites=if(TransferCategory.FAVORITES in selection.categories && (!protectedFavorites || selection.protectedAuthorized))
-            sql.query("SELECT customCoverPath FROM favorites").use { c ->
-                while (c.moveToNext()) if (!c.isNull(0)) {
-                    customCoverFile(context.filesDir, c.getString(0))?.let { paths.add(it.absolutePath) }
+        val favorites = if (TransferCategory.FAVORITES in selection.categories && !access.favoritesLocked)
+            sql.query("SELECT sourceId,comicId,customCoverPath FROM favorites").use { c ->
+                var count = 0
+                while (c.moveToNext()) {
+                    if ("${c.getString(0)}::${c.getString(1)}" in access.hiddenWorks) continue
+                    count++
+                    if (!c.isNull(2)) customCoverFile(context.filesDir, c.getString(2))?.let { paths.add(it.absolutePath) }
                 }
-                c.count
+                count
             } else 0
         for(path in paths) {
             if(path.startsWith("content://"))try {context.contentResolver.openAssetFileDescriptor(Uri.parse(path),"r")?.use { if(it.length>=0)bytes+=it.length else warnings.add(tr("部分外部资源体积将在打包时确认")) }?:warnings.add(tr("部分外部资源暂时无法读取"))}
@@ -112,27 +118,24 @@ internal object PortableArchive {
     }
     private val tableCategory = mapOf("books" to TransferCategory.BOOKS, "chapters" to TransferCategory.BOOKS,
         "categories" to TransferCategory.BOOKS, "favorites" to TransferCategory.FAVORITES, "favorite_categories" to TransferCategory.FAVORITES,
+        "book_categories" to TransferCategory.BOOKS, "favorite_memberships" to TransferCategory.FAVORITES,
         "bookmarks" to TransferCategory.ANNOTATIONS, "highlights" to TransferCategory.ANNOTATIONS, "god_moments" to TransferCategory.ANNOTATIONS,
         "reading_records" to TransferCategory.HISTORY, "reading_sessions" to TransferCategory.HISTORY,
         "comic_progress" to TransferCategory.HISTORY, "comic_chapter_read" to TransferCategory.HISTORY)
 
-    suspend fun export(context: Context, target: File, selection: ExportSelection, progress: (TransferProgress) -> Unit): File = withContext(Dispatchers.IO) {
+    suspend fun export(context: Context, target: File, selection: ExportSelection, progress: (TransferProgress) -> Unit): File =
+        write(context, target, selection, legacy = false, progress = progress)
+
+    suspend fun write(context: Context, target: File, selection: ExportSelection, legacy: Boolean,
+                      progress: (TransferProgress) -> Unit): File = withContext(Dispatchers.IO) {
         require(selection.categories.isNotEmpty()) { tr("请至少选择一类数据") }
         val db = AppDatabase.getDatabase(context); val sql = db.openHelper.writableDatabase
         val stage = File(context.cacheDir, "portable_${UUID.randomUUID()}").apply { mkdirs() }
         val warnings = mutableListOf<String>(); val resources = linkedMapOf<String, File>()
         val root = context.filesDir.canonicalPath
         val copyRoot = File(stage, "external").apply { mkdirs() }
-        val protectedNames = ArchiveRows.all(sql, "categories", "isProtected=1").map { it.getString("name") }.toSet()
-        val allBooks = ArchiveRows.all(sql, "books")
-        val selectedBooks = allBooks.filter { selection.protectedAuthorized || it.getString("category") !in protectedNames }
-        val hiddenKeys = allBooks.filter { !selection.protectedAuthorized && it.getString("category") in protectedNames }
-            .flatMap { listOfNotNull(it.getString("id"), it.stringOrNull("sourceId")?.let { source -> "$source::${it.getString("comicId")}" }) }.toSet()
-        val originals = selectedBooks.associate { it.getInt("id") to it.stringOrNull("filePath") }
+        lateinit var originals: Map<Int, String?>
         val payloads = mutableMapOf<Int, String>()
-        val bookIds = selectedBooks.map { it.getInt("id") }.toSet()
-        val selectedKeys = selectedBooks.map { it.stringOrNull("sourceId")?.let { source -> "$source::${it.getString("comicId")}" } ?: it.getString("id") }.toSet()
-        val favoritesProtected = context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)
         val counts = linkedMapOf<String, Int>()
         var containsProtected = false
         var containsProtectedFavorites = false
@@ -168,7 +171,7 @@ internal object PortableArchive {
         }
         fun portable(row: JSONObject, includeResources: Boolean): JSONObject {
             row.keys().asSequence().toList().forEach { key -> val value = row.opt(key)
-                if(value is String) {
+                if(value is String && !ArchiveRows.literalColumn(key)) {
                     if (isArtworkColumn(key)) {
                         val path = if (includeResources) archiveArtwork(context.filesDir, value, resources) else null
                         row.put(key, path ?: JSONObject.NULL)
@@ -189,39 +192,72 @@ internal object PortableArchive {
         }
         try {
             progress(TransferProgress(TransferPhase.PREPARING, message = tr("整理所选数据")))
-            val fingerprints = selectedBooks.associate { book -> book.getInt("id") to
-                (ArchiveRows.all(sql,"transfer_identities","localKey=?",arrayOf("books:${book.getInt("id")}")).firstOrNull()?.optString("stableId")
-                    ?: bookFingerprint(context, sql, book)) }
             val rows = File(stage, "database.rows")
-            db.withTransaction {
+            val selectedKeys: Set<String> = db.withTransaction {
+                val favoritesProtected = context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)
+                val access = ArchiveAccess(sql, selection.protectedAuthorized, favoritesProtected)
+                val selectedBooks = access.books
+                val bookIds = access.bookIds
+                val shelfIds = hashSetOf<Int>()
+                val favoriteIds = hashSetOf<Int>()
+                originals = selectedBooks.associate { it.getInt("id") to it.stringOrNull("filePath") }
+                val fingerprints = selectedBooks.associate { book -> book.getInt("id") to
+                    (ArchiveRows.all(sql,"transfer_identities","localKey=?",arrayOf("books:${book.getInt("id")}")).firstOrNull()?.optString("stableId")
+                        ?: bookFingerprint(context, sql, book)) }
                 rows.bufferedWriter().use { out ->
-                    out.appendLine(JSONObject().put("version", 2).put("schema", 13).toString())
+                    out.appendLine(JSONObject().put("version", if (legacy) 1 else 2).put("schema", ArchiveRows.SCHEMA).toString())
                     for(table in ArchiveRows.tables) {
-                        val category = tableCategory.getValue(table)
-                        // Include book identities and chapter metadata when annotations/history need a parent.
+                        val category = tableCategory[table]
                         val needsParents = selection.categories.any { it in setOf(TransferCategory.ANNOTATIONS, TransferCategory.HISTORY, TransferCategory.SETTINGS) }
-                        if(category !in selection.categories && !(table in setOf("books", "chapters", "categories") && needsParents)) continue
-                        if(table in setOf("favorites", "favorite_categories", "comic_progress", "comic_chapter_read") && favoritesProtected && !selection.protectedAuthorized) continue
+                        if (table != "category_preferences" && category !in selection.categories &&
+                            !(table in setOf("books", "chapters") && needsParents)) continue
+                        if (access.favoritesLocked && table in setOf("favorites", "favorite_categories",
+                                "favorite_memberships", "comic_progress", "comic_chapter_read")) continue
                         sql.query("SELECT * FROM `$table`").use { c -> while(c.moveToNext()) {
                             currentCoroutineContext().ensureActive()
                             val row = ArchiveRows.row(c)
-                            if(table == "books" && row.getInt("id") !in bookIds) continue
-                            if(table in setOf("chapters", "bookmarks", "highlights", "reading_records", "reading_sessions") && !row.isNull("bookId") && row.getInt("bookId") !in bookIds) continue
-                            if(table == "categories" && row.getString("name") in protectedNames && !selection.protectedAuthorized) continue
+                            if (table == "books" && row.getInt("id") !in bookIds) continue
+                            if (table in setOf("chapters", "bookmarks", "highlights", "reading_records", "reading_sessions", "book_categories")
+                                && !row.isNull("bookId") && row.getInt("bookId") !in bookIds) continue
+                            if (table in setOf("reading_records", "reading_sessions") && access.hideUnlinkedRecord(row)) continue
+                            if (table in setOf("favorites", "favorite_memberships", "comic_progress", "comic_chapter_read") && access.hideOnline(row)) continue
+                            if (table == "categories") {
+                                if (row.getInt("id") in access.hiddenCategories) continue
+                                if (row.getInt("isProtected") != 0) containsProtected = true
+                                if (row.getString("name") != com.example.data.DEFAULT_CATEGORY) shelfIds.add(row.getInt("id"))
+                            }
+                            if (table == "favorite_categories" && row.getString("name") != com.example.data.DEFAULT_CATEGORY)
+                                favoriteIds.add(row.getInt("id"))
+                            val favoritePrefs = table == "category_preferences" && row.getString("board") == "FAVORITES"
+                            if (table == "category_preferences") {
+                                if (favoritePrefs) {
+                                    if (access.favoritesLocked || TransferCategory.FAVORITES !in selection.categories) continue
+                                } else {
+                                    if (TransferCategory.BOOKS !in selection.categories) continue
+                                }
+                                val validIds = if (favoritePrefs) favoriteIds else shelfIds
+                                val preferred = row.getInt("preferredId")
+                                if (preferred > 0 && preferred !in validIds) row.put("preferredId", -1)
+                                if (row.getInt("activeId") !in validIds) row.put("activeId", 0)
+                            }
                             if(table == "god_moments") {
                                 val id = row.getString("bookId")
-                                if(id in hiddenKeys) continue
-                                if(id.toIntOrNull() != null && id.toInt() !in bookIds) continue
-                                if("::" in id && favoritesProtected && !selection.protectedAuthorized) continue
+                                if(id in access.hiddenWorks) continue
+                                val local = id.removePrefix("local_").toIntOrNull()
+                                if(local != null && local !in bookIds) continue
+                                if("::" in id && access.favoritesLocked) continue
                                 if("::" in id && favoritesProtected) { containsProtected=true;containsProtectedFavorites=true }
                             }
-                            if(table == "books" && row.getString("category") in protectedNames) containsProtected = true
-                            if(favoritesProtected && table in setOf("favorites", "comic_progress", "comic_chapter_read")) { containsProtected = true;containsProtectedFavorites=true }
+                            if (favoritesProtected && (favoritePrefs || table in setOf("favorites", "favorite_categories",
+                                    "favorite_memberships", "comic_progress", "comic_chapter_read"))) {
+                                containsProtected = true
+                                containsProtectedFavorites = true
+                            }
                             if(table == "books" && TransferCategory.HISTORY !in selection.categories) {
                                 row.put("currentChapterIndex",0).put("scrollOffset",0).put("lastReadTime",0).put("isFinished",0)
                             }
-                            val parent = table in setOf("books", "chapters", "categories") && TransferCategory.BOOKS !in selection.categories
-                            if(parent && table == "books") row.put("filePath", "").put("coverUri", JSONObject.NULL)
+                            val parent = table in setOf("books", "chapters") && TransferCategory.BOOKS !in selection.categories
+                            if(parent && table == "books") row.put("filePath", "").put("coverUri", JSONObject.NULL).put("category", com.example.data.DEFAULT_CATEGORY)
                             if(parent && table == "chapters") row.put("content", "")
                             portable(row, !parent)
                             if (table == "books") payloads[row.getInt("id")] = row.optString("filePath")
@@ -232,6 +268,9 @@ internal object PortableArchive {
                         } }
                     }
                 }
+                selectedBooks.mapNotNullTo(hashSetOf()) { book ->
+                    if (access.favoritesLocked && book.workKey() != null) null else book.workKey() ?: book.getString("id")
+                }
             }
             val settings = PortableSettings.export(context, selection, selectedKeys, warnings)
             // Resources selected separately control background/font assets, not book payload files.
@@ -240,7 +279,8 @@ internal object PortableArchive {
             } else settings.optJSONObject("novel_reader_prefs")?.let { prefs ->
                 listOf("custom_splash_poster_uri","custom_app_background_uri","custom_font_path").forEach(prefs::remove)
             }
-            File(stage,"settings.json").writeText(settings.toString())
+            val settingsFile = if (legacy) settings.optJSONObject("novel_reader_prefs") ?: JSONObject() else settings
+            File(stage,"settings.json").writeText(settingsFile.toString())
             val entries = linkedMapOf("database.rows" to rows, "settings.json" to File(stage,"settings.json")).apply { putAll(resources) }
             val manifestEntries = JSONArray(); var expanded = 0L
             for((name,file) in entries) {
@@ -249,7 +289,7 @@ internal object PortableArchive {
                 expanded += file.length(); require(expanded <= MAX_ARCHIVE_BYTES && entries.size < 50000) { tr("所选数据超过 4GiB 或文件过多") }
                 manifestEntries.put(JSONObject().put("path", name).put("size", file.length()).put("sha256", fileHash(file)))
             }
-            val manifest = JSONObject().put("format","ciallo-transfer").put("version",2).put("schema",13)
+            val manifest = JSONObject().put("format","ciallo-transfer").put("version",2).put("schema",ArchiveRows.SCHEMA)
                 .put("packageId", UUID.randomUUID().toString()).put("createdAt",System.currentTimeMillis())
                 .put("categories",JSONArray(selection.categories.map { it.name })).put("counts",JSONObject(counts))
                 .put("expandedBytes",expanded).put("entries",manifestEntries).put("warnings",JSONArray(warnings.distinct()))
@@ -258,7 +298,9 @@ internal object PortableArchive {
             target.parentFile?.mkdirs()
             val temporary = File(target.parentFile,"${target.name}.tmp")
             try { ZipOutputStream(temporary.outputStream().buffered()).use { zip ->
-                zip.putNextEntry(ZipEntry("manifest.json")); zip.write(manifest.toString().toByteArray()); zip.closeEntry()
+                if (!legacy) {
+                    zip.putNextEntry(ZipEntry("manifest.json")); zip.write(manifest.toString().toByteArray()); zip.closeEntry()
+                }
                 var done = 0L
                 for((name,file) in entries) { zip.putNextEntry(ZipEntry(name)); file.inputStream().use { input ->
                     val buffer = ByteArray(64*1024)
@@ -308,7 +350,7 @@ internal object PortableArchive {
         return digest.digest().hex()
     }
 
-    internal data class Extracted(val directory: File, val preview: ArchivePreview, val settings: JSONObject)
+    internal data class Extracted(val directory: File, val preview: ArchivePreview, val settings: JSONObject, val schema: Int)
     suspend fun inspect(context: Context, archive: File): ArchivePreview = withContext(Dispatchers.IO) {
         extract(context,archive).let { try { it.preview } finally { it.directory.deleteRecursively() } }
     }
@@ -332,13 +374,17 @@ internal object PortableArchive {
             val rows=File(stage,"database.rows"); require(rows.isFile)
             val manifestFile=File(stage,"manifest.json")
             val manifest=if(manifestFile.isFile) { require(manifestFile.length()<=8*1024*1024); JSONObject(manifestFile.readText()) } else null
+            val header = rows.bufferedReader().use { JSONObject(requireNotNull(ArchiveRows.boundedLine(it))) }
+            val schemaVersion = header.getInt("schema")
+            if (manifest == null) require(header.getInt("version") == 1 && schemaVersion in setOf(12, ArchiveRows.SCHEMA))
+            else require(header.getInt("version") == 2 && schemaVersion == manifest.getInt("schema"))
             val rawSettings=JSONObject(settingsFile.readText())
             val settings=if(manifest==null) JSONObject().put("novel_reader_prefs",JSONObject().apply {
                 rawSettings.keys().forEach { key -> if(com.example.data.BackupArchive.settingType(key)!=null && key!="favorites_protected" && com.example.data.BackupArchive.safeSetting(key)) put(key,rawSettings.get(key)) }
             }) else rawSettings
             var expanded=0L
             if(manifest!=null) {
-                require(manifest.getString("format")=="ciallo-transfer" && manifest.getInt("version")==2 && manifest.getInt("schema")==13) { tr("不支持的数据版本，请升级应用") }
+                require(manifest.getString("format")=="ciallo-transfer" && manifest.getInt("version")==2 && manifest.getInt("schema") in 13..ArchiveRows.SCHEMA) { tr("不支持的数据版本，请升级应用") }
                 require(manifest.getString("packageId").matches(Regex("[a-f0-9-]{36}"))) { tr("数据包标识错误") }
                 val listed=hashSetOf<String>(); val entries=manifest.getJSONArray("entries")
                 for(i in 0 until entries.length()) {
@@ -358,6 +404,7 @@ internal object PortableArchive {
             val counts=linkedMapOf<String,Int>(); val bookIds=hashSetOf<Int>(); val references=hashSetOf<Int>()
             val protectedFavorites=manifest?.optBoolean("protectedFavorites") ?: rawSettings.optJSONObject("favorites_protected")?.optBoolean("value",false) ?: false
             var protected=(manifest?.optBoolean("containsProtected") ?: false) || protectedFavorites
+            val categoryRefs = ArchiveCategoryReferences()
             ArchiveRows.forEach(rows) { table,row,_ ->
                 val schema=schemas.getValue(table)
                 require(com.example.data.compatibleReaderColumns(table, row.keys().asSequence().toSet(), schema.keys)) { tr("数据字段与当前版本不兼容") }
@@ -365,7 +412,7 @@ internal object PortableArchive {
                     require(value!=JSONObject.NULL || !type.second) { tr("必填数据为空") }
                     require(value==JSONObject.NULL || when(type.first) { "TEXT" -> value is String; "INTEGER" -> value is Int || value is Long; "REAL" -> value is Number && value.toDouble().isFinite(); else -> false })
                     if (value is String && isArtworkColumn(key)) IncomingArtwork.checkedName(value)
-                    if(value is String && "@FILES@" in value) {
+                    if(value is String && !ArchiveRows.literalColumn(key) && "@FILES@" in value) {
                         // Literal portable paths are checked again after relocation.
                         require(!value.contains("@FILES@/../") && !value.contains("@FILES@\\..\\")) { tr("资源路径越界") }
                         if(key in setOf("filePath","coverUri","localThumbPath","coverPath")) {
@@ -374,19 +421,21 @@ internal object PortableArchive {
                         }
                     }
                 }
+                categoryRefs.accept(table, row)
                 if(table=="books") require(bookIds.add(row.getInt("id"))) { tr("重复书籍标识") }
-                if(table in setOf("chapters","bookmarks","highlights") || table in setOf("reading_records","reading_sessions") && !row.isNull("bookId")) references.add(row.getInt("bookId"))
+                if(table in setOf("chapters","bookmarks","highlights","book_categories") || table in setOf("reading_records","reading_sessions") && !row.isNull("bookId")) references.add(row.getInt("bookId"))
                 if(table in setOf("reading_records","reading_sessions")) require(row.getLong("durationSeconds") in 0..172800) { tr("阅读时长超出合理范围") }
                 if(table=="reading_sessions")require(row.getLong("endTimeMs")>=row.getLong("startTimeMs") && row.getInt("startHour") in 0..23)
                 if(table=="chapters") require(row.getString("content").length<=256000)
                 if(table=="categories" && row.getInt("isProtected")!=0) protected=true
                 counts[table]=(counts[table]?:0)+1
             }
+            categoryRefs.validate()
             require(references.all { it in bookIds }) { tr("数据包含缺失的关联书籍") }
             val categories=manifest?.getJSONArray("categories")?.let { a -> (0 until a.length()).map { TransferCategory.valueOf(a.getString(it)) }.toSet() } ?: TransferCategory.entries.toSet()
             if(manifest!=null) require(counts==manifest.getJSONObject("counts").let { obj -> obj.keys().asSequence().associateWith { obj.getInt(it) } }) { tr("数据数量与清单不符") }
             val warnings=manifest?.optJSONArray("warnings")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: listOf(com.example.i18n.tr("旧版 ZIP：缺少完整性校验信息清单，将按兼容方式导入"))
-            return Extracted(stage,ArchivePreview(manifest?.getString("packageId") ?: fileHash(archive),if(manifest==null)1 else 2,counts,expanded,categories,warnings,protected,protectedFavorites),settings)
+            return Extracted(stage,ArchivePreview(manifest?.getString("packageId") ?: fileHash(archive),if(manifest==null)1 else 2,counts,expanded,categories,warnings,protected,protectedFavorites),settings,schemaVersion)
         } catch(e: Exception) { stage.deleteRecursively(); throw e }
     }
 }

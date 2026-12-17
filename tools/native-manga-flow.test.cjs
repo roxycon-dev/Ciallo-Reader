@@ -162,6 +162,91 @@ test('aimanhua: canonical work, lazy cover, free chapter and exact page order ac
     f.clean();
 });
 
+test('aimanhua: shelf search, editorial, native rankings and dynamic genres use the same canonical IDs', async () => {
+    const card = '<article class="comic-card"><a class="card-image"><img src="/cover.png"></a>' +
+        '<h3><a href="https://mh.iqtao.cn/42.html?ref=home">纸船</a></h3><p class="byline">作者甲</p></article>';
+    const shelf = (heading,body) => mccms('<main class="shelf-main"><h1>'+heading+'</h1>' +
+        '<nav class="genre-filter"><a href="/category/tags/%E9%83%BD%E5%B8%82">都市</a>' +
+        '<a href="/category/tags/都市">都市</a><a href="/category/tags/悬疑">不匹配</a>' +
+        '<a href="/category/tags/%2F">异常</a><a href="https://example.invalid/category/tags/未来">未来</a></nav>' +
+        '<div class="shelf-grid">'+body+'</div><p class="empty-results" hidden>没有找到匹配的漫画。</p>' +
+        '<a href="/category/tags/都市/page/2">2</a><a href="/category/tags/历史/page/9">9</a></main>');
+    const route = url => {
+        const path = decodeURIComponent(url.pathname);
+        if (path === '/search/未录入') return shelf('搜索结果','');
+        const title = {'/search/纸船':'搜索结果','/category':'漫画大全','/category/tags/都市':'都市',
+            '/category/tags/都市/page/2':'都市','/custom/update':'更新榜','/custom/hot':'人气榜','/custom/week':'周读榜'}[path];
+        if (title) return shelf(title,card + card);
+        if (path === '/') return mccms('<section class="spot"><div class="slides"><a class="feature" href="/42.html">' +
+            '<div class="feature-caption"><span class="kicker">编辑推荐</span><h2>纸船</h2></div></a>' +
+            '<a class="feature" href="/41.html"><span class="kicker">广告</span></a></div></section>');
+        if (path === '/42.html') return mccms('<main data-comic-id="42"><div class="work-intro"><h1>纸船</h1>' +
+            '<p class="credits">作者甲<span>连载中</span><time>2026-12-14</time></p><div class="synopsis">简介</div></div></main>');
+        if (path === '/index.php/api/comic/chapter') return JSON.stringify({code:1,data:[{link:'/42/1.html',name:'第一话',pnum:2}]});
+        if (path === '/42/1.html') return mccms('<ul id="comicContain"><li><img src="'+imageA+'"></li><li><img src="'+imageB+'"></li></ul>');
+    };
+    const f = adapter('aimanhua',route);
+    const work = await openWork(f,'纸船','https://www.alipaypay.com/42.html');
+    assert.deepEqual(plain(work.detail.tags['作者']),['作者甲']);
+    await readPages(f,work);
+    assert.equal((await f.src.search.load('未录入',[],1)).comics.length,0);
+    const catalog = await f.browse({catalogOnly:true,resolveDynamic:true});
+    assert.deepEqual(plain(catalog.categories.map(row=>row.label)),['全部','都市']);
+    assert.deepEqual(plain(catalog.feeds.map(row=>row.label)).sort(),['最新更新','编辑推荐','人气榜','周读榜'].sort());
+    const base = {dimension:'updates',range:'最新',page:1};
+    for (const feed of catalog.feeds) {
+        const result = await f.browse({...base,feedId:feed.id});
+        assert.deepEqual(plain(result.entries.map(row=>row.id)),[work.book.id]);
+    }
+    const byTag = {...base,categoryId:catalog.categories[1].id};
+    assert.equal((await f.browse(byTag)).hasMore,true);
+    assert.equal((await f.browse({...byTag,page:2})).hasMore,false);
+    assert.throws(()=>f.src.parseSearch(shelf('都市',card)),/其他栏目/);
+    assert.throws(()=>f.src.parseSearch(shelf('搜索结果','<article class="comic-card">异常</article>')),/搜索列表/);
+    assert.throws(()=>f.src.parseMetadata('<main data-comic-id="7"><h1 class="name_mh">纸船</h1></main>',work.book.id),/其他作品/);
+    f.clean();
+});
+
+test('nineteen: category URL fields override shuffled labels and malformed lists are not empty hits', async () => {
+    const f = adapter('nineteen',url => {
+        if (url.pathname === '/category/') return mccms('<div class="sort-class-container">' +
+            '<a href="https://www.sxchex.com/category/city/4/">地区甲</a>' +
+            '<a href="/category/tags/9">标签甲</a><a href="/category/list/4">类型甲</a>' +
+            '<a href="/category/city/4">重复</a><a href="https://outside.invalid/category/tags/7">外部</a></div>');
+        if (url.pathname === '/category/tags/9/order/addtime/page/1') return mccms('<li class="comic-item">' +
+            '<a href="/comic/42"><p class="title">纸船</p></a></li>');
+    });
+    const catalog = await f.browse({catalogOnly:true,resolveDynamic:true});
+    assert.deepEqual(plain(catalog.categories.map(row=>row.label)),['类型甲','标签甲','地区甲']);
+    const result = await f.browse({categoryId:catalog.categories[1].id,dimension:'updates',range:'最新',page:1});
+    assert.equal(result.entries[0].title,'纸船');
+    assert.equal(f.src.parseCards('<p class="no-result">暂无作品</p>',1).comics.length,0);
+    assert.throws(()=>f.src.parseCards('<p>服务暂时不可用</p>',1),/有效列表/);
+    assert.throws(()=>f.src.parseCards('<li class="comic-item">异常</li>',1),/有效列表/);
+    f.clean();
+});
+
+test('pufei: source tag and list routes dispatch the correct numeric filters; broken JSONP is not zero', async () => {
+    const f = adapter('pufei',url => {
+        if (url.pathname === '/category') return '<a href="https://www.pufeimh.com/category/list/8/">热血</a>' +
+            '<a href="/category/tags/9">幻想</a><a href="/category/tags/9/">重复</a><a href="https://outside.invalid/category/list/1">伪造</a>';
+        const title = url.searchParams.get('type[cid]') === '8' ? '纸船' : url.searchParams.get('type[tags]') === '9' ? '山海' : '';
+        assert.ok(title);
+        return 'pufei('+JSON.stringify({code:1,data:[{url:'/comic/42',name:title,chapter_nums:1}]})+');';
+    });
+    const catalog = await f.browse({catalogOnly:true,resolveDynamic:true});
+    assert.deepEqual(plain(catalog.categories.map(row=>row.label)),['热血','幻想']);
+    for(const [index,tag] of catalog.categories.entries()){
+        const page=await f.browse({categoryId:tag.id,dimension:'updates',range:'最新',page:1});
+        assert.equal(page.entries[0].title,['纸船','山海'][index]);
+    }
+    for (const bad of ['pufei({"code":1,"data":[]}', '{"code":1,"data":[{}]}', '{"code":0,"data":[]}']) {
+        const malformed = adapter('pufei', () => bad);
+        await assert.rejects(malformed.src.discoverRows(1),/列表/);
+    }
+    f.clean();
+});
+
 test('nineteen: template compatibility, free-only catalogue, missing index and wrong entry rejection', async () => {
     const route = url => {
         if (url.pathname === '/search') return mccms(`<li class="comic-item"><a href="https://www.sxchex.com/comic/42"><p class="title">纸船</p></a></li>`);

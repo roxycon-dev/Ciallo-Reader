@@ -248,6 +248,37 @@ class DiscoverViewModelTest {
         assertFalse(model.state.value.loading)
         assertEquals("dynamic:stable", model.state.value.catalogs.getValue("dynamic").categories.single().id)
     }
+    @Test fun failedCategoryCanBeRetriedWithoutReplacingTheFeedOrShowingUnfilteredResults() = runTest(dispatcher) {
+        val manager = SourceManager()
+        var fail = true
+        val calls = mutableListOf<List<String>>()
+        manager.registerSource(object : DiscoverUiTest.FixtureSource("dynamic") {
+            override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<DiscoverCatalog> {
+                if (resolveDynamic && fail) return SourceResult.Error(SourceException.NetworkError("HTTP 403"))
+                return SourceResult.Success(DiscoverCatalog(dynamicCategories = true,
+                    categories = if (resolveDynamic) listOf(DiscoverNativeCategory("dynamic:stable", "冒险")) else emptyList()))
+            }
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                calls.add(query.categoryIds)
+                return page(id, "work")
+            }
+        })
+        val model = model(manager)
+        model.configure("dynamic", DiscoverDimension.UPDATES, "最新", feedId = "native")
+        model.loadCategories("dynamic")
+        assertEquals("HTTP 403", model.categoryStatus.value["dynamic"])
+        assertEquals("work", model.state.value.entries.single().book.id)
+        model.configure("dynamic", DiscoverDimension.UPDATES, "最新", standardCategories = setOf("adventure"))
+        assertEquals("HTTP 403", model.state.value.errors["dynamic"])
+        assertEquals(1, calls.size)
+        fail = false
+        model.loadCategories("dynamic")
+        assertNull(model.categoryStatus.value["dynamic"])
+        model.configure("dynamic", DiscoverDimension.UPDATES, "最新", standardCategories = setOf("adventure"), force = true)
+        assertEquals(listOf("dynamic:stable"), calls.last())
+        assertTrue(model.state.value.errors.isEmpty())
+    }
+
     @Test fun switchingDimensionCancelsObsoleteResults() = runTest(dispatcher) {
         val wait = CompletableDeferred<Unit>()
         val manager = SourceManager()

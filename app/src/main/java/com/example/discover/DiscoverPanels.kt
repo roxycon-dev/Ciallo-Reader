@@ -120,7 +120,8 @@ private fun SourceOption(id: String, title: String, enabled: Boolean, selected: 
 @Composable
 internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<String>,
     catalogs: List<Pair<BookSource, DiscoverCatalog>>, onApply: (Set<String>) -> Unit,
-    onNative: (String, String) -> Unit, onDismiss: () -> Unit, onLoadCategories: (String) -> Unit = {}, partition: DiscoverPartition = DiscoverPartition.COMIC) {
+    onNative: (String, String) -> Unit, onDismiss: () -> Unit, onLoadCategories: (String) -> Unit = {}, partition: DiscoverPartition = DiscoverPartition.COMIC,
+    categoryStatus: Map<String, String> = emptyMap()) {
     var draft by remember { mutableStateOf(selected) }
     var facet by remember { mutableStateOf("genre") }
     val facets = remember { DiscoverTaxonomy.roots.map { it.id } + "native" }
@@ -180,6 +181,7 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                         WenkuReflowScope(reflow, Modifier.fillMaxSize(), trigger) {
                             if (page == "native") {
                                 val catalog = catalogs.firstOrNull { it.first.id == nativeSource }?.second
+                                val status = categoryStatus[nativeSource]
                                 val groups = catalog?.categories.orEmpty().map { it.group }.filter { it.isNotBlank() }.distinct()
                                 val activeGroup = nativeGroup.takeIf { it in groups }.orEmpty()
                                 val categories = catalog?.categories.orEmpty().filter { (activeGroup.isBlank() || it.group == activeGroup) &&
@@ -190,6 +192,16 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                                         items(catalogs, key = { it.first.id }) { (source, _) -> DiscoverChip(source.name, nativeSource == source.id,
                                             onClick = { nativeSource = source.id; nativeGroup = "" }) }
                                     } }
+                                    if (status != null) item {
+                                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                                            Text(if (status.isBlank()) tr("正在加载分类…") else status,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (status.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                                            if (status.isNotBlank()) PullOutTextButton(onClick = { onLoadCategories(nativeSource) }) {
+                                                Text(tr("重试"))
+                                            }
+                                        }
+                                    }
                                     if (groups.size > 1) item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         item { DiscoverChip(tr("全部"), activeGroup.isBlank(), solid = false, onClick = { nativeGroup = "" }) }
                                         items(groups) { g -> DiscoverChip(g, activeGroup == g, solid = false, onClick = { nativeGroup = g }) }
@@ -212,8 +224,10 @@ internal fun DiscoverCategorySheet(entries: List<DiscoverEntry>, selected: Set<S
                                             }
                                         }
                                     }
-                                    if (categories.isEmpty()) item { Text(tr("这个书源暂未提供独立分类，可使用上方标准分类。"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp)) }
-                                    if (catalog?.dynamicCategories == true) item { PullOutTextButton(onClick = { onLoadCategories(nativeSource) }) { Text(tr("加载全部分类")) } }
+                                    if (categories.isEmpty() && status == null) item {
+                                        Text(if (search.isNotBlank()) tr("没有匹配的分类") else tr("这个书源暂未提供独立分类，可使用上方标准分类。"),
+                                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
+                                    }
                                 }
                             } else {
                                 val root = DiscoverTaxonomy.roots.first { it.id == page }

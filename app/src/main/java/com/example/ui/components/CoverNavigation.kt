@@ -12,18 +12,32 @@ import com.example.ui.wenku.WenkuVolumeFlightBridge
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 
 /** A lock can also change while the shelf is absent from composition. Never restore its old art. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @Composable
 internal fun CoverPrivacyBarrier(host: CatalogFlights?, model: MainViewModel) {
     LaunchedEffect(host, model) {
+        // A secondary link can revoke a cached cover without changing a lock.
+        // Do not keep the shelf alive on other routes when privacy is disabled.
+        val identities = model.privacyModeEnabled.flatMapLatest { enabled ->
+            if (!enabled) flowOf(emptyMap<Int, Set<String>>())
+            else model.allBooks.map { books -> books.associate { it.id to it.memberNames } }
+        }.distinctUntilChanged()
         combine(
             model.privacyModeEnabled, model.protectedCategoryNames, model.unlockedCategoryIds,
             model.favoritesProtected, model.favoritesUnlocked,
         ) { enabled, protected, unlocked, protectedFavorites, unlockedFavorites ->
             if (!enabled) null else Triple(protected, unlocked, protectedFavorites && !unlockedFavorites)
-        }.distinctUntilChanged().drop(1).collect { clearCoverFlights(host) }
+        }.combine(identities) { grants, memberships ->
+            if (grants == null) null else grants to memberships
+        }.distinctUntilChanged().flowOn(kotlinx.coroutines.Dispatchers.Default)
+            .drop(1).collect { clearCoverFlights(host) }
     }
 }
 
