@@ -284,15 +284,18 @@ class UnifiedSourceRepoTest {
     }
 
     @Test
-    fun liveNetworkEndToEndSyncVerifiesAndMaterializesFromGitHubPagesAndChinaProxy() {
+    fun liveNetworkEndToEndSyncVerifiesAndMaterializesFromGitHubAndChinaProxy() {
         val enabled = System.getProperty("ciallo.liveRepoTest") == "true" ||
             System.getenv("CIALLO_LIVE_REPO_TEST") == "true"
         Assume.assumeTrue("Set ciallo.liveRepoTest=true or CIALLO_LIVE_REPO_TEST=true to run live sync check", enabled)
 
         val defaultFetched = UnifiedSourceRepoFetcher().fetch { _, _ -> null }
-        assertTrue("Expected revision >= 4, got ${defaultFetched.manifest.revision}", defaultFetched.manifest.revision >= 4)
-        assertEquals(38, defaultFetched.scriptsBySha.size)
-        assertEquals(39, defaultFetched.manifest.sources.size)
+        assertTrue("Expected revision >= 7, got ${defaultFetched.manifest.revision}", defaultFetched.manifest.revision >= 7)
+        val officialEntries = defaultFetched.manifest.sources.associateBy { it.id }
+        assertEquals(UnifiedSourceStatus.REMOVED, officialEntries["repo_peppercarrot"]?.status)
+        assertEquals(UnifiedSourceRuntime.NATIVE, officialEntries["xbookcn"]?.runtime)
+        assertEquals(UnifiedSourceRuntime.NATIVE, officialEntries["alicesw"]?.runtime)
+        assertEquals(officialEntries.values.mapNotNull { it.sha256 }.toSet(), defaultFetched.scriptsBySha.keys)
 
         val proxyFetched = UnifiedSourceRepoFetcher(
             customManifestUrl = {
@@ -300,7 +303,9 @@ class UnifiedSourceRepoTest {
             },
         ).fetch { _, _ -> null }
         assertTrue("Expected proxy revision >= 4, got ${proxyFetched.manifest.revision}", proxyFetched.manifest.revision >= 4)
-        assertEquals(38, proxyFetched.scriptsBySha.size)
+        val proxyScripts = proxyFetched.manifest.sources.filter { it.runtime == UnifiedSourceRuntime.JS &&
+            it.status != UnifiedSourceStatus.REMOVED }
+        assertEquals(proxyScripts.mapNotNull { it.sha256 }.toSet(), proxyFetched.scriptsBySha.keys)
 
         val tempRoot = File(context.cacheDir, "live-unified-store-${System.nanoTime()}")
         try {
@@ -310,8 +315,8 @@ class UnifiedSourceRepoTest {
             assertNotNull(verified)
             val snapshot = UnifiedSourceMaterializer.buildSnapshot(context, verified!!)
             assertTrue(snapshot.revision >= 4)
-            assertEquals(38, snapshot.activeSources.size)
-            assertEquals(39, snapshot.totalEntries)
+            assertEquals(proxyScripts.map { it.id }.toSet(), snapshot.activeSources.map { it.id }.toSet())
+            assertEquals(proxyFetched.manifest.sources.size, snapshot.totalEntries)
         } finally {
             tempRoot.deleteRecursively()
         }
