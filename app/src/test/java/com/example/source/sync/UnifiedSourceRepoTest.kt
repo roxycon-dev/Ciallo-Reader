@@ -277,7 +277,10 @@ class UnifiedSourceRepoTest {
         assertTrue(hkManifestIdx > 0)
         val callsBeforeFreshManifest = calls.subList(0, hkManifestIdx)
         assertEquals(UnifiedSourceRepoFetcher.MIRROR_BASES.size, callsBeforeFreshManifest.count { it.endsWith("/sources/fn/script.js") })
-        assertEquals(2, callsBeforeFreshManifest.count { it.endsWith("/manifest.json") })
+        assertEquals(
+            UnifiedSourceRepoFetcher.MIRROR_BASES.take(3).map { "$it/manifest.json" },
+            callsBeforeFreshManifest.filter { it.endsWith("/manifest.json") },
+        )
     }
 
     @Test
