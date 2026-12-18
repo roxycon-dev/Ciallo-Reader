@@ -68,7 +68,7 @@ internal class UnifiedSourceRepoBackend(
 
     override suspend fun refresh(stillRequested: () -> Boolean): SourceCatalogRefresh? = operations.withLock {
         val fetched = withContext(Dispatchers.IO) {
-            fetcher.fetch(store::cachedBlobBytes)
+            fetcher.fetch(store.loadActive(), store::cachedBlobBytes)
         }
         currentCoroutineContext().ensureActive()
         if (!stillRequested()) return@withLock null

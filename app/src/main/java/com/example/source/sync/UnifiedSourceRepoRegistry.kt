@@ -67,6 +67,7 @@ internal object UnifiedSourceMaterializer {
                     supportsWholeBookEpub = entry.supportsWholeBookEpub,
                     supportsChapterInlineArtwork = entry.supportsInlineArtwork,
                     repoManaged = true,
+                    repoScriptDigest = sha,
                     supportDownloadOverride = entry.supportsDownload,
                 )
             }

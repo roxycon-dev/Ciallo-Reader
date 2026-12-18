@@ -131,7 +131,8 @@ class JsComicSource(
     val sourceKind: JsSourceKind = JsSourceKind.COMIC,
     val supportsWholeBookEpub: Boolean = false,
     val supportsChapterInlineArtwork: Boolean = false,
-    private val repoManaged: Boolean = false,
+    internal val repoManaged: Boolean = false,
+    internal val repoScriptDigest: String? = null,
     private val supportDownloadOverride: Boolean = true,
 ) : ComicSource, UpdatableNovelSource {
 

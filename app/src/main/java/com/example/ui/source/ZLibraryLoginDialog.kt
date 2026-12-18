@@ -191,7 +191,7 @@ fun ZLibraryLoginDialog(
                             }
                             is SourceResult.Error -> {
                                 loading = false
-                                error = result.exception.message ?: "登录失败"
+                                error = result.exception.message ?: if (siteVerification) tr("站点验证尚未完成") else tr("登录失败")
                                 val kind = (result.exception as? SourceException.LoginError)?.kind
                                 if (showCaptcha && loginMode == 0) {
                                     refreshCaptcha()
@@ -258,7 +258,7 @@ fun ZLibraryLoginDialog(
             ) { mode ->
                 if (mode == 0) {
                     Text(
-                        "点击「打开站点验证」，在内置浏览器中完成 Cloudflare 验证后会自动返回，验证凭据由应用保存。",
+                        tr("在内置浏览器中完成站点验证。如果网站要求登录，请在网页里登录或注册。打开书阁内容页后，应用会保存会话并返回。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -460,7 +460,7 @@ fun ZLibraryLoginDialog(
 
         if (onRegister != null) {
             WenkuTextButton(
-                "没有账号？注册新账号",
+                tr("没有账号？注册新账号"),
                 onClick = {
                     loading = true
                     error = null
@@ -483,7 +483,7 @@ fun ZLibraryLoginDialog(
         }
         registrationUrl?.let { url ->
             WenkuTextButton(
-                "没有账号？去注册",
+                tr("没有账号？注册新账号"),
                 onClick = {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure {
                         AppToast.makeText(context, tr("无法打开注册页面"), Toast.LENGTH_SHORT).show()

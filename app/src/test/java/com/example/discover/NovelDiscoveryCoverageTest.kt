@@ -79,6 +79,9 @@ class NovelDiscoveryCoverageTest {
         assertTrue(d.discover(query("recommend")).entries.isNotEmpty())
         val c = d.catalog().categories.single()
         assertEquals("玄幻", d.discover(query("recommend").copy(categoryId = c.id)).entries.single().book.novelInfo?.category)
+        val categoryFromRanking = d.discover(query("ranking").copy(categoryId = c.id)).entries.single()
+        assertEquals("玄幻", categoryFromRanking.book.novelInfo?.category)
+        assertEquals(null, categoryFromRanking.rank)
     }
     @Test fun compoundNovelCategoriesMapExactlyAndDoNotMatchTitleSubstrings() {
         val expected = mapOf("都市高武" to setOf("modern", "battle"), "玄幻言情" to setOf("fantasy", "love"),

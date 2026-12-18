@@ -2374,6 +2374,9 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "书源接口未找到 (404)，该书源可能已失效" to "Source endpoint returned 404 — the source may be dead",
     "书源文件解析失败：JSON 格式非法" to "Could not parse the source file: invalid JSON",
     "打开站点验证" to "Open site verification",
+    "在内置浏览器中完成站点验证。如果网站要求登录，请在网页里登录或注册。打开书阁内容页后，应用会保存会话并返回。" to
+        "Complete site verification in the in-app browser. If prompted, sign in or register on the site. Open a Shuge content page to save the session and return.",
+    "没有账号？注册新账号" to "Create an account",
     "站点验证" to "Site verification",
     "等待站点验证" to "Waiting for site verification",
     "需验证（无法自动搜索）" to "Needs verification (search unavailable)",

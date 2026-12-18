@@ -5,6 +5,7 @@ import com.example.i18n.tr
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.source.*
+import com.example.source.js.JsComicSource
 import com.example.source.sync.ManagedSourceCatalogRegistry
 import com.example.source.sync.ManagedPublicAdapterSource
 import kotlinx.coroutines.*
@@ -54,13 +55,19 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private class Provider(val source: BookSource, val token: String?) {
         fun sameAs(other: Provider?) = other != null && other.source === source && other.token == token
     }
+    private fun usesOwnDiscovery(source: BookSource): Boolean =
+        (source as? JsComicSource)?.repoManaged == true || manager.isCustomSource(source.id)
+
     private fun discoveryProvider(source: BookSource): BookSource =
-        if (manager.isCustomSource(source.id)) source
+        if (usesOwnDiscovery(source)) source
         else ManagedSourceCatalogRegistry.current()?.discoveryFor(source.id) ?: source
 
     private fun catalogToken(source: BookSource) =
-        ManagedSourceCatalogRegistry.discoveryToken(source.id).takeUnless { manager.isCustomSource(source.id) }
-    private fun sourceVersion(source: BookSource) = (source as? com.example.source.js.JsComicSource)?.version.orEmpty()
+        if (source is JsComicSource && source.repoManaged) source.repoScriptDigest
+        else if (manager.isCustomSource(source.id)) null
+        else ManagedSourceCatalogRegistry.discoveryToken(source.id)
+
+    private fun sourceVersion(source: BookSource) = (source as? JsComicSource)?.version.orEmpty()
     private fun owner(source: BookSource) = Provider(source, catalogToken(source))
     private fun isCurrent(provider: Provider): Boolean {
         val current = manager.availableSources.value.firstOrNull { it.id == provider.source.id && partition.accepts(it) }
@@ -72,6 +79,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     }
 
     private fun matchesInstalledProvider(source: BookSource): Boolean {
+        if (usesOwnDiscovery(source)) return true
         val installed = ManagedSourceCatalogRegistry.current() ?: return true
         if (source.id in installed.pausedSourceIds && !manager.isCustomSource(source.id)) return false
         val active = installed.publicSources.firstOrNull { it.id == source.id }
@@ -334,7 +342,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                     catalog?.feeds?.firstOrNull { !repoPicks || it.kind == "recommend" } else null
                 val feed = when {
                     repoFeed != null -> repoFeed.id
-                    picks && source is com.example.source.js.JsComicSource -> "recommend"
+                    picks && source is JsComicSource -> "recommend"
                     else -> requested.feedId
                 }
                 if (repoPicks && repoFeed == null)

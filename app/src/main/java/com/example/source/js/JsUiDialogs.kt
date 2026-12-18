@@ -199,7 +199,13 @@ internal fun websiteVerificationProbe(host: String): String {
                 } catch (_) { return false; }
             })
         """.trimIndent()
-        "xbookcn.app" -> """pick('a[href*="/book/"], article.reading-text, #search-books')"""
+        "xbookcn.app" -> """
+            !/^\/(?:login|register)(?:\/|$)/i.test(path) &&
+                !pick('main form input[type="password"]') &&
+                ((path === '/search' && pick('#search-books')) ||
+                    ((path === '/' || path === '/novels' || path.startsWith('/book/')) &&
+                        pick('main a[href^="/book/"], article.reading-text')))
+        """.trimIndent()
         else -> """pick('a[href^="/g/"], div.gallery')"""
     }
     return """
@@ -235,7 +241,8 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
         var mainPageOk = false
         var navigation = 0
         var finishedUrl: String? = null
-        val dialog = createWebsiteVerificationDialog(activity, browser, allowFinish = browserOnly)
+        val allowFinish = browserOnly || host == "xbookcn.app"
+        val dialog = createWebsiteVerificationDialog(activity, browser, allowFinish = allowFinish)
         fun complete() {
             if (!continuation.isActive) return
             cookies.flush()
@@ -291,7 +298,7 @@ suspend fun awaitWebsiteVerification(url: String, userAgent: String): Boolean = 
         }
         continuation.invokeOnCancellation { dialog.dismissAfterCancellation() }
         dialog.show()
-        if (browserOnly) dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { inspect(manual = true) }
+        if (allowFinish) dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { inspect(manual = true) }
         browser.loadUrl(url)
     }
 }

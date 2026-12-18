@@ -1,5 +1,6 @@
 package com.example.source.sync
 
+import com.example.BuildConfig
 import com.example.source.SharedHttpTransport
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -27,9 +28,13 @@ internal class UnifiedSourceRepoFetcher(
     private val customManifestUrl: () -> String? = { null },
 ) {
     fun fetch(
+        installed: VerifiedUnifiedRepo? = null,
         cachedBlobProvider: (sha256: String, expectedSize: Int) -> ByteArray?,
     ): FetchedUnifiedRepo {
-        val baseCandidates = buildBaseCandidates()
+        val custom = customManifestUrl()?.trim().orEmpty().takeIf {
+            it.startsWith("https://") || it.startsWith("http://")
+        }
+        val baseCandidates = buildBaseCandidates(custom)
         var lastFailure: SourceCatalogSyncFailure = SourceCatalogSyncFailure.Unavailable
         val failedManifestDigests = HashSet<String>()
         for (manifestBase in baseCandidates) {
@@ -42,6 +47,10 @@ internal class UnifiedSourceRepoFetcher(
                     continue
                 }
                 val manifest = UnifiedSourceRepoCodec.decode(manifestBytes)
+                if (custom == null && installed != null &&
+                    (manifest.revision < installed.manifest.revision ||
+                        (manifest.revision == installed.manifest.revision && manifestDigest != installed.manifestDigest))
+                ) continue
                 val orderedBases = listOf(manifestBase) + baseCandidates.filterNot { it == manifestBase }
                 val scripts = HashMap<String, ByteArray>()
                 for (entry in manifest.sources) {
@@ -67,11 +76,8 @@ internal class UnifiedSourceRepoFetcher(
         throw SourceCatalogSyncException(lastFailure)
     }
 
-    private fun buildBaseCandidates(): List<String> {
-        val custom = customManifestUrl()?.trim().orEmpty()
-            .takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            ?.removeSuffix("/manifest.json")
-            ?.trimEnd('/')
+    private fun buildBaseCandidates(customManifest: String?): List<String> {
+        val custom = customManifest?.removeSuffix("/manifest.json")?.trimEnd('/')
         return if (custom != null) {
             listOf(custom) + MIRROR_BASES
         } else {
@@ -106,7 +112,7 @@ internal class UnifiedSourceRepoFetcher(
     private fun getBytes(url: String, maxBytes: Int): ByteArray {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "CialloReader/1.9.11.1")
+            .header("User-Agent", "CialloReader/${BuildConfig.VERSION_NAME}")
             .header("Accept", "application/json, application/javascript, text/plain")
             .header("Cache-Control", "no-cache")
             .get()
@@ -153,10 +159,10 @@ internal class UnifiedSourceRepoFetcher(
 
     companion object {
         val MIRROR_BASES = listOf(
+            "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/main/v6",
             "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6",
             "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6",
             "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6",
-            "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/main/v6",
             "https://jsd.onmicrosoft.cn/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
             "https://testingcf.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
             "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",

@@ -1,6 +1,8 @@
 package com.example.source
 
+import com.example.source.impl.AliceSwSource
 import com.example.source.impl.JsonBookSource
+import com.example.source.impl.XbookcnSource
 import com.example.source.impl.ManagedComickSource
 import com.example.source.js.JsComicSource
 import com.example.source.importer.SourceImporter
@@ -341,6 +343,8 @@ class SourceManager(private val storage: SourceStorage? = null) {
             return local ?: officialCatalogSources[id]
         }
         if (id in unifiedRemovedIds) return null
+        // These integrations own the app's browser session and token login.
+        if (local is XbookcnSource || local is AliceSwSource) return local
         unifiedRepoSources[id]?.let { return it }
         if (id == officialComick?.id && id !in customJsonsMap &&
             (local == null || local is JsComicSource && !local.isUserImported)
@@ -351,7 +355,7 @@ class SourceManager(private val storage: SourceStorage? = null) {
     }
 
     private fun isOfficiallyPaused(id: String): Boolean =
-        ((id in officialPausedIds) || (id in unifiedPausedIds)) && !isCustomSource(id)
+        (id in unifiedPausedIds || (id !in unifiedRepoSources && id in officialPausedIds)) && !isCustomSource(id)
 
     private fun updateFlowsInternal() {
         val knownIds = LinkedHashSet(sourcesMap.keys)

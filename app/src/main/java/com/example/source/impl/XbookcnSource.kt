@@ -59,6 +59,8 @@ class XbookcnSource(
     )
 
     private val appContext: Context = context.applicationContext
+    private val browserSessionEnabled = client == null
+    private val verificationPrefs = appContext.getSharedPreferences("js_source_website_verification", Context.MODE_PRIVATE)
 
     private val http: OkHttpClient = client ?: JsSourceProxy.failoverClient(
         context.applicationContext,
@@ -83,9 +85,12 @@ class XbookcnSource(
     }
     private val managedHttp by lazy { ManagedNativeNovelTransport(setOf(managedHome.host), client) }
     private suspend fun managedPage(url: HttpUrl): org.jsoup.nodes.Document {
-        // Separate from the user's legacy browser verification and stored sessions; there is
-        // deliberately no challenge fallback or cached legacy HTML on the catalog route.
-        val doc = managedHttp.html(url)
+        // The rules still select same-origin routes. Reuse the user's session on that origin
+        // after an explicit verification, including when the source requires a site account.
+        val doc = if (browserSessionEnabled && isLoggedIn()) {
+            val path = url.encodedPath + url.encodedQuery?.let { "?$it" }.orEmpty()
+            Jsoup.parse(fetchHtml(path), url.toString())
+        } else managedHttp.html(url)
         require(doc.selectFirst("#age-verification, .age-confirmation, [data-age-verification=true]") == null) {
             "Xbookcn requires reader verification"
         }
@@ -200,9 +205,14 @@ class XbookcnSource(
                     // 清掉失败冷却与缓存，立刻用新 Cookie 验证一次
                     com.example.source.js.CfWebViewSolver.resetCooldown(SOURCE_HOST)
                     pageCache.evictAll()
-                    val ok = runCatching { fetchHtml("/search?q=%E7%9A%84") }.getOrNull()?.let {
-                        !it.contains("Just a moment", true) && !it.contains("challenge-platform", true)
-                    } == true
+                    val ok = try {
+                        val html = fetchHtml(VERIFICATION_PATH)
+                        Jsoup.parse(html).selectFirst("#search-books") != null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
                     if (ok) SourceResult.Success(true) else SourceResult.Error(
                         SourceException.Unknown(tr("Cookie 校验失败，请确认是从本设备浏览器过盾后复制的 cf_clearance"))
                     )
@@ -210,7 +220,7 @@ class XbookcnSource(
                     // 无 Cookie：打开内置浏览器让用户真人过盾（成功即同步 Cookie）
                     val ua = android.webkit.WebSettings.getDefaultUserAgent(appContext)
                     val verified = com.example.source.js.awaitWebsiteVerification(
-                        "$baseUrl/search?q=%E7%9A%84", ua
+                        "$baseUrl$VERIFICATION_PATH", ua
                     )
                     if (!verified) SourceResult.Error(SourceException.Unknown(tr("站点验证未完成")))
                     else {
@@ -230,12 +240,13 @@ class XbookcnSource(
 
     override suspend fun logout() {
         com.example.source.js.JsCookieJar.clear(appContext, SOURCE_HOST)
+        verificationPrefs.edit().remove("xbookcn_user_agent").apply()
         pageCache.evictAll()
     }
 
     override suspend fun isLoggedIn(): Boolean {
-        val cookie = com.example.source.js.JsCookieJar.cookieHeader(appContext, baseUrl.toString())
-        return cookie.contains("cf_clearance=")
+        val cookie = com.example.source.js.JsCookieJar.cookieHeader(appContext, baseUrl)
+        return verificationPrefs.contains("xbookcn_user_agent") || cookie.contains("cf_clearance=")
     }
 
     override suspend fun getAuthenticationState(): AuthenticationState =
@@ -303,6 +314,9 @@ class XbookcnSource(
             if (res.code == 404) throw SourceException.BookNotFound
             if (res.request.url.host != url.host) {
                 throw SourceException.NetworkError(tr("书阁跳转到了站外地址"))
+            }
+            if (res.request.url.pathSegments.firstOrNull() in setOf("login", "register")) {
+                throw SourceException.LoginRequired
             }
             val body = res.body?.byteStream()?.use { it.readImportBytes(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                 ?: throw java.io.IOException(tr("书阁返回空页面"))
@@ -398,12 +412,10 @@ class XbookcnSource(
 
     /** 过盾用的 UA 必须与验证 WebView 一致，否则 cf_clearance 会被 CF 拒收。 */
     private fun currentUserAgent(): String =
-        appContext.getSharedPreferences("js_source_website_verification", android.content.Context.MODE_PRIVATE)
-            .getString("xbookcn_user_agent", null)?.takeIf { it.isNotBlank() } ?: USER_AGENT
+        verificationPrefs.getString("xbookcn_user_agent", null)?.takeIf { it.isNotBlank() } ?: USER_AGENT
 
     private fun saveVerifiedUserAgent(ua: String) {
-        appContext.getSharedPreferences("js_source_website_verification", android.content.Context.MODE_PRIVATE)
-            .edit().putString("xbookcn_user_agent", ua).apply()
+        verificationPrefs.edit().putString("xbookcn_user_agent", ua).apply()
     }
 
     companion object {
@@ -411,6 +423,7 @@ class XbookcnSource(
         const val EPUB_MARKER = "ciallo-xbookcn-epub-v1"
         private const val BASE_URL = "https://xbookcn.app"
         private const val SOURCE_HOST = "xbookcn.app"
+        private const val VERIFICATION_PATH = "/search?q=%E7%9A%84"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 

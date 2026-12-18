@@ -632,9 +632,8 @@ class AliceSwSource internal constructor(
     override suspend fun getAuthenticationState(): AuthenticationState =
         if (isLoggedIn()) AuthenticationState.Authenticated else AuthenticationState.NotRequired
 
-    override suspend fun getRegistrationUrl(): String? =
-        (endpoints.currentBase() ?: runCatching { endpoints.baseUrl() }.getOrNull() ?: "https://alicesw1.homes") +
-            "/register"
+    override suspend fun getRegistrationUrl(): String =
+        (endpoints.currentBase() ?: "https://alicesw1.homes") + "/register"
 
     private suspend fun verifyAccessToken(base: String, accessToken: String): Boolean {
         val req = Request.Builder()

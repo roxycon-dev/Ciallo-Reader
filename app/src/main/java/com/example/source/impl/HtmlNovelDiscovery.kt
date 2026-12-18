@@ -149,7 +149,8 @@ internal class HtmlNovelDiscovery(
             }.distinctBy { it.id }.toList()
 
     suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel? = null): DiscoverPage = discover(query, rules, false)
-    suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel?, keepSfNative: Boolean): DiscoverPage = coroutineScope {
+    suspend fun discover(request: DiscoverQuery, rules: ManagedNativeNovel?, keepSfNative: Boolean): DiscoverPage = coroutineScope {
+        val query = if (request.categoryId != null && request.feedId == null) request.copy(feedId = "native") else request
         val catalog = catalog(rules, keepSfNative)
         if (query.feedId == null && !catalog.supports(query.dimension, query.range))
             return@coroutineScope DiscoverPage(supported = false,
