@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.11.1 热修说明（306）](docs/release-1.9.11.1-2026-12-19.md)：修复书源仓库「校验未通过」，优化国内同步线路。
+
 [1.9.11 更新说明（305）](docs/release-1.9.11-2026-12-19.md)：统一 v6 外置书源仓库、修复爱丽丝书屋下载、新增小说章节字数与 MOBI/KF8 流式导入修复。
 
 [1.7.9.3 更新说明（302）](docs/release-1.7.9.3-2026-12-17.md)：修复分类误删与拖拽瞬移。

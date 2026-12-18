@@ -1178,8 +1178,11 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             4 -> SettingsTabScreen(
-                                                sourceCatalogAutoSync = sourceCatalogSync.autoSync.collectAsStateWithLifecycle().value,
-                                                onSourceCatalogAutoSyncChange = sourceCatalogSync::setAutoSync,
+                                                sourceCatalogAutoSync = unifiedRepoSync.autoSync.collectAsStateWithLifecycle().value,
+                                                onSourceCatalogAutoSyncChange = { enabled ->
+                                                    sourceCatalogSync.setAutoSync(enabled)
+                                                    unifiedRepoSync.setAutoSync(enabled)
+                                                },
                                                 requestPrivacySetup = requestPrivacySetup,
                                                 onPrivacySetupHandled = { requestPrivacySetup = false },
                                                     prefs = viewModel.prefs,
@@ -1276,8 +1279,11 @@ class MainActivity : ComponentActivity() {
                         paperComposable("settings", navController, revealContent = true) {
                             val categories by viewModel.allCategories.collectAsStateWithLifecycle()
                             SettingsTabScreen(
-                                sourceCatalogAutoSync = sourceCatalogSync.autoSync.collectAsStateWithLifecycle().value,
-                                onSourceCatalogAutoSyncChange = sourceCatalogSync::setAutoSync,
+                                sourceCatalogAutoSync = unifiedRepoSync.autoSync.collectAsStateWithLifecycle().value,
+                                onSourceCatalogAutoSyncChange = { enabled ->
+                                    sourceCatalogSync.setAutoSync(enabled)
+                                    unifiedRepoSync.setAutoSync(enabled)
+                                },
                                 onOpenSourceManager = {
                                     navController.openPaperPage("source_management")
                                 },

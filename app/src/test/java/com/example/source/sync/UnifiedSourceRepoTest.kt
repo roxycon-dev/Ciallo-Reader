@@ -29,6 +29,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -193,6 +194,124 @@ class UnifiedSourceRepoTest {
         val fetchedFromCache = fetcher.fetch { sha, _ -> if (sha == sha256(script)) scriptBytes else null }
         assertEquals(5, fetchedFromCache.manifest.revision)
         assertTrue(calls.none { it.endsWith("/script.js") })
+    }
+
+    @Test
+    fun fetcherFallsBackWhenFirstManifestHasStaleScriptHashes() {
+        val script = "class FreshNovel extends NovelSource {}\n"
+        val scriptBytes = script.toByteArray(Charsets.UTF_8)
+        val staleManifest = manifestJson(
+            4,
+            """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${"0".repeat(64)}","size":10}""",
+        )
+        val freshManifest = manifestJson(
+            5,
+            """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${sha256(script)}","size":${scriptBytes.size}}""",
+        )
+        val client = Call.Factory { req: Request ->
+            val u = req.url.toString()
+            val reply: Pair<Int, ByteArray> = when {
+                u == "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6/manifest.json" -> 200 to staleManifest
+                u == "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6/manifest.json" -> 200 to freshManifest
+                u.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
+                else -> 404 to ByteArray(0)
+            }
+            object : Call {
+                override fun request(): Request = req
+                override fun execute(): Response = Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(reply.first)
+                    .message("fixture").body(reply.second.toResponseBody()).build()
+                override fun enqueue(responseCallback: okhttp3.Callback) = error("sync only")
+                override fun cancel() = Unit
+                override fun isExecuted() = true
+                override fun isCanceled() = false
+                override fun timeout() = okio.Timeout.NONE
+                override fun clone() = this
+            }
+        }
+        val fetched = UnifiedSourceRepoFetcher(client).fetch { _, _ -> null }
+        assertEquals(5, fetched.manifest.revision)
+        assertEquals(scriptBytes.size, fetched.scriptsBySha[sha256(script)]?.size)
+    }
+
+    @Test
+    fun fetcherDeduplicatesStaleManifestDigestsAndSwitchesToFreshMirror() {
+        val script = "class FreshMirrorNovel extends NovelSource {}\n"
+        val scriptBytes = script.toByteArray(Charsets.UTF_8)
+        val staleManifest = manifestJson(
+            3,
+            """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${"0".repeat(64)}","size":10}""",
+        )
+        val freshManifest = manifestJson(
+            4,
+            """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${sha256(script)}","size":${scriptBytes.size}}""",
+        )
+        val calls = mutableListOf<String>()
+        val client = Call.Factory { req: Request ->
+            val u = req.url.toString()
+            calls += u
+            val reply: Pair<Int, ByteArray> = when {
+                u == "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6/manifest.json" -> 200 to staleManifest
+                u == "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json" -> 200 to staleManifest
+                u == "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json" -> 200 to freshManifest
+                u.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
+                else -> 404 to ByteArray(0)
+            }
+            object : Call {
+                override fun request(): Request = req
+                override fun execute(): Response = Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(reply.first)
+                    .message("fixture").body(reply.second.toResponseBody()).build()
+                override fun enqueue(responseCallback: okhttp3.Callback) = error("sync only")
+                override fun cancel() = Unit
+                override fun isExecuted() = true
+                override fun isCanceled() = false
+                override fun timeout() = okio.Timeout.NONE
+                override fun clone() = this
+            }
+        }
+        val fetched = UnifiedSourceRepoFetcher(client).fetch { _, _ -> null }
+        assertEquals(4, fetched.manifest.revision)
+        // First stale manifest triggered script verification once per mirror (9), then second identical stale digest skipped script fetches entirely (still 9, not 18)
+        val hkManifestIdx = calls.indexOf("https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json")
+        assertTrue(hkManifestIdx > 0)
+        val callsBeforeFreshManifest = calls.subList(0, hkManifestIdx)
+        assertEquals(UnifiedSourceRepoFetcher.MIRROR_BASES.size, callsBeforeFreshManifest.count { it.endsWith("/sources/fn/script.js") })
+        assertEquals(2, callsBeforeFreshManifest.count { it.endsWith("/manifest.json") })
+    }
+
+    @Test
+    fun liveNetworkEndToEndSyncVerifiesAndMaterializesFromGitHubPagesAndChinaProxy() {
+        val enabled = System.getProperty("ciallo.liveRepoTest") == "true" ||
+            System.getenv("CIALLO_LIVE_REPO_TEST") == "true"
+        Assume.assumeTrue("Set ciallo.liveRepoTest=true or CIALLO_LIVE_REPO_TEST=true to run live sync check", enabled)
+
+        val defaultFetched = UnifiedSourceRepoFetcher().fetch { _, _ -> null }
+        assertTrue("Expected revision >= 4, got ${defaultFetched.manifest.revision}", defaultFetched.manifest.revision >= 4)
+        assertEquals(38, defaultFetched.scriptsBySha.size)
+        assertEquals(39, defaultFetched.manifest.sources.size)
+
+        val proxyFetched = UnifiedSourceRepoFetcher(
+            customManifestUrl = {
+                "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json"
+            },
+        ).fetch { _, _ -> null }
+        assertTrue("Expected proxy revision >= 4, got ${proxyFetched.manifest.revision}", proxyFetched.manifest.revision >= 4)
+        assertEquals(38, proxyFetched.scriptsBySha.size)
+
+        val tempRoot = File(context.cacheDir, "live-unified-store-${System.nanoTime()}")
+        try {
+            val store = UnifiedSourceRepoStore(tempRoot)
+            store.commit(proxyFetched.manifestBytes, proxyFetched.manifest, proxyFetched.scriptsBySha)
+            val verified = store.loadActive()
+            assertNotNull(verified)
+            val snapshot = UnifiedSourceMaterializer.buildSnapshot(context, verified!!)
+            assertTrue(snapshot.revision >= 4)
+            assertEquals(38, snapshot.activeSources.size)
+            assertEquals(39, snapshot.totalEntries)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     @Test
