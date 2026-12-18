@@ -109,6 +109,36 @@ class OnlineNovelReaderDeviceTest {
         compose.runOnIdle { ttsManager.release() }
     }
 
+    @Test fun failedFanqieChapterOffersExplicitPublisherNavigationAlongsideRetry() {
+        val context = compose.activity.applicationContext
+        val tts = TtsManager(context)
+        val prefs = PreferencesManager(context)
+        val chapter = ComicChapter("https://fanqienovel.com/reader/7600000000000000002", "纸灯第一章")
+        var retryCount = 0
+        val opened = mutableListOf<String?>()
+        try {
+            compose.setContent {
+                MyApplicationTheme {
+                    OnlineBookReader(
+                        work = com.example.source.SearchBook("7610000000000000001", "fanqie", "纸灯", "测试作者"),
+                        catalog = listOf(chapter), state = OnlineNovelChapterState(requested = chapter, error = "夹具暂不可用"),
+                        pages = emptyMap(), marked = emptySet(), prefs = prefs, tts = tts, load = { retryCount++ },
+                        openExternal = { opened += it.externalUrl }, position = { _, _, _, _, _ -> },
+                        continuation = null, onRecord = {}, onSession = {}, onBack = {},
+                    )
+                }
+            }
+            compose.onNodeWithText("夹具暂不可用", substring = true).assertIsDisplayed()
+            compose.runOnIdle { assertTrue(opened.isEmpty()) }
+            compose.onNodeWithText("在番茄官网打开").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals(listOf(chapter.id), opened); assertEquals(0, retryCount) }
+            compose.onNodeWithText("重试加载").performClick()
+            compose.runOnIdle { assertEquals(1, retryCount) }
+        } finally {
+            compose.runOnIdle { tts.release() }
+        }
+    }
+
     @Test fun fullReaderSharesMenusAndLoadsAndRetriesTheSelectedChapter() {
         val first = ComicChapter("100", "第一章")
         val second = ComicChapter("300", "第二章")

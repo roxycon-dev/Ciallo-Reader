@@ -219,10 +219,56 @@ class VomicSource extends ComicSource {
             if (restricted) throw new Error("该作品章节需要源站授权");
             return null;
         }
-        if (!selected?.name?.trim()) throw new Error("vomic 详情未返回所选作品");
-        const authors = typeof selected.author === "string" ? selected.author.trim() : "";
-        return new ComicDetails({url, title:selected.name.trim(), cover:selected.cover, description:selected.intro || "",
-            updateTime:selected.updated_at, chapters, tags:{"作者":authors ? [authors] : [], "分组":[...groups]}});
+        // 2026-12 起作品记录不再随 RSC flight 下发（只有章节记录带 car_id），
+        // 页面改为把标题/封面/简介/作者放在 og meta 与 JSON-LD ComicSeries 里。
+        let meta = selected;
+        if (!meta || typeof meta.name !== "string" || !meta.name.trim() || !meta.cover) {
+            const raw = this.unesc(text);
+            const unescAttr = value => String(value || "").replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+                .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+                .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+            // Page metadata is allowed only for this work, not for a recommendation's
+            // ComicSeries block. Never scan other cards for an author or title.
+            const head = raw.match(/<head(?:\s[^>]*)?>([\s\S]*?)<\/head\s*>/i)?.[1] || "";
+            const sameWork = href => {
+                if (typeof href !== "string") return false;
+                const absolute = href.startsWith("/") && !href.startsWith("//") ? this.baseUrl + href : href;
+                if (!absolute.startsWith(this.baseUrl + "/")) return false;
+                const path = absolute.slice(this.baseUrl.length).split(/[?#]/, 1)[0].replace(/\/+$/, "");
+                return path === "/detail/" + work;
+            };
+            const pick = re => { const m = head.match(re); return m ? unescAttr(m[1]).trim() : ""; };
+            const pageUrl = pick(/<meta[^>]+(?:property|name)=["']og:url["'][^>]+content=["']([^"']*)["']/i);
+            if (pageUrl && !sameWork(pageUrl)) throw new Error("vomic detail metadata does not belong to the selected work");
+            const extract = html => (html.match(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi) || [])
+                .map(block => {
+                    try { return JSON.parse(block.replace(/^<script[^>]*>/i, "").replace(/<\/script>$/i, "")); }
+                    catch (_) { return null; }
+                }).filter(obj => obj && obj["@type"] === "ComicSeries");
+            const matching = extract(raw).filter(obj => {
+                const ids = [obj.url, obj["@id"], obj.mainEntityOfPage?.["@id"], obj.mainEntityOfPage]
+                    .filter(value => typeof value === "string");
+                return ids.length > 0 && ids.every(sameWork);
+            });
+            const unidentifiedHead = extract(head).filter(obj => !obj.url && !obj["@id"] && !obj.mainEntityOfPage);
+            const ld = matching.length === 1 ? matching[0] :
+                matching.length === 0 && unidentifiedHead.length === 1 ? unidentifiedHead[0] : null;
+            const title = (ld && typeof ld.name === "string" ? ld.name : pick(/<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']*)["']/i))
+                .replace(/\s*-\s*vomic漫\s*$/, "").trim();
+            const cover = (ld && typeof ld.image === "string" ? ld.image : pick(/<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']*)["']/i)).trim();
+            const description = (ld && typeof ld.description === "string" ? ld.description : pick(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)).trim();
+            let author = "";
+            if (ld && ld.author) {
+                if (Array.isArray(ld.author)) author = ld.author.map(a => a && a.name).filter(Boolean).join(" / ");
+                else if (typeof ld.author === "object") author = String(ld.author.name || "");
+                else author = String(ld.author);
+            }
+            meta = { name: title, cover, intro: description, author: author.trim(), updated_at: undefined };
+        }
+        if (!meta.name || !String(meta.name).trim()) throw new Error("vomic 详情未返回所选作品");
+        const authors = typeof meta.author === "string" ? meta.author.trim() : "";
+        return new ComicDetails({url, title:String(meta.name).trim(), cover:meta.cover, description:meta.intro || "",
+            updateTime:meta.updated_at, chapters, tags:{"作者":authors ? [authors] : [], "分组":[...groups]}});
     }
 
     categories = [

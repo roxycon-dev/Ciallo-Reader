@@ -45,6 +45,27 @@ internal class ArchiveBudget(
     }
 }
 
+/** A provider document is not an expanded archive entry. Limit its writes by disk space. */
+internal fun copyLocalImportBytes(
+    input: InputStream,
+    output: OutputStream,
+    usableSpace: () -> Long,
+    checkActive: () -> Unit,
+) {
+    val buffer = ByteArray(64 * 1024)
+    val reserve = 16L * 1024 * 1024
+    while (true) {
+        checkActive()
+        val count = input.read(buffer)
+        if (count < 0) break
+        if (count == 0) continue
+        checkActive()
+        require(usableSpace() >= reserve + count) { tr("存储空间不足") }
+        output.write(buffer, 0, count)
+    }
+    checkActive()
+}
+
 internal fun InputStream.readImportBytes(maxBytes: Int = 64 * 1024 * 1024): ByteArray {
     val output = ByteArrayOutputStream()
     ArchiveBudget(maxBytes.toLong(), maxBytes.toLong(), 1).copyEntry(this, output)

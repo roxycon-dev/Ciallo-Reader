@@ -87,6 +87,8 @@ fun LibraryScreen(
     val aggregateMode by viewModel.aggregateMode.collectAsStateWithLifecycle()
     // 聚合搜索类别（v1.0.1）："comic" 漫画源 / "novel" 小说源，书源弹层分区选择、互斥过滤
     val aggregateKind by viewModel.aggregateKind.collectAsStateWithLifecycle()
+    val searchSelectionPending by viewModel.searchSelectionPending.collectAsStateWithLifecycle()
+    val autoPromptLibraryLogin by viewModel.autoPromptLibraryLogin.collectAsStateWithLifecycle()
     // 第十一轮第 6 条：多语言搜索开关状态（书源选择弹层内可控）
     val multiLangSearch by viewModel.multiLanguageSearch.collectAsStateWithLifecycle()
     val onlineKeywordLookup by viewModel.onlineKeywordLookup.collectAsStateWithLifecycle()
@@ -191,18 +193,20 @@ fun LibraryScreen(
 
     // 进入书库自动检测登录状态；未登录时弹出软件内登录窗口
     val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(isZlibSource, aggregateMode, paneLifecycle) {
-        if (isZlibSource && !aggregateMode && !loginChecked) {
+    LaunchedEffect(isZlibSource, aggregateMode, autoPromptLibraryLogin, paneLifecycle) {
+        if (isZlibSource && !aggregateMode && autoPromptLibraryLogin && !loginChecked) {
             paneLifecycle.awaitPaneSelection()
             kotlinx.coroutines.delay(1200)
             paneLifecycle.awaitPaneSelection()
-            if (viewModel.currentSource.value?.id != "zlibrary" || viewModel.aggregateMode.value) return@LaunchedEffect
+            if (viewModel.currentSource.value?.id != "zlibrary" || viewModel.aggregateMode.value ||
+                !viewModel.autoPromptLibraryLogin.value) return@LaunchedEffect
             loginChecked = true
             // 登录检测只读 Cookie，无需提前创建隐藏 WebView（首次搜索/登录时再创建）
             viewModel.checkSourceLoginStatus()
             if (!viewModel.isCurrentSourceLoggedIn.value &&
                 paneLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
-                viewModel.currentSource.value?.id == "zlibrary" && !viewModel.aggregateMode.value) {
+                viewModel.currentSource.value?.id == "zlibrary" && !viewModel.aggregateMode.value &&
+                viewModel.autoPromptLibraryLogin.value) {
                 showLoginDialog = true
                 loginMessage = tr("检测到未登录，登录后可正常下载（搜索无需登录）")
             }
@@ -263,11 +267,11 @@ fun LibraryScreen(
     }
 
     val performSearch: (String) -> Unit = { keyword ->
-        if (keyword.isNotBlank()) {
+        if (keyword.isNotBlank() && !viewModel.searchSelectionPending.value) {
             // 新搜索从顶部开始：结果首屏回到中上部（修复视觉重心下移）
             resetSearchPosition()
             viewModel.recordSearch(keyword)
-            if (aggregateMode) {
+            if (viewModel.aggregateMode.value) {
                 viewModel.aggregateSearch(keyword)
             } else {
                 viewModel.search(keyword)
@@ -364,19 +368,12 @@ fun LibraryScreen(
                 onImportLocalBook()
             },
             onOnlineSearch = {
-                val onlineSource = visibleSources.firstOrNull()
-                if (onlineSource != null) {
-                    viewModel.selectSource(onlineSource.id)
-                    viewModel.markWelcomeSeen()
-                } else {
-                    if (visibleSources.isNotEmpty()) {
-                        viewModel.selectSource(visibleSources.first().id)
-                        viewModel.markWelcomeSeen()
-                    } else {
-                        onOpenSourceManagement()
-                        viewModel.markWelcomeSeen()
-                    }
+                if (!viewModel.hasRememberedLibrarySearchSelection) {
+                    val first = visibleSources.firstOrNull()
+                    if (first == null) onOpenSourceManagement()
+                    else viewModel.selectSource(first.id)
                 }
+                viewModel.markWelcomeSeen()
             },
             onSourceManage = {
                 viewModel.markWelcomeSeen()
@@ -463,12 +460,14 @@ fun LibraryScreen(
                             showSourceSheet = true
                         },
                         sourceSheetOpen = showSourceSheet,
-                        sourceLabel = if (aggregateMode)
-                            if (aggregateKind == "novel") com.example.i18n.AppLocale.t("全部小说") else com.example.i18n.AppLocale.t("全部漫画")
-                        else currentSource?.name ?: com.example.i18n.AppLocale.t("书源"),
+                        sourceLabel = when {
+                            searchSelectionPending -> tr("正在恢复书源")
+                            aggregateMode -> if (aggregateKind == "novel") tr("全部小说") else tr("全部漫画")
+                            else -> currentSource?.name ?: tr("书源")
+                        },
                         searchFocused = searchFieldFocused, split = split,
                         splitActions = { DownloadCenterEntry(viewModel, onOpenDownloads) },
-                        searching = isSearching || nativeSearching || aggResults?.running == true ||
+                        searching = searchSelectionPending || isSearching || nativeSearching || aggResults?.running == true ||
                             (uiState as? LibraryUiState.SearchResults)?.loading == true,
                         modifier = Modifier.fillMaxWidth().wenkuPagePart(1)
                     )
@@ -837,14 +836,13 @@ LibraryLoginDialog(
                     }
                 },
                 onSelectAggregate = { kind ->
-                    viewModel.setAggregateMode(true)
-                    viewModel.setAggregateKind(kind)
+                    viewModel.pickLibrarySearchAggregate(kind)
                     // 双状态残留修复：切模式后非活跃视图的滚动位置不清零会让折叠头部错误保持收起
                     resetSearchPosition()
                     showSourceSheet = false
                 },
                 onSelectSource = { id ->
-                    viewModel.selectSource(id)
+                    viewModel.selectSource(id, rememberForLibrary = true)
                     resetSearchPosition()
                     showSourceSheet = false
                 },

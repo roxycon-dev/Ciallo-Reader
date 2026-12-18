@@ -10,6 +10,9 @@ import com.example.source.SearchBook
 import com.example.source.SourceCapabilities
 import com.example.source.UpdatableNovelSource
 import com.example.source.hasMissingNovelContent
+import com.example.source.sync.ManagedPublicHtml
+import com.example.source.sync.ManagedSourceCatalogDecoder
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -53,6 +56,9 @@ internal enum class WebNovelSite(
         reader = "div.con",
         searchPath = "modules/article/search.php",
         searchParameter = "searchkey",
+        // Match the public search form. GET shows the form or stalls; it does not submit it.
+        searchMethod = SearchMethod.POST,
+        searchExtraFields = listOf("action" to "login", "searchtype" to "articlename"),
         searchCards = "#fengtui .item",
         searchTitle = "h3 a[href]",
         searchAuthor = ".itemtxt li",
@@ -135,6 +141,10 @@ internal class WebNovelSource internal constructor(
     context: Context,
     private val site: WebNovelSite,
     client: OkHttpClient? = null,
+    private val managedSelectors: () -> ManagedPublicHtml? = {
+        ManagedSourceCatalogRegistry.currentPublicHtml(site.sourceId)
+    },
+    managedClientForTest: OkHttpClient? = null,
 ) : PublisherNovelSource(
     context = context,
     id = site.sourceId,
@@ -147,6 +157,29 @@ internal class WebNovelSource internal constructor(
         supportDownload = true,
     ),
 ), UpdatableNovelSource {
+    private val managedHttp by lazy { ManagedPublicHtmlClient(site, home, managedClientForTest) }
+    private val managedAccessGate = "[data-auth-required=true], [data-age-restricted=true], " +
+        "[data-premium=true], input[type=password], input[name=captcha], #challenge-form, " +
+        ".cf-turnstile, .h-captcha, .g-recaptcha, .age-gate, .login-gate"
+
+    private fun overrides(): ManagedPublicHtml? =
+        if (site.sourceId in ManagedSourceCatalogDecoder.publicHtmlSourceIds) managedSelectors() else null
+
+    private fun visibleForManagedRule(node: Element): Boolean {
+        if (node.closest("template, form, [hidden], [aria-hidden=true], [data-gated=true], " +
+                ".hidden, .is-hidden, .visually-hidden, .sr-only") != null) return false
+        return (sequenceOf(node) + node.parents().asSequence()).none {
+            val style = it.attr("style").lowercase().filterNot(Char::isWhitespace)
+            "display:none" in style || "visibility:hidden" in style
+        }
+    }
+
+    private suspend fun managedPage(url: HttpUrl, directory: Boolean): Document = managedHttp.page(url, directory).also {
+        require(it.selectFirst(accessGate) == null && it.selectFirst(managedAccessGate) == null) {
+            "The source requires verification or authorization"
+        }
+    }
+
     private val titlePrefix = Regex("^\\[[^]]+]")
     private val querySeparators = Regex("[：:，,!！?？、]+")
     private val dragonPrefix = Regex("^(?:从)?龙族(?:开始的|之|[：:])?")
@@ -310,12 +343,17 @@ internal class WebNovelSource internal constructor(
         }
         val start = bookUrl(bookId)
         val chapters = linkedMapOf<String, ComicChapter>()
+        // A sync during pagination affects the next operation, not this one.
+        val managedCatalog = overrides()?.catalog?.takeUnless { it == site.catalog }
         var url = start
         var number = 1
         while (true) {
-            val doc = page(url)
+            val doc = if (managedCatalog == null) page(url) else managedPage(url, directory = true)
             val count = chapters.size
-            collectCatalogLinks(doc, url, bookId, chapters)
+            // Reuse the already validated public response. Never make a second
+            // request or fall back after a network/access denial.
+            val catalogSelector = managedCatalog?.takeIf { doc.selectFirst(it) != null } ?: site.catalog
+            collectCatalogLinks(doc, url, bookId, chapters, catalogSelector, managedCatalog != null)
             require(chapters.size > count) { tr("源站未返回章节目录") }
             number++
             url = nextDirectoryPage(doc, start, number) ?: break
@@ -368,8 +406,11 @@ internal class WebNovelSource internal constructor(
         base: HttpUrl,
         bookId: String,
         chapters: MutableMap<String, ComicChapter>,
+        selector: String = site.catalog,
+        enforceVisibility: Boolean = false,
     ) {
-        doc.select(site.catalog).forEach { link ->
+        doc.select(selector).forEach { link ->
+            if (enforceVisibility && !visibleForManagedRule(link)) return@forEach
             val target = sameSite(base, link.attr("href")) ?: return@forEach
             val chapter = chapterKey(target) ?: return@forEach
             val title = link.text().trim().takeIf(String::isNotEmpty) ?: return@forEach
@@ -399,14 +440,18 @@ internal class WebNovelSource internal constructor(
             ?: error(tr("章节标识无效"))
         val first = chapterKey(firstUrl)?.takeIf { it.page == 1 } ?: error(tr("章节标识无效"))
         val parts = mutableListOf<NovelPart.Text>()
+        val managedReader = overrides()?.reader?.takeUnless { it == site.reader }
         var url = firstUrl
         var number = 1
         while (true) {
             suspend fun fetchChapterPage(): Pair<Document, List<NovelPart.Text>> {
-                val doc = page(url)
+                val doc = if (managedReader == null) page(url) else managedPage(url, directory = false)
                 require(chapterKey(doc.baseUri().toHttpUrl()) == first.copy(page = number)) { tr("源站正文与所选章节不匹配") }
                 require(doc.selectFirst(accessGate) == null) { tr("此章非公开免费正文") }
-                val body = doc.selectFirst(site.reader) ?: error(tr("源站未返回可读正文"))
+                val body = (managedReader?.let { doc.selectFirst(it) } ?: doc.selectFirst(site.reader)) ?: error(tr("源站未返回可读正文"))
+                if (managedReader != null) require(visibleForManagedRule(body)) {
+                    "The selected public chapter is not visible"
+                }
                 body.select("script, style, noscript, iframe, .adsbygoogle, .ad, .ads").remove()
                 val cleaned = body.clone()
                 cleanNovelMarkup(cleaned)

@@ -71,6 +71,7 @@ import com.example.ui.wenku.WenkuTextButton
 import com.example.ui.theme.onColor
 import com.example.ui.theme.glassTitleColor
 import com.example.ui.help.LibraryHelpBottomSheet
+import com.example.ui.source.SourceCatalogAutoSyncSetting
 import kotlinx.coroutines.launch
 import com.example.ui.adaptive.AdaptiveSpec
 import com.example.ui.components.AppToast
@@ -124,6 +125,8 @@ fun SettingsTabScreen(
     onSetFavoritesProtected: (Boolean) -> Unit = {},
     requestPrivacySetup: Boolean = false,
     onPrivacySetupHandled: () -> Unit = {},
+    sourceCatalogAutoSync: Boolean = true,
+    onSourceCatalogAutoSyncChange: ((Boolean) -> Unit)? = null,
 ) {
     val posture = rememberWindowPosture()
     var group by rememberSaveable { mutableStateOf(SettingsWorkspaceGroup.Appearance) }
@@ -917,6 +920,11 @@ fun SettingsTabScreen(
                  if (!workspace || group == SettingsWorkspaceGroup.Network) {
                 item(key = "network_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("04", "NETWORK", str.t("网络与数据"))
+                }
+                onSourceCatalogAutoSyncChange?.let { setAutoSync ->
+                    item(key = "official_source_catalog_auto_sync") {
+                        SourceCatalogAutoSyncSetting(sourceCatalogAutoSync, setAutoSync)
+                    }
                 }
                 item(key = "comic_preload_wifi") {
                     GlassCard(modifier = Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {

@@ -325,14 +325,14 @@ class LibraryViewModel private constructor(
                 com.example.source.js.ImportedComicSources.load(application).forEach { source ->
                     if (sourceManager.getSource(source.id) == null) sourceManager.registerSource(source)
                 }
+                // Preserve existing locally installed Venera sources without blocking startup
+                // on their independent legacy network channel. That channel still has its own
+                // explicit user action on the management screen.
                 sourceManager.syncComicRepository(
                     loadCached = { JsSourceRepo.loadCached(application, prefs.showAdultSources) }
-                ) { cached ->
-                    if (cached.isEmpty() || JsSourceRepo.needsRepair(application, prefs.showAdultSources)) {
-                        JsSourceRepo.install(application, prefs.jsSourceRepoUrl, prefs.showAdultSources)
-                    } else emptyList()
-                }
+                ) { emptyList() }
             }
+            com.example.source.sync.SourceCatalogRuntime.get(application).restoreCached()
             _sourcesReady.value = true
 
             sourceManager.activeSource.collect { source ->
@@ -444,11 +444,23 @@ class LibraryViewModel private constructor(
             }
         }
     }
+    private val searchSelectionStore = LibrarySearchSelectionStore(getApplication<Application>())
+    private val initialSearchSelection = if (sharedLibrary == null) searchSelectionStore.load() else null
+    private var pendingSearchSelection = initialSearchSelection as? LibrarySearchSelection.Single
+    private var watchedSearchSelection: LibrarySearchSelection.Single? = null
+    private var searchSelectionJob: Job? = null
+    val hasRememberedLibrarySearchSelection: Boolean get() =
+        sharedLibrary == null && searchSelectionStore.load() != null
+    private val _searchSelectionPending = MutableStateFlow(pendingSearchSelection != null)
+    val searchSelectionPending = _searchSelectionPending.asStateFlow()
+    private val _autoPromptLibraryLogin = MutableStateFlow(false)
+    val autoPromptLibraryLogin = _autoPromptLibraryLogin.asStateFlow()
+
     private val _aggregateMode = MutableStateFlow(true)
     val aggregateMode: StateFlow<Boolean> = _aggregateMode.asStateFlow()
 
     /** 聚合搜索类别："comic" 漫画源 / "novel" 小说源 */
-    private val _aggregateKind = MutableStateFlow("comic")
+    private val _aggregateKind = MutableStateFlow(initialSearchSelection?.kind ?: "comic")
     val aggregateKind: StateFlow<String> = _aggregateKind.asStateFlow()
 
     data class DetailSearchRequest(val keyword: String, val token: Long)
@@ -458,6 +470,9 @@ class LibraryViewModel private constructor(
 
     fun requestAggregateSearch(keyword: String, textMode: Boolean = false) {
         if (keyword.isBlank()) return
+        pendingSearchSelection = null
+        searchSelectionJob?.cancel()
+        _searchSelectionPending.value = false
         setAggregateMode(true)
         setAggregateKind(if (textMode) "novel" else "comic")
         _detailSearchRequest.value = DetailSearchRequest(keyword.trim(), ++detailSearchToken)
@@ -479,6 +494,42 @@ class LibraryViewModel private constructor(
         searchRequestSeq++
         resetSearchResults()
         _aggregateKind.value = kind
+    }
+
+    init {
+        if (sharedLibrary == null) viewModelScope.launch {
+            combine(availableSources, sourcesReady, sourceManager.enabledStates) { sources, ready, enabled ->
+                Triple(sources, ready, enabled)
+            }.collect { (sources, ready, enabled) ->
+                val pending = pendingSearchSelection
+                if (pending != null) {
+                    val source = pending.findIn(sources)
+                    if (source != null || ready || enabled[pending.sourceId] == false) {
+                        pendingSearchSelection = null
+                        if (source != null) activateLibrarySearchSource(source, pending, remember = false, prompt = false)
+                        else fallbackLibrarySearch(pending.kind)
+                    }
+                } else if (searchSelectionJob?.isActive != true && !_aggregateMode.value) {
+                    watchedSearchSelection?.let { if (it.findIn(sources) == null) fallbackLibrarySearch(it.kind) }
+                }
+            }
+        }
+    }
+
+    private fun fallbackLibrarySearch(kind: String) {
+        watchedSearchSelection = null
+        _autoPromptLibraryLogin.value = false
+        setAggregateKind(kind)
+        setAggregateMode(true)
+        _searchSelectionPending.value = false
+    }
+
+    fun pickLibrarySearchAggregate(kind: String) {
+        require(kind == "comic" || kind == "novel")
+        pendingSearchSelection = null
+        searchSelectionJob?.cancel()
+        fallbackLibrarySearch(kind)
+        if (sharedLibrary == null) searchSelectionStore.save(LibrarySearchSelection.Aggregate(kind))
     }
 
     private fun cancelAggregateSearch() {
@@ -515,7 +566,7 @@ class LibraryViewModel private constructor(
     private var aggregateSearchJob: Job? = null
     private val aggregateRetryJobs = mutableMapOf<String, Job>()
     private var singleSearchJob: Job? = null
-    private val aggregateSearchSlots = Semaphore(4)
+    private val aggregateSearchSlots = Semaphore(6)
     // JS sources can perform several network requests, including transport fallback.
     // A 20-second aggregate deadline cut those searches off before their own timeouts.
     private val comicAggregateSearch = ComicAggregateSearch(
@@ -585,6 +636,7 @@ class LibraryViewModel private constructor(
     )
 
     fun aggregateSearch(keyword: String, forceKeywordRefresh: Boolean = false) {
+        if (_searchSelectionPending.value) return
         searchRequestSeq++
         cancelAggregateSearch()
         val seq = aggregateSearchSeq
@@ -943,8 +995,10 @@ class LibraryViewModel private constructor(
     val errorMessage = MutableStateFlow<String?>(null)
 
     fun search(keyword: String, forceKeywordRefresh: Boolean = false) {
+        if (_searchSelectionPending.value) return
         cancelAggregateSearch()
         val source = currentSource.value ?: return
+        if (watchedSearchSelection?.let { it.sourceId != source.id || it.findIn(availableSources.value) == null } == true) return
         val requestSeq = ++searchRequestSeq
         singleSearchJob = viewModelScope.launch {
             if (requestSeq != searchRequestSeq) return@launch
@@ -1019,16 +1073,54 @@ class LibraryViewModel private constructor(
         }
     }
 
-    fun selectSource(sourceId: String) {
+    fun selectSource(sourceId: String, rememberForLibrary: Boolean = false) {
+        val source = availableSources.value.firstOrNull { it.id == sourceId } ?: return
+        val kind = LibrarySearchSelection.kindOf(source) ?: return
+        pendingSearchSelection = null
+        if (sharedLibrary == null) {
+            activateLibrarySearchSource(
+                source, LibrarySearchSelection.Single(kind, source.id),
+                remember = rememberForLibrary, prompt = true,
+            )
+        } else {
+            searchRequestSeq++
+            resetSearchResults()
+            sessionSource.value = source
+            _aggregateMode.value = false
+            _autoPromptLibraryLogin.value = source.id == "zlibrary"
+        }
+    }
+
+    private fun activateLibrarySearchSource(
+        source: BookSource,
+        choice: LibrarySearchSelection.Single,
+        remember: Boolean,
+        prompt: Boolean,
+    ) {
+        searchSelectionJob?.cancel()
         searchRequestSeq++
         resetSearchResults()
-        _aggregateMode.value = false
-        viewModelScope.launch {
-            if (sharedLibrary == null) {
-                sourceManager.setActiveSource(sourceId)
-            } else {
-                sessionSource.value = availableSources.value.firstOrNull { it.id == sourceId }
+        _searchSelectionPending.value = true
+        _autoPromptLibraryLogin.value = false
+        searchSelectionJob = viewModelScope.launch {
+            try {
+                sourceManager.setActiveSource(source.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LibraryViewModel", "Could not activate the search source", e)
+                fallbackLibrarySearch(choice.kind)
+                return@launch
             }
+            if (currentSource.value?.id != source.id || choice.findIn(availableSources.value) == null) {
+                fallbackLibrarySearch(choice.kind)
+                return@launch
+            }
+            watchedSearchSelection = choice
+            if (remember) searchSelectionStore.save(choice)
+            _aggregateMode.value = false
+            _autoPromptLibraryLogin.value = prompt && source.id == "zlibrary"
+            _searchSelectionPending.value = false
         }
     }
 
@@ -1311,6 +1403,55 @@ class LibraryViewModel private constructor(
 
     fun resumeDownload(bookId: String) {
         downloadManager.resumeDownload(bookId)
+    }
+
+    private val queueFeedback: MutableStateFlow<DownloadQueueFeedback> = sharedLibrary?.queueFeedback ?: MutableStateFlow(DownloadQueueFeedback())
+    internal val downloadQueueFeedback = queueFeedback.asStateFlow()
+
+    internal fun applyDownloadQueueAction(action: com.example.download.DownloadQueueAction) {
+        val previous = queueFeedback.value
+        val applying = DownloadQueueFeedback(applying = action)
+        if (previous.applying != null || !queueFeedback.compareAndSet(previous, applying)) return
+        val novelIds = allDownloadTasks.value.asSequence()
+            .filter { action.accepts(it.status) }.map { it.id }.toSet()
+        val comicIds = comicDownloadTasks.value.filterValues {
+            when (action) {
+                com.example.download.DownloadQueueAction.Pause -> it.status == ComicDownloadStatus.DOWNLOADING
+                com.example.download.DownloadQueueAction.Resume -> it.status == ComicDownloadStatus.PAUSED && !it.chapter.external
+            }
+        }.keys.toSet()
+
+        downloadScope.launch {
+            var result = com.example.download.DownloadQueueResult()
+            try {
+                val application = getApplication<Application>()
+                val host = categoryHost.value?.get()
+                fun grants() = (host?.privacyModeEnabled?.value ?: com.example.data.PrivacyManager(application).isEnabled()) to
+                    host?.unlockedCategoryIds?.value.orEmpty()
+                val initialGrants = grants()
+                // Read a fresh publication rather than trusting a composed list whose last frame
+                // might predate a relock. Also reject a grant change during a long queue command.
+                val fresh = libraryPublications(application, database, categoryHost).first()
+                fun policyUnchanged() = categoryHost.value?.get() === host && grants() == initialGrants
+                if (fresh != null && policyUnchanged()) {
+                    result += downloadManager.changeQueue(novelIds, action) {
+                        policyUnchanged() && fresh.allows(it) && publication.value?.allows(it) == true
+                    }
+                    result += ComicDownloadManager.changeQueue(
+                        application, comicIds, action,
+                        allowed = { policyUnchanged() && fresh.allows(it.book) && publication.value?.allows(it.book) == true },
+                        availableSource = { id -> availableSources.value.firstOrNull { it.id == id } as? ComicSource },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LibraryViewModel", "Download queue control failed", e)
+                result += com.example.download.DownloadQueueResult(failed = 1)
+            } finally {
+                queueFeedback.compareAndSet(applying, DownloadQueueFeedback(finished = action, outcome = result))
+            }
+        }
     }
 
     fun cancelDownload(bookId: String) {

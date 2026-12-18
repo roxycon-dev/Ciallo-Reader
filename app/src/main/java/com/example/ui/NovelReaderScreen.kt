@@ -115,6 +115,12 @@ internal fun NovelReaderScreen(
     )
     com.example.ui.reader.ReaderPaperScope(prefs.readerTheme, prefs) {
     val page = state.page
+    val fanqieSiteUrl = fanqieOfficialReaderUrl(listeningWork?.sourceId, state.requested?.id, state.error != null)
+    val officialSiteUrl = fanqieSiteUrl
+    var openOfficialSite by remember(officialSiteUrl) { mutableStateOf(false) }
+    if (openOfficialSite) {
+        fanqieSiteUrl?.let { FanqieOfficialReader(it) { openOfficialSite = false } }
+    }
     var fontSizeSp by remember(prefs) { mutableFloatStateOf(prefs.onlineFontSize) }
     var showBars by remember { mutableStateOf(true) }
     val chrome = rememberWenkuReaderChrome(showBars)
@@ -240,7 +246,10 @@ internal fun NovelReaderScreen(
                                 Modifier.semantics { contentDescription = com.example.i18n.AppLocale.t("正在加载正文") }
                             } else Modifier.clearAndSetSemantics { }
                         )
-                        state.error != null -> OnlineNovelFailure(state.error, onRetry, Modifier.align(Alignment.Center))
+                        state.error != null -> OnlineNovelFailure(
+                            state.error, onRetry, Modifier.align(Alignment.Center),
+                            onOpenOfficial = officialSiteUrl?.let { { openOfficialSite = true } },
+                        )
                         else -> Text(tr("本章没有内容"), Modifier.align(Alignment.Center), color = colors.onSurfaceVariant)
                     }
                 }
@@ -371,6 +380,9 @@ internal fun NovelReaderScreen(
                     Text(displayedNotice.first, modifier = Modifier.weight(1f, fill = false), fontSize = 13.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                     if (displayedNotice.second) {
+                        if (officialSiteUrl != null) {
+                            TextButton(onClick = { openOfficialSite = true }) { Text(tr("原站阅读")) }
+                        }
                         AppIconButton(Icons.Filled.Refresh, tr("重试"), onRetry, enabled = state.error != null, tint = colors.primary)
                     }
                 }
@@ -683,10 +695,11 @@ private fun OnlineNovelSkeleton(title: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun OnlineNovelFailure(error: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+private fun OnlineNovelFailure(error: String, onRetry: () -> Unit, modifier: Modifier = Modifier, onOpenOfficial: (() -> Unit)? = null) {
     Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         WenkuPillButton("重试", onRetry, icon = Icons.Filled.Refresh)
+        if (onOpenOfficial != null) TextButton(onClick = onOpenOfficial) { Text(tr("原站验证与阅读")) }
     }
 }

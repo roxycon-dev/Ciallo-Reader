@@ -70,6 +70,27 @@ class SourceSearchCoordinatorTest {
         assertEquals(3300L, currentTime)
     }
 
+    @Test fun synchronizedResultRuleInvalidatesOnlyAffectedSourceAtNextSearch() = runTest {
+        var currentRule: String? = "search-v1"
+        var comicCalls = 0
+        var otherCalls = 0
+        val target = Fake("js_aimanhua") { comicCalls++; hit(currentRule.orEmpty()) }
+        val other = Fake("other") { otherCalls++; hit(it) }
+        val searches = SourceSearchCoordinator(
+            spacingMs = 0,
+            now = { currentTime },
+            ruleToken = { id -> currentRule.takeIf { id == target.id } },
+        )
+        assertEquals("search-v1", (searches.search(target, "same") as SourceResult.Success).data.single().title)
+        searches.search(other, "same")
+        currentRule = "search-v2"
+        assertEquals("search-v2", (searches.search(target, "same") as SourceResult.Success).data.single().title)
+        searches.search(other, "same")
+        searches.search(target, "same")
+        assertEquals(2, comicCalls)
+        assertEquals(1, otherCalls)
+    }
+
     @Test fun expiryAndReplacementSourceRequireFreshResults() = runTest {
         var calls = 0
         val source = Fake("s") { calls++; hit(it) }

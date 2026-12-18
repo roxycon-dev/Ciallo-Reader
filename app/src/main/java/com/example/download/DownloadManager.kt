@@ -253,6 +253,58 @@ class DownloadManager(private val context: Context) {
     }
 
 
+    /**
+     * Queue controls receive exact, already published Room IDs, not aliases or every row in storage.
+     * A snapshot is advisory: the current state and policy decide what still qualifies under the lock.
+     */
+    internal suspend fun changeQueue(
+        ids: Set<String>,
+        action: DownloadQueueAction,
+        allowed: (DownloadTaskEntity) -> Boolean,
+    ): DownloadQueueResult = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext DownloadQueueResult()
+        taskMutex.withLock {
+            applyDownloadQueueAction(ids) { id ->
+                val task = taskDao.getTaskById(id)
+                if (task == null || task.format == "comic" || !action.accepts(task.status) || !allowed(task)) {
+                    false
+                } else when (action) {
+                    DownloadQueueAction.Pause -> {
+                        workManager.cancelUniqueWork("download_$id").result.get()
+                        DownloadWorker.withTaskLock(id) {
+                            val stopped = taskDao.getTaskById(id) ?: return@withTaskLock false
+                            // Cancellation of an active worker can already have recorded PAUSED.
+                            if (stopped.status == DownloadStatus.PAUSED) return@withTaskLock true
+                            if (!action.accepts(stopped.status)) return@withTaskLock false
+                            val temp = File(context.filesDir, "downloads/${File(stopped.filePath).nameWithoutExtension}.tmp")
+                            val bytes = when {
+                                !temp.exists() -> stopped.downloadedBytes
+                                DownloadWorker.isChapterPackedNovel(stopped.sourceId) -> maxOf(temp.length(), stopped.downloadedBytes)
+                                else -> temp.length()
+                            }
+                            taskDao.updateProgressAndStatus(id, DownloadStatus.PAUSED, bytes, stopped.totalBytes, null)
+                            DownloadProgressBroadcaster.updateState(id, DownloadState.Paused(bytes, stopped.totalBytes))
+                            true
+                        }
+                    }
+                    DownloadQueueAction.Resume -> DownloadWorker.withTaskLock(id) {
+                        val paused = taskDao.getTaskById(id) ?: return@withTaskLock false
+                        if (!action.accepts(paused.status) || !allowed(paused)) return@withTaskLock false
+                        taskDao.updateProgressAndStatus(id, DownloadStatus.PENDING, paused.downloadedBytes, paused.totalBytes, null)
+                        try {
+                            enqueueWorker(id, paused.downloadUrl, paused.title, paused.format)
+                        } catch (e: Exception) {
+                            taskDao.updateProgressAndStatus(id, DownloadStatus.PAUSED, paused.downloadedBytes, paused.totalBytes, paused.errorMessage)
+                            throw e
+                        }
+                        DownloadProgressBroadcaster.updateState(id, DownloadState.Pending)
+                        true
+                    }
+                }
+            }
+        }
+    }
+
     fun cancelDownload(requestedId: String) {
         scope.launch {
             taskMutex.withLock {

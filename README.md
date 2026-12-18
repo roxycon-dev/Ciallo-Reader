@@ -229,3 +229,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
     <img src="https://api.star-history.com/svg?repos=roxycon-dev/Ciallo-Reader&amp;type=Date" alt="Ciallo-Reader 的 GitHub Star 数量变化" width="800">
   </picture>
 </a>
+
+## 官方书源仓库与同步
+
+官方目录和可同步的书源规则维护在 [Ciallo-Reader-Sources](https://github.com/roxycon-dev/Ciallo-Reader-Sources)。从 1.9.10 起，可在设置里关闭「启动时自动同步书源」，也可在书源管理里点击「立即同步」。同步失败或离线不会清空已可用的书源。详见[书源同步说明](docs/SOURCE_CATALOG_GUIDE.md)。

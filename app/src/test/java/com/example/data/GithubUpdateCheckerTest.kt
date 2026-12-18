@@ -33,6 +33,18 @@ class GithubUpdateCheckerTest {
         }
     }
 
+    @Test fun syncFrameworkIsOfferedAsUpgradeFromLastPublishedFourPartVersion() = runBlocking {
+        val version = "1.9.10"
+        val filename = "Ciallo-Reader-v$version.apk"
+        val href = "https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v$version/$filename"
+        val payload = """{"tag_name":"v$version","draft":false,"prerelease":false,"assets":[{"name":"$filename","browser_download_url":"$href","content_type":"application/vnd.android.package-archive","size":35556301}]}"""
+        val check = checker { 200 to payload }
+        val prior = check.check("1.7.9.3")
+        assertEquals("https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v$version", prior.releaseUrl)
+        assertNull(check.check(version).releaseUrl)
+        assertNull(check.check("1.9.11").releaseUrl)
+    }
+
     @Test fun fourPartPatchUpgradesFromBaseVersion() = runBlocking {
         val result = checker { 200 to """{"tag_name":"v1.7.2.1","draft":false,"prerelease":false}""" }
             .check("1.7.2")

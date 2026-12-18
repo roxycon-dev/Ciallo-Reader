@@ -68,6 +68,38 @@ class FanqieGatewayTest {
             }
         } finally { output.delete(); com.example.download.GuestNovelCheckpoint.clear(output) }
     }
+    @Test fun exactOfficialHitDoesNotWaitForSecondaryIndexEvenWhenServerMissesItsExactFlag() = runBlocking {
+        val visited = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            visited += request.url.host
+            val payload = if (request.url.host == "novel.snssdk.com")
+                """{"code":0,"data":{"exactly_match":false,"ret_data":[
+                    {"book_id":"$bookId","genre":"0","title":"纸舟：小记","author":"作者"}]}}"""
+            else throw java.io.IOException("optional upstream unresponsive")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(payload.toResponseBody()).build()
+        }.build()
+        assertEquals(listOf(bookId), FanqieGateway(client).search("纸舟:小记").map { it.id })
+        assertEquals(listOf("novel.snssdk.com"), visited)
+    }
+
+    @Test fun secondaryIndexStillFindsExactTitleWhenOfficialOnlyProvidesNearHit() = runBlocking {
+        val extraId = "7600000000000000003"
+        val visited = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            visited += request.url.host
+            val payload = if (request.url.host == "novel.snssdk.com")
+                """{"code":0,"data":{"ret_data":[{"book_id":"$bookId","genre":"0","title":"纸舟归岸"}]}}"""
+            else """{"code":200,"data":{"books":[{"id":"fq$extraId","bookId":"$extraId","site":"番茄","bookTitle":"纸舟小记"}]}}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(payload.toResponseBody()).build()
+        }.build()
+        assertEquals(listOf(extraId, bookId), FanqieGateway(client).search("纸舟小记").map { it.id })
+        assertEquals(listOf("novel.snssdk.com", "www.shuhuangdian.com"), visited)
+    }
+
     @Test fun rejectsPaidIncompleteAndDuplicateDirectoriesAndBrokenContent() {
         val gateway = FanqieGateway(OkHttpClient())
         assertEquals(1, gateway.parseChapters(JSONObject(directory.replace("\"isChapterLock\":false", "\"isChapterLock\":true"))).size)
@@ -134,6 +166,13 @@ class FanqieGatewayTest {
             .put("content", """<p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></p><p>只有正文。</p>"""))
         assertEquals(listOf("只有正文。"), parts.filterIsInstance<NovelPart.Text>().map { it.value })
         assertTrue(parts.none { it is NovelPart.Image })
+    }
+    @Test fun unreplacedImageDomainPlaceholderIsDroppedInsteadOfBecomingABrokenIllustration() {
+        val gateway = FanqieGateway(OkHttpClient())
+        val content = """<p><img src="{{image_domain}}{"image_type": 1, "width": 640, "height": 427, "web_uri": "novel-static/30a4ebc186fd03217fed9c6538360117"}"></img></p><p>第一段正文。</p><p>第二段正文。</p>"""
+        val parts = gateway.parseParts(JSONObject().put("code", 0).put("content", content))
+        assertEquals(listOf("第一段正文。", "第二段正文。"), parts.filterIsInstance<NovelPart.Text>().map { it.value })
+        assertTrue("模板占位图不应变成可下载插图：$parts", parts.none { it is NovelPart.Image })
     }
     @Test fun nestedDataEnvelopeAndPlainTextPayloadAreAccepted() {
         val gateway = FanqieGateway(OkHttpClient())

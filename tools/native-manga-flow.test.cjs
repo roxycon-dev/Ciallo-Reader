@@ -9,7 +9,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {spawnSync} = require('node:child_process');
 
-const read = file => fs.readFileSync(path.resolve(__dirname, '..', 'app/src/main', file), 'utf8').replaceAll('\r\n', '\n');
+const read = file => {
+    const candidate = path.resolve(__dirname, '..', 'app/src/main', file);
+    const fixtureBase = process.env.CIALLO_NATIVE_FIXTURE_BASE;
+    const resolved = !fixtureBase || fs.existsSync(candidate)
+        ? candidate : path.resolve(fixtureBase, 'app/src/main', file);
+    return fs.readFileSync(resolved, 'utf8').replaceAll('\r\n', '\n');
+};
 const venera = read('assets/venera/_venera_.js');
 const models = venera.slice(venera.indexOf('function Comic('), venera.indexOf('class ComicSource '));
 const engine = read('java/com/example/source/js/JsSourceEngine.kt');
@@ -39,7 +45,9 @@ doc=BeautifulSoup(args["html"], "html.parser")
 nodes=[doc]+doc.find_all(True)
 index={id(n):i for i,n in enumerate(nodes)}
 matches={s:[index[id(t)] for t in doc.select(s)] for s in args["selectors"]}
-rows=[dict(text=n.get_text(" ",strip=True),attributes=n.attrs,end=i+len(n.find_all(True)))
+rows=[dict(text=n.get_text(" ",strip=True),attributes=n.attrs,end=i+len(n.find_all(True)),
+           children=[index[id(c)] for c in n.find_all(recursive=False)],
+           classNames=n.get("class", []), localName=n.name)
       for i,n in enumerate(nodes)]
 print(json.dumps(dict(rows=rows,matches=matches)))
 `;
@@ -57,6 +65,7 @@ function documentClass(script, open) {
             }
             const {rows,matches} = parsed.get(input);
             const element = i => ({...rows[i],
+                get children() { return rows[i].children.map(element); },
                 querySelectorAll(q) {
                     assert.ok(matches[q], 'Unknown fixture selector: ' + q);
                     return matches[q].filter(j => i < j && j <= this.end).map(element);
@@ -140,7 +149,7 @@ async function readPages(f, work, expected = [imageA,imageB]) {
 
 test('aimanhua: canonical work, lazy cover, free chapter and exact page order across adapter restart', async () => {
     const route = url => {
-        if (url.pathname.startsWith('/search/')) return mccms(`<div class="bookList_3">
+        if (url.pathname.startsWith('/search/')) return mccms(`<h1>搜索结果</h1><div class="bookList_3">
             <div class="item"><p class="title"><a href="/promo">other</a></p></div>
             <div class="item"><p class="title"><a href="https://mh.iqtao.cn/42.html">纸船</a></p>
             <img class="cover" data-src="/cover.png" src="data:image/png"></div></div>`);
@@ -162,6 +171,40 @@ test('aimanhua: canonical work, lazy cover, free chapter and exact page order ac
     f.clean();
 });
 
+test('aimanhua: five source rows in order, no keyword-matching recommendations, safe pages and distinct empty/error states', async () => {
+    const names = ['異文題目', '纸船', '无别名甲', '作者未公开', '第五部'];
+    const cards = names.map((title, i) => '<article class="comic-card"><h3><a href="/'+(40+i)+'.html">'+title+'</a></h3></article>');
+    const rec = '<aside><div class="shelf-grid"><article class="comic-card"><h3><a href="/99.html">纸船 推荐</a></h3></article></div></aside>';
+    const legacyRows = names.map((title, i) => '<div class="item"><p class="title"><a href="/'+(40+i)+'.html">'+title+'</a></p></div>');
+    const shelf = (cards, extra = '', heading = '搜索结果') => mccms('<main class="shelf-main"><h1>'+heading+'</h1>'+
+        '<div class="shelf-grid">'+cards+'</div>'+extra+rec+'</main>');
+    const f = adapter('aimanhua', url => {
+        switch (decodeURIComponent(url.pathname)) {
+            case '/search/纸船': return shelf(cards.join(''),
+                '<nav class="shelf-pagination"><a href="/search/纸船/page/2">2</a>'+
+                '<a href="/search/别的/page/5">5</a><a href="https://external.invalid/search/纸船/page/9">广告</a></nav>');
+            case '/search/纸船/page/2': return shelf('<article class="comic-card"><h3><a href="/55.html">第2页结果</a></h3></article>');
+            case '/search/旧版': return mccms('<section class="search-results"><h1>搜索结果</h1><div class="bookList_3">'+
+                legacyRows.join('')+'</div></section><aside><div class="bookList_3">'+legacyRows[1]+'</div></aside>');
+            case '/search/空': return shelf(rec, '<p class="empty-results">没有找到匹配的漫画。</p>');
+            case '/search/空壳': return shelf('');
+            case '/search/首页': return shelf(cards.join(''), '', '首页');
+            case '/search/旧首页': return mccms('<h1>首页</h1><div class="bookList_3">'+legacyRows[1]+'</div>');
+            case '/search/重定向': return {url:'https://mh.iqtao.cn/', status:200, body:shelf(cards.join(''))};
+            case '/search/外站': return {url:'https://external.invalid'+url.pathname, status:200, body:shelf(cards.join(''))};
+        }
+    });
+    const first = await f.src.search.load('纸船', [], 1);
+    assert.deepEqual(plain(first.comics.map(x=>x.title)), names);
+    assert.equal(first.maxPage, 2);
+    assert.deepEqual(plain((await f.src.loadSearchPages('纸船')).comics.map(x=>x.title)), [...names,'第2页结果']);
+    assert.deepEqual(plain((await f.src.loadSearchPages('旧版')).comics.map(x=>x.title)), names);
+    assert.deepEqual(plain((await f.src.loadSearchPages('空')).comics), []);
+    for (const word of ['空壳','首页','旧首页','重定向','外站']) await assert.rejects(f.src.loadSearchPages(word), /本次搜索/);
+    assert.ok(!f.calls.some(url => /page\/(5|9)$/.test(url.pathname)));
+    f.clean();
+});
+
 test('aimanhua: shelf search, editorial, native rankings and dynamic genres use the same canonical IDs', async () => {
     const card = '<article class="comic-card"><a class="card-image"><img src="/cover.png"></a>' +
         '<h3><a href="https://mh.iqtao.cn/42.html?ref=home">纸船</a></h3><p class="byline">作者甲</p></article>';
@@ -176,7 +219,7 @@ test('aimanhua: shelf search, editorial, native rankings and dynamic genres use 
         if (path === '/search/未录入') return shelf('搜索结果','');
         const title = {'/search/纸船':'搜索结果','/category':'漫画大全','/category/tags/都市':'都市',
             '/category/tags/都市/page/2':'都市','/custom/update':'更新榜','/custom/hot':'人气榜','/custom/week':'周读榜'}[path];
-        if (title) return shelf(title,card + card);
+        if (title) return shelf(title,path.startsWith("/search/") ? card : card + card);
         if (path === '/') return mccms('<section class="spot"><div class="slides"><a class="feature" href="/42.html">' +
             '<div class="feature-caption"><span class="kicker">编辑推荐</span><h2>纸船</h2></div></a>' +
             '<a class="feature" href="/41.html"><span class="kicker">广告</span></a></div></section>');
@@ -201,9 +244,102 @@ test('aimanhua: shelf search, editorial, native rankings and dynamic genres use 
     const byTag = {...base,categoryId:catalog.categories[1].id};
     assert.equal((await f.browse(byTag)).hasMore,true);
     assert.equal((await f.browse({...byTag,page:2})).hasMore,false);
-    assert.throws(()=>f.src.parseSearch(shelf('都市',card)),/其他栏目/);
+    assert.throws(()=>f.src.parseSearch(shelf('都市',card)),/本次搜索/);
     assert.throws(()=>f.src.parseSearch(shelf('搜索结果','<article class="comic-card">异常</article>')),/搜索列表/);
     assert.throws(()=>f.src.parseMetadata('<main data-comic-id="7"><h1 class="name_mh">纸船</h1></main>',work.book.id),/其他作品/);
+    f.clean();
+});
+
+const ruleMangaCard = (id, title, classes = '') =>
+    '<article class="comic-card '+classes+'"><h3><a href="/'+id+'.html">'+title+'</a></h3></article>';
+const ruleSearchPage = (content, heading = '搜索结果') =>
+    mccms('<main class="shelf-main"><h1>'+heading+'</h1>'+content+'</main>');
+const ruleEmpty = '<p class="empty-results" hidden>没有找到匹配的漫画。</p>';
+
+test('aimanhua: a changed signed class restores exactly the five source results, not nested or sibling promotions', async () => {
+    const sourceIds = [12,53,71,123,45];
+    const actual = sourceIds.map((id,i) => ruleMangaCard(id,'真实作品'+i)).join('');
+    const sibling = '<section class="search-suggestions">'+ruleMangaCard(91,'侧栏推荐')+'</section>';
+    const nested = '<aside class="recommendations">'+ruleMangaCard(99,'内嵌推荐')+'</aside>';
+    const hidden = ruleMangaCard(97,'不应显示','promo');
+    const legacyPromotion = '<aside class="bookList_3"><div class="item"><p class="title"><a href="/89.html">兜底推荐</a></p></div></aside>';
+    const html = ruleSearchPage(sibling+'<div class="search-results-grid">'+actual+nested+hidden+'</div>'+ruleEmpty)+legacyPromotion;
+    const f = adapter('aimanhua', url => {
+        assert.ok(new Set(['www.alipaypay.com','mh.iqtao.cn']).has(url.host));
+        assert.ok(['/search/步天歌','/search/Bu Tian Ge','/search/Chasing the Sky'].includes(decodeURIComponent(url.pathname)));
+        return html;
+    });
+    assert.throws(() => f.src.parseSearch(html), /搜索列表/);
+    for (const keyword of ['步天歌','Bu Tian Ge','Chasing the Sky']) {
+        const result = await f.src.loadSearchPages(keyword,'search-results-grid');
+        assert.deepEqual(plain(result.comics.map(card => card.id)),
+            sourceIds.map(id=>'https://www.alipaypay.com/'+id+'.html'));
+    }
+    assert.equal(f.calls.length,3);
+    f.clean();
+});
+
+test('aimanhua: official rule remains on every same-query page and retains reported aliases', async () => {
+    const key = '搜好看的';
+    const route = '/search/'+encodeURIComponent(key);
+    const alternate = '副标题';
+    const f = adapter('aimanhua', url => {
+        const first = url.pathname === route;
+        assert.ok(first || url.pathname === route+'/page/2');
+        const cards = first ? ruleMangaCard(6,'第一条').replace('href="/6.html"', 'href="/6.html" data-alias="'+alternate+'"')
+            : ruleMangaCard(8,'第二条')+ruleMangaCard(5,'第三条');
+        return ruleSearchPage('<div class="search-results-grid">'+cards+'</div>'+ruleEmpty+
+            (first ? '<nav class="shelf-pagination"><a href="'+route+'/page/2">2</a>'+
+                '<a href="/search/unrelated/page/88">88</a></nav>' : ''), '搜索结果：'+key);
+    });
+    const got = await f.src.loadSearchPages(key,'search-results-grid');
+    assert.deepEqual(plain(got.comics.map(card => card.title)), ['第一条','第二条','第三条']);
+    assert.deepEqual(plain(got.comics[0].alternateTitles), [alternate]);
+    assert.equal(got.maxPage,2);
+    assert.equal(f.calls.length,2);
+    f.clean();
+});
+
+test('aimanhua: stale rule retains both bundled layouts, verified empty stays empty', () => {
+    const f = adapter('aimanhua', () => { throw Error('No network expected'); });
+    const legacy = mccms('<main><h1>搜索结果</h1><div class="bookList_3"><div class="item"><p class="title"><a href="/11.html">旧模板</a></p></div></div></main>');
+    const modern = ruleSearchPage('<div class="shelf-grid">'+ruleMangaCard(12,'默认模板')+'</div>'+ruleEmpty);
+    assert.equal(f.src.parseSearch(legacy, '', 1,'search-results-v99').comics[0].title,'旧模板');
+    assert.equal(f.src.parseSearch(modern, '', 1,'search-results-v99').comics[0].title,'默认模板');
+    assert.equal(f.src.parseSearch(modern, '', 1,'shelf-grid').comics[0].title,'默认模板');
+    const empty = ruleSearchPage('<div class="search-results-grid"></div>'+ruleEmpty+
+        '<aside class="recommendations">'+ruleMangaCard(21,'不应填充空结果')+'</aside>');
+    assert.equal(f.src.parseSearch(empty, '', 1,'search-results-grid').comics.length,0);
+    f.clean();
+});
+
+test('aimanhua: search heading, uniqueness, visibility, and route-specific semantics are enforced', () => {
+    const f = adapter('aimanhua', () => { throw Error('No network expected'); });
+    const child = ruleMangaCard(76,'不要误用此区域');
+    const result = '<section class="search-results-grid">'+child+'</section>';
+    const normal = ruleSearchPage(result+ruleEmpty);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage(result,'漫画首页'),'',1,'search-results-grid'), /本次搜索列表/);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage(result+result),'',1,'search-results-grid'), /重复的搜索区域/);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage(result)+normal,'',1,'search-results-grid'), /重复的搜索区域/);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage(result.replace('class=', 'hidden class=')),'',1,'search-results-grid'), /搜索结果区域/);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage(result.replace('search-results-grid','search-results-grid related')),'',1,'search-results-grid'), /搜索结果区域/);
+    assert.throws(() => f.src.parseSearch(ruleSearchPage('<aside>'+result+'</aside>'),'',1,'search-results-grid'), /搜索列表/);
+    assert.throws(() => f.src.parseList(normal,'/category',1,'search-results-grid'), /栏目列表/);
+    for (const bad of ['.search-results-grid','search-results-grid, .shelf-grid','search-results-recommended','search-results-ads','search-results-hot','search-results-featured','search-results-grid ',null]) {
+        const candidate = normal.replace('search-results-grid', bad == null ? 'search-results-grid' : bad);
+        assert.throws(() => f.src.parseSearch(candidate,'',1,bad), /搜索列表/);
+    }
+    f.clean();
+});
+
+test('aimanhua: an ambiguous row never substitutes a recommendation, and wrong-origin links fail', () => {
+    const f = adapter('aimanhua', () => { throw Error('No network expected'); });
+    const ambiguous = '<article class="comic-card"><h3><a href="/76.html">结果</a></h3>' +
+        '<aside><h3><a href="/91.html">不是结果</a></h3></aside></article>';
+    const broken = '<article class="comic-card"><h3><a href="https://outside.invalid/1.html">无效</a></h3></article>';
+    const html = flag => ruleSearchPage('<div class="search-results-grid">'+flag+'</div>'+ruleEmpty);
+    assert.throws(() => f.src.parseSearch(html(ambiguous),'',1,'search-results-grid'), /不明确/);
+    assert.throws(() => f.src.parseSearch(html(broken),'',1,'search-results-grid'), /无效的搜索条目/);
     f.clean();
 });
 
@@ -402,6 +538,22 @@ test('vomic: metadata reads never open registration or accept the wrong chapter 
     const payload = 'a:' + JSON.stringify([{id:42,name:'纸船',cover:'/cover.png'},
         {car_id:8,name:'其他作品',id:1,img_num:1}]);
     assert.equal(f.src.parseDetail(payload,'42','/detail/42'),null);
+    assert.equal(f.calls.length,0);
+});
+
+test('vomic: chapter-only detail does not borrow a recommendation’s metadata', () => {
+    const f = adapter('vomic', () => { throw new Error('unexpected network'); });
+    const ld = obj => '<script type="application/ld+json">' + JSON.stringify(obj) + '</script>';
+    const recommendation = ld({"@type":"ComicSeries",url:"/detail/8",name:"Wrong title",author:{name:"Wrong author"}});
+    const main = ld({"@type":"ComicSeries",url:"/detail/42",name:"Expected title",author:{name:"Verified author"}});
+    const chapter = '\na:' + JSON.stringify([{car_id:42,img_num:1,id:7,name:'Chapter'}]);
+    const detail = f.src.parseDetail('<head><meta property="og:title" content="Page title"></head>' + recommendation + main + chapter,'42','/detail/42');
+    assert.equal(detail.title,'Expected title');
+    assert.deepEqual(plain(detail.tags['作者']),['Verified author']);
+    const fallback = f.src.parseDetail('<head><meta property="og:title" content="Page title"></head>' + recommendation + chapter,'42','/detail/42');
+    assert.equal(fallback.title,'Page title');
+    assert.deepEqual(plain(fallback.tags['作者']),[]);
+    assert.throws(() => f.src.parseDetail('<head><meta property="og:url" content="/detail/8"></head>' + main + chapter,'42','/detail/42'), /selected work/);
     assert.equal(f.calls.length,0);
 });
 

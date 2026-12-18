@@ -31,6 +31,12 @@ internal fun onlineReaderText(page: OnlineNovelPage, index: Int, images: Mutable
     }.joinToString("\n\n")
 }
 
+private val fanqieOfficialChapter = Regex("https://fanqienovel\\.com/reader/[0-9]{18,20}")
+
+/** A direct handoff to the publisher, never to the optional chapter transport. */
+internal fun officialNovelFailureLink(sourceId: String, chapterId: String): String? =
+    chapterId.takeIf { sourceId == "fanqie" && fanqieOfficialChapter.matches(it) }
+
 /** Share the complete local reader without creating temporary rows in the library. */
 @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
@@ -148,6 +154,12 @@ internal fun OnlineBookReader(
         state.requested?.id == selected.id -> state.error
         else -> null
     }
+    val showOfficialAction = error != null && !selected.external
+    val fanqieOfficial = fanqieOfficialReaderUrl(work.sourceId, selected.id, showOfficialAction)
+    var openOfficialReader by remember(fanqieOfficial) { mutableStateOf(false) }
+    if (openOfficialReader) {
+        fanqieOfficial?.let { FanqieOfficialReader(it) { openOfficialReader = false } }
+    }
     val savedOffsets = remember(key) { mutableMapOf<Int, Int>() }
     CompositionLocalProvider(LocalOnlineImages provides images) {
         ReaderScreen(
@@ -159,6 +171,14 @@ internal fun OnlineBookReader(
                 if (!c.external && state.requested?.id != c.id) load(c)
             },
             onRetryLoad = { if (selected.external) openExternal(selected) else load(selected) },
+            onOpenOfficialChapter = when {
+                fanqieOfficial != null -> ({ openOfficialReader = true })
+                showOfficialAction -> officialNovelFailureLink(work.sourceId, selected.id)?.let { chapterUrl ->
+                    { openExternal(selected.copy(externalUrl = chapterUrl)) }
+                }
+                else -> null
+            },
+            onOpenOfficialChapterLabel = "在番茄官网打开",
             onReturnToLoaded = if (error == null) null else ({
                 val index = keys.indexOf(state.page?.chapter?.id)
                 if (index >= 0) current = index

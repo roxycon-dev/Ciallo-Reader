@@ -143,7 +143,7 @@ class CopyMangaNovelSourceTest {
                     .put("contents", JSONArray().put(JSONObject().put("name", "正文").put("content_type", 1)
                         .put("start_lines", 0).put("end_lines", 1))),
             )
-        val volume = CopyMangaNovelParser.volume(results, "book", "fallback")
+        val volume = CopyMangaNovelParser.volume(results, "book", "v1")
         assertEquals("v1", volume.volumeId)
         assertEquals("gbk", volume.encoding)
         assertEquals(0, volume.entries.single().startLines)

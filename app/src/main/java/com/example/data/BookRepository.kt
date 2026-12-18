@@ -124,7 +124,9 @@ class BookRepository(
         var effectiveUri = uri
         var filePathOverride: String? = null
         if (uri.scheme == "content") {
-            val copy = copySourceIntoPrivateStorage(uri, book.title)
+            val copy = try { copySourceIntoPrivateStorage(uri, book.title) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { null }
             if (copy == null) {
                 // 这次都读不了（授权已失效）：不打标记，下次会话内打开书架可再试
                 return@withContext null
@@ -268,22 +270,24 @@ class BookRepository(
     /**
      * 把 content:// 源文件复制进应用私有目录并返回 file:// URI。
      * GetContent() 的读授权只在当前会话有效，重启后源文件永远读不了 ——
-     * 导入与迁移一律改用私有副本。复制失败返回 null（调用方回退原 URI）。
+     * 导入与迁移一律改用私有副本。复制失败或取消时删除未完成副本。
      */
-    private fun copySourceIntoPrivateStorage(uri: Uri, displayName: String): Uri? {
+    private suspend fun copySourceIntoPrivateStorage(uri: Uri, displayName: String): Uri {
         val dir = File(context.filesDir, "imports").apply { mkdirs() }
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifBlank { "book" }
         val dest = File(dir, "${java.util.UUID.randomUUID()}_$safeName")
-        return try {
+        val jobContext = kotlinx.coroutines.currentCoroutineContext()
+        var completed = false
+        try {
             val input = context.contentResolver.openInputStream(uri) ?: error("无法读取源文件")
             input.use { ins -> dest.outputStream().use { out ->
-                ArchiveBudget(256L * 1024 * 1024, 256L * 1024 * 1024, 1).copyEntry(ins, out)
+                copyLocalImportBytes(ins, out, { dir.usableSpace }) { jobContext.ensureActive() }
             } }
             require(dest.length() > 0) { tr("文件为空") }
-            Uri.fromFile(dest)
-        } catch (e: Exception) {
-            dest.delete()
-            null
+            completed = true
+            return Uri.fromFile(dest)
+        } finally {
+            if (!completed) dest.delete()
         }
     }
 
@@ -312,7 +316,7 @@ class BookRepository(
                 return@withContext Result.success(linked)
             }
             privateCopy = if (uri.scheme == "content") {
-                copySourceIntoPrivateStorage(uri, fileName) ?: error("无法保存源文件，请检查存储空间和读取授权")
+                copySourceIntoPrivateStorage(uri, fileName)
             } else null
             val effectiveUri = privateCopy ?: uri
             val imported = db.withTransaction {

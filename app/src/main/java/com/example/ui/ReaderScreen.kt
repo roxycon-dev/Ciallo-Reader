@@ -426,6 +426,8 @@ fun ReaderScreen(
     onReturnToLoaded: (() -> Int)? = null,
     onCommitProgress: (Int, Int, Int, Boolean) -> Unit = onUpdateProgress,
     onAddPageBookmark: ((Bookmark) -> Unit)? = null,
+    onOpenOfficialChapter: (() -> Unit)? = null,
+    onOpenOfficialChapterLabel: String = "在番茄官网打开",
 
 ) {
 
@@ -1761,6 +1763,9 @@ fun ReaderScreen(
                             Spacer(Modifier.height(DesignTokens.SpaceLg))
                             PullOutButton(onClick = { spreadEnd?.returning = false; onRetryLoad() }) {
                                 Text(if (readerLoadError == "此章节需要在源站阅读") tr("在源站阅读") else tr("重试加载"))
+                            }
+                            if (onOpenOfficialChapter != null) {
+                                PullOutButton(onClick = onOpenOfficialChapter) { Text(tr(onOpenOfficialChapterLabel)) }
                             }
                             if (canReturn || onReturnToLoaded != null) {
                                 PullOutButton(onClick = {

@@ -119,7 +119,41 @@ class PublisherNovelSourceTest {
         }
     }
 
-    @Test fun suduguSupportsGetSearchPaginatedCatalogAndPaginatedChapter() = runBlocking {
+    @Test fun suduguSubmitsPublicSearchFormAndAcceptsExactDetailRedirect() = runBlocking {
+        val source = WebNovelSource(context, WebNovelSite.SUDUGU, rawClient { request ->
+            val html = when (request.url.encodedPath) {
+                "/modules/article/search.php" -> {
+                    // The old GET opens a form instead of finding a book, reproducing the observed break.
+                    if (request.method != "POST") return@rawClient Triple(
+                        """<form method="post"><input name="searchkey"></form>""".toByteArray(),
+                        "text/html; charset=UTF-8", null,
+                    )
+                    assertNull(request.url.query)
+                    assertNull(request.header("Cookie"))
+                    val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                    val fields = body.split('&').associate {
+                        val (key, value) = it.split('=', limit = 2)
+                        key to URLDecoder.decode(value, "UTF-8")
+                    }
+                    assertEquals(mapOf("searchkey" to "纸舟小记", "action" to "login", "searchtype" to "articlename"), fields)
+                    """<h1><i>万字</i><a href="/42/#dir">纸舟小记</a></h1>"""
+                }
+                "/42/" -> """<h1><a href="/42/#dir">纸舟小记</a></h1><ul id="list"><li><a href="/42/6.html">第一章</a></li></ul>"""
+                "/42/6.html" -> """<div class="con"><p>这一章是自己写的书源测试。</p></div>"""
+                else -> error("Unexpected request")
+            }
+            Triple(html.toByteArray(), "text/html; charset=UTF-8",
+                if (request.url.encodedPath == "/modules/article/search.php") "/42/" else null)
+        })
+        val book = value(source.search("纸舟小记")).single()
+        assertEquals("纸舟小记", book.title)
+        assertEquals("/42/", book.id)
+        assertEquals(book.title, value(source.getDetail(book.id)).title)
+        val chapter = value(source.getChapters(book.id)).single()
+        assertEquals("这一章是自己写的书源测试。", value(source.getChapterText(chapter.id)))
+    }
+
+    @Test fun suduguSupportsSearchPaginatedCatalogAndPaginatedChapter() = runBlocking {
         val source = WebNovelSource(context, WebNovelSite.SUDUGU, client { url ->
             when (url.encodedPath) {
                 "/modules/article/search.php" -> """

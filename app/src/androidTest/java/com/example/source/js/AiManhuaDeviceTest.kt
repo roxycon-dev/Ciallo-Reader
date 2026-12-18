@@ -11,11 +11,19 @@ import com.example.discover.DiscoverDimension
 import com.example.discover.DiscoverQuery
 import com.example.library.ComicDownloadManager
 import com.example.library.ComicDownloadStatus
+import com.example.library.ComicAggregateSearch
+import com.example.library.SourceSearchCoordinator
+import com.example.source.BookSource
 import com.example.source.SourceResult
+import com.example.source.keyword.KeywordCache
+import com.example.source.keyword.KeywordConcept
+import com.example.source.keyword.KeywordExpansion
+import com.example.source.keyword.KeywordName
 import com.example.ui.comic.ComicImagePipeline
 import com.example.ui.comic.ComicPageLoader
 import com.example.ui.comic.ComicPageRef
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -24,6 +32,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @RunWith(AndroidJUnit4::class)
 class AiManhuaDeviceTest {
@@ -87,6 +97,126 @@ class AiManhuaDeviceTest {
         assertEquals(listOf("https://pages.invalid/one.jpg"), value(source.getChapterImages(chapter.id)))
     }
 
+    @Test fun searchPreservesSiteOrderAndCountWithoutMixingRecommendationsOrRedirects() = runBlocking {
+        val adapter = context.assets.open("js_extra/aimanhua.js").bufferedReader().use { it.readText() }
+        val source = JsComicSource(context, "aimanhua", "fixture", "1", adapter + "\n" + """
+            Network.get = async url => {
+                const path = decodeURIComponent(url.replace(/^https:\/\/[^/]+/, ''));
+                const titles = ['異文題目','纸船','无别名甲','作者未公开','第五部'];
+                const cards = titles.map((title,i) => '<article class="comic-card"><h3><a href="/'+(42+i)+'.html">'+title+'</a></h3></article>').join('');
+                const rec = '<aside><div class="shelf-grid"><article class="comic-card"><h3><a href="/99.html">纸船 推荐</a></h3></article></div></aside>';
+                const script = '<script>var Mcpath={};</script>';
+                let body = script + '<main class="shelf-main"><h1>搜索结果</h1>';
+                if (path === '/search/无收录') {
+                    body += '<div class="shelf-grid"></div><p class="empty-results">没有找到匹配的漫画。</p>';
+                } else if (path === '/search/空壳') {
+                    body += '<div class="shelf-grid"></div>';
+                } else if (path === '/search/纸船分页/page/2') {
+                    body += '<div class="shelf-grid"><article class="comic-card"><h3><a href="/52.html">第2页结果</a></h3></article></div>';
+                } else {
+                    body += '<div class="shelf-grid">' + cards + '</div>';
+                    if (path === '/search/纸船分页') body += '<nav class="shelf-pagination"><a href="/search/纸船分页/page/2">2</a></nav>';
+                }
+                return {status:200,url:path.endsWith('/被重定向') ? 'https://mh.iqtao.cn/' : url,body:body+rec+'</main>'};
+            };
+        """.trimIndent())
+        suspend fun books(word: String) = when (val result = source.search(word)) {
+            is SourceResult.Success -> result.data
+            is SourceResult.Error -> throw AssertionError(result.exception)
+        }
+        val expected = listOf("異文題目", "纸船", "无别名甲", "作者未公开", "第五部")
+        assertEquals(expected, books("纸船").map { it.title })
+        assertEquals(expected + "第2页结果", books("纸船分页").map { it.title })
+        assertTrue(books("无收录").isEmpty())
+        for (word in listOf("空壳", "被重定向")) {
+            val result = source.search(word)
+            assertTrue(result.toString(), result is SourceResult.Error && result.exception.message!!.contains("本次搜索"))
+        }
+    }
+
+    @Test fun cachedButianAliasesKeepOfficialMatchesWithoutAddingRecommendations() = runBlocking {
+        val typed = "步天歌"
+        val english = "Song of The Sky Pacers"
+        val romanized = "Bu Tian Ge"
+        val other = "Synthetic fourth keyword" // The unseen chip on the device was not identified.
+        val knownQueries = listOf(typed, english, romanized, other)
+        val mixedTitles = listOf("诺尔的情歌", "浴火重生", "囚笼正传", "错位的霸权", "囚笼之爱", "面纱里的影")
+        val directory = File(context.cacheDir, "aimanhua-keyword-fixture-${UUID.randomUUID()}")
+        try {
+            val keywordCache = KeywordCache(directory)
+            val concept = KeywordConcept("fixture:work:sky", listOf(
+                KeywordName(typed, "zh"), KeywordName(english, "en"),
+                KeywordName(romanized, "romaji"), KeywordName(other, "alias"),
+            ), "在线缓存：测试")
+            keywordCache.write(typed, listOf(concept), ttlMs = 0)
+            val expansion = KeywordExpansion(
+                local = { keywordCache.read(it)?.concepts.orEmpty() },
+                online = { error("Controlled lookup failure") },
+                onlineAllowed = { true },
+            )
+            val updates = expansion.observe(typed).toList()
+            assertEquals(knownQueries.drop(1), updates.flatMap { it.added })
+            assertTrue(updates.last().status, updates.last().providers.any { it.outcome == "failed" })
+
+            val adapter = context.assets.open("js_extra/aimanhua.js").bufferedReader().use { it.readText() }
+            val bundled = JsComicSource(context, "aimanhua", "fixture", "1", adapter + "\n" + """
+                Network.get = async url => {
+                    const path = decodeURIComponent(url.replace(/^https:\/\/[^/]+/, ''));
+                    const data = {
+                        '/search/步天歌': [],
+                        '/search/Song of The Sky Pacers': [[11,'诺尔的情歌'], [12,'浴火重生']],
+                        '/search/Bu Tian Ge': [[13,'囚笼正传'], [14,'错位的霸权'], [15,'囚笼之爱'], [16,'面纱里的影']],
+                        '/search/Synthetic fourth keyword': [],
+                    };
+                    if (!(path in data)) throw Error('Unexpected route: ' + path);
+                    const cards = data[path].map(([id,title]) => '<article class="comic-card"><h3><a href="/'+id+'.html">'+title+'</a></h3></article>');
+                    const recommend = '<aside class="recommendations"><article class="comic-card"><h3><a href="/99.html">'+path.substring(8)+' 推荐</a></h3></article></aside>';
+                    const body = '<script>var Mcpath={};</script><main class="shelf-main"><h1>搜索结果</h1>'+
+                        '<div class="shelf-grid">'+cards.join('')+recommend+'</div><p class="empty-results">没有找到匹配的漫画。</p></main>';
+                    return {url, status:200, body};
+                };
+            """.trimIndent())
+            suspend fun route(source: BookSource, query: String): Pair<List<String>, List<String>> {
+                val calls = ConcurrentLinkedQueue<String>()
+                val runner = ComicAggregateSearch(searches = SourceSearchCoordinator(spacingMs = 0),
+                    onDispatched = { _, word -> calls.add(word) })
+                var finished: List<String>? = null
+                runner.searchExpanded(listOf(source), query, expansion.expand(query)) { group ->
+                    if (!group.loading) {
+                        assertNull(group.error)
+                        finished = group.books.map { it.title }
+                    }
+                }
+                return calls.toList() to checkNotNull(finished)
+            }
+            assertEquals(knownQueries to mixedTitles, route(bundled, typed))
+            assertEquals(listOf(english) to mixedTitles.take(2), route(bundled, english))
+            assertEquals(listOf(romanized) to mixedTitles.drop(2), route(bundled, romanized))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun liveSearchSiteResultsSample() = runBlocking {
+        if (InstrumentationRegistry.getArguments().getString("liveAiManhuaSearch") != "true") return@runBlocking
+        val source = JsSourceRepo.loadCached(context, false).single { it.sourceKey == "aimanhua" }
+        val output = JSONArray()
+        for (word in listOf("魔棒物语", "晴空qzv831924", "败北女角太多了")) {
+            val start = android.os.SystemClock.elapsedRealtime()
+            val result = kotlinx.coroutines.withTimeoutOrNull(18_000) { source.search(word) }
+            val row = JSONObject().put("query", word).put("elapsedMs", android.os.SystemClock.elapsedRealtime()-start)
+            when (result) {
+                is SourceResult.Success -> row.put("titles", JSONArray(result.data.map { it.title }.take(20)))
+                is SourceResult.Error -> row.put("error", result.exception.message)
+                null -> row.put("error", "search timeout")
+            }
+            output.put(row)
+            if (result == null || result is SourceResult.Error) break // No alternate search after refusal/failure.
+        }
+        android.util.Log.i("AndroidSearchProbe", output.toString())
+        Unit
+    }
+
     @Test fun imageListExcludesAdsAndRejectsIncompleteChapters() = runBlocking {
         val engine = engine()
         val html = """<img data-src="https://ads.invalid/ad.jpg"><ul id="comicContain"><li><img data-src="//i3.wp.com/manga.iqtao.cn/a.jpg@1080w.avif"></li><li><img data-src="//images.example.com/b.jpg"></li></ul>"""
@@ -112,7 +242,7 @@ class AiManhuaDeviceTest {
 
     @Test fun searchUsesWorkLinksAndCatalogPreservesAllEntries() = runBlocking {
         val engine = engine()
-        val html = """<a href="/99.html">推荐</a><div class="bookList_3"><div class="item"><p class="title"><a href="/42.html">作品</a></p><img class="cover" src="//i3.wp.com/example.com/cover.png"><p class="tip">作者</p></div></div>"""
+        val html = """<a href="/99.html">推荐</a><h1>搜索结果</h1><div class="bookList_3"><div class="item"><p class="title"><a href="/42.html">作品</a></p><img class="cover" src="//i3.wp.com/example.com/cover.png"><p class="tip">作者</p></div></div>"""
         val reply = JSONObject(engine.call("src.parseSearch(${JSONObject.quote(html)})")!!)
         assertTrue(reply.toString(), reply.getBoolean("ok"))
         val comic = reply.getJSONObject("data").getJSONArray("comics").getJSONObject(0)

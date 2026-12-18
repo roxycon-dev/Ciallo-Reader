@@ -65,6 +65,8 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import com.example.ui.components.AppToast
 import com.example.download.DownloadState
 import com.example.download.DownloadWorker
 import com.example.source.SearchBook
@@ -368,6 +370,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
     flightKey: String? = null, onOpenCatalog: (() -> Unit)? = null,
     catalogOnly: Boolean = onOpenCatalog != null) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var previewBook by remember { mutableStateOf<SearchBook?>(null) }
     val flights = LocalCatalogFlights.current
     val motion = remember(flights, book.sourceId, book.id) {
@@ -447,6 +450,17 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                                     Modifier.fillMaxWidth(), selected = true, enabled = !loading,
                                     wenkuSymbol = if (state is DownloadState.Error) WenkuSymbol.Refresh else WenkuSymbol.Download,
                                 )
+                                if (state is DownloadState.Error) {
+                                    wenku8BrowserFallbackUrl(book.sourceId, book.id, state.message)?.let { url ->
+                                        WenkuTextButton(tr("在浏览器打开原站"), {
+                                            try {
+                                                uriHandler.openUri(url)
+                                            } catch (_: IllegalArgumentException) {
+                                                AppToast.makeText(context, tr("无法打开浏览器"), android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        }, Modifier.fillMaxWidth(), enabled = !loading, wenkuSymbol = WenkuSymbol.External)
+                                    }
+                                }
                             }
                         }
                         if (!catalogOnly && onOpenCatalog != null) {

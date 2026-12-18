@@ -74,6 +74,8 @@ internal fun DownloadCenter(model: LibraryViewModel, onDismiss: () -> Unit) {
     val comics by model.comicDownloadTasks.collectAsStateWithLifecycle()
     val sources by model.sourceManager.allSources.collectAsStateWithLifecycle()
     val covers by model.downloadedCovers.collectAsStateWithLifecycle(emptyMap())
+    val queueFeedback by model.downloadQueueFeedback.collectAsStateWithLifecycle()
+    val enabledSources by model.availableSources.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val localCovers = remember(comics.keys, covers, context) {
         covers + comics.keys.mapNotNull { id ->
@@ -101,6 +103,9 @@ internal fun DownloadCenter(model: LibraryViewModel, onDismiss: () -> Unit) {
                 localCovers = localCovers,
                 selection = selected,
                 selectionMode = selecting,
+                queueFeedback = queueFeedback,
+                enabledComicSourceIds = enabledSources.filterIsInstance<com.example.source.ComicSource>().mapTo(hashSetOf()) { it.id },
+                onQueueAction = model::applyDownloadQueueAction,
             )
         }
     }
@@ -140,6 +145,9 @@ internal fun NovelDownloadPanel(
     localCovers: Map<String, String> = emptyMap(),
     selection: MutableState<List<String>> = rememberSaveable { mutableStateOf(emptyList()) },
     selectionMode: MutableState<Boolean> = rememberSaveable { mutableStateOf(false) },
+    queueFeedback: DownloadQueueFeedback = DownloadQueueFeedback(),
+    enabledComicSourceIds: Set<String> = emptySet(),
+    onQueueAction: ((DownloadQueueAction) -> Unit)? = null,
 ) {
     val rows = remember(tasks, preparations, states, comics, localCovers) {
         val knownIds = tasks.mapTo(hashSetOf()) { DownloadManager.taskId(it.sourceId, DownloadManager.originalBookId(it.id, it.sourceId)) }
@@ -217,7 +225,10 @@ internal fun NovelDownloadPanel(
                 AppIconButton(Icons.Default.Close, tr("收起"), onClick = onDismiss)
             }
         }
-        val running = rows.filter { it.state is DownloadState.Downloading || it.state is DownloadState.Pending }
+        val pausable = tasks.count { DownloadQueueAction.Pause.accepts(it.status) } +
+            comics.count { it.status == ComicDownloadStatus.DOWNLOADING }
+        val resumable = tasks.count { DownloadQueueAction.Resume.accepts(it.status) } +
+            comics.count { it.status == ComicDownloadStatus.PAUSED && !it.chapter.external && it.book.sourceId in enabledComicSourceIds }
         val completed = rows.filter { it.state is DownloadState.Success || it.state is DownloadState.Error }
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("downloads_fixed_tools"),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -234,11 +245,12 @@ internal fun NovelDownloadPanel(
                 wenkuSymbol = if (selecting) WenkuSymbol.Close else WenkuSymbol.Selected,
             )
             if (!selecting && com.example.ui.adaptive.rememberWindowPosture().isTablet) {
-                WenkuTextButton(tr("全部暂停"), onClick = {
-                    running.forEach { if (it.isComic) onComicPause(it.id) else onPause(it.id) }
-                }, enabled = running.isNotEmpty())
                 WenkuTextButton(tr("清理"), onClick = { deletion = completed }, enabled = completed.isNotEmpty())
             }
+        }
+        if (!selecting && onQueueAction != null && (pausable > 0 || resumable > 0)) {
+            DownloadQueueControls(pausable, resumable, queueFeedback, onQueueAction,
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp))
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val columns = if (maxWidth >= 700.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1

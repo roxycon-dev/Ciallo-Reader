@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
+import kotlinx.coroutines.ensureActive
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
@@ -46,82 +48,85 @@ object MobiParser {
     ): Result<Book> = withContext(Dispatchers.IO) {
         try {
             Log.d(TAG, "[MobiParser] Starting MOBI import for $fileName, uri: $uri")
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readImportBytes() }
+            // Repository has already staged content:// documents into its private file area.
+            val local = uri.path?.takeIf { uri.scheme == "file" }?.let(::File)
                 ?: return@withContext Result.failure(Exception(tr("无法读取 MOBI 文件")))
+            val job = coroutineContext
+            RandomAccessFile(local, "r").use { file ->
+                val parsed = parseMobi(file) { job.ensureActive() }
+                if (parsed == null) {
+                    return@withContext Result.failure(Exception(tr("不是有效的 MOBI/AZW3 文件")))
+                }
+                if (parsed.failureReason != null) {
+                    return@withContext Result.failure(Exception(parsed.failureReason))
+                }
 
-            val parsed = parseMobi(bytes)
-            if (parsed == null) {
-                return@withContext Result.failure(Exception(tr("不是有效的 MOBI/AZW3 文件")))
-            }
-            if (parsed.failureReason != null) {
-                return@withContext Result.failure(Exception(parsed.failureReason))
-            }
+                val title = parsed.title.ifBlank { fileName.substringBeforeLast('.').ifBlank { fileName } }
+                val initialBook = Book(
+                    title = title,
+                    author = parsed.author.ifBlank { "未知作者" },
+                    filePath = uri.toString(),
+                    contentType = "NOVEL",
+                    totalChapters = 0
+                )
+                // targetBookId 非空 = 老书补图片迁移：不新建书、失败不删书（调用方事务收尾）
+                val bookId = targetBookId ?: bookDao.insertBook(initialBook).toInt()
+                Log.d(TAG, "[MobiParser] Using book record ID: $bookId")
 
-            val title = parsed.title.ifBlank { fileName.substringBeforeLast('.').ifBlank { fileName } }
-            val initialBook = Book(
-                title = title,
-                author = parsed.author.ifBlank { "未知作者" },
-                filePath = uri.toString(),
-                contentType = "NOVEL",
-                totalChapters = 0
-            )
-            // targetBookId 非空 = 老书补图片迁移：不新建书、失败不删书（调用方事务收尾）
-            val bookId = targetBookId ?: bookDao.insertBook(initialBook).toInt()
-            Log.d(TAG, "[MobiParser] Using book record ID: $bookId")
-
-            // DRM 保护：占位入库，章节标题给出明确提示，不尝试解析
-            if (parsed.encryptionType != 0) {
-                bookDao.insertChapters(
-                    listOf(
-                        Chapter(
-                            bookId = bookId,
-                            chapterOrder = 0,
-                            title = DRM_CHAPTER_TITLE,
-                            content = ""
+                // DRM 保护：占位入库，章节标题给出明确提示，不尝试解析
+                if (parsed.encryptionType != 0) {
+                    bookDao.insertChapters(
+                        listOf(
+                            Chapter(
+                                bookId = bookId,
+                                chapterOrder = 0,
+                                title = DRM_CHAPTER_TITLE,
+                                content = ""
+                            )
                         )
                     )
-                )
-                val drmBook = initialBook.copy(id = bookId, totalChapters = 1)
-                bookDao.updateBook(drmBook)
-                Log.w(TAG, "[MobiParser] DRM protected book imported as placeholder: $title")
-                return@withContext Result.success(drmBook)
-            }
+                    val drmBook = initialBook.copy(id = bookId, totalChapters = 1)
+                    bookDao.updateBook(drmBook)
+                    Log.w(TAG, "[MobiParser] DRM protected book imported as placeholder: $title")
+                    return@withContext Result.success(drmBook)
+                }
 
-            val html = parsed.html ?: ""
-            // 内嵌图片：<img recindex="N"> → 落盘图片占位符
-            val htmlWithImages = embedMobiImages(html, parsed.records, parsed.firstImageIndex, bookId, context)
-            val chapters = splitHtmlIntoChapters(htmlWithImages, bookId)
-            if (chapters.isEmpty()) {
-                if (targetBookId == null) bookDao.deleteBook(initialBook.copy(id = bookId))
-                return@withContext Result.failure(Exception(tr("MOBI 文件中未找到有效正文内容")))
-            }
+                val html = parsed.html ?: ""
+                // 内嵌图片：<img recindex="N"> → 落盘图片占位符
+                val htmlWithImages = embedMobiImages(html, parsed.records, parsed.firstImageIndex, bookId, context)
+                val chapters = splitHtmlIntoChapters(htmlWithImages, bookId)
+                if (chapters.isEmpty()) {
+                    if (targetBookId == null) bookDao.deleteBook(initialBook.copy(id = bookId))
+                    return@withContext Result.failure(Exception(tr("MOBI 文件中未找到有效正文内容")))
+                }
 
-            var coverUri: String? = null
-            parsed.coverBytes?.let { cover ->
-                val bitmap = BitmapFactory.decodeByteArray(cover, 0, cover.size)
-                if (bitmap != null) {
-                    try {
-                        val coverDir = File(context.filesDir, "mobi_covers")
-                        if (!coverDir.exists()) coverDir.mkdirs()
-                        val ext = detectImageExt(cover) ?: "jpg"
-                        val destCover = File(coverDir, "cover_${bookId}_${System.currentTimeMillis()}.$ext")
-                        destCover.writeBytes(cover)
-                        coverUri = destCover.absolutePath
-                    } catch (e: Exception) {
-                        Log.w(TAG, "[MobiParser] Failed to save cover", e)
+                var coverUri: String? = null
+                parsed.coverBytes?.let { cover ->
+                    val bitmap = BitmapFactory.decodeByteArray(cover, 0, cover.size)
+                    if (bitmap != null) {
+                        try {
+                            val coverDir = File(context.filesDir, "mobi_covers")
+                            if (!coverDir.exists()) coverDir.mkdirs()
+                            val ext = detectImageExt(cover) ?: "jpg"
+                            val destCover = File(coverDir, "cover_${bookId}_${System.currentTimeMillis()}.$ext")
+                            destCover.writeBytes(cover)
+                            coverUri = destCover.absolutePath
+                        } catch (e: Exception) {
+                            Log.w(TAG, "[MobiParser] Failed to save cover", e)
+                        }
                     }
                 }
-            }
 
-            bookDao.insertChapters(chapters)
-            val finalBook = initialBook.copy(
-                id = bookId,
-                coverUri = coverUri,
-                totalChapters = chapters.size
-            )
-            bookDao.updateBook(finalBook)
-            Log.d(TAG, "[MobiParser] Successfully imported '${finalBook.title}' with ${chapters.size} chapters.")
-            Result.success(finalBook)
+                bookDao.insertChapters(chapters)
+                val finalBook = initialBook.copy(
+                    id = bookId,
+                    coverUri = coverUri,
+                    totalChapters = chapters.size
+                )
+                bookDao.updateBook(finalBook)
+                Log.d(TAG, "[MobiParser] Successfully imported '${finalBook.title}' with ${chapters.size} chapters.")
+                Result.success(finalBook)
+            }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.e(TAG, "[MobiParser] Error during MOBI import", t)
@@ -168,6 +173,57 @@ object MobiParser {
         val orthRecord: Int = -1
     )
 
+    private const val MAX_RECORD_BYTES = 16 * 1024 * 1024
+    private const val MAX_DICTIONARY_TEXT_BYTES = 64 * 1024 * 1024
+
+    /** File remains owned by the caller until referenced image records have been used. */
+    internal fun parseMobi(file: RandomAccessFile, checkActive: () -> Unit = {}): ParsedMobi? {
+        if (file.length() < 80) return null
+        file.seek(76)
+        val count = file.readUnsignedShort()
+        val tableEnd = 78L + count * 8L
+        if (count == 0 || tableEnd > file.length()) return null
+        val offsets = LongArray(count + 1)
+        for (i in 0 until count) {
+            checkActive()
+            val offset = file.readInt().toLong() and 0xffffffffL
+            file.skipBytes(4)
+            if (offset < tableEnd || offset >= file.length() || (i > 0 && offset <= offsets[i - 1])) return null
+            offsets[i] = offset
+        }
+        offsets[count] = file.length()
+        val records = FileRecords(file, offsets, checkActive)
+        return parseRecords(records, false)
+    }
+
+    private class FileRecords(
+        private val file: RandomAccessFile,
+        private val offsets: LongArray,
+        private val checkActive: () -> Unit,
+    ) : AbstractList<ByteArray>() {
+        override val size get() = offsets.size - 1
+        fun length(index: Int): Long = offsets[index + 1] - offsets[index]
+        fun prefix(index: Int, limit: Int): ByteArray {
+            checkActive()
+            file.seek(offsets[index])
+            return ByteArray(minOf(length(index), limit.toLong()).toInt()).also(file::readFully)
+        }
+        override fun get(index: Int): ByteArray {
+            require(index in indices)
+            require(length(index) <= MAX_RECORD_BYTES) { tr("MOBI 记录过大") }
+            return prefix(index, MAX_RECORD_BYTES)
+        }
+    }
+
+    private fun recordPrefix(records: List<ByteArray>, index: Int, limit: Int): ByteArray =
+        if (records is FileRecords) records.prefix(index, limit) else records[index]
+
+    private fun imageRecord(records: List<ByteArray>, index: Int): ByteArray? {
+        if (index !in records.indices) return null
+        if (records is FileRecords && records.length(index) > MAX_RECORD_BYTES) return null
+        return records[index]
+    }
+
     internal fun parseMobi(bytes: ByteArray, forDictionary: Boolean = false): ParsedMobi? {
         if (bytes.size < 80) return null
         val recordCount = readU16(bytes, 76)
@@ -182,6 +238,10 @@ object MobiParser {
             if (off.toInt() >= endInt) break
             records.add(bytes.copyOfRange(off.toInt(), endInt))
         }
+        return parseRecords(records, forDictionary)
+    }
+
+    private fun parseRecords(records: List<ByteArray>, forDictionary: Boolean): ParsedMobi? {
         if (records.isEmpty()) return null
 
         val firstHeader = parseMobiHeader(records[0], 0)
@@ -199,7 +259,7 @@ object MobiParser {
         var boundaryIndex = -1
         val firstSectionEnd = firstHeader.recordCount
         for (i in firstSectionEnd until records.size) {
-            val rec = records[i]
+            val rec = recordPrefix(records, i, 8)
             if (rec.size >= 8 && readU32(rec, 0) == 0x424F554EL && // "BOUN"
                 String(rec, 0, 8, StandardCharsets.US_ASCII) == "BOUNDARY"
             ) {
@@ -230,7 +290,7 @@ object MobiParser {
         }
 
         val decompressed: ByteArray = try {
-            decompressText(records, active, startRecord)
+            decompressText(records, active, startRecord, forDictionary)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.e(TAG, "[MobiParser] Text decompression failed", t)
@@ -352,7 +412,8 @@ object MobiParser {
     private fun decompressText(
         records: List<ByteArray>,
         header: MobiHeader,
-        startRecord: Int
+        startRecord: Int,
+        forDictionary: Boolean,
     ): ByteArray {
         var endRecord = startRecord + header.recordCount - 1
         if (header.lastContentRecordIndex > 0 && header.lastContentRecordIndex < records.size) {
@@ -361,13 +422,20 @@ object MobiParser {
         if (endRecord >= records.size) endRecord = records.size - 1
         if (startRecord > endRecord) return ByteArray(0)
 
+        fun append(out: ByteArrayOutputStream, chunk: ByteArray) {
+            // Dictionary import has a separate bounded indexing pipeline. Reading
+            // books are constrained by record safety and the actual runtime heap.
+            val limit = if (forDictionary) MAX_DICTIONARY_TEXT_BYTES else Int.MAX_VALUE - 8
+            require(chunk.size <= limit - out.size()) { tr("MOBI正文过大") }
+            out.write(chunk)
+        }
+
         return when (header.compression) {
             1 -> {
                 // 无压缩：原样拼接
                 val out = ByteArrayOutputStream()
                 for (i in startRecord..endRecord) {
-                    out.write(trimTrailing(records[i], header))
-                    require(out.size() <= 64 * 1024 * 1024) { tr("MOBI正文过大") }
+                    append(out, trimTrailing(records[i], header))
                 }
                 out.toByteArray()
             }
@@ -385,8 +453,7 @@ object MobiParser {
                 for (i in startRecord..endRecord) {
                     var rec = trimTrailing(records[i], header)
                     if (useSkip2 && rec.size > 2) rec = rec.copyOfRange(2, rec.size)
-                    out.write(decodePalmDoc(rec))
-                    require(out.size() <= 64 * 1024 * 1024) { tr("MOBI正文过大") }
+                    append(out, decodePalmDoc(rec))
                 }
                 out.toByteArray()
             }
@@ -395,8 +462,7 @@ object MobiParser {
                 val huff = HuffCdic(records, header)
                 val out = ByteArrayOutputStream()
                 for (i in startRecord..endRecord) {
-                    out.write(huff.unpack(trimTrailing(records[i], header)))
-                    require(out.size() <= 64 * 1024 * 1024) { tr("MOBI正文过大") }
+                    append(out, huff.unpack(trimTrailing(records[i], header)))
                 }
                 out.toByteArray()
             }
@@ -406,12 +472,13 @@ object MobiParser {
 
     /** PalmDOC LZ77 解压，输出动态扩容，避免高压缩比记录溢出。 */
     private fun decodePalmDoc(data: ByteArray): ByteArray {
-        var out = ByteArray(maxOf(4096, data.size * 4))
+        var out = ByteArray(maxOf(4096, minOf(data.size * 4L, MAX_RECORD_BYTES.toLong()).toInt()))
         var o = 0
         var i = 0
         fun ensure(extra: Int) {
+            require(o + extra <= MAX_RECORD_BYTES) { tr("MOBI 记录过大") }
             if (o + extra > out.size) {
-                out = out.copyOf(maxOf(out.size * 2, o + extra))
+                out = out.copyOf(minOf(MAX_RECORD_BYTES, maxOf(out.size * 2, o + extra)))
             }
         }
         while (i < data.size) {
@@ -693,23 +760,23 @@ object MobiParser {
             ?.let { if (it.size >= 4) readI32(it, 0) else -1 }
             ?: -1
 
-        val candidates = ArrayList<ByteArray>()
+        val candidates = linkedSetOf<Int>()
         if (coverOffset >= 0) {
-            val idx1 = header.firstImageIndex + coverOffset
-            if (idx1 in records.indices) candidates.add(records[idx1])
-            val idx2 = startRecord + header.firstImageIndex + coverOffset
-            if (idx2 in records.indices && idx2 != idx1) candidates.add(records[idx2])
-            val idx3 = startRecord + coverOffset
-            if (idx3 in records.indices && idx3 != idx1 && idx3 != idx2) candidates.add(records[idx3])
+            candidates.add(header.firstImageIndex + coverOffset)
+            candidates.add(startRecord + header.firstImageIndex + coverOffset)
+            candidates.add(startRecord + coverOffset)
+        }
+        for (candidate in candidates) {
+            imageRecord(records, candidate)?.let(::normalizeImage)?.let { return it }
         }
 
-        // 暴力兜底：扫描所有疑似图片记录，按体积从大到小验证
-        val scanned = records.mapIndexedNotNull { i, rec ->
-            if (i > 0 && looksLikeImage(rec)) rec else null
-        }.sortedByDescending { it.size }
-
-        for (candidate in candidates + scanned) {
-            normalizeImage(candidate)?.let { return it }
+        // Scan only signatures, then materialize one eligible candidate at a time.
+        val scanned = (1 until records.size).filter { i ->
+            (records !is FileRecords || records.length(i) <= MAX_RECORD_BYTES) &&
+                looksLikeImage(recordPrefix(records, i, 10))
+        }.sortedByDescending { if (records is FileRecords) records.length(it) else records[it].size.toLong() }
+        for (i in scanned) {
+            imageRecord(records, i)?.let(::normalizeImage)?.let { return it }
         }
         return null
     }
@@ -819,7 +886,7 @@ object MobiParser {
                 rec
             ).filter { it in records.indices }.distinct()
             val bytes = candidates.mapNotNull { idx ->
-                records.getOrNull(idx)?.takeIf { looksLikeImage(it) }
+                imageRecord(records, idx)?.takeIf { looksLikeImage(it) }
             }.firstOrNull() ?: return@replace m.value
             val normalized = normalizeImage(bytes) ?: return@replace m.value
 

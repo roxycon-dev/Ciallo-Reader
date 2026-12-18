@@ -152,6 +152,7 @@ import com.example.source.BookSource
 import com.example.source.LoginCredential
 import com.example.source.SourceResult
 import com.example.source.SourceViewModel
+import com.example.source.sync.SourceCatalogSyncUiState
 import com.example.source.importer.SourceImporter
 import com.example.source.isNovelSource
 import com.example.source.isComicSource
@@ -303,7 +304,9 @@ private fun dividerColor(): Color = MaterialTheme.colorScheme.onSurface.copy(alp
 fun SourceManagementScreen(
     viewModel: SourceViewModel,
     onBack: () -> Unit,
-    onOpenNodeManagement: () -> Unit
+    onOpenNodeManagement: () -> Unit,
+    sourceCatalogSyncState: SourceCatalogSyncUiState = SourceCatalogSyncUiState(),
+    onSourceCatalogSyncNow: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val allSources by viewModel.allSources.collectAsStateWithLifecycle()
@@ -474,6 +477,12 @@ fun SourceManagementScreen(
                         bottom = 24.dp
                     )
                 ) {
+                    onSourceCatalogSyncNow?.let { syncNow ->
+                        item(key = "official_source_catalog_sync", span = StaggeredGridItemSpan.FullLine) {
+                            SourceCatalogSyncCard(sourceCatalogSyncState, syncNow)
+                        }
+                    }
+
                     // ── A 快捷入口卡：Z-Library 账号 / Venera 源仓库 / 调试日志 ──
                     item(key = "quick_tiles", span = StaggeredGridItemSpan.FullLine) {
                         SourceQuickTilesRow(

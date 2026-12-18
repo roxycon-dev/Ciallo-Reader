@@ -149,7 +149,8 @@ object JsSourceRepo {
                         .find(body)?.groupValues?.get(1) ?: "1.0.0",
                     script = patchScript(key, body),
                     insecureTls = key in INSECURE_KEYS,
-                    loginRequired = key in LOGIN_KEYS
+                    loginRequired = key in LOGIN_KEYS,
+                    apkOwnsAiManhuaSearch = key == "aimanhua" && fileName == "aimanhua.js"
                 )
             }.onFailure { Log.w("JsRepo", "load local extra failed: $fileName", it) }.getOrNull()
         }

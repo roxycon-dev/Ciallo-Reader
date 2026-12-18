@@ -4,6 +4,9 @@ import com.example.i18n.tr
 
 import com.example.source.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.Normalizer
+import java.util.Locale
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -42,7 +45,11 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         .newBuilder().addQueryParameter("action", action).addQueryParameter(parameter, value).build()
     private fun array(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
     private fun text(data: JSONObject, vararg names: String): String = names.firstNotNullOfOrNull {
-        (data.opt(it) as? String)?.takeIf(String::isNotBlank)
+        when (val value = data.opt(it)) {
+            is String -> value.takeIf(String::isNotBlank)
+            is Number -> value.toString()
+            else -> null
+        }
     }.orEmpty()
     private fun book(data: JSONObject, index: Boolean = false): SearchBook {
         val bookId = id(text(data, if (index) "bookId" else "book_id"))
@@ -52,13 +59,25 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         val status = if (index) text(data, "bookStatus") else when (text(data, "creation_status")) {
             "0" -> tr("已完结"); "1" -> tr("连载中"); else -> tr("状态未知")
         }
+        val category = text(data, if (index) "bookType" else "category").takeIf(String::isNotBlank)
+            ?: categoryNameFromInfo(data.optString("category_info"))
         return SearchBook(bookId, "fanqie", title, text(data, if (index) "authorName" else "author"),
             cover = text(data, if (index) "coverImgUrl" else "thumb_url").takeIf(String::isNotBlank),
             format = "epub", language = "中文", description = intro,
             novelInfo = NovelInfo(synopsis = intro, status = status,
-                category = text(data, if (index) "bookType" else "category").takeIf(String::isNotBlank),
+                category = category,
                 translation = "中文网文", notice = notice))
     }
+    /** 张老师详情把分类放在 category_info JSON 字符串里（如 [{"Name":"惊悚游戏",...}]）。 */
+    private fun categoryNameFromInfo(raw: String): String? {
+        if (raw.isBlank()) return null
+        return runCatching {
+            JSONArray(raw).optJSONObject(0)?.let { obj ->
+                sequenceOf("Name", "name").map { obj.optString(it).trim() }.firstOrNull { it.isNotEmpty() }
+            }
+        }.getOrNull()
+    }
+
     suspend fun search(keyword: String): List<SearchBook> {
         val query = keyword.trim()
         if (query.isEmpty()) return emptyList()
@@ -79,10 +98,17 @@ internal class FanqieGateway(private val http: OkHttpClient) {
             succeeded = true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { failure = e }
+        // An exact official result is already sufficient. An optional, slow index must not mask it.
+        val target = normalizedTitle(query)
+        fun ordered() = found.values.sortedByDescending { normalizedTitle(it.title) == target }
+        if (target.isNotEmpty() && found.values.any { normalizedTitle(it.title) == target }) return ordered()
+
         try {
             val url = "https://www.shuhuangdian.com/api/book/search".toHttpUrl().newBuilder()
                 .addQueryParameter("keyword", query).addQueryParameter("page", "1").addQueryParameter("pageSize", "20").build()
-            val items = json(url).getJSONObject("data").getJSONArray("books")
+            val items = if (found.isEmpty()) json(url).getJSONObject("data").getJSONArray("books")
+                else withTimeoutOrNull(2_500L) { json(url).getJSONObject("data").getJSONArray("books") }
+                    ?: return ordered()
             array(items).filter { it.optString("site") == "番茄" && it.optString("id").startsWith("fq") }.forEach { item ->
                 runCatching { book(item, true) }.getOrNull()?.let { found.putIfAbsent(it.id, it) }
             }
@@ -90,21 +116,25 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { failure = e }
         if (!succeeded) throw requireNotNull(failure)
-        fun normalized(s: String) = s.filter { it.isLetterOrDigit() }.lowercase(java.util.Locale.ROOT)
-        return found.values.sortedByDescending { normalized(it.title) == normalized(query) }
+        return ordered()
     }
+
+    private fun normalizedTitle(value: String) =
+        Normalizer.normalize(value, Normalizer.Form.NFKC).filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
     suspend fun detail(bookId: String): SearchBook {
         id(bookId)
-        val primary = try {
-            val data = json(api("detail", "book_id", bookId)).getJSONObject("data").getJSONArray("book_infos")
-            array(data).firstOrNull { it.optString("book_id") == bookId }?.let { book(it) }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-        val result = primary ?: run {
+        // 书荒殿详情通常 <1s 且带分类/状态；张老师详情偶发挂起（2026-12 实测数次 40s+），作为兜底。
+        val fromIndex = try {
             val url = "https://www.shuhuangdian.com/api/book".toHttpUrl().newBuilder().addQueryParameter("id", "fq$bookId").build()
             val item = json(url).getJSONObject("data").getJSONObject("bookInfo")
             require(item.optString("bookId") == bookId && item.optString("site") == "番茄") { tr("番茄详情归属异常") }
             book(item, true)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val result = fromIndex ?: run {
+            val data = json(api("detail", "book_id", bookId)).getJSONObject("data").getJSONArray("book_infos")
+            array(data).firstOrNull { it.optString("book_id") == bookId }?.let { book(it) }
+                ?: error(tr("番茄详情接口未返回该作品"))
         }
         val toc = chapters(bookId)
         return result.copy(novelInfo = result.novelInfo?.copy(chapterCount = toc.size, latestChapter = toc.last().title))
@@ -185,15 +215,20 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         // Some gateway builds HTML-escape the body once more (`&lt;p&gt;正文&lt;/p&gt;`). Detect it
         // instead of shipping a chapter whose text is literal markup.
         val decoded = SourceBodyNormalizer.decodeBodyEntities(html)
+        // 张老师网关返回的番茄插图仍是未替换的模板（src="{{image_domain}}{...}"）；原样解析会被
+        // 补成站内假图并当作真插图去下载，整本下载会在抓图时 404 失败。占位图无法还原签名地址，直接丢弃。
+        val withoutPlaceholders = PLACEHOLDER_IMAGE.replace(decoded, "")
         // A base URI is required: every illustration is resolved against it, and a bare
         // parseBodyFragment() would make absUrl() return "" for otherwise valid URLs.
-        val doc = Jsoup.parseBodyFragment(decoded, BASE_URL)
+        val doc = Jsoup.parseBodyFragment(withoutPlaceholders, BASE_URL)
         // Presentation-only nodes never carry chapter text; canvas/svg/video/audio are font
         // obfuscation or media this reader cannot render offline, so they stay explicit failures.
         doc.select("script, style, noscript, ins, iframe, canvas, svg, video, audio").remove()
         cleanNovelMarkup(doc.body())
         doc.select("img").forEach { img ->
             val resolved = listOf("data-original", "data-src", "src").firstNotNullOfOrNull { attribute ->
+                val raw = img.attr(attribute).trim()
+                if (raw.contains("{{") || raw.contains("}}")) return@firstNotNullOfOrNull null
                 img.absUrl(attribute).takeIf { it.startsWith("https://") || it.startsWith("http://") }
             }
             // A lazy-load placeholder, tracking pixel or data: URI is not an illustration; drop it
@@ -233,3 +268,5 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         "请登录后阅读", "登录后阅读", "购买本章", "订阅本章", "本章未公开", "章节不存在", "内容不存在", "404"
     ).any(text::contains)
 }
+
+private val PLACEHOLDER_IMAGE = Regex("""<img\b[^>]*\{\{\s*image_domain\s*\}\}[^>]*>""", RegexOption.IGNORE_CASE)

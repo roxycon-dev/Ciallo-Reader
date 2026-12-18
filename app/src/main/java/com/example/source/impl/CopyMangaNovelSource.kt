@@ -109,7 +109,7 @@ class CopyMangaNovelSource(
     override suspend fun refreshNovelDetail(bookId: String): SourceResult<SearchBook> = getDetail(bookId)
 
     override suspend fun login(credential: LoginCredential): SourceResult<Boolean> =
-        SourceResult.Success(true)
+        SourceResult.Success(false)
 
     override suspend fun logout() = Unit
 
@@ -132,11 +132,16 @@ class CopyMangaNovelSource(
                         .get()
                         .build()
                     val body = http.newCall(request).executeCancellable().use { response ->
-                        val text = response.body?.string().orEmpty()
+                        val code = response.code
+                        if (code in setOf(401, 403, 407, 429, 451)) {
+                            throw SourceException.ParseError("拷贝漫画拒绝请求（HTTP $code），请在源站确认")
+                        }
+                        val text = response.body?.byteStream()?.use { it.readImportBytes(4 * 1024 * 1024) }
+                            ?.toString(Charsets.UTF_8).orEmpty()
                         if (!response.isSuccessful || text.isBlank()) {
                             throw IOException("节点 $host 返回 HTTP ${response.code}")
                         }
-                        SourceResponse.problem(text, expectJson = true)?.let { throw IOException(it) }
+                        SourceResponse.problem(text, expectJson = true)?.let { throw SourceException.ParseError(it) }
                         text
                     }
                     val results = CopyMangaNovelParser.results(body)
@@ -146,6 +151,8 @@ class CopyMangaNovelSource(
                     throw e
                 } catch (e: CopyMangaApiException) {
                     throw SourceException.ParseError(e.message ?: "拷贝漫画接口返回错误")
+                } catch (e: SourceException) {
+                    throw e
                 } catch (e: Exception) {
                     nodes.markFailed(host)
                     lastError = e
@@ -167,9 +174,20 @@ class CopyMangaNovelSource(
             .build()
         guestNovelIoRetry {
             http.newCall(request).executeCancellable().use { response ->
-                if (!response.isSuccessful) throw IOException("卷正文下载失败 HTTP ${response.code}")
-                response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
+                val code = response.code
+                if (code in setOf(401, 403, 407, 429, 451)) {
+                    throw SourceException.ParseError("拷贝漫画拒绝卷正文请求（HTTP $code），请在源站确认")
+                }
+                if (!response.isSuccessful) throw IOException("卷正文下载失败 HTTP $code")
+                val bytes = response.body?.byteStream()?.use { it.readImportBytes(32 * 1024 * 1024) }
                     ?: throw IOException("卷正文为空")
+                // 插图卷的 txt 正文可以为空；只有非空响应才按错误页检测，避免把合法的纯图片卷判成空响应。
+                if (bytes.isNotEmpty()) {
+                    val isHtml = response.header("Content-Type").orEmpty().contains("text/html", ignoreCase = true)
+                    SourceResponse.problem(bytes.copyOf(minOf(bytes.size, 32_768)).toString(Charsets.UTF_8), expectJson = isHtml)
+                        ?.let { throw SourceException.ParseError(it) }
+                }
+                bytes
             }
         }
     }
@@ -288,9 +306,9 @@ internal object CopyMangaNovelParser {
     }
 
     fun books(results: JSONObject, sourceId: String): List<SearchBook> =
-        results.optJSONArray("list").orEmptyObjects().mapNotNull { item ->
+        requiredList(results, "搜索").mapNotNull { item ->
             val bookId = item.string("path_word")
-            if (bookId.isBlank()) null else SearchBook(
+            if (bookId.isBlank() || item.string("name").isBlank()) null else SearchBook(
                 id = bookId,
                 sourceId = sourceId,
                 title = item.string("name"),
@@ -306,7 +324,7 @@ internal object CopyMangaNovelParser {
                     status = item.optJSONObject("status")?.string("display")?.ifBlank { null },
                 ),
             )
-        }
+        }.also { if (it.isEmpty() && requiredList(results, "搜索").isNotEmpty()) throw SourceException.ParseError("拷贝漫画搜索列表格式无效") }
 
     fun detail(results: JSONObject, bookId: String, sourceId: String): SearchBook {
         val book = results.optJSONObject("book") ?: results
@@ -332,7 +350,7 @@ internal object CopyMangaNovelParser {
     }
 
     fun volumes(results: JSONObject, bookId: String): List<ComicChapter> =
-        results.optJSONArray("list").orEmptyObjects().mapIndexedNotNull { index, item ->
+        requiredList(results, "目录").mapIndexedNotNull { index, item ->
             val volumeId = item.string("id")
             if (volumeId.isBlank()) null else ComicChapter(
                 id = CopyMangaNovelSource.chapterId(bookId, volumeId),
@@ -340,10 +358,28 @@ internal object CopyMangaNovelParser {
                 volume = "分卷目录",
                 order = item.optInt("index", index).toFloat(),
             )
-        }.sortedBy { it.order }
+        }.sortedBy { it.order }.also {
+            if (it.isEmpty() && requiredList(results, "目录").isNotEmpty()) throw SourceException.ParseError("拷贝漫画目录列表格式无效")
+        }
+
+    private fun requiredList(results: JSONObject, label: String): List<JSONObject> {
+        val raw = results.optJSONArray("list") ?: throw SourceException.ParseError("拷贝漫画${label}缺少列表")
+        return raw.orEmptyObjects().also {
+            if (it.isEmpty() && raw.length() != 0) throw SourceException.ParseError("拷贝漫画${label}列表格式无效")
+        }
+    }
 
     fun volume(results: JSONObject, bookId: String, fallbackVolumeId: String): CopyMangaVolume {
         val volume = results.optJSONObject("volume") ?: results
+        val actualVolumeId = volume.opt("id")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty()
+        val actualBookId = results.optJSONObject("book")?.opt("path_word")
+            ?.takeUnless { it === JSONObject.NULL }?.toString()?.trim().orEmpty()
+        if (actualVolumeId.isNotEmpty() && actualVolumeId != fallbackVolumeId) {
+            throw SourceException.ParseError("拷贝漫画返回的卷与请求不一致")
+        }
+        if (actualBookId.isNotEmpty() && actualBookId != bookId) {
+            throw SourceException.ParseError("拷贝漫画返回的作品与请求不一致")
+        }
         val entries = volume.optJSONArray("contents").orEmptyObjects().map { item ->
             CopyMangaVolumeEntry(
                 name = item.string("name"),
@@ -354,14 +390,18 @@ internal object CopyMangaNovelParser {
             )
         }
         return CopyMangaVolume(
-            volumeId = volume.string("id").ifBlank { fallbackVolumeId },
+            volumeId = actualVolumeId.ifBlank { fallbackVolumeId },
             volumeName = volume.string("name").ifBlank { fallbackVolumeId },
             txtUrl = volume.string("txt_addr"),
             encoding = volume.string("txt_encoding").ifBlank { "utf-8" },
-            locked = results.optBoolean("is_lock", false),
+            locked = sequenceOf(results, volume).any { node ->
+                lockFlags.any { key -> node.has(key) && node.opt(key)?.toString()?.trim()?.lowercase() !in setOf("false", "0") }
+            },
             entries = entries,
         )
     }
+
+    private val lockFlags = listOf("is_lock", "is_locked", "is_vip", "isVip", "need_pay", "needPay")
 
     fun decodeText(bytes: ByteArray, encodingName: String): String {
         val text = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {

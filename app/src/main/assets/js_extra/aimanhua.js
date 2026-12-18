@@ -6,7 +6,7 @@
 class AiManhua extends ComicSource {
     name = "爱漫画";
     key = "aimanhua";
-    version = "1.0.9";
+    version = "1.0.10";
     minAppVersion = "1.6.0";
     url = "https://www.alipaypay.com";
     baseUrl = "https://www.alipaypay.com";
@@ -55,6 +55,15 @@ class AiManhua extends ComicSource {
                 const body = String(r.body);
                 if (/<title[^>]*>\s*(?:Just a moment|Access denied|Forbidden)|\/cdn-cgi\/challenge-platform\//i.test(body))
                     throw new Error("爱漫画站点访问受限，请在源站确认");
+                if (path.startsWith("/search/")) {
+                    const normalizeSearchPath = value => {
+                        const clean = value.split(/[?#]/, 1)[0].replace(/\/+$/, "");
+                        try { return decodeURIComponent(clean); } catch (_) { return clean; }
+                    };
+                    if (!/^https:\/\/(?:www\.alipaypay\.com|mh\.iqtao\.cn)\//.test(String(r.url || "")) ||
+                        normalizeSearchPath(finalPath) !== normalizeSearchPath(path))
+                        throw new Error("爱漫画未返回本次搜索页面");
+                }
                 if (path.startsWith("/index.php/api/")) JSON.parse(body);
                 else if (!/\bMcpath\s*=/.test(body)) throw new Error("爱漫画返回了无效页面");
                 if (validate) validate(body);
@@ -62,7 +71,7 @@ class AiManhua extends ComicSource {
                 delete this.failedOrigins[origin];
                 return body;
             } catch (error) {
-                if (/访问受限|验证|拦截|HTTP (?:401|403|407|429|451)/.test(String(error))) throw error;
+                if (/未返回本次搜索页面|访问受限|验证|拦截|HTTP (?:401|403|407|429|451)/.test(String(error))) throw error;
                 // A missing title or malformed response is specific to this route, not the entire host.
                 if (!workRoute && !path.startsWith("/index.php/api/")) this.failedOrigins[origin] = Date.now();
                 lastError = error;
@@ -106,10 +115,9 @@ class AiManhua extends ComicSource {
     parseList(html, path, page = 1) {
         const doc = new HtmlDocument(html);
         try {
-            const search = path === "/search";
             const grid = doc.querySelector("main.shelf-main > .shelf-grid");
             const title = doc.querySelector("main.shelf-main > h1")?.text.trim();
-            const expected = {"/search":"搜索结果", "/category":"漫画大全", "/custom/hot":"人气榜", "/custom/week":"周读榜", "/custom/update":"更新榜"};
+            const expected = {"/category":"漫画大全", "/custom/hot":"人气榜", "/custom/week":"周读榜", "/custom/update":"更新榜"};
             const tag = this.tagName(path);
             // A redirect to the home page or a detail's "you may also like" grid is not a result.
             if (grid && ((expected[path] && title !== expected[path]) || (tag && title !== tag)))
@@ -126,15 +134,15 @@ class AiManhua extends ComicSource {
                 seen.add(id);
                 const card = {id, title: link.text.trim(), author, subTitle: author, latestChapter,
                     cover: img ? this.imageUrl(img.attributes["data-src"] || img.attributes.src) : "", tags: []};
-                comics.push(search ? new Comic(card) : card);
+                comics.push(card);
             }
             if (!comics.length) {
                 const empty = grid ? doc.querySelector("main.shelf-main > .empty-results") : doc.querySelector(".bookList_3");
                 if (!empty || items.length || (grid || empty).text.trim() || path.startsWith("/custom/"))
-                    throw new Error(search ? "爱漫画未返回搜索列表，请更新书源后重试" : "爱漫画未返回此栏目列表，请更新书源后重试");
+                    throw new Error("爱漫画未返回此栏目列表，请更新书源后重试");
             }
             let maxPage = page;
-            if (!search) for (const a of doc.querySelectorAll('a[href*="/page/"]')) {
+            for (const a of doc.querySelectorAll('a[href*="/page/"]')) {
                 const href = String(a.attributes.href || "").replace(/^https:\/\/(?:www\.alipaypay\.com|mh\.iqtao\.cn)/, "");
                 const match = href.match(/^(.*?)\/page\/(\d+)(?:[/?#]|$)/);
                 if (match && (match[1] === path || (tag && this.tagName(match[1]) === tag)))
@@ -144,7 +152,102 @@ class AiManhua extends ComicSource {
         } finally { doc.dispose(); }
     }
 
-    parseSearch(html) { return this.parseList(html, "/search"); }
+    // Rules are data-only. Match a token within the built-in, search-only page structure;
+    // never turn catalog data into a selector, URL, operation name, or executable expression.
+    recommendationClass(value) {
+        value = String(value || "").toLowerCase();
+        return /recommend|related|popular|promo|featured/.test(value) ||
+            /(?:^|-)(?:ad|ads|hot|rank|ranking)(?:-|$)/.test(value);
+    }
+
+    officialSearchGrid(doc, resultClass, isSearchHeading) {
+        if (typeof resultClass !== "string" ||
+            !/^(?:search|shelf|result)-[a-z0-9][a-z0-9-]{0,24}$/.test(resultClass) ||
+            this.recommendationClass(resultClass)) return null;
+        const pages = doc.querySelectorAll("main.shelf-main");
+        const matches = [];
+        for (const page of pages) for (const child of page.children) {
+            if (child.classNames.includes(resultClass)) matches.push({page, child});
+        }
+        if (!matches.length) return null; // Keep the bundled modern/legacy layout working.
+        if (matches.length !== 1 || pages.length !== 1)
+            throw new Error("爱漫画返回了重复的搜索区域，请更新书源");
+        const {page, child} = matches[0];
+        const headings = page.children.filter(node => node.localName === "h1");
+        if (headings.length !== 1 || !isSearchHeading(headings[0].text.trim()) ||
+            !["div", "section", "ul"].includes(child.localName) ||
+            child.classNames.some(name => this.recommendationClass(name)) ||
+            child.attributes.hidden !== undefined || child.attributes["aria-hidden"] === "true")
+            throw new Error("爱漫画未返回有效的搜索结果区域，请更新书源");
+        return child;
+    }
+
+    parseSearch(html, route = "", page = 1, resultClass = null) {
+        const doc = new HtmlDocument(html);
+        const bad = () => new Error("爱漫画未返回本次搜索列表");
+        const isSearchHeading = text => /^搜索结果(?:\s*[：:].+)?$/.test(text);
+        const isEmpty = text => /^(?:没有找到匹配的漫画|未找到相关漫画|暂无搜索结果)[。！.!]?$/u.test(text);
+        try {
+            const modern = doc.querySelector("main.shelf-main");
+            // A recognized container is mandatory; a matching title in a recommendation is irrelevant.
+            const legacyScope = doc.querySelector(".search-results, #search-results");
+            const legacyHeading = legacyScope ? legacyScope.querySelector(".search-title, h1, h2")
+                : doc.querySelector("h1, .search-title, .bookList_3_title");
+            if (!isSearchHeading((modern ? modern.querySelector("h1") : legacyHeading)?.text.trim() || ""))
+                throw bad();
+            const officialGrid = modern ? this.officialSearchGrid(doc, resultClass, isSearchHeading) : null;
+            const grids = officialGrid ? [officialGrid] : modern ? doc.querySelectorAll("main.shelf-main > .shelf-grid")
+                : legacyScope ? legacyScope.querySelectorAll(".bookList_3")
+                : doc.querySelectorAll("h1 + .bookList_3, .search-title + .bookList_3, .bookList_3_title + .bookList_3");
+            if (grids.length !== 1) throw bad();
+            const grid = grids[0];
+            const items = officialGrid ? officialGrid.children.filter(row =>
+                ["article", "div", "li"].includes(row.localName) && row.classNames.includes("comic-card") &&
+                !row.classNames.some(name => this.recommendationClass(name)) &&
+                row.attributes.hidden === undefined && row.attributes["aria-hidden"] !== "true")
+                : modern ? doc.querySelectorAll("main.shelf-main > .shelf-grid > .comic-card")
+                : legacyScope ? legacyScope.querySelectorAll(".bookList_3 > .item")
+                : doc.querySelectorAll("h1 + .bookList_3 > .item, .search-title + .bookList_3 > .item, .bookList_3_title + .bookList_3 > .item");
+            const comics = [];
+            for (const item of items) {
+                const links = officialGrid ? item.querySelectorAll("h3 a, p.title a") : null;
+                if (links && links.length !== 1) throw new Error("爱漫画返回了不明确的搜索条目，请更新书源");
+                const link = links ? links[0] : item.querySelector("h3 a, p.title a");
+                const id = this.workLink(link?.attributes.href);
+                const title = link?.text.trim();
+                if (!id || !title) {
+                    if (officialGrid) throw new Error("爱漫画返回了无效的搜索条目，请更新书源");
+                    continue;
+                }
+                const img = item.querySelector("img.cover, .card-image img");
+                const author = item.querySelector("p.byline, p.tip")?.text.trim() || "";
+                const latestChapter = item.querySelector(".chapter-link, .msg")?.text.trim() || null;
+                const comic = new Comic({id, title, author, subTitle: author, latestChapter,
+                    cover: img ? this.imageUrl(img.attributes["data-src"] || img.attributes.src) : "", tags: []});
+                comic.author = author;
+                comic.alternateTitles = [...new Set([item.attributes["data-alias"], link.attributes["data-alias"],
+                    ...item.querySelectorAll(".alternate-title, .comic-alias, .alias").map(node => node.text.trim()),
+                ].filter(Boolean))];
+                comics.push(comic);
+            }
+            const empty = (modern ? doc.querySelector("main.shelf-main > .empty-results") : grid)?.text.trim() || "";
+            if (!comics.length && (items.length || !isEmpty(empty) ||
+                (officialGrid && (officialGrid.children.length || officialGrid.text.trim())))) throw bad();
+            let maxPage = page;
+            const pageLinks = doc.querySelectorAll("main.shelf-main > .shelf-pagination a, main.shelf-main > .pagination a, .search-pagination a, .pages a, a[rel=next]");
+            for (const a of pageLinks) {
+                const href = String(a.attributes.href || "").replace(/^https:\/\/(?:www\.alipaypay\.com|mh\.iqtao\.cn)(?=\/)/, "");
+                const match = href.match(/^(\/search\/.*?)\/page\/(\d+)\/?$/);
+                if (!match || !route) continue;
+                try {
+                    if (decodeURIComponent(match[1]) !== decodeURIComponent(route)) continue;
+                } catch (_) { continue; }
+                const n = Number(match[2]);
+                if (Number.isSafeInteger(n) && n > maxPage) maxPage = n;
+            }
+            return {comics, maxPage};
+        } finally { doc.dispose(); }
+    }
 
     // The current home page has an explicit editorial carousel. Never use hot searches,
     // generic grids or the other two homepage sections as synthetic recommendations.
@@ -299,10 +402,28 @@ class AiManhua extends ComicSource {
         } finally { doc.dispose(); }
     }
 
-    search = {load: async (keyword, options, page) => {
-        if (page > 1) return {comics: [], maxPage: 1};
-        return this.parseSearch(await this.page(this.baseUrl + "/search/" + encodeURIComponent(keyword)));
+    search = {load: async (keyword, options, page = 1, resultClass = null) => {
+        const route = "/search/" + encodeURIComponent(keyword);
+        const path = route + (page > 1 ? "/page/" + page : "");
+        let result;
+        await this.page(this.baseUrl + path, body => { result = this.parseSearch(body, route, page, resultClass); });
+        return result;
     }};
+
+    // The Android search API returns one ordered list. Read only pages advertised
+    // by this exact query, in order. The Android coordinator handles title variants.
+    async loadSearchPages(keyword, resultClass = null) {
+        const first = await this.search.load(keyword, [], 1, resultClass);
+        const comics = first.comics.slice();
+        let lastPage = first.maxPage;
+        for (let page = 2; page <= lastPage; page++) {
+            const result = await this.search.load(keyword, [], page, resultClass);
+            if (!result.comics.length) throw new Error("爱漫画未返回已公布的搜索分页");
+            comics.push(...result.comics);
+            lastPage = Math.max(lastPage, result.maxPage);
+        }
+        return {comics, maxPage: lastPage};
+    }
 
     comic = {
         loadInfo: async (book) => {

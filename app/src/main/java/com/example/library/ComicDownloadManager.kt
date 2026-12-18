@@ -271,6 +271,66 @@ object ComicDownloadManager {
     }
     internal fun message(text:String) { _message.value=text }
     internal suspend fun <T> withControlLock(block:suspend ()->T):T = operations.withLock { block() }
+    /** Selection-only queue control. The backup barrier below still owns its independent semantics. */
+    internal suspend fun changeQueue(
+        context: Context,
+        ids: Set<String>,
+        action: com.example.download.DownloadQueueAction,
+        allowed: (ComicDownloadTask) -> Boolean,
+        availableSource: (String) -> ComicSource?,
+    ): com.example.download.DownloadQueueResult = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext com.example.download.DownloadQueueResult()
+        load(context.applicationContext)
+        val work = WorkManager.getInstance(context)
+        operations.withLock {
+            com.example.download.applyDownloadQueueAction(ids) { id ->
+                when (action) {
+                    com.example.download.DownloadQueueAction.Pause -> {
+                        val previous = synchronized(stateLock) {
+                            val task = _tasks.value[id]
+                            if (task == null || task.status != ComicDownloadStatus.DOWNLOADING || !allowed(task)) null
+                            else task.also { replaceQueueStatus(id, task.copy(status = ComicDownloadStatus.PAUSED)) }
+                        }
+                        if (previous == null) false else {
+                            work.cancelUniqueWork(workName(id)).result.get()
+                            DownloadWorker.withTaskLock(id) { }
+                            true
+                        }
+                    }
+                    com.example.download.DownloadQueueAction.Resume -> DownloadWorker.withTaskLock(id) {
+                        val old = synchronized(stateLock) {
+                            val task = _tasks.value[id]
+                            if (task == null || task.status != ComicDownloadStatus.PAUSED ||
+                                task.chapter.external || !allowed(task)) return@synchronized null
+                            val source = availableSource(task.book.sourceId) ?: return@synchronized null
+                            sources[task.book.sourceId] = source
+                            task.also { replaceQueueStatus(id, task.copy(status = ComicDownloadStatus.DOWNLOADING, error = null)) }
+                        } ?: return@withTaskLock false
+                        try {
+                            enqueue(work, id)
+                        } catch (e: Exception) {
+                            synchronized(stateLock) { replaceQueueStatus(id, old) }
+                            throw e
+                        }
+                        true
+                    }
+                }
+            }
+        }
+    }
+
+    /** Caller owns stateLock. Preserve progress, chapter identity and the on-disk partial directory. */
+    private fun replaceQueueStatus(id: String, updated: ComicDownloadTask) {
+        val previous = _tasks.value
+        _tasks.value = previous + (id to updated)
+        try {
+            persist(listOf(id))
+        } catch (e: Exception) {
+            _tasks.value = previous
+            throw e
+        }
+    }
+
     internal suspend fun pauseAllLocked(context:Context) {
         load(context)
         for((id,task) in _tasks.value.toMap()) if(task.status==ComicDownloadStatus.DOWNLOADING) {

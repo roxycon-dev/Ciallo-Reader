@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.junit.Assert.*
@@ -50,7 +51,8 @@ class PublicNovelSourceDeviceTest {
         assertTrue(source.isNovelSource)
         assertFalse(source.isComicSource)
         assertTrue(source.capabilities.supportEbook)
-        assertFalse(source.capabilities.supportOnlineText)
+        // Online reading of public chapters does not grant access to locked chapters.
+        assertTrue(source.capabilities.supportOnlineText)
     }
 
     @Test fun refusesBrokenOrIncompleteChapterAndPreservesInlineText() = runBlocking {
@@ -93,6 +95,29 @@ class PublicNovelSourceDeviceTest {
     @Ignore("Android 端公开页面连续超时，未发布该源；保留失败审计用例")
     @Test fun liveLinovelFullSearchDownloadImportAndEveryParagraph() = runBlocking {
         live(PublicNovelSite.LINOVEL, "天平上的双月", "113618")
+    }
+
+    @Test fun livePublicNovelSearchOnlySample() = runBlocking {
+        if (InstrumentationRegistry.getArguments().getString("liveNovelSearchOnly") != "true") return@runBlocking
+        val probes = listOf(PublicNovelSite.IHUABEN to "三国演义", PublicNovelSite.QUANBEN to "小王子",
+            PublicNovelSite.SFACG to "我的微小说集")
+        val output = JSONArray()
+        for ((site, query) in probes) {
+            val source = PublicNovelSource(context, site)
+            val start = android.os.SystemClock.elapsedRealtime()
+            val result = kotlinx.coroutines.withTimeoutOrNull(18_000) { source.search(query) }
+            val row = JSONObject().put("id", source.id).put("query", query)
+                .put("elapsedMs", android.os.SystemClock.elapsedRealtime() - start)
+            when (result) {
+                is SourceResult.Success -> row.put("count", result.data.size)
+                    .put("matchedTitle", result.data.any { it.title == query })
+                is SourceResult.Error -> row.put("error", result.exception.message)
+                null -> row.put("error", "search timeout")
+            }
+            output.put(row)
+        }
+        android.util.Log.i("AndroidSearchProbe", output.toString())
+        Unit
     }
 
     private suspend fun live(site: PublicNovelSite, query: String, expectedId: String) {

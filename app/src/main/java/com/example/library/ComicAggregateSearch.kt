@@ -105,8 +105,8 @@ internal class ComicAggregateSearch(
                 // The transport already retried these requests. A new spelling cannot
                 // clear a site-wide network or verification failure; don't queue up to five
                 // more full timeouts. Valid empty results can still be expanded normally.
-                fun blocked() = (source.capabilities.searchRequiresLogin && lastFailure === SourceException.LoginRequired) ||
-                    (source.capabilities.supportComic && lastFailure is SourceException.NetworkError)
+                fun blocked() = lastFailure === SourceException.LoginRequired ||
+                    lastFailure is SourceException.NetworkError
                 if (!blocked()) {
                     for (variant in queues[index]) {
                         accept(request(source, variant))

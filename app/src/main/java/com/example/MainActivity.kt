@@ -162,6 +162,11 @@ class MainActivity : ComponentActivity() {
     private fun isReaderVolumeKey(keyCode: Int) = keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
         keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
 
+    override fun onStart() {
+        super.onStart()
+        com.example.source.sync.SourceCatalogRuntime.get(application).onAppOpened()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // P2-1：安装系统启动窗口 —— 必须在 super.onCreate **之前**调用（官方要求：
         // 早于窗口创建注册 delegate，否则 Android 12+ 上系统可能已经自行移除启动窗口，
@@ -235,6 +240,8 @@ class MainActivity : ComponentActivity() {
                     initializer { com.example.source.SourceViewModel(application, libraryViewModel.sourceManager) }
                 }
             )
+
+            val sourceCatalogSync = com.example.source.sync.SourceCatalogRuntime.get(application)
 
             LaunchedEffect(libraryViewModel) { libraryViewModel.runSourceSmokeTest(intent) }
 
@@ -1167,6 +1174,8 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             4 -> SettingsTabScreen(
+                                                sourceCatalogAutoSync = sourceCatalogSync.autoSync.collectAsStateWithLifecycle().value,
+                                                onSourceCatalogAutoSyncChange = sourceCatalogSync::setAutoSync,
                                                 requestPrivacySetup = requestPrivacySetup,
                                                 onPrivacySetupHandled = { requestPrivacySetup = false },
                                                     prefs = viewModel.prefs,
@@ -1263,6 +1272,8 @@ class MainActivity : ComponentActivity() {
                         paperComposable("settings", navController, revealContent = true) {
                             val categories by viewModel.allCategories.collectAsStateWithLifecycle()
                             SettingsTabScreen(
+                                sourceCatalogAutoSync = sourceCatalogSync.autoSync.collectAsStateWithLifecycle().value,
+                                onSourceCatalogAutoSyncChange = sourceCatalogSync::setAutoSync,
                                 onOpenSourceManager = {
                                     navController.openPaperPage("source_management")
                                 },
@@ -2124,6 +2135,8 @@ class MainActivity : ComponentActivity() {
 
                         paperComposable("source_management", navController, revealContent = true) {
                             com.example.ui.source.SourceManagementScreen(
+                                sourceCatalogSyncState = sourceCatalogSync.state.collectAsStateWithLifecycle().value,
+                                onSourceCatalogSyncNow = sourceCatalogSync::syncNow,
                                 viewModel = sourceViewModel,
                                 onBack = { navController.dismissPaperPage() },
                                 onOpenNodeManagement = { navController.openPaperPage("source_nodes") }

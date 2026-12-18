@@ -171,7 +171,7 @@ class NovelSourceAuditFixesTest {
             <html><body>
             <div class="list3"><a href="/n/testbook/1.html">第1章</a></div>
             <div id="more"><a href="javascript:void(0)" onclick="load_more('3')">展开完整列表</a></div>
-            <script>var callback='d4ebc81';</script>
+            <script>var callback='4ebc81';</script>
             </body></html>
         """.trimIndent()
         val fullListContent = """
@@ -181,15 +181,16 @@ class NovelSourceAuditFixesTest {
                 <li><a href="/n/testbook/1000.html">第1000章 终局</a></li>
             </ul>
         """.trimIndent()
-        val expectedB = PublicNovelSource.quanbenEncodeCallback("d4ebc81")
+        val expectedB = PublicNovelSource.quanbenEncodeCallback("4ebc81")
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val url = chain.request().url
             val body = when {
                 url.encodedPath == "/n/testbook/list.html" -> listHtml
                 url.encodedPath == "/index.php" && url.queryParameter("a") == "list.jsonp" -> {
                     assertEquals("3", url.queryParameter("book_id"))
-                    assertEquals("d4ebc81", url.queryParameter("callback"))
+                    assertEquals("4ebc81", url.queryParameter("callback"))
                     assertEquals(expectedB, url.queryParameter("b"))
+                    // 站点当前 JSONP 包装为 d<callback>({...})（函数名 d4ebc81）。
                     "d4ebc81(${JSONObject().put("id", "3").put("content", fullListContent)})"
                 }
                 else -> error("Unexpected URL $url")

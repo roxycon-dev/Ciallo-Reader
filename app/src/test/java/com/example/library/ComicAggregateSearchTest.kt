@@ -60,7 +60,7 @@ class ComicAggregateSearchTest {
     }
 
     @Test
-    fun plainAliasesStayBoundedAndTypedAuthenticationFailureIsPreserved() = runTest {
+    fun authenticationFailureStopsAliasRequestsAndPreservesTypedError() = runTest {
         val calls = mutableListOf<String>()
         var final: LibraryUiState.AggregateGroup? = null
         val source = FakeSource("a") { word ->
@@ -68,7 +68,7 @@ class ComicAggregateSearchTest {
             SourceResult.Error(SourceException.LoginRequired)
         }
         runner().searchExpanded(listOf(source), "原词", flow { emit((1..20).map { "word$it" }) }) { final = it }
-        assertEquals(6, calls.size)
+        assertEquals(listOf("原词"), calls)
         assertEquals(SourceException.LoginRequired, final!!.failure)
     }
 
@@ -90,12 +90,54 @@ class ComicAggregateSearchTest {
         assertTrue(groups.values.none { it.loading })
     }
 
+    @Test fun novelTimeoutDoesNotReplayAliasesButEmptyPeersCanUseThem() = runTest {
+        val calls = mutableListOf<Pair<String, String>>()
+        val done = mutableMapOf<String, Pair<Long, LibraryUiState.AggregateGroup>>()
+        val blocked = FakeSource("dead", comic = false) { word ->
+            calls += "dead" to word
+            delay(60_000)
+            SourceResult.Success(emptyList())
+        }
+        val fast = FakeSource("fast", comic = false) { word ->
+            calls += "fast" to word
+            delay(50)
+            SourceResult.Success(if (word == "alias") listOf(book("match")) else emptyList())
+        }
+        runner(requestTimeoutMs = 1000).search(listOf(blocked, fast), "original", { listOf(it,"alias","alias2") }) {
+            done[it.sourceId] = currentTime to it
+        }
+        assertEquals(listOf("dead" to "original"), calls.filter { it.first == "dead" })
+        assertEquals(listOf("original","alias","alias2"), calls.filter { it.first == "fast" }.map { it.second })
+        assertEquals(150L, done.getValue("fast").first)
+        assertEquals(1_000L, done.getValue("dead").first)
+        assertEquals("match", done.getValue("fast").second.books.single().id)
+        assertTrue(done.getValue("dead").second.failure is SourceException.NetworkError)
+    }
+
+    @Test fun sixNovelSlotsLetFastSourcesThroughFourStalledSources() = runTest {
+        suspend fun profile(size: Int): Pair<Long, Long> {
+            var first = -1L
+            val start = currentTime
+            val sources = (0 until 8).map { index -> FakeSource("site$index", comic = false) {
+                delay(if (index < 4) 20_000 else 100)
+                SourceResult.Success(listOf(book("hit$index")))
+            } }
+            runner(Semaphore(size)).search(sources, "original", { listOf(it) }) {
+                if (first < 0 && it.books.isNotEmpty()) first = currentTime - start
+            }
+            return first to (currentTime-start)
+        }
+        assertEquals(20_100L to 20_100L, profile(4))
+        assertEquals(100L to 20_000L, profile(6))
+    }
+
     private class FakeSource(
         override val id: String,
+        comic: Boolean = true,
         private val searchBlock: suspend (String) -> SourceResult<List<SearchBook>>,
     ) : BookSource {
         override val name = id
-        override val capabilities = SourceCapabilities(supportComic = true)
+        override val capabilities = SourceCapabilities(supportComic = comic)
         override suspend fun search(keyword: String) = searchBlock(keyword)
         override suspend fun getDetail(bookId: String) = SourceResult.Error(SourceException.BookNotFound)
         override suspend fun getDownloadInfo(bookId: String) = SourceResult.Error(SourceException.BookNotFound)

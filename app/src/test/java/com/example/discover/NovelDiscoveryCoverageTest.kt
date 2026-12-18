@@ -95,19 +95,60 @@ class NovelDiscoveryCoverageTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(responses.removeFirst().toResponseBody()).build()
         }.build()
         try {
-            val d = FanqieDiscovery(home, client) { u -> Jsoup.parse("""<script>window.__INITIAL_STATE__={"rank":{"rankCategoryTypeList":{"male":[{"id":"1014","name":"都市高武"}],"female":[]}}};</script>""", u.toString()) }
+            val d = FanqieDiscovery(home, client)
+            responses.add("""{"code":0,"data":{"list":[{"group":["male"],"id":"1014","name":"都市高武"},{"group":["female"],"id":"1139","name":"古风世情"}]}}""")
             val rec = """{"data":{"list":[{"bookId":"700000000000000001","bookName":"推荐作品","author":"作者","category":"都市高武"}],"total":1}}"""
             responses.add(rec); responses.add(rec)
             assertEquals(1, d.discover(query("recommend")).entries.size)
             responses.add("""{"data":{"data":[{"bookId":"700000000000000002","bookName":"更新作品","title":"第二章","updateTime":"1792550000","category":"都市高武"}],"total":1}}""")
             val update = d.discover(query("updates")).entries.single()
             assertEquals(1792550000000L, update.updatedAt); assertEquals("第二章", update.latestChapter)
-            responses.add("""{"book_list":[{"book_id":"700000000000000003","book_name":"榜单作品","category":"都市高武"}]}""")
-            assertEquals("榜单作品", d.discover(query("ranking")).entries.single().book.title)
-            assertEquals(4, requests.size)
+            responses.add("""{"book_list":[{"book_id":"700000000000000003","book_name":"榜单作品","category":"都市高武","creation_status":1}]}""")
+            val top = d.discover(query("ranking")).entries.single()
+            assertEquals("榜单作品", top.book.title)
+            assertEquals("连载中", top.book.novelInfo?.status)
+            assertEquals(listOf("1:1014", "0:1139"), d.catalog().categories.map { it.id })
+            assertEquals(5, requests.size)
             val paths = requests.map { it.encodedPath }
+            assertEquals("/api/config/list", paths.first())
+            assertEquals("serial_rank_category_list_common", requests.first().queryParameter("config_key"))
             assertEquals("/api/author/misc/top_book_list/v1/", paths.last())
-            assertTrue(paths.none { it.startsWith("/page/") })
+            assertTrue(paths.none { it.startsWith("/rank/") || it.startsWith("/page/") })
+        } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
+    }
+    @Test fun fanqieRetriesIntermittentEmptyRecentUpdatesAndDoesNotCacheTheEmptyPage() = runBlocking {
+        val requests = mutableListOf<HttpUrl>(); val responses = java.util.ArrayDeque<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            requests += chain.request().url
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(responses.removeFirst().toResponseBody()).build()
+        }.build()
+        try {
+            val d = FanqieDiscovery(home, client)
+            responses.add("""{"code":0,"data":{"list":[{"group":["male"],"id":"1014","name":"都市高武"}]}}""")
+            responses.add("""{"data":{"data":[],"total":100}}""")
+            responses.add("""{"data":{"data":[],"total":100}}""")
+            responses.add("""{"data":{"data":[{"bookId":"700000000000000002","bookName":"更新作品","title":"第二章","updateTime":"1792550000","category":"都市高武"}],"total":100}}""")
+            val page = d.discover(query("updates"))
+            assertEquals("更新作品", page.entries.single().book.title)
+            assertTrue(page.hasMore)
+            assertEquals(4, requests.size)
+            assertEquals(listOf("0", "1", "0"), requests.drop(1).map { it.queryParameter("type") })
+            assertEquals("/api/rank/recent/update/list", requests.last().encodedPath)
+        } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
+    }
+    @Test fun fanqieEmptyUpdatesAfterRetriesStopsPagingAndShowsNotice() = runBlocking {
+        val responses = java.util.ArrayDeque<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(responses.removeFirst().toResponseBody()).build()
+        }.build()
+        try {
+            val d = FanqieDiscovery(home, client)
+            responses.add("""{"code":0,"data":{"list":[]}}""")
+            repeat(6) { responses.add("""{"data":{"data":[],"total":100}}""") }
+            val page = d.discover(query("updates"))
+            assertTrue(page.entries.isEmpty())
+            assertFalse("空页重试失败后不应继续请求下一页", page.hasMore)
+            assertNotNull("应提示稍后重试而不是假装没有更新", page.notice)
         } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
     }
     @Test fun noveliaKeepsNativeProviderGenreAndNeverRepeatsUnpagedKakuyomuRanks() = runBlocking {

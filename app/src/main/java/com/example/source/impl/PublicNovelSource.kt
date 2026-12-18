@@ -195,7 +195,7 @@ class PublicNovelSource(
     }, { url ->
         runCatching { bookId(url) }.getOrNull()
     }) }
-    private val fanqieDiscovery by lazy { FanqieDiscovery(baseUrl, http) { url -> guestNovelIoRetry { pageOnce(url, "Mozilla/5.0") } } }
+    private val fanqieDiscovery by lazy { FanqieDiscovery(baseUrl, http) }
     override suspend fun discoverCatalog(resolveDynamic: Boolean) = result {
         if (site == PublicNovelSite.FANQIE) fanqieDiscovery.catalog() else discovery.catalog()
     }
@@ -368,7 +368,9 @@ class PublicNovelSource(
         val payload = when {
             trimmed.startsWith("{") -> trimmed
             else -> {
-                val prefix = Regex("^${Regex.escape(callback)}\\s*\\(").find(trimmed)
+                // 2026-12 实测：列表页定义 `function d<callback>(data)`，JSONP 响应也以
+                // `d<callback>({...});` 包裹（旧版无 d 前缀）。两种都接受。
+                val prefix = Regex("^(?:d)?${Regex.escape(callback)}\\s*\\(").find(trimmed)
                     ?: error("全本小说目录 JSONP 回调不匹配")
                 val inner = trimmed.substring(prefix.range.last + 1).trim()
                 require(inner.endsWith(")")) { tr("全本小说目录 JSONP 格式异常") }

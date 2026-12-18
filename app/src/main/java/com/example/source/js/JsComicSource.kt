@@ -105,6 +105,7 @@ class JsComicSource(
     private val importedClassName: String? = null,
     private val importedAccount: Boolean = false,
     private val importedSearch: Boolean = true,
+    private val apkOwnsAiManhuaSearch: Boolean = false,
 ) : ComicSource {
 
     private fun sourceFailure(raw: String) = jsSourceFailure(raw, sourceKey)
@@ -337,7 +338,15 @@ class JsComicSource(
             if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
             if (!capabilities.supportSearch) return@withContext SourceResult.Error(SourceException.ParseError(tr("该源未提供搜索接口")))
             try {
-                var obj = callJsWithRetry("CialloSourceResponse.search(src, ${q(keyword)})")
+                val expression = if (sourceKey == "aimanhua" && !isUserImported) {
+                    // Do not share signed rule data with imported/remote scripts with the same key.
+                    val officialClass = if (apkOwnsAiManhuaSearch) {
+                        com.example.source.sync.ManagedSourceCatalogRegistry.currentAiManhuaSearch()?.resultClass
+                    } else null
+                    if (officialClass == null) "src.loadSearchPages(${q(keyword)})"
+                    else "src.loadSearchPages(${q(keyword)}, ${q(officialClass)})"
+                } else "CialloSourceResponse.search(src, ${q(keyword)})"
+                var obj = callJsWithRetry(expression)
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 // Copied circle/artist labels contain parenthesized aliases. Hitomi's
                 // whitespace AND search treats those parentheses as literal index terms.
