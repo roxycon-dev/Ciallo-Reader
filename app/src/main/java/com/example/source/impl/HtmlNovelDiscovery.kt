@@ -4,6 +4,7 @@ import com.example.i18n.tr
 
 import com.example.discover.*
 import com.example.source.*
+import com.example.source.sync.ManagedNativeNovel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -23,25 +24,31 @@ internal class HtmlNovelDiscovery(
     private val fetch: suspend (HttpUrl) -> Document,
     private val identify: (HttpUrl) -> String?,
     private val format: String = "epub",
+    private val fetchManaged: (suspend (HttpUrl, Boolean) -> Document)? = null,
 ) {
     private val mutex = Mutex()
-    private val saved = linkedMapOf<String, Pair<Long, Document>>()
-    private suspend fun document(url: HttpUrl): Document = mutex.withLock {
-        saved[url.toString()]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
-            ?: fetch(url).also {
+    private data class CacheKey(val url: HttpUrl, val rules: ManagedNativeNovel?, val json: Boolean, val configuredRoute: Boolean)
+    private val saved = linkedMapOf<CacheKey, Pair<Long, Document>>()
+    private suspend fun document(url: HttpUrl, rules: ManagedNativeNovel?, json: Boolean = false,
+        configuredRoute: Boolean = false): Document = mutex.withLock {
+        val key = CacheKey(url, rules, json, configuredRoute)
+        saved[key]?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.second
+            ?: (if (configuredRoute) requireNotNull(fetchManaged).invoke(url, json) else fetch(url)).also {
+                if (rules != null && !json) requireManagedNovelOpenPage(it)
                 if (saved.size >= 12) saved.remove(saved.keys.first())
-                saved[url.toString()] = System.currentTimeMillis() to it
+                saved[key] = System.currentTimeMillis() to it
             }
     }
-    private suspend fun homepage() = document(home)
-    private fun safe(value: String): HttpUrl? = home.resolve(value)?.takeIf {
-        it.host == home.host && it.scheme == home.scheme && it.username.isEmpty() && it.password.isEmpty()
+    private fun safe(value: String, relativeTo: HttpUrl = home): HttpUrl? = relativeTo.resolve(value)?.takeIf {
+        it.host == home.host && it.scheme == home.scheme && it.port == home.port &&
+            it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
     }
-    private fun catalogue(doc: Document): DiscoverCatalog {
+    private fun catalogue(doc: Document, categoryLinks: String? = null): DiscoverCatalog {
         val feeds = mutableListOf(DiscoverFeed("native", "原站推荐"))
         val categories = mutableListOf<DiscoverNativeCategory>()
         val genres = Regex("玄幻|奇幻|都市|言情|古言|穿越|青春|仙侠|修真|武侠|宫廷|乡村|灵异|悬疑|历史|军事|游戏|竞技|科幻|职场|官场|现言|耽美|同人|校园|轻小说|其他|其它")
-        doc.select("a[href]").forEach { a ->
+        doc.select(categoryLinks ?: "a[href]").forEach { a ->
+            if (categoryLinks != null && !managedNovelVisible(a)) return@forEach
             val label = a.text().trim()
             val url = safe(a.attr("href")) ?: return@forEach
             if (label.isBlank() || label.length > 18 || identify(url) != null || url == home || url.fragment != null) return@forEach
@@ -59,11 +66,16 @@ internal class HtmlNovelDiscovery(
                 if (feeds.any { it.kind == "ranking" }) put("ranking", listOf("热门"))
             })
     }
-    suspend fun catalog(): DiscoverCatalog {
-        val doc = document(home.resolve(when (sourceId) {
+    suspend fun catalog(rules: ManagedNativeNovel? = null): DiscoverCatalog = catalog(rules, false)
+    suspend fun catalog(rules: ManagedNativeNovel?, keepSfNative: Boolean): DiscoverCatalog {
+        val path = rules?.get("discoverCatalogPath") ?: when (sourceId) {
             "sfacg" -> "/category/"; "xbookcn" -> "/novels"; "ixdzs8" -> "/sort/1/"; else -> "/"
-        })!!)
-        return NovelDiscoverySites.catalog(sourceId, home, doc) ?: catalogue(doc)
+        }
+        val keepsDevelopmentSfDefault = sourceId == "sfacg" && path == "/category/" && keepSfNative
+        val doc = document(home.resolve(path)!!, rules,
+            configuredRoute = rules?.get("discoverCatalogPath") != null && !keepsDevelopmentSfDefault)
+        val selector = rules?.get("discoverCategoryLinks")
+        return NovelDiscoverySites.catalog(sourceId, home, doc, selector) ?: catalogue(doc, selector)
     }
     private fun links(node: Element): Set<String> = node.select("a[href]").mapNotNull { a -> safe(a.attr("href"))?.let(identify) }.toSet()
     internal fun books(doc: Document, category: String? = null): List<SearchBook> {
@@ -118,8 +130,27 @@ internal class HtmlNovelDiscovery(
         }
         return found.values.toList()
     }
-    suspend fun discover(query: DiscoverQuery): DiscoverPage = coroutineScope {
-        val catalog = catalog()
+    private fun managedBooks(doc: Document, target: HttpUrl, category: String?, rules: ManagedNativeNovel): List<SearchBook> =
+        doc.select(requireNotNull(rules["discoverCards"])).asSequence()
+            .filter(::managedNovelVisible).take(500).mapNotNull { card ->
+                val link = card.managedNode(rules, "discoverLink") ?: return@mapNotNull null
+                val id = safe(link.attr("href"), target)?.let(identify) ?: return@mapNotNull null
+                val title = card.managedValue(rules, "discoverTitle") ?: link.text().trim()
+                if (title.length !in 2..150 || title.all(Char::isDigit)) return@mapNotNull null
+                val synopsis = card.managedValue(rules, "discoverSynopsis")
+                val cover = if (sourceId == "quanben") card.select("img[data-original], img[data-src], img[src]")
+                    .firstOrNull(::managedNovelVisible)?.let { image ->
+                        managedNovelSameOriginAsset(home, target, image.attr("data-original")
+                            .ifBlank { image.attr("data-src") }.ifBlank { image.attr("src") })
+                    } else null
+                SearchBook(id, sourceId, title, card.managedValue(rules, "discoverAuthor").orEmpty(),
+                    cover = cover, format = format, language = "中文", description = synopsis,
+                    novelInfo = NovelInfo(category = category, synopsis = synopsis))
+            }.distinctBy { it.id }.toList()
+
+    suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel? = null): DiscoverPage = discover(query, rules, false)
+    suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel?, keepSfNative: Boolean): DiscoverPage = coroutineScope {
+        val catalog = catalog(rules, keepSfNative)
         if (query.feedId == null && !catalog.supports(query.dimension, query.range))
             return@coroutineScope DiscoverPage(supported = false,
                 notice = if (sourceId == "quanben") tr("全本小说网未公开更新榜或热度榜，可查看原站推荐和分类目录") else tr("该书源未提供当前榜单或时间范围"), catalog = catalog)
@@ -135,15 +166,35 @@ internal class HtmlNovelDiscovery(
         if (starts.isEmpty()) return@coroutineScope DiscoverPage(catalog = catalog)
         val slots = Semaphore(3)
         val pages = starts.map { (target, origin) -> async { slots.withPermit {
-            val doc = document(target)
-            val rows = if (sourceId == "sfacg" && target.encodedPath == "/API/HTML5.ashx") sfBooks(doc) else books(doc, catalog.categories.firstOrNull { c ->
+            val actualPath = rules?.discoverPath(target.encodedPath) ?: target.encodedPath
+            val actual = target.newBuilder().encodedPath(actualPath).build()
+            val specialJson = sourceId == "sfacg" && (target.encodedPath == "/API/HTML5.ashx" ||
+                actual.encodedPath == rules?.discoverPath("/API/HTML5.ashx"))
+            val configuredRoute = actual != target || (query.cursor != null &&
+                (rules?.get("discoverNext") != null || rules?.hasDiscoverRouteOverrides() == true))
+            val doc = document(actual, rules, json = specialJson, configuredRoute = configuredRoute)
+            val category = catalog.categories.firstOrNull { c ->
                 safe(c.id)?.let { target.encodedPath.startsWith(it.encodedPath) && (it.encodedQuery == null || it.encodedQuery == target.encodedQuery) } == true
-            }?.label)
-            require((sourceId == "sfacg" && target.encodedPath == "/API/HTML5.ashx") || rows.isNotEmpty() || Regex("暂无|没有|无结果|沒有").containsMatchIn(doc.text())) { tr("源站未返回可识别的小说列表") }
-            val next = doc.select("a[href]").firstNotNullOfOrNull { a ->
-                if (a.attr("rel").equals("next", true) || a.text().trim() in setOf("下一页", "下页", "下一頁", "Next", "›", "»"))
-                    safe(a.absUrl("href"))?.takeIf { it != target && identify(it) == null } else null
-            } ?: if (sourceId == "sfacg" && rows.isNotEmpty() && (target.encodedPath == "/lateList/" || target.encodedPath == "/API/HTML5.ashx")) {
+            }?.label
+            val rows = when {
+                specialJson -> sfBooks(doc)
+                rules?.get("discoverCards") != null -> managedBooks(doc, actual, category, rules)
+                else -> books(doc, category)
+            }.let { parsed -> when {
+                sourceId == "quanben" && rules?.get("discoverCards") != null -> parsed // Already a protected route.
+                sourceId == "quanben" && rules != null -> parsed.map {
+                    it.copy(cover = managedNovelSameOriginAsset(home, actual, it.cover))
+                }
+                configuredRoute -> parsed.map { it.copy(cover = null) }
+                else -> parsed
+            } }
+            require(specialJson || rows.isNotEmpty() || Regex("暂无|没有|无结果|沒有").containsMatchIn(doc.text())) { tr("源站未返回可识别的小说列表") }
+            val nextSelector = rules?.get("discoverNext")
+            val next = doc.select(nextSelector ?: "a[href]").firstNotNullOfOrNull { a ->
+                if (rules != null && !managedNovelVisible(a)) return@firstNotNullOfOrNull null
+                if (nextSelector != null || a.attr("rel").equals("next", true) || a.text().trim() in setOf("下一页", "下页", "下一頁", "Next", "›", "»"))
+                    safe(a.attr("href"), actual)?.takeIf { it != actual && it != target && identify(it) == null } else null
+            } ?: if (sourceId == "sfacg" && rows.isNotEmpty() && (target.encodedPath == "/lateList/" || specialJson)) {
                 home.resolve("/API/HTML5.ashx")!!.newBuilder().addQueryParameter("op", "latest")
                     .addQueryParameter("index", ((target.queryParameter("index")?.toIntOrNull() ?: 0) + 1).toString())
                     .addQueryParameter("sign", "false").build()

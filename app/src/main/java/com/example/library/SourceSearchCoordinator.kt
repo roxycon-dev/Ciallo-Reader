@@ -15,9 +15,7 @@ internal class SourceSearchCoordinator(
     private val cacheMs: Long = 60_000,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val onLoaded: suspend (BookSource, Long) -> Unit = { _, _ -> },
-    private val ruleToken: (String) -> String? = { id ->
-        if (id == "js_aimanhua") ManagedSourceCatalogRegistry.currentAiManhuaSearch()?.resultClass else null
-    },
+    private val ruleToken: (String) -> String? = ManagedSourceCatalogRegistry::cacheToken,
 ) {
     private data class Cached(val source: BookSource, val rule: String?, val at: Long, val books: List<SearchBook>)
     private class Site {

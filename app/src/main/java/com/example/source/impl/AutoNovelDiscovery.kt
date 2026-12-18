@@ -4,6 +4,7 @@ import com.example.i18n.tr
 
 import com.example.discover.*
 import com.example.source.SearchBook
+import com.example.source.sync.ManagedNativeNovel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -15,6 +16,7 @@ internal class AutoNovelDiscovery(
     private val home: HttpUrl,
     private val json: suspend (HttpUrl) -> JSONObject,
     private val book: (String, JSONObject) -> SearchBook,
+    private val managedJson: (suspend (HttpUrl) -> JSONObject)? = null,
 ) {
     private val syosetu = listOf("恋爱：异世界", "恋爱：现实世界", "幻想：高幻想", "幻想：低幻想", "文学：纯文学", "文学：人性剧",
         "文学：历史", "文学：推理", "文学：恐怖", "文学：动作", "文学：喜剧", "科幻：VR游戏", "科幻：宇宙", "科幻：空想科学",
@@ -33,7 +35,7 @@ internal class AutoNovelDiscovery(
             kakuyomu.map { DiscoverNativeCategory("kakuyomu|$it", it, "Kakuyomu·流派") },
         declared = true, explicit = true, dated = true,
         capabilities = mapOf("ranking" to listOf("热门", "完结")))
-    suspend fun discover(q: DiscoverQuery): DiscoverPage = coroutineScope {
+    suspend fun discover(q: DiscoverQuery, rules: ManagedNativeNovel? = null): DiscoverPage = coroutineScope {
         val ranking = q.categoryId != null || q.feedId in setOf("syosetu", "kakuyomu") ||
             (q.feedId == null && q.dimension == DiscoverDimension.RANKING)
         if (!ranking) return@coroutineScope DiscoverPage(supported = false, notice = guestListNotice, catalog = catalog)
@@ -56,14 +58,19 @@ internal class AutoNovelDiscovery(
                 else if (provider == "kakuyomu") addQueryParameter("genre", "综合")
                 addQueryParameter("range", "每日").addQueryParameter("status", if (q.range == "完结" && provider == "syosetu") tr("完结") else tr("全部"))
             }.build()
-            val data = json(url)
-            val items = data.getJSONArray("items")
+            val path = rules?.discoverPath(url.encodedPath) ?: url.encodedPath
+            val data = if (path == url.encodedPath) json(url) else requireNotNull(managedJson)
+                .invoke(url.newBuilder().encodedPath(path).build())
+            val items = data.getJSONArray(rules?.get("discoverListKey") ?: "items")
             val entries = (0 until items.length()).mapNotNull { i ->
                 val o = items.optJSONObject(i) ?: return@mapNotNull null
                 val provider = o.optString("providerId")
                 val id = o.optString("novelId")
                 if (provider !in setOf("syosetu", "kakuyomu", "novelup", "hameln", "alphapolis") || !id.matches(Regex("[A-Za-z0-9_-]{1,100}"))) return@mapNotNull null
-                val b = book("$provider/$id", o)
+                val original = book("$provider/$id", o)
+                val b = rules?.get("discoverTitleKey")?.let {
+                    original.copy(title = (o.opt(it) as? String).orEmpty().trim())
+                } ?: original
                 if (b.title.isBlank()) return@mapNotNull null
                 val genre = route.substringAfter('|', "").takeIf(String::isNotBlank)
                 val completed = q.range == "完结" && provider == "syosetu"

@@ -149,7 +149,8 @@ private fun SourceCatalogSyncSummary(
         )
         val language = AppLocale.language
         val metadata = remember(
-            language, state.revision, state.managedSourceCount, state.appliedRuleCount, state.lastCheckedAtMillis,
+            language, state.revision, state.managedSourceCount, state.appliedRuleCount,
+            state.repositorySourceCount, state.lastCheckedAtMillis,
         ) {
             val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.SIMPLIFIED_CHINESE
             listOfNotNull(
@@ -159,8 +160,12 @@ private fun SourceCatalogSyncSummary(
                     else if (count == 1) "1 catalog entry" else "$count catalog entries"
                 },
                 state.appliedRuleCount?.takeIf { it > 0 }?.let { count ->
-                    if (language == AppLanguage.ZH) "已应用 $count 个规则"
-                    else if (count == 1) "1 rule applied" else "$count rules applied"
+                    if (language == AppLanguage.ZH) "$count 个书源使用仓库配置"
+                    else if (count == 1) "1 source uses repository rules" else "$count sources use repository rules"
+                },
+                state.repositorySourceCount?.takeIf { it > 0 }?.let { count ->
+                    if (language == AppLanguage.ZH) "仓库运行书源 $count 个"
+                    else if (count == 1) "1 repository adapter" else "$count repository adapters"
                 },
                 state.lastCheckedAtMillis?.let {
                     val formatted = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(Date(it))

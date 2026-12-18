@@ -8,7 +8,11 @@ import org.jsoup.nodes.Document
 
 /** Audited public navigation contracts, not keyword matches against arbitrary book titles. */
 internal object NovelDiscoverySites {
-    fun catalog(source: String, home: HttpUrl, doc: Document): DiscoverCatalog? {
+    fun catalog(source: String, home: HttpUrl, doc: Document, categoryLinks: String? = null): DiscoverCatalog? {
+        val anchors = doc.select(categoryLinks ?: "a[href]").filter { categoryLinks == null || managedNovelVisible(it) }
+        fun safe(value: String) = home.resolve(value)?.takeIf {
+            it.isHttps && it.port == home.port && it.host == home.host && it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
+        }
         fun feed(path: String, label: String, kind: String? = null) = DiscoverFeed(home.resolve(path)!!.toString(), label, kind)
         val feeds = mutableListOf(DiscoverFeed("native", "原站推荐"))
         val categories = mutableListOf<DiscoverNativeCategory>()
@@ -20,8 +24,8 @@ internal object NovelDiscoverySites {
                 feeds += feed("/rank/sale.html", "畅销榜", "ranking")
                 feeds += feed("/rank/ticket.html", "月票榜", "ranking")
                 // Mobile navigation uses image-only anchors; the label is a sibling text node.
-                doc.select("a[href]").forEach { a ->
-                    val u = home.resolve(a.attr("href")) ?: return@forEach
+                anchors.forEach { a ->
+                    val u = safe(a.attr("href")) ?: return@forEach
                     if (u.host == home.host && Regex("^/category/[0-9]+/$").matches(u.encodedPath)) {
                         val label = a.parent()?.ownText().orEmpty().trim()
                         if (label.isNotEmpty()) categories += DiscoverNativeCategory(u.toString(), label, "题材")
@@ -39,8 +43,8 @@ internal object NovelDiscoverySites {
                     "xiaoyuanyanqing" to "校园言情", "gudaiyanqing" to "古代言情", "chuanyueyanqing" to "穿越言情",
                     "lingyiyanqing" to "灵异言情", "xuanhuan" to "玄幻", "dushi" to "都市", "xianxia" to "仙侠",
                     "kehuan" to "科幻", "lishi" to "历史", "jingji" to "竞技", "qingxiaoshuo" to "轻小说")
-                doc.select("a[href]").forEach { a ->
-                    val u = home.resolve(a.attr("href")) ?: return@forEach
+                anchors.forEach { a ->
+                    val u = safe(a.attr("href")) ?: return@forEach
                     val key = u.encodedPath.trim('/')
                     if (u.host == home.host && key in names)
                         categories += DiscoverNativeCategory(u.toString(), names.getValue(key), "话本分类")
@@ -51,8 +55,8 @@ internal object NovelDiscoverySites {
                 feeds += feed("/hot/", "总排行榜", "ranking")
                 feeds += feed("/hot/day/", "日排行榜", "ranking")
                 feeds += feed("/hot/month/", "月排行榜", "ranking")
-                categories += doc.select("a[href]").mapNotNull { a ->
-                    val u = home.resolve(a.attr("href")) ?: return@mapNotNull null
+                categories += anchors.mapNotNull { a ->
+                    val u = safe(a.attr("href")) ?: return@mapNotNull null
                     if (u.host == home.host && u.encodedQuery == null && Regex("^/sort/[0-9]+/$").matches(u.encodedPath) &&
                         !Regex("分类|推荐|完结|^全部$").containsMatchIn(a.text()))
                         DiscoverNativeCategory(u.toString(), a.text().trim(), "题材") else null
@@ -61,8 +65,8 @@ internal object NovelDiscoverySites {
             "xbookcn" -> {
                 feeds += feed("/novels", "最近更新", "updates")
                 feeds += feed("/novels?sort=heat", "热度榜", "ranking")
-                categories += doc.select("a[href]").mapNotNull { a ->
-                    val u = home.resolve(a.attr("href")) ?: return@mapNotNull null
+                categories += anchors.mapNotNull { a ->
+                    val u = safe(a.attr("href")) ?: return@mapNotNull null
                     if (u.host != home.host || u.encodedPath != "/novels") return@mapNotNull null
                     val key = listOf("cat", "tag").firstOrNull { !u.queryParameter(it).isNullOrBlank() } ?: return@mapNotNull null
                     // Parameter values are the actual category names; anchor text includes counts/descriptions.
@@ -71,8 +75,8 @@ internal object NovelDiscoverySites {
                     DiscoverNativeCategory(canonical.toString(), value, if (key == "cat") tr("题材") else tr("标签"))
                 }
             }
-            "quanben" -> categories += doc.select("a[href]").mapNotNull { a ->
-                val u = home.resolve(a.attr("href")) ?: return@mapNotNull null
+            "quanben" -> categories += anchors.mapNotNull { a ->
+                val u = safe(a.attr("href")) ?: return@mapNotNull null
                 if (u.host == home.host && Regex("^/c/[a-z]+\\.html$").matches(u.encodedPath))
                     DiscoverNativeCategory(u.toString(), a.text().trim(), "题材") else null
             }

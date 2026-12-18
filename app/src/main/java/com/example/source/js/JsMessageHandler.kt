@@ -53,6 +53,7 @@ class JsMessageHandler(
     // Read old source settings without allowing them to disable peer authentication.
     @Suppress("UNUSED_PARAMETER") insecureTls: Boolean = false,
     private val userImported: Boolean = false,
+    private val catalogDefaultsEligible: Boolean = false,
 ) {
     private val cookieScope = sourceKey.takeIf { userImported }
     private val browserOnlyCookies = !userImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey)
@@ -211,6 +212,13 @@ class JsMessageHandler(
             .build()
     }
 
+    @Volatile private var catalogImageQuality: String? = null
+
+    internal fun captureCatalogDefaults() {
+        catalogImageQuality = if (catalogDefaultsEligible && !userImported && sourceKey == "copy_manga_multi_accounts")
+            com.example.source.sync.ManagedSourceCatalogRegistry.currentLegacyDefaults("js_$sourceKey")?.imageQuality else null
+    }
+
     fun setSettingDefaults(defaults: Map<String, String>) {
         settingDefaults.putAll(defaults)
     }
@@ -220,6 +228,13 @@ class JsMessageHandler(
     }
 
     fun isLoggedIn(): Boolean = dataPrefs.getBoolean("logged_$sourceKey", false)
+
+    // Inspect only state presence for the formal Vomic asset. No cookie/session value is returned.
+    internal fun permitsVomicGuestMetadata(): Boolean = sourceKey == "vomic" && !userImported &&
+        runCatching {
+            !isLoggedIn() && !dataPrefs.contains(dataKey("token")) &&
+                !JsCookieJar.hasStoredHostState(context, setOf("vomicmh.com", "www.vomicmh.com", "api.vomicmh.com"), cookieScope)
+        }.getOrDefault(false)
 
     private fun buildClient(): OkHttpClient {
         val builder = com.example.source.SharedHttpTransport.builder()
@@ -289,6 +304,7 @@ class JsMessageHandler(
                 val key = msg["setting_key"] as? String ?: return null
                 // 用户手动保存的设置优先，其次才用脚本里的默认值
                 dataPrefs.getString("setting_${sourceKey}_$key", null)
+                    ?: catalogImageQuality.takeIf { key == "image_quality" }
                     ?: settingDefaults[key]
             }
             "isLogged" -> dataPrefs.getBoolean("logged_$sourceKey", false)
@@ -407,6 +423,8 @@ class JsMessageHandler(
         val httpMethod = (msg["http_method"] as? String ?: "GET").uppercase()
         val bytes = msg["bytes"] == true
         return try {
+            val picacgLogin = !userImported && PicacgLoginTransport.isLoginRequest(sourceKey, httpMethod, url)
+            if (picacgLogin) PicacgLoginTransport.requireSecureUrl(url)
             if (!userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes)) {
                 val verifiedAgent = verifiedBrowserSettings.getString("${sourceKey}_user_agent", null)
                 if (sourceKey == "mycomic" || !verifiedAgent.isNullOrBlank()) {
@@ -476,7 +494,8 @@ class JsMessageHandler(
             }
 
             val proxied = useProxyRoute(url)
-            if (!userImported && !proxied && !AimanhuaTls.route(sourceKey, url) && !(sourceKey == "jm" && httpMethod == "GET")) {
+            if (!userImported && !picacgLogin && !proxied && !AimanhuaTls.route(sourceKey, url) &&
+                !(sourceKey == "jm" && httpMethod == "GET")) {
                 val res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes,
                     timeoutMs = if (sourceKey == "jm") 10_000 else if (httpMethod == "GET" && !bytes) 20_000 else 60_000)
                 refusal(res.status, res.headers)?.let { return it }
@@ -526,11 +545,15 @@ class JsMessageHandler(
             val builder = Request.Builder().url(url)
             effectiveHeaders.forEach { (k, v) -> builder.header(k, v) }
             val request = builder.method(httpMethod, body).build()
-            val transport = if (sourceKey == "jm" && httpMethod == "GET" && !bytes) client.newBuilder()
+            val transport = if (picacgLogin) PicacgLoginTransport.noRedirectClient(client)
+                else if (sourceKey == "jm" && httpMethod == "GET" && !bytes) client.newBuilder()
                 .connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).callTimeout(6, TimeUnit.SECONDS).build()
                 else if (sourceKey == "jm" || (httpMethod == "GET" && !bytes)) client.newBuilder().connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS).callTimeout(if (sourceKey == "jm") 12 else 18, TimeUnit.SECONDS).build() else client
             val result = transport.newCall(request).executeWithCancellation(requestJob).use {
+                if (picacgLogin && PicacgLoginTransport.isRedirectStatus(it.code)) {
+                    return JSONObject().put("error", tr("登录接口返回跳转，未向跳转地址提交账号")).toString()
+                }
                 refusal(it.code, it.headers.names().associateWith { name -> it.header(name).orEmpty() })?.let { error -> return error }
                 if (httpMethod == "GET") {
                     if (it.isSuccessful) JsSourceProxy.rememberProxySuccess(context, url)

@@ -2,25 +2,21 @@ package com.example.source.sync
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Base64
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.security.KeyFactory
-import java.security.spec.X509EncodedKeySpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal object SourceCatalogRuntime {
-    private const val KEY_ID = "stable-rsa-2026-01"
-    private const val PUBLIC_SPKI = "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAsmbhBoKMm1rPvTjV9Nu7oyxlmPl6PM6XGJ5mkx1OxdjGGRal8Qlf+HeBUYmIdMsT0ZVERW+pKWlgaxDoT/yiQ0dXlH04jyGeO52IGS3bf8PbNtuUnLxR30qE7LZEg7GT5RgYchCZRY9II75b7zEYQ2OsJDJfuCi4tfHToyRTK+DK8/3O00FHDb5/9NwhjpYwUZ3NQFSUGCedV885zetOrEoRdeVpJm1gS90Li8unzUwI2i7tADztCYPbyAAQxA1duE8rbqMTVw1xJb3KAAoiIDtFN39ZZB1PQmJsM8qhtad6DB/91czUSQK3zW3hxqdwa9XGw1T35SHSKU2RnG69+icGeV2e5PQ8RiEN/a3nXtM0YVf7GdsQ2jCbN7uTSvXcnMik0LJahRxbNmJYfxRnKxX6iYdZpTlPwRY5n/Hd3GOmFQmhBk9km9N2dnnh10SQg8XIyPcRrxDqCFkxWqb35GU+5ed4qI9ny91chd5NSXoQPNh5NFh3LdQ6hjbC5TeBAgMBAAE="
-
     @Volatile private var controller: SourceCatalogSyncController? = null
 
     fun get(context: Context): SourceCatalogSyncController = controller ?: synchronized(this) {
@@ -29,7 +25,21 @@ internal object SourceCatalogRuntime {
 
     private fun create(context: Context): SourceCatalogSyncController {
         val settings = context.getSharedPreferences("official_source_catalog_sync", Context.MODE_PRIVATE)
-        val backend = AppSourceCatalogBackend(context)
+        val backend = ManagedRuntimeCatalogBackend(
+            // Keep the last v1 cache available on first startup without hitting the old network channel.
+            store = SourceCatalogStore(
+                AndroidSourceCatalogStorage(File(context.noBackupFilesDir, "official-source-catalog-runtime-v5.json")),
+                ManagedSourceCatalogDecoder.stableVerifier(),
+                permitsFallback = { older, candidate -> candidate.permitsDevelopmentFallbackTo(older) &&
+                    older.pausedSourceIds.containsAll(candidate.pausedSourceIds) },
+                preservesIdentities = { previous, candidate -> candidate.preservesIdsFrom(previous) },
+            ),
+            fetcher = GitHubSourceCatalogFetcher(runtime = true),
+            legacyStore = SourceCatalogStore(
+                AndroidSourceCatalogStorage(File(context.noBackupFilesDir, "official-source-catalog-public.json")),
+                SourceCatalogVerifier(decodeSources = ManagedSourceCatalogDecoder::decode),
+            ),
+        )
         return SourceCatalogSyncController(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             backend = backend,
@@ -38,9 +48,9 @@ internal object SourceCatalogRuntime {
                 override fun saveAutoSync(enabled: Boolean) {
                     settings.edit().putBoolean("auto_sync", enabled).apply()
                 }
-                override fun lastCheckedAt(): Long? = settings.getLong("last_check_ms", 0L).takeIf { it > 0L }
+                override fun lastCheckedAt(): Long? = settings.getLong("last_runtime_check_ms", 0L).takeIf { it > 0L }
                 override fun saveLastCheckedAt(value: Long) {
-                    settings.edit().putLong("last_check_ms", value).apply()
+                    settings.edit().putLong("last_runtime_check_ms", value).apply()
                 }
             },
             elapsedMillis = SystemClock::elapsedRealtime,
@@ -48,52 +58,57 @@ internal object SourceCatalogRuntime {
         )
     }
 
-    private class AppSourceCatalogBackend(context: Context) : SourceCatalogSyncBackend {
-        private val store by lazy {
-            val key = KeyFactory.getInstance("RSA")
-                .generatePublic(X509EncodedKeySpec(Base64.decode(PUBLIC_SPKI, Base64.NO_WRAP)))
-            SourceCatalogStore(
-                AndroidSourceCatalogStorage(File(context.noBackupFilesDir, "official-source-catalog-v1.json")),
-                SourceCatalogVerifier(
-                    trustedKeys = mapOf(KEY_ID to key),
-                    decodeSources = ManagedSourceCatalogDecoder::decode
-                )
-            )
-        }
-        private val fetcher by lazy { GitHubSourceCatalogFetcher() }
+}
 
-        override suspend fun restore(): SourceCatalogStatus? = withContext(Dispatchers.IO) {
-            val current = try { store.current() } catch (_: IOException) { null }
-            current?.let {
-                ManagedSourceCatalogRegistry.install(it.sources)
-                SourceCatalogStatus(it.revision, it.sources.sources.size, it.sources.appliedRuleCount)
-            }
-        }
+/** The same store -> activation pipeline is used by App startup/updates and integration tests. */
+internal class ManagedRuntimeCatalogBackend(
+    private val store: SourceCatalogStore<ManagedSourceCatalog>,
+    private val fetcher: SourceCatalogFetcher,
+    private val legacyStore: SourceCatalogStore<ManagedSourceCatalog>? = null,
+    private val publish: suspend (ManagedSourceCatalog) -> Unit = { ManagedSourceCatalogRegistry.install(it) },
+) : SourceCatalogSyncBackend {
+    private val operations = Mutex()
+    private var activatedDigest: String? = null
 
-        override suspend fun refresh(stillRequested: () -> Boolean): SourceCatalogRefresh? =
-            withContext(Dispatchers.IO) {
-                if (!stillRequested()) return@withContext null
-                val bytes = try {
-                    fetcher.fetch()
-                } catch (exception: IOException) {
-                    throw SourceCatalogSyncException(exception.toSyncFailure())
-                }
-                currentCoroutineContext().ensureActive()
-                if (!stillRequested()) return@withContext null
-                val installed = try {
-                    store.installIfRequested(bytes, stillRequested) ?: return@withContext null
-                } catch (exception: SourceCatalogRejected) {
-                    throw SourceCatalogSyncException(exception.toSyncFailure())
-                } catch (_: IOException) {
-                    throw SourceCatalogSyncException(SourceCatalogSyncFailure.Storage)
-                }
-                // Publish the complete, verified and committed snapshot; never persist in source/user settings.
-                ManagedSourceCatalogRegistry.install(installed.catalog.sources)
-                SourceCatalogRefresh(
-                    SourceCatalogStatus(installed.catalog.revision, installed.catalog.sources.sources.size, installed.catalog.sources.appliedRuleCount),
-                    installed.changed
-                )
+    override suspend fun restore(): SourceCatalogStatus? = operations.withLock {
+        withContext(Dispatchers.IO) {
+            fun readCache(candidate: SourceCatalogStore<ManagedSourceCatalog>?): VerifiedSourceCatalog<ManagedSourceCatalog>? =
+                try { candidate?.current() } catch (_: IOException) { null }
+            (readCache(store) ?: readCache(legacyStore))?.let { activate(it) }
+        }
+    }
+
+    override suspend fun refresh(stillRequested: () -> Boolean): SourceCatalogRefresh? = operations.withLock {
+        withContext(Dispatchers.IO) {
+            if (!stillRequested()) return@withContext null
+            val bytes = try {
+                fetcher.fetch()
+            } catch (exception: IOException) {
+                throw SourceCatalogSyncException(exception.toSyncFailure())
             }
+            currentCoroutineContext().ensureActive()
+            if (!stillRequested()) return@withContext null
+            val installed = try {
+                store.installIfRequested(bytes, stillRequested) ?: return@withContext null
+            } catch (exception: SourceCatalogRejected) {
+                throw SourceCatalogSyncException(exception.toSyncFailure())
+            } catch (_: IOException) {
+                throw SourceCatalogSyncException(SourceCatalogSyncFailure.Storage)
+            }
+            SourceCatalogRefresh(activate(installed.catalog), installed.changed)
+        }
+    }
+
+    private suspend fun activate(catalog: VerifiedSourceCatalog<ManagedSourceCatalog>): SourceCatalogStatus {
+        val managed = catalog.sources
+        if (activatedDigest != catalog.payloadSha256Hex) {
+            publish(managed)
+            activatedDigest = catalog.payloadSha256Hex
+        }
+        return SourceCatalogStatus(
+            catalog.revision, managed.sources.size, managed.appliedRuleCount,
+            managed.publicSources.count { it.id !in managed.pausedSourceIds },
+        )
     }
 }
 
@@ -105,7 +120,6 @@ private fun IOException.toSyncFailure(): SourceCatalogSyncFailure {
         SourceCatalogRejectReason.INCOMPATIBLE -> SourceCatalogSyncFailure.IncompatibleCatalog
         SourceCatalogRejectReason.STORAGE -> SourceCatalogSyncFailure.Storage
         SourceCatalogRejectReason.TOO_LARGE, SourceCatalogRejectReason.MALFORMED,
-        SourceCatalogRejectReason.UNTRUSTED_KEY, SourceCatalogRejectReason.BAD_SIGNATURE,
         SourceCatalogRejectReason.INVALID_SOURCES, SourceCatalogRejectReason.ROLLBACK,
         SourceCatalogRejectReason.EQUIVOCATION -> SourceCatalogSyncFailure.InvalidCatalog
         else -> SourceCatalogSyncFailure.Unavailable

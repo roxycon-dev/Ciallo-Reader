@@ -5,12 +5,14 @@ import com.example.i18n.tr
 import android.content.Context
 import android.util.Log
 import com.example.source.*
+import com.example.source.sync.ManagedBundleMedia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -25,6 +27,7 @@ import java.io.File
  * 此前聚合搜索把所有非超时错误一律显示成「无结果」，真实原因（被墙需代理/需登录/登录过期）完全不可见。
  */
 private val refusalStatus = Regex("""(?i)(?:status(?:\s+code)?|HTTP)[:：=\s]*(401|403|429|451)\b""")
+private val strictMethodNotAllowed = Regex("""(?i)(?:Error:\s*)?(?:Invalid status code:\s*405|HTTP\s+405(?:\s+Method Not Allowed)?)""")
 private val signInRequired = Regex(
     """(?i)not logged in|login (?:expired|required)|invalid account data|请先(?:在(?:书)?源管理中?)?登录|需要登录|未登录|登录已过期|请重新登录|请确认登录状态"""
 )
@@ -38,8 +41,18 @@ private val accessBarrier = Regex(
 internal fun jsAccessDenied(raw: String): Boolean =
     refusalStatus.containsMatchIn(raw) || signInRequired.containsMatchIn(raw) || accessBarrier.containsMatchIn(raw)
 
+private fun isJsMethodNotAllowed(raw: String): Boolean =
+    strictMethodNotAllowed.matches(
+        raw.trimStart().lineSequence().first().substringBefore(", body:").substringBefore(" body=").trimEnd(),
+    )
+
+private fun jsMethodNotAllowedMessage(isDiscoverFeed: Boolean = false): String = if (isDiscoverFeed)
+    tr("源站接口不支持该请求（HTTP 405），请使用可用的其他发现栏目")
+else tr("源站接口不支持该请求（HTTP 405）")
+
 internal fun friendlyJsSourceError(raw: String): String {
     val text = raw.trim()
+    if (isJsMethodNotAllowed(text)) return jsMethodNotAllowedMessage()
     when (refusalStatus.find(text)?.groupValues?.get(1)) {
         "401" -> return tr("登录已过期：请在书源管理中重新登录")
         "403" -> return "源站拒绝访问（HTTP 403），请在书源管理中确认站点验证或使用其他可用书源"
@@ -69,7 +82,11 @@ internal fun friendlyJsSourceError(raw: String): String {
     }
 }
 
-internal fun jsSourceFailure(raw: String, sourceKey: String? = null): SourceException {
+internal fun jsSourceFailure(raw: String, sourceKey: String? = null): SourceException =
+    jsSourceFailure(raw, sourceKey, isDiscoverFeed = false)
+
+internal fun jsSourceFailure(raw: String, sourceKey: String?, isDiscoverFeed: Boolean): SourceException {
+    if (isJsMethodNotAllowed(raw)) return SourceException.NetworkError(jsMethodNotAllowedMessage(isDiscoverFeed))
     val status = refusalStatus.find(raw)?.groupValues?.get(1)
     if (status == "401" || status == null && signInRequired.containsMatchIn(raw))
         return SourceException.LoginRequired
@@ -106,26 +123,58 @@ class JsComicSource(
     private val importedAccount: Boolean = false,
     private val importedSearch: Boolean = true,
     private val apkOwnsAiManhuaSearch: Boolean = false,
+    private val apkOwnsManagedProfile: Boolean = false,
+    private val catalogDefaultsEligible: Boolean = false,
 ) : ComicSource {
 
-    private fun sourceFailure(raw: String) = jsSourceFailure(raw, sourceKey)
+    private fun sourceFailure(raw: String, isDiscoverFeed: Boolean = false) =
+        jsSourceFailure(raw, sourceKey, isDiscoverFeed)
     override val id: String get() = "js_$sourceKey"
     val isUserImported: Boolean get() = importedClassName != null
+    // A confirmed replacement or rollback can carry a different script at the same displayed version.
+    internal val downloadPageCacheRevision: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (sourceKey == "copy_manga" && !isUserImported)
+            com.example.download.downloadSha256(script.toByteArray(Charsets.UTF_8))
+        else null
+    }
     val supportsImportedLogin: Boolean get() = isUserImported && importedAccount
     override val supportsDiscoverMetadata: Boolean get() = sourceKey != "hitomi"
     override suspend fun getDiscoverMetadata(bookId: String): SourceResult<SearchBook> = withContext(Dispatchers.IO) {
         if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
         try {
-            val result = callJsWithRetry("typeof src.discoverMetadata === 'function' ? src.discoverMetadata(${q(bookId)}) : src.comic?.loadInfo(${q(bookId)})")
+            val call = "typeof src.discoverMetadata === 'function' ? src.discoverMetadata(${q(bookId)}) : src.comic?.loadInfo(${q(bookId)})"
+            val detailCall = if (sourceKey == "mxs" && !isUserImported) {
+                ManagedMxsCanonicalDetail.bind(syncMxsDetailRules(), call, script, "src.comic.loadInfo.call(src, ${q(bookId)})")
+            } else call
+            val result = callJsWithRetry(detailCall)
             if (result?.optBoolean("ok") != true) SourceResult.Error(sourceFailure(result?.optString("error") ?: tr("轻量元数据暂时不可用")))
-            else SourceResult.Success(sourceBook(result.optJSONObject("data") ?: JSONObject(), bookId))
+            else SourceResult.Success(sourceBook(result.optJSONObject("data") ?: JSONObject(), bookId, result.optBoolean("_cialloProtectMedia")))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { SourceResult.Error(SourceException.Unknown(tr("轻量元数据加载失败"), e)) }
     }
 
     private val discoverBridge by lazy { context.assets.open("venera/discover_bridge.js").bufferedReader().use { it.readText() } }
-    private suspend fun discoverCall(request: JSONObject): JSONObject? = callJsWithRetry(
-        "(() => { $discoverBridge; return __cialloDiscover(src, $request); })()")
+    private suspend fun discoverCall(request: JSONObject): JSONObject? {
+        if (sourceKey == "manhuaren" && !isUserImported) {
+            val enabled = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeComic(id)
+                ?.manhuarenCountPagination == true
+            return callJsWithRetry(
+                "(() => { $discoverBridge; src." + ManagedManhuarenCategoryPagination.PROPERTY +
+                    " = $enabled; return __cialloDiscover(src, $request); })()"
+            )
+        }
+        if (sourceKey != "mxs" || isUserImported) {
+            return callJsWithRetry("(() => { $discoverBridge; return __cialloDiscover(src, $request); })()",
+                allowVomicGuestRules = sourceKey == "vomic" && !request.optBoolean("catalogOnly"))
+        }
+        val heading = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeComic(id)
+            ?.mxsNewRankingHeading?.let(::q) ?: "null"
+        // Reset per call, including when the catalog rolls the optional field back.
+        return callJsWithRetry(
+            "(() => { $discoverBridge; src." + ManagedMxsRankHeading.PROPERTY +
+                " = $heading; return __cialloDiscover(src, $request); })()"
+        )
+    }
 
     override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<com.example.discover.DiscoverCatalog> =
         withContext(Dispatchers.IO) {
@@ -133,7 +182,9 @@ class JsComicSource(
                 val canResolve = resolveDynamic && !needsSignIn()
                 val result = discoverCall(JSONObject().put("catalogOnly", true).put("resolveDynamic", canResolve))
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("书源目录无响应")))
-                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(sourceFailure(result.optString("error")))
+                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(
+                    sourceFailure(result.optString("error"), isDiscoverFeed = true),
+                )
                 SourceResult.Success(JsDiscoverAdapter.catalog(result.optJSONObject("data") ?: JSONObject()))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SourceResult.Error(SourceException.Unknown("书源目录加载失败：${e.message}", e)) }
@@ -148,8 +199,21 @@ class JsComicSource(
                     .put("feedId", query.feedId).put("categoryId", query.categoryId).put("includeAdult", query.includeAdult)
                     .put("categoryIds", org.json.JSONArray(query.categoryIds)).put("status", query.status)
                 val result = discoverCall(request) ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("书源无响应")))
-                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(sourceFailure(result.optString("error")))
-                SourceResult.Success(JsDiscoverAdapter.page(result.optJSONObject("data") ?: JSONObject(), id, query))
+                if (!result.optBoolean("ok")) return@withContext SourceResult.Error(
+                    sourceFailure(result.optString("error"), isDiscoverFeed = true),
+                )
+                val data = result.optJSONObject("data") ?: JSONObject()
+                payloadRules()?.let { rules ->
+                    val key = rules["discoverRows"]
+                    if (data.has(key)) data.put("entries", JsSourcePayload.requiredArray(data, key))
+                    data.put("hasMore", data.optBoolean(rules["discoverMore"]))
+                }
+                val page = JsDiscoverAdapter.page(data, id, query)
+                SourceResult.Success(if (!result.optBoolean("_cialloProtectMedia")) page else page.copy(
+                    entries = page.entries.map { entry ->
+                        entry.copy(book = entry.book.copy(cover = coverUrl(entry.book.cover.orEmpty(), true)))
+                    },
+                ))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SourceResult.Error(SourceException.Unknown("发现加载失败：${e.message}", e)) }
         }
@@ -265,6 +329,7 @@ class JsComicSource(
                 context = context,
                 insecureTls = insecureTls,
                 importedClassName = importedClassName,
+                catalogDefaultsEligible = catalogDefaultsEligible,
             ).also { engine = it }
             if (!engineInitialized) {
                 val shape = runtime.call("typeof src.comic?.onImageLoad === 'function'")?.let(::JSONObject)
@@ -284,11 +349,82 @@ class JsComicSource(
         }
     }
 
-    private suspend fun callJs(jsCall: String): JSONObject? {
+    private fun payloadRules() = if (isUserImported) null else
+        com.example.source.sync.ManagedSourceCatalogRegistry.current()?.comicPayload(id)
+    private var payloadSnapshot: com.example.source.sync.ComicPayloadRules? = null
+    private var managedComicSnapshot: Map<String, String> = emptyMap()
+    private var lastMxsDetailRules = ManagedMxsCanonicalDetail.Selection()
+
+    private fun syncMxsDetailRules(): ManagedMxsCanonicalDetail.Selection {
+        if (sourceKey != "mxs" || isUserImported) return ManagedMxsCanonicalDetail.Selection()
+        val next = ManagedMxsCanonicalDetail.active(id)
+        synchronized(chapterCacheMonitor) {
+            if (next != lastMxsDetailRules) {
+                lastMxsDetailRules = next
+                invalidateChapterCache()
+            }
+        }
+        return next
+    }
+
+    private fun managedComicInvocation(): com.example.source.sync.BundledComicRuleSnapshot {
+        syncMxsDetailRules()
+        synchronized(chapterCacheMonitor) {
+            val current = payloadRules()
+            if (current !== payloadSnapshot) {
+                payloadSnapshot = current
+                invalidateChapterCache()
+            }
+        }
+        if (!apkOwnsManagedProfile || isUserImported)
+            return com.example.source.sync.BundledComicRuleSnapshot(emptyMap(), false)
+        val invocation = com.example.source.sync.ManagedSourceCatalogRegistry.bundledComicRuleSnapshot(id)
+        val fields = invocation.fields
+        synchronized(chapterCacheMonitor) {
+            if (managedComicSnapshot != fields) {
+                managedComicSnapshot = fields
+                invalidateChapterCache()
+            }
+        }
+        return invocation
+    }
+
+    private fun managedComicFields(): Map<String, String> = managedComicInvocation().fields
+
+    private suspend fun callJs(jsCall: String, allowVomicGuestRules: Boolean = false): JSONObject? {
+        val invocation = managedComicInvocation()
         val epoch = synchronized(chapterCacheMonitor) { chapterCacheEpoch }
-        val raw = getEngine().call(jsCall) ?: return null
+        fun payload(fields: Map<String, String>): String = if (apkOwnsManagedProfile && !isUserImported) {
+            // The downloaded data is a quoted JSON string, never part of a script expression.
+            // One runtime operation sees one rule snapshot. Reset only derived catalogue caches.
+            val json = q(JSONObject(fields).toString())
+            """(async () => {
+                const key = $json;
+                if (src.__cialloRuleKey !== key) {
+                    src.__cialloRuleKey = key;
+                    src.__cialloRules = Object.freeze(JSON.parse(key));
+                    if (src.catalogs) src.catalogs = {};
+                    if (src.browseCategories) src.browseCategories = null;
+                    if (src.browseFilters) src.browseFilters = {};
+                    src.__cialloDynamicCategories = null;
+                }
+                return await ($jsCall);
+            })()""".trimIndent()
+        } else jsCall
+        val runtime = getEngine()
+        val (raw, applied) = when {
+            !invocation.vomicGuestOnly -> runtime.call(payload(invocation.fields)) to true
+            allowVomicGuestRules -> runtime.callVomicGuestMetadata(payload(emptyMap()), payload(invocation.fields))
+            else -> runtime.call(payload(emptyMap())) to false
+        }
+        if (raw == null) return null
         return try {
             JSONObject(raw).also { result ->
+                // Flags are set from this exact invocation's rule snapshot, not the next revision.
+                result.put("_cialloProtectMedia", applied && invocation.protectCover)
+                result.put("_cialloProtectPages", applied && invocation.fields.keys.any {
+                    it in setOf("readerRowClass", "readerImageClass", "readerImagesKey", "pagesPayloadKey")
+                })
                 if (capabilities.downloadRequiresLogin && !result.optBoolean("ok") &&
                     sourceFailure(result.optString("error")) === SourceException.LoginRequired
                 ) {
@@ -308,12 +444,12 @@ class JsComicSource(
     }
 
     /** 网络类错误（超时/断连/重置）自动重试一次，源站抽风时大幅提高成功率。 */
-    private suspend fun callJsWithRetry(jsCall: String): JSONObject? {
-        var result = callJs(jsCall)
+    private suspend fun callJsWithRetry(jsCall: String, allowVomicGuestRules: Boolean = false): JSONObject? {
+        var result = callJs(jsCall, allowVomicGuestRules)
         // These adapters already handle complete GET retries, multiple origins or manual verification.
         if (sourceKey in setOf("pufei", "bilimanga", "nineteen", "aimanhua", "mycomic")) return result
         val err = result?.optString("error", "") ?: ""
-        if (jsAccessDenied(err)) return result
+        if (jsAccessDenied(err) || sourceKey == "copy_manga" && ManagedCopyMangaSearchRows.isLayoutMismatch(err)) return result
         val retryable = (sourceKey in setOf("copy_manga", "copy_manga_multi_accounts") && result?.optBoolean("ok") == false) ||
             err.contains("timeout", ignoreCase = true) ||
             err.contains("timed out", ignoreCase = true) ||
@@ -328,7 +464,7 @@ class JsComicSource(
             if (sourceKey in setOf("copy_manga", "copy_manga_multi_accounts")) {
                 runCatching { callJs("src.refreshAppApi ? src.refreshAppApi() : null") }
             }
-            result = callJs(jsCall)
+            result = callJs(jsCall, allowVomicGuestRules)
         }
         return result
     }
@@ -338,15 +474,34 @@ class JsComicSource(
             if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
             if (!capabilities.supportSearch) return@withContext SourceResult.Error(SourceException.ParseError(tr("该源未提供搜索接口")))
             try {
-                val expression = if (sourceKey == "aimanhua" && !isUserImported) {
+                val wnacgLayout = if (sourceKey == "wnacg" && !isUserImported) {
+                    com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeComic(id)?.wnacgSearchResultLayout
+                } else null
+                val expression = if (wnacgLayout != null) {
+                    "CialloSourceResponse.search(src, ${q(keyword)}, null, ${q(wnacgLayout)})"
+                } else if (sourceKey == "aimanhua" && !isUserImported) {
                     // Do not share signed rule data with imported/remote scripts with the same key.
                     val officialClass = if (apkOwnsAiManhuaSearch) {
                         com.example.source.sync.ManagedSourceCatalogRegistry.currentAiManhuaSearch()?.resultClass
                     } else null
                     if (officialClass == null) "src.loadSearchPages(${q(keyword)})"
                     else "src.loadSearchPages(${q(keyword)}, ${q(officialClass)})"
-                } else "CialloSourceResponse.search(src, ${q(keyword)})"
-                var obj = callJsWithRetry(expression)
+                } else if (sourceKey == "copy_manga" && !isUserImported) {
+                    val field = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeComic(id)
+                        ?.copyMangaSearchRowsKey ?: ManagedCopyMangaSearchRows.DEFAULT
+                    if (field != ManagedCopyMangaSearchRows.DEFAULT && !ManagedCopyMangaSearchRows.supportsOverride(script))
+                        return@withContext SourceResult.Error(SourceException.ParseError(tr("当前拷贝漫画书源不支持该搜索规则")))
+                    "(() => { src." + ManagedCopyMangaSearchRows.PROPERTY +
+                        " = ${q(field)}; return CialloSourceResponse.search(src, ${q(keyword)}); })()"
+                } else {
+                    val preset = if (catalogDefaultsEligible && !isUserImported && sourceKey == "mycomic")
+                        com.example.source.sync.ManagedSourceCatalogRegistry.currentLegacyDefaults(id)?.searchSort else null
+                    if (preset == null) "CialloSourceResponse.search(src, ${q(keyword)})"
+                    else "CialloSourceResponse.search(src, ${q(keyword)}, ${q(preset)})"
+                }
+                var obj = (if (wnacgLayout == null)
+                    callJsWithRetry(expression, allowVomicGuestRules = sourceKey == "vomic")
+                else callJs(expression))
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 // Copied circle/artist labels contain parenthesized aliases. Hitomi's
                 // whitespace AND search treats those parentheses as literal index terms.
@@ -360,17 +515,25 @@ class JsComicSource(
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
                     if (jsAccessDenied(err)) return@withContext SourceResult.Error(sourceFailure(err))
+                    if (wnacgLayout != null) {
+                        if (ManagedWnacgSearchLayout.isLayoutError(err))
+                            return@withContext SourceResult.Error(SourceException.ParseError(tr("配置的搜索结果区缺失或不唯一，请更新书源")))
+                        return@withContext SourceResult.Error(sourceFailure(err))
+                    }
+                    if (sourceKey == "copy_manga" && ManagedCopyMangaSearchRows.isLayoutMismatch(err))
+                        return@withContext SourceResult.Error(SourceException.ParseError(tr("拷贝漫画搜索结果格式已变化，请检查书源规则")))
                     // 号码牌直达：源搜索接口报错（部分源对纯数字 ID 无搜索结果甚至报错）时，按 ID 直接加载详情
                     numericIdFallback(keyword)?.let {
                         return@withContext SourceResult.Success(listOf(it))
                     }
                     return@withContext SourceResult.Error(sourceFailure(err))
                 }
-                val comics = JsSourcePayload.requiredArray(obj.optJSONObject("data"), "comics")
+                val mapping = payloadRules()
+                val comics = JsSourcePayload.requiredArray(obj.optJSONObject("data"), mapping?.get("searchRows") ?: "comics")
                 val books = (0 until comics.length()).mapNotNull { i ->
                     val c = comics.optJSONObject(i) ?: return@mapNotNull null
                     val id = JsSourcePayload.string(c, "id")
-                    val title = JsSourcePayload.string(c, "title")
+                    val title = JsSourcePayload.string(c, mapping?.get("searchTitle") ?: "title")
                     if (id.isBlank() || title.isBlank()) return@mapNotNull null
                     val metadata = JsComicMetadata.book(c, this@JsComicSource.id, id)
                     SearchBook(
@@ -378,7 +541,7 @@ class JsComicSource(
                         sourceId = this@JsComicSource.id,
                         title = title,
                         author = metadata.author,
-                        cover = coverUrl(c.optString("cover")),
+                        cover = coverUrl(c.optString("cover"), obj.optBoolean("_cialloProtectMedia")),
                         description = c.optString("description", "").ifBlank { null },
                         language = c.optString("language", "").ifBlank { null },
                         comicId = metadata.comicId,
@@ -388,7 +551,7 @@ class JsComicSource(
                 }
                 // 号码牌直达：搜索结果为空且关键词是纯数字号牌时，按 ID 直接加载详情
                 if (comics.length() > 0 && books.isEmpty()) throw SourceException.ParseError(tr("源站搜索条目缺少作品编号或标题，请更新书源后重试"))
-                if (books.isEmpty()) {
+                if (books.isEmpty() && wnacgLayout == null) {
                     numericIdFallback(keyword)?.let {
                         return@withContext SourceResult.Success(listOf(it))
                     }
@@ -423,7 +586,7 @@ class JsComicSource(
             if (title.isBlank()) return null
             rememberShareUrl(numericId, data)
             val metadata = JsComicMetadata.book(data, id, numericId)
-            metadata.copy(title = title, cover = coverUrl(metadata.cover.orEmpty()), comicId = numericId)
+            metadata.copy(title = title, cover = coverUrl(metadata.cover.orEmpty(), obj.optBoolean("_cialloProtectMedia")), comicId = numericId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -434,14 +597,17 @@ class JsComicSource(
 
     override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> =
         withContext(Dispatchers.IO) {
+            managedComicFields()
             if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
             chapterLoadMutex.withLock {
+                val mxsDetailRules = syncMxsDetailRules()
                 val now = android.os.SystemClock.elapsedRealtime()
                 val (cached, epoch) = synchronized(chapterCacheMonitor) {
                     chapterCache[bookId]?.takeIf { now - it.savedAt < 60_000 } to chapterCacheEpoch
                 }
                 if (cached != null) return@withLock SourceResult.Success(cached.chapters)
-                val result = loadChapters(bookId)
+                val result = loadChapters(bookId, mxsDetailRules)
+                syncMxsDetailRules()
                 if (result is SourceResult.Success && result.data.isNotEmpty() && result.data.size <= 10_000) {
                     synchronized(chapterCacheMonitor) {
                         if (epoch == chapterCacheEpoch) {
@@ -456,11 +622,13 @@ class JsComicSource(
             }
         }
 
-    private suspend fun loadChapters(bookId: String): SourceResult<List<ComicChapter>> =
+    private suspend fun loadChapters(bookId: String, mxsDetailRules: ManagedMxsCanonicalDetail.Selection): SourceResult<List<ComicChapter>> =
         withContext(Dispatchers.IO) {
             try {
                 val detailEpoch = synchronized(chapterCacheMonitor) { chapterCacheEpoch }
-                val obj = callJsWithRetry("src.comic.loadInfo.call(src, ${q(bookId)})")
+                val call = "src.comic.loadInfo.call(src, ${q(bookId)})"
+                val detailCall = if (sourceKey == "mxs" && !isUserImported) ManagedMxsCanonicalDetail.bind(mxsDetailRules, call, script) else call
+                val obj = callJsWithRetry(detailCall)
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
@@ -469,13 +637,15 @@ class JsComicSource(
                 val data = obj.optJSONObject("data") ?: return@withContext SourceResult.Error(
                     SourceException.ParseError(tr("JS 源无数据"))
                 )
+                val mapping = payloadRules()
+                mapping?.detail(data)
                 if (JsSourcePayload.string(data, "title").isBlank()) throw SourceException.ParseError(tr("源站未返回有效作品详情，请更新书源或稍后重试"))
-                val chapters = JsSourcePayload.chapters(data)
+                val chapters = JsSourcePayload.chapters(data, mapping?.get("catalogRows") ?: "chapters")
                 var hasExplicitOrder = true
                 val list = (0 until chapters.length()).mapNotNull { i ->
                     val c = chapters.optJSONObject(i) ?: return@mapNotNull null
                     val epId = JsSourcePayload.string(c, "id")
-                    val title = JsSourcePayload.string(c, "title")
+                    val title = JsSourcePayload.string(c, mapping?.get("chapterTitle") ?: "title")
                     if (epId.isBlank() || title.isBlank()) return@mapNotNull null
                     hasExplicitOrder = hasExplicitOrder && c.has("order") && !c.isNull("order") &&
                         c.optDouble("order", Double.NaN).toFloat().isFinite()
@@ -494,13 +664,14 @@ class JsComicSource(
                 // loadInfo 不返回 chapters，App 会合成一个“整本阅读”章节
                 if (chapters.length() != list.size) throw SourceException.ParseError(tr("源站目录包含缺失或异常的章节，请更新书源或稍后重试"))
                 rememberShareUrl(bookId, data)
+                syncMxsDetailRules()
                 synchronized(chapterCacheMonitor) {
                     if (detailEpoch == chapterCacheEpoch) {
-                        detailCache[bookId] = android.os.SystemClock.elapsedRealtime() to sourceBook(data, bookId)
+                        detailCache[bookId] = android.os.SystemClock.elapsedRealtime() to sourceBook(data, bookId, obj.optBoolean("_cialloProtectMedia"))
                         while (detailCache.size > 8) detailCache.remove(detailCache.keys.first())
                     }
                 }
-                if (list.isEmpty() && JsSourcePayload.requiresCatalogue(sourceKey)) {
+                if (list.isEmpty() && (mapping?.episodic ?: JsSourcePayload.requiresCatalogue(sourceKey))) {
                     SourceResult.Error(SourceException.ParseError(tr("源站当前未提供这部作品的在线章节")))
                 } else if (list.isEmpty()) {
                     SourceResult.Success(
@@ -529,19 +700,35 @@ class JsComicSource(
             val pair = splitChapterId(chapterId)
                 ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("无效章节 ID")))
             try {
-                val obj = callJsWithRetry("src.comic.loadEp.call(src, ${q(pair.first)}, ${q(pair.second)})")
+                val call = "src.comic.loadEp.call(src, ${q(pair.first)}, ${q(pair.second)})"
+                val chapterCall = if (sourceKey == "mxs" && !isUserImported) {
+                    val preferDataSrc = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeComic(id)
+                        ?.mxsPreferReaderDataSrc == true
+                    "(() => { src." + ManagedMxsReaderPreference.PROPERTY + " = $preferDataSrc; return $call; })()"
+                } else call
+                val obj = callJsWithRetry(chapterCall)
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 if (!obj.optBoolean("ok")) {
                     val err = obj.optString("error", "JS 执行失败")
                     return@withContext SourceResult.Error(sourceFailure(err))
                 }
-                val rawUrls = JsSourcePayload.pages(obj.optJSONObject("data"), isUserImported)
+                val rawUrls = JsSourcePayload.pages(obj.optJSONObject("data"), isUserImported, payloadRules()?.get("images") ?: "images")
+                if (obj.optBoolean("_cialloProtectPages") && rawUrls.isNotEmpty()) {
+                    // Fixed APK domain allowlist, HTTPS and verified public DNS; do not run
+                    // legacy image hooks or pass user cookies through this path.
+                    val guarded = rawUrls.map { raw ->
+                        ManagedBundleMedia.image(sourceKey, JsSourcePayload.pageUrl(raw, false))
+                            ?: return@withContext SourceResult.Error(SourceException.ParseError("Invalid managed comic page"))
+                    }
+                    return@withContext SourceResult.Success(guarded)
+                }
+
                 if (rawUrls.isEmpty()) {
                     SourceResult.Error(SourceException.ParseError(tr("该章节没有可读取的图片")))
                 } else if (sourceKey == "hitomi" || sourceKey == "ehentai" || hasImageHook == false) {
                     // Hitomi has constant headers; EH uses lazy page resolution. For sources
                     // with no hook, avoid a QuickJS round-trip and GC for every image.
-                    SourceResult.Success(rawUrls.map { JsSourcePayload.pageUrl(it, isUserImported) })
+                    SourceResult.Success(rawUrls.map(::chapterPageUrl))
                 } else {
                     // 应用 onImageLoad 返回的重写 URL（部分源会替换图片域名/签名）
                     // 顺序解析：部分源（ehentai）需要把上一页的 nl 传给下一页才能取到真实图片 URL
@@ -581,6 +768,7 @@ class JsComicSource(
         urls: List<String>
     ): Map<String, Map<String, String>> {
         if (needsSignIn()) throw SourceException.LoginRequired
+        if (urls.isNotEmpty() && urls.all(ManagedBundleMedia::token)) return emptyMap()
         val result = HashMap<String, Map<String, String>>()
         if (sourceKey == "hitomi") return urls.associateWith { mapOf("Referer" to "https://hitomi.la/") }
         if (sourceKey == "ehentai") {
@@ -634,7 +822,7 @@ class JsComicSource(
             }
             return null
         }
-        if (!realUrl.contains("hath.network")) return realUrl
+        if (!isEhentaiHathImageUrl(realUrl)) return realUrl
         // H@H 图床对 OkHttp 握手不友好，改用 Cronet 下载并缓存到本地，阅读器直接加载本地文件
         val cacheDir = File(context.cacheDir, "ehimg").apply { mkdirs() }
         val cacheFile = File(cacheDir, "${realUrl.hashCode().toUInt().toString(16)}.img")
@@ -664,6 +852,23 @@ class JsComicSource(
             imageConfigCache.gallery(url)?.headers.orEmpty()
         }
 
+    private fun chapterPageUrl(raw: String): String {
+        if (!isUserImported && sourceKey == "ehentai") {
+            return ehentaiHttpsPageAddress(raw)
+                ?: throw SourceException.ParseError(tr("源站图片列表包含缺失或异常的页面，请稍后重试"))
+        }
+        val checked = JsSourcePayload.pageUrl(raw, isUserImported)
+        if (isUserImported || sourceKey != "mycomic") return checked
+        val target = checked.toHttpUrlOrNull()
+        if (target == null || !target.isHttps || target.port != 443 ||
+            target.username.isNotEmpty() || target.password.isNotEmpty() ||
+            (target.host != "biccam.com" && !target.host.endsWith(".biccam.com")) ||
+            !target.encodedPath.startsWith("/chapters/")) {
+            throw SourceException.ParseError(tr("源站图片列表包含缺失或异常的页面，请稍后重试"))
+        }
+        return checked
+    }
+
     private suspend fun resolveImageConfig(
         chapterId: String,
         url: String,
@@ -692,7 +897,7 @@ class JsComicSource(
         field("referer")?.let { value ->
             if (headers.keys.none { it.equals("Referer", true) }) headers["Referer"] = value
         }
-        val finalUrl = JsSourcePayload.pageUrl(field("url") ?: url, isUserImported)
+        val finalUrl = chapterPageUrl(field("url") ?: url)
         val config = JsChapterImageCache.Config(url, finalUrl, headers, field("modifyImage"), field("nl"))
         val imageScope = sourceKey.takeIf { isUserImported }
         val target = if (config.modifyCode != null) getEngine() else null
@@ -706,6 +911,7 @@ class JsComicSource(
     }
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> {
+        managedComicFields()
         if (needsSignIn()) return SourceResult.Error(SourceException.LoginRequired)
         fun cached(): SearchBook? = synchronized(chapterCacheMonitor) {
             detailCache[bookId]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.first < 60_000 }?.second
@@ -829,6 +1035,7 @@ class JsComicSource(
 
     override suspend fun getCoverHeaders(url: String): Map<String, String> =
         withContext(Dispatchers.IO) {
+            if (ManagedBundleMedia.token(url)) return@withContext emptyMap()
             val headers = try {
                 val obj = callJs(
                     """src.comic && typeof src.comic.onThumbnailLoad === 'function' ? src.comic.onThumbnailLoad.call(src, ${q(url)}) : null"""
@@ -854,11 +1061,16 @@ class JsComicSource(
             mediaHeaders(url, headers)
         }
 
-    private fun coverUrl(raw: String): String? =
-        if (isUserImported) ImportedComicSources.mediaUrl(raw) else raw.ifBlank { null }
+    private fun coverUrl(raw: String, managed: Boolean = false): String? = when {
+        isUserImported -> ImportedComicSources.mediaUrl(raw)
+        managed -> ManagedBundleMedia.image(sourceKey, raw)
+        else -> raw.ifBlank { null }
+    }
 
-    private fun sourceBook(data: JSONObject, bookId: String): SearchBook =
-        JsComicMetadata.book(data, id, bookId).let { if (isUserImported) it.copy(cover = coverUrl(it.cover.orEmpty())) else it }
+    private fun sourceBook(data: JSONObject, bookId: String, managed: Boolean = false): SearchBook =
+        JsComicMetadata.book(data, id, bookId).let {
+            if (isUserImported || managed) it.copy(cover = coverUrl(it.cover.orEmpty(), managed)) else it
+        }
 
     private fun mediaHeaders(url: String, headers: Map<String, String>): Map<String, String> {
         if (!isUserImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey))

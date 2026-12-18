@@ -5,6 +5,7 @@ import com.example.source.ComicChapter
 import com.example.source.ComicSource
 import com.example.source.SourceException
 import com.example.source.SourceResult
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,9 @@ internal class ComicChapterPrefetch(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val warm: (String, Map<String, String>) -> Unit
 ) {
-    private data class Key(val source: ComicSource, val book: String, val chapter: String)
+    private data class Key(val source: ComicSource, val book: String, val chapter: String, val rule: String?)
+    private fun key(source: ComicSource, book: String, chapter: ComicChapter) =
+        Key(source, book, chapter.id, ManagedSourceCatalogRegistry.cacheToken(source.id))
     private val pages = linkedMapOf<Key, List<String>>()
     private val jobs = mutableMapOf<Key, Job>()
 
@@ -40,7 +43,7 @@ internal class ComicChapterPrefetch(
 
     suspend fun load(source: ComicSource, book: String, chapter: ComicChapter): SourceResult<ComicImageBatch> {
         if (chapter.external) return SourceResult.Error(SourceException.ParseError(tr("站外链接章节暂不支持在线阅读")))
-        val key = Key(source, book, chapter.id)
+        val key = key(source, book, chapter)
         val cached = synchronized(this) { pages.remove(key) }
         val result = cached?.let { SourceResult.Success(it) } ?: source.getChapterImages(chapter.id)
         if (result is SourceResult.Error) return result
@@ -54,7 +57,7 @@ internal class ComicChapterPrefetch(
     @Synchronized
     fun enqueue(source: ComicSource, book: String, chapter: ComicChapter) {
         if (chapter.external || source.capabilities.downloadRequiresLogin) return
-        val key = Key(source, book, chapter.id)
+        val key = key(source, book, chapter)
         if (key in pages || key in jobs) return
         val job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
             try {

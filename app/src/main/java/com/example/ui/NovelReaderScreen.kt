@@ -82,6 +82,7 @@ import com.example.source.novelTextBlocks
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.pullOutClickable
+import com.example.ui.source.openSourceWebsiteAction
 import com.example.ui.wenku.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,6 +162,12 @@ internal fun NovelReaderScreen(
         indices
     }
     val context = LocalContext.current
+    val aliceWebsiteAction = aliceNovelWebsiteFailureAction(listeningWork, state.requested, state)
+    val openOfficial: (() -> Unit)? = when {
+        officialSiteUrl != null -> ({ openOfficialSite = true })
+        aliceWebsiteAction != null -> ({ openSourceWebsiteAction(context, aliceWebsiteAction) })
+        else -> null
+    }
     val markStore = remember(context, listeningBookKey, page?.chapter?.id) {
         OnlineNovelMarks(context, listeningBookKey, page?.chapter?.id.orEmpty())
     }
@@ -248,7 +255,8 @@ internal fun NovelReaderScreen(
                         )
                         state.error != null -> OnlineNovelFailure(
                             state.error, onRetry, Modifier.align(Alignment.Center),
-                            onOpenOfficial = officialSiteUrl?.let { { openOfficialSite = true } },
+                            onOpenOfficial = openOfficial,
+                            officialLabel = aliceWebsiteAction?.label ?: tr("原站验证与阅读"),
                         )
                         else -> Text(tr("本章没有内容"), Modifier.align(Alignment.Center), color = colors.onSurfaceVariant)
                     }
@@ -380,8 +388,8 @@ internal fun NovelReaderScreen(
                     Text(displayedNotice.first, modifier = Modifier.weight(1f, fill = false), fontSize = 13.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                     if (displayedNotice.second) {
-                        if (officialSiteUrl != null) {
-                            TextButton(onClick = { openOfficialSite = true }) { Text(tr("原站阅读")) }
+                        if (openOfficial != null) {
+                            TextButton(onClick = openOfficial) { Text(aliceWebsiteAction?.label ?: tr("原站阅读")) }
                         }
                         AppIconButton(Icons.Filled.Refresh, tr("重试"), onRetry, enabled = state.error != null, tint = colors.primary)
                     }
@@ -695,11 +703,17 @@ private fun OnlineNovelSkeleton(title: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun OnlineNovelFailure(error: String, onRetry: () -> Unit, modifier: Modifier = Modifier, onOpenOfficial: (() -> Unit)? = null) {
+private fun OnlineNovelFailure(
+    error: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenOfficial: (() -> Unit)? = null,
+    officialLabel: String,
+) {
     Column(modifier.padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         WenkuPillButton("重试", onRetry, icon = Icons.Filled.Refresh)
-        if (onOpenOfficial != null) TextButton(onClick = onOpenOfficial) { Text(tr("原站验证与阅读")) }
+        if (onOpenOfficial != null) TextButton(onClick = onOpenOfficial) { Text(officialLabel) }
     }
 }

@@ -181,7 +181,24 @@ internal fun websiteVerificationProbe(host: String): String {
             (/^\/(?:search|detail)\//.test(path)) &&
                 pick('a.book-layout[href*="/detail/"], #bookDetailWrapper .book-title, .page-book-detail .book-title, .empty-results:not([hidden]), .no-result:not([hidden])')
         """.trimIndent()
-        "mycomic.com" -> """(/^\/cn\/comics(?:\/|$)/.test(path)) && pick('a[href*="/cn/comics/"]')"""
+        "mycomic.com" -> """
+            (/^\/cn\/comics(?:\/|$)/.test(path)) && Array.from(document.querySelectorAll('a[href]')).some(a => {
+                if (!a.getClientRects().length || getComputedStyle(a).visibility !== 'visible' ||
+                    a.closest('[hidden], [aria-hidden="true"]')) return false;
+                try {
+                    const url = new URL(a.href);
+                    if (url.origin !== location.origin || url.username || url.password ||
+                        !/^\/cn\/comics\/[0-9]+\/?$/.test(url.pathname)) return false;
+                    const img = a.querySelector('img');
+                    const src = img?.getAttribute('data-src') || img?.getAttribute('src');
+                    if (!src) return false;
+                    const cover = new URL(src, document.baseURI);
+                    return cover.protocol === 'https:' && !cover.username && !cover.password &&
+                        (cover.hostname === 'biccam.com' || cover.hostname.endsWith('.biccam.com')) &&
+                        cover.pathname.startsWith('/comics/');
+                } catch (_) { return false; }
+            })
+        """.trimIndent()
         "xbookcn.app" -> """pick('a[href*="/book/"], article.reading-text, #search-books')"""
         else -> """pick('a[href^="/g/"], div.gallery')"""
     }

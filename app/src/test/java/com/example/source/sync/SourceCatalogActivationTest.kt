@@ -19,11 +19,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
-import java.security.KeyPairGenerator
-import java.security.Signature
 import java.util.UUID
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,40 +27,29 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-@OptIn(ExperimentalEncodingApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class SourceCatalogSignedActivationTest {
-    // Generated for this test JVM only. Production trusted keys are never used or copied.
+class SourceCatalogActivationTest {
     private val verifier = SourceCatalogVerifier(
-        mapOf(KEY_ID to fixtureKey.public), decodeSources = ManagedSourceCatalogDecoder::decode
+        decodeSources = ManagedSourceCatalogDecoder::decode
     )
     private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private fun sources(catalog: String = ".catalog-v1 a[href]", reader: String = "#reader-v1") =
         """[{"id":"sudugu","kind":"novel","title":"速读谷","publicHtml":{"catalog":"$catalog","reader":"$reader"}},{"id":"fixture","kind":"comic","title":"合成"}]"""
 
-    private fun envelope(revision: Int, members: String = sources(), engine: Int = 1): ByteArray {
+    private fun document(revision: Int, members: String = sources(), engine: Int = 1): ByteArray {
         val payload = """{"schema":1,"channel":"stable","revision":$revision,"minEngine":$engine,"maxEngine":$engine,"sources":$members}"""
             .toByteArray(Charsets.UTF_8)
-        val signature = Signature.getInstance("SHA256withRSA").run {
-            initSign(fixtureKey.private)
-            update("CIALLO-SOURCES-V1\n".toByteArray(Charsets.US_ASCII))
-            update(payload)
-            sign()
-        }
-        val payloadText = Base64.Default.encode(payload)
-        val signatureText = Base64.Default.encode(signature)
-        return """{"format":1,"keyId":"$KEY_ID","payload":"$payloadText","signature":"$signatureText"}"""
-            .toByteArray(Charsets.UTF_8)
+        return payload
     }
 
     private fun fixtureFile() = File(context.noBackupFilesDir, "fixture-catalog-" + UUID.randomUUID())
 
-    @Test fun trustedEnvelopeMustStillPassRealSourceSchemaBeforeExistingStateCanBeReplaced() {
+    @Test fun plainCatalogMustPassRealSourceSchemaBeforeExistingStateCanBeReplaced() {
         val file = fixtureFile()
         try {
             val store = SourceCatalogStore(AndroidSourceCatalogStorage(file), verifier)
-            assertTrue(store.install(envelope(1)).changed)
+            assertTrue(store.install(document(1)).changed)
             val original = file.readBytes()
             val forbidden = listOf(
                 "duplicate ID" to """[{"id":"sudugu","kind":"novel","title":"A"},{"id":"sudugu","kind":"novel","title":"B"}]""",
@@ -85,14 +70,14 @@ class SourceCatalogSignedActivationTest {
             )
             forbidden.forEach { (label, contents) ->
                 val failure = assertThrows(label, SourceCatalogRejected::class.java) {
-                    store.install(envelope(2, contents))
+                    store.install(document(2, contents))
                 }
                 assertEquals(label, SourceCatalogRejectReason.INVALID_SOURCES, failure.reason)
                 assertArrayEquals(label, original, file.readBytes())
                 assertEquals(label, 1, SourceCatalogStore(AndroidSourceCatalogStorage(file), verifier).current()?.revision)
             }
             val incompatible = assertThrows(SourceCatalogRejected::class.java) {
-                store.install(envelope(3, engine = 2))
+                store.install(document(3, engine = 2))
             }
             assertEquals(SourceCatalogRejectReason.INCOMPATIBLE, incompatible.reason)
             assertArrayEquals(original, file.readBytes())
@@ -129,10 +114,10 @@ class SourceCatalogSignedActivationTest {
 
             fun reopened() = SourceCatalogStore(AndroidSourceCatalogStorage(file), verifier)
             val store = reopened()
-            val first = store.install(envelope(1)).catalog
+            val first = store.install(document(1)).catalog
             ManagedSourceCatalogRegistry.install(first.sources)
             assertEquals("#reader-v1", ManagedSourceCatalogRegistry.currentPublicHtml(source.id)?.reader)
-            val changed = store.install(envelope(2, sources(reader = "#reader-v2")))
+            val changed = store.install(document(2, sources(reader = "#reader-v2")))
             assertTrue(changed.changed)
             ManagedSourceCatalogRegistry.install(changed.catalog.sources)
             assertEquals("#reader-v2", ManagedSourceCatalogRegistry.currentPublicHtml(source.id)?.reader)
@@ -144,7 +129,7 @@ class SourceCatalogSignedActivationTest {
             assertEquals(before, sourceManager.allSources.value.map { it.id })
             assertEquals(originalSettings, prefs.getSourceStates())
             assertEquals(importedRaw, prefs.getCustomSourceJsons()[custom.id])
-            assertFalse(reopened().install(envelope(2, sources(reader = "#reader-v2"))).changed)
+            assertFalse(reopened().install(document(2, sources(reader = "#reader-v2"))).changed)
 
             // Simulate uncommitted bytes left after a process interruption on platform AtomicFile.
             AtomicFile(file).startWrite().use { torn ->
@@ -170,7 +155,7 @@ class SourceCatalogSignedActivationTest {
     }
 
 
-    @Test fun twoSignedRevisionsChangeThreeExistingNovelParsersWithoutReinstallingApp() = runTest {
+    @Test fun twoPlainRevisionsChangeThreeExistingNovelParsersWithoutReinstallingApp() = runTest {
         data class Scenario(val site: WebNovelSite, val book: String, val chapter: String)
         val cases = listOf(
             Scenario(WebNovelSite.SUDUGU, "/100/", "/100/200.html"),
@@ -206,7 +191,7 @@ class SourceCatalogSignedActivationTest {
             }
             val layouts = listOf("first" to "Old", "second" to "New")
             layouts.forEachIndexed { step, (layout, expected) ->
-                val result = store.install(envelope(step + 1, rules(layout)))
+                val result = store.install(document(step + 1, rules(layout)))
                 assertTrue(result.changed)
                 assertEquals(3, result.catalog.sources.appliedRuleCount)
                 ManagedSourceCatalogRegistry.install(result.catalog.sources)
@@ -219,17 +204,13 @@ class SourceCatalogSignedActivationTest {
                     assertEquals("$expected fixture paragraph.", content)
                 }
             }
-            assertFalse(store.install(envelope(2, rules("second"))).changed)
+            assertFalse(store.install(document(2, rules("second"))).changed)
             val error = assertThrows(SourceCatalogRejected::class.java) {
-                store.install(envelope(1, rules("first")))
+                store.install(document(1, rules("first")))
             }
             assertEquals(SourceCatalogRejectReason.ROLLBACK, error.reason)
         } finally {
             AtomicFile(file).delete()
         }
-    }
-    private companion object {
-        const val KEY_ID = "stable-rsa-2026-01"
-        val fixtureKey = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair()
     }
 }

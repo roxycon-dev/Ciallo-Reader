@@ -29,16 +29,28 @@ data class SourceCatalogInstall<T>(
  * Construct once for each file; call from an IO dispatcher. Store does not own app source
  * preferences. Source definitions must pass complete validation before either local write.
  *
- * File stores high-water revision + payload digest, then previous and current envelopes.
- * Both are independently re-verified on cold start, never imported back as unsigned data.
- * A corrupt/incompatible current envelope can fall back to the last known good previous
- * envelope without lowering the revision that future network installs must exceed.
+ * File stores high-water revision + payload digest, then previous and current documents.
+ * Both are independently re-verified on cold start, without reading the separate legacy channel.
+ * A corrupt/incompatible current document can fall back to the last known good previous
+ * document without lowering the revision that future network installs must exceed.
  */
 class SourceCatalogStore<T>(
     private val storage: SourceCatalogStorage,
-    private val verifier: SourceCatalogVerifier<T>
+    private val verifier: SourceCatalogVerifier<T>,
+    private val preservesIdentities: (previous: T, candidate: T) -> Boolean = { _, _ -> true },
 ) {
     private val lock = Any()
+    private var permitsFallback: (older: T, candidate: T) -> Boolean = { _, _ -> true }
+
+    /** A release that withdraws permission must not persist a frame that can restore it. */
+    internal constructor(
+        storage: SourceCatalogStorage,
+        verifier: SourceCatalogVerifier<T>,
+        preservesIdentities: (previous: T, candidate: T) -> Boolean,
+        permitsFallback: (older: T, candidate: T) -> Boolean,
+    ) : this(storage, verifier, preservesIdentities) {
+        this.permitsFallback = permitsFallback
+    }
 
     fun current(): VerifiedSourceCatalog<T>? = synchronized(lock) {
         val state = try {
@@ -50,18 +62,18 @@ class SourceCatalogStore<T>(
         current(state) ?: previous(state)
     }
 
-    fun install(envelope: ByteArray): SourceCatalogInstall<T> =
-        checkNotNull(installIfRequested(envelope) { true })
+    fun install(document: ByteArray): SourceCatalogInstall<T> =
+        checkNotNull(installIfRequested(document) { true })
 
     /**
      * User cancellation can be evaluated after verifying the candidate and immediately
      * before the first persistent write. Once that write starts, finish atomically.
      */
-    fun installIfRequested(envelope: ByteArray, requested: () -> Boolean): SourceCatalogInstall<T>? =
+    fun installIfRequested(document: ByteArray, requested: () -> Boolean): SourceCatalogInstall<T>? =
         synchronized(lock) {
         if (!requested()) return@synchronized null
         // Verification and parsing are deliberately outside Android AtomicFile.startWrite().
-        val candidate = verifier.verify(envelope)
+        val candidate = verifier.verify(document)
         val state = readState()
         val nextDigest = candidate.payloadSha256Hex.hexToDigest()
         if (state != null) {
@@ -73,8 +85,11 @@ class SourceCatalogStore<T>(
             if (candidate.revision == state.revision && existing != null) {
                 return@synchronized SourceCatalogInstall(existing, false).takeIf { requested() }
             }
-            val fallback = (existing ?: previous(state))
-                ?.takeIf { it.revision < candidate.revision }
+            val knownGood = existing ?: previous(state)
+            if (knownGood != null && !preservesIdentities(knownGood.sources, candidate.sources)) {
+                reject(SourceCatalogRejectReason.INVALID_SOURCES)
+            }
+            val fallback = knownGood?.takeIf { it.revision < candidate.revision && permitsFallback(it.sources, candidate.sources) }
             if (!writeState(candidate, nextDigest, fallback, requested)) return@synchronized null
         } else {
             if (!writeState(candidate, nextDigest, null, requested)) return@synchronized null
@@ -91,7 +106,7 @@ class SourceCatalogStore<T>(
     private fun previous(state: State): VerifiedSourceCatalog<T>? =
         verifyCached(state.previous)?.takeIf { it.revision < state.revision }
 
-    private fun verifyCached(envelope: ByteArray?): VerifiedSourceCatalog<T>? = envelope?.let {
+    private fun verifyCached(document: ByteArray?): VerifiedSourceCatalog<T>? = document?.let {
         try { verifier.verify(it) } catch (_: SourceCatalogRejected) { null }
     }
 
@@ -130,8 +145,8 @@ class SourceCatalogStore<T>(
             data.writeInt(candidate.revision)
             data.write(digest)
             data.write(checkedHeader(candidate.revision, digest))
-            data.writeFrame(fallback?.envelope)
-            data.writeFrame(candidate.envelope)
+            data.writeFrame(fallback?.document)
+            data.writeFrame(candidate.document)
         }
         val bytes = wire.toByteArray()
         if (!requested()) return@storageCall false
@@ -172,7 +187,7 @@ class SourceCatalogStore<T>(
         fun DataInputStream.readFrame(missingAllowed: Boolean = false): ByteArray? {
             val count = readInt()
             if (missingAllowed && count == 0) return null
-            if (count !in 1..SourceCatalogLimits.ENVELOPE || count > available()) {
+            if (count !in 1..SourceCatalogLimits.PAYLOAD || count > available()) {
                 throw IOException("Invalid catalog frame length")
             }
             return ByteArray(count).also(::readFully)

@@ -88,9 +88,10 @@ class AiManhua extends ComicSource {
         if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.rows;
         const parse = body => {
             const json = JSON.parse(body);
-            if (json.code !== 1 || !Array.isArray(json.data) || !json.data.length) throw new Error("爱漫画未返回完整章节目录");
+            const chapterRows = json[this.__cialloRules?.catalogRowsKey || "data"];
+            if (json.code !== 1 || !Array.isArray(chapterRows) || !chapterRows.length) throw new Error("爱漫画未返回完整章节目录");
             const seen = new Set();
-            return json.data.map(item => {
+            return chapterRows.map(item => {
                 const path = String(item.link || "");
                 if (!new RegExp("^/" + id + "/[0-9]+\\.html$").test(path) || !item.name || seen.has(path))
                     throw new Error("爱漫画章节数据不完整");
@@ -115,14 +116,28 @@ class AiManhua extends ComicSource {
     parseList(html, path, page = 1) {
         const doc = new HtmlDocument(html);
         try {
-            const grid = doc.querySelector("main.shelf-main > .shelf-grid");
+            const rules = this.__cialloRules;
+            const gridClass = rules?.discoverGridClass;
+            const cardClass = rules?.discoverCardClass;
+            const main = doc.querySelector("main.shelf-main");
+            const listedGrids = gridClass && main ? main.children.filter(el => el.classNames.includes(gridClass)
+                && ["div", "section", "ul"].includes(el.localName) && el.attributes.hidden === undefined
+                && el.attributes["aria-hidden"] !== "true") : null;
+            if (gridClass && (!listedGrids || listedGrids.length !== 1))
+                throw new Error("Invalid AiManhua discovery list");
+            const grid = listedGrids ? listedGrids[0] : doc.querySelector("main.shelf-main > .shelf-grid");
             const title = doc.querySelector("main.shelf-main > h1")?.text.trim();
             const expected = {"/category":"漫画大全", "/custom/hot":"人气榜", "/custom/week":"周读榜", "/custom/update":"更新榜"};
             const tag = this.tagName(path);
             // A redirect to the home page or a detail's "you may also like" grid is not a result.
             if (grid && ((expected[path] && title !== expected[path]) || (tag && title !== tag)))
                 throw new Error("爱漫画返回了其他栏目，请重新选择");
-            const items = grid ? grid.querySelectorAll(".comic-card") : doc.querySelectorAll(".bookList_3 .item");
+            if (cardClass && !grid) throw new Error("Invalid AiManhua discovery card scope");
+            const items = grid && (gridClass || cardClass)
+                ? grid.children.filter(row => row.classNames.includes(cardClass || "comic-card") &&
+                    !row.classNames.some(name => /recommend|related|promot|featured|advert|(?:^|-)ads?(?:-|$)/i.test(name)) &&
+                    row.attributes.hidden === undefined && row.attributes["aria-hidden"] !== "true")
+                : grid ? grid.querySelectorAll(".comic-card") : doc.querySelectorAll(".bookList_3 .item");
             const comics = [], seen = new Set();
             for (const item of items) {
                 const link = item.querySelector("h3 a, p.title a");
@@ -142,7 +157,12 @@ class AiManhua extends ComicSource {
                     throw new Error("爱漫画未返回此栏目列表，请更新书源后重试");
             }
             let maxPage = page;
-            for (const a of doc.querySelectorAll('a[href*="/page/"]')) {
+            const pageClass = rules?.discoverPageLinkClass;
+            const paginationScope = rules?.discoverPaginationScopeClass;
+            const pageLinks = paginationScope
+                ? "main.shelf-main ." + paginationScope + " a" + (pageClass ? "." + pageClass : "") + '[href*="/page/"]'
+                : pageClass ? "main.shelf-main a." + pageClass + '[href*="/page/"]' : 'a[href*="/page/"]';
+            for (const a of doc.querySelectorAll(pageLinks)) {
                 const href = String(a.attributes.href || "").replace(/^https:\/\/(?:www\.alipaypay\.com|mh\.iqtao\.cn)/, "");
                 const match = href.match(/^(.*?)\/page\/(\d+)(?:[/?#]|$)/);
                 if (match && (match[1] === path || (tag && this.tagName(match[1]) === tag)))
@@ -255,7 +275,8 @@ class AiManhua extends ComicSource {
         const doc = new HtmlDocument(await this.page(this.baseUrl + "/"));
         try {
             const comics = [], seen = new Set();
-            for (const item of doc.querySelectorAll(".spot .slides a.feature[href]")) {
+            const editorClass = this.__cialloRules?.editorCardClass || "feature";
+            for (const item of doc.querySelectorAll(".spot .slides a." + editorClass + "[href]")) {
                 if (item.querySelector(".kicker")?.text.trim() !== "编辑推荐") continue;
                 const id = this.workLink(item.attributes.href);
                 const title = item.querySelector(".feature-caption h1, .feature-caption h2")?.text.trim();
@@ -290,7 +311,10 @@ class AiManhua extends ComicSource {
         const doc = new HtmlDocument(await this.page(this.baseUrl + "/category"));
         try {
             const rows = [], seen = new Set();
-            for (const a of doc.querySelectorAll(".genre-filter a[href]")) {
+            const categoryClass = this.__cialloRules?.discoverCategoryLinkClass;
+            const scopeClass = this.__cialloRules?.discoverCategoryScopeClass;
+            const scope = scopeClass ? "main.shelf-main ." + scopeClass : ".genre-filter";
+            for (const a of doc.querySelectorAll(scope + " a" + (categoryClass ? "." + categoryClass : "") + "[href]")) {
                 const label = a.text.trim(), tag = this.tagName(a.attributes.href);
                 if (!tag || label !== tag || seen.has(tag)) continue;
                 seen.add(tag);
@@ -343,6 +367,17 @@ class AiManhua extends ComicSource {
             "http://manga.iqtao.cn/").replace(/\?w=1080$/, "");
     }
 
+    detailBlock(intro, field, fallback) {
+        const token = this.__cialloRules?.[field];
+        if (!token) return intro.querySelector(fallback);
+        const blocks = intro.querySelectorAll("." + token).filter(node =>
+            node.attributes.hidden === undefined && node.attributes["aria-hidden"] !== "true" &&
+            !node.classNames.some(name => this.recommendationClass(name)));
+        if (blocks.length !== 1 || !["p", "div", "section", "span"].includes(blocks[0].localName))
+            throw new Error("爱漫画详情元数据结构已变化，请更新书源");
+        return blocks[0];
+    }
+
     parseMetadata(html, book) {
         const doc = new HtmlDocument(html);
         try {
@@ -354,13 +389,14 @@ class AiManhua extends ComicSource {
             const img = intro ? intro.querySelector(".work-cover img") : doc.querySelector("img[title]");
             const cover = img ? this.imageUrl(img.attributes["data-src"] || img.attributes.src) : "";
             if (intro) {
-                const credits = intro.querySelector(".credits");
+                const credits = this.detailBlock(intro, "detailCreditsClass", ".credits");
                 const status = credits?.querySelector("span")?.text.trim() || null;
                 const updateTime = credits?.querySelector("time")?.text.trim() || null;
                 let author = credits?.text.trim() || "";
                 for (const field of [updateTime, status]) if (field && author.endsWith(field)) author = author.slice(0, -field.length).trim();
                 const tags = intro.querySelectorAll('.work-type a[href*="/category/tags/"]').map(a => a.text.trim()).filter(Boolean);
-                return {id:book, title, cover, author, status, updateTime, tags, description:intro.querySelector(".synopsis")?.text.trim() || ""};
+                const synopsis = this.detailBlock(intro, "detailDescriptionClass", ".synopsis");
+                return {id:book, title, cover, author, status, updateTime, tags, description:synopsis?.text.trim() || ""};
             }
             const spans = doc.querySelectorAll(".info > p > span").map(node => node.text.trim());
             const field = pattern => { const text = spans.find(value => pattern.test(value)); return text ? text.replace(pattern, "").trim() : null; };
@@ -383,9 +419,11 @@ class AiManhua extends ComicSource {
     parseImages(html, expected) {
         const doc = new HtmlDocument(html);
         try {
-            const images = doc.querySelectorAll("#comicContain img").map(img => this.readerImageUrl(img.attributes["data-src"] || img.attributes["data-original"] || img.attributes.src));
+            const rowClass = this.__cialloRules?.readerRowClass;
+            const imageSelector = rowClass ? "#comicContain ." + rowClass + " img, #comicContain img." + rowClass : "#comicContain img";
+            const images = doc.querySelectorAll(imageSelector).map(img => this.readerImageUrl(img.attributes["data-src"] || img.attributes["data-original"] || img.attributes.src));
             if (!images.length) throw new Error("爱漫画未提供正文图片");
-            const modern = doc.querySelectorAll("#comicContain .comic-page");
+            const modern = doc.querySelectorAll("#comicContain ." + (rowClass || "comic-page"));
             const key = html.match(/const\s+XOR_KEY\s*=\s*(0x[0-9a-f]+|[0-9]+)/i);
             const shift = html.match(/const\s+SHIFT_VALUE\s*=\s*([0-9]+)/);
             if (modern.length && key && shift) {

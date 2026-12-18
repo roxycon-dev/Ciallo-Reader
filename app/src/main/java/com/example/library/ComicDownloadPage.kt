@@ -12,7 +12,14 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
 
-/** One resume slot. A URL stamp identifies a request, not a complete, readable image. */
+internal fun comicDownloadPageIdentity(url: String, sourceRevision: String?): String {
+    // Keep legacy stamps for sources without a repo-specific revision and qualify the
+    // stamp before the cache hit, not only after resolving or fetching the page.
+    val input = if (sourceRevision == null) url else "ciallo-source-image-v1\u0000$sourceRevision\u0000$url"
+    return com.example.download.downloadSha256(input.toByteArray(Charsets.UTF_8))
+}
+
+/** One resume slot. A source-qualified URL stamp is not a complete, readable image. */
 internal class ComicDownloadPage(
     private val directory: File,
     private val prefix: String,

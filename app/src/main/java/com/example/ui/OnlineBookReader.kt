@@ -11,6 +11,9 @@ import com.example.library.OnlineNovelPage
 import com.example.source.ComicChapter
 import com.example.source.NovelChapterBlock
 import com.example.source.SearchBook
+import com.example.source.SourceWebsiteAction
+import com.example.source.impl.AliceSwOfficialMetadata
+import com.example.ui.source.openSourceWebsiteAction
 import com.example.ui.pageturn.PageTurnType
 import com.example.ui.reader.*
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +39,21 @@ private val fanqieOfficialChapter = Regex("https://fanqienovel\\.com/reader/[0-9
 /** A direct handoff to the publisher, never to the optional chapter transport. */
 internal fun officialNovelFailureLink(sourceId: String, chapterId: String): String? =
     chapterId.takeIf { sourceId == "fanqie" && fanqieOfficialChapter.matches(it) }
+
+/** A manual website action belongs to the current failed book and chapter only. */
+internal fun aliceNovelWebsiteFailureAction(
+    work: SearchBook?,
+    chapter: ComicChapter?,
+    state: OnlineNovelChapterState,
+): SourceWebsiteAction? {
+    val failure = state.websiteFailure ?: return null
+    val requested = state.requested ?: return null
+    if (work?.sourceId != "alicesw" || work.id != failure.bookId ||
+        chapter == null || chapter.external || requested.external || requested.id != chapter.id ||
+        state.loading || state.error.isNullOrBlank()
+    ) return null
+    return failure.action.takeIf { AliceSwOfficialMetadata.isBrowserDestination(it.officialHttpsUrl) }
+}
 
 /** Share the complete local reader without creating temporary rows in the library. */
 @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
@@ -155,6 +173,7 @@ internal fun OnlineBookReader(
         else -> null
     }
     val showOfficialAction = error != null && !selected.external
+    val aliceWebsiteAction = if (showOfficialAction) aliceNovelWebsiteFailureAction(work, selected, state) else null
     val fanqieOfficial = fanqieOfficialReaderUrl(work.sourceId, selected.id, showOfficialAction)
     var openOfficialReader by remember(fanqieOfficial) { mutableStateOf(false) }
     if (openOfficialReader) {
@@ -173,12 +192,13 @@ internal fun OnlineBookReader(
             onRetryLoad = { if (selected.external) openExternal(selected) else load(selected) },
             onOpenOfficialChapter = when {
                 fanqieOfficial != null -> ({ openOfficialReader = true })
+                aliceWebsiteAction != null -> ({ openSourceWebsiteAction(context, aliceWebsiteAction) })
                 showOfficialAction -> officialNovelFailureLink(work.sourceId, selected.id)?.let { chapterUrl ->
                     { openExternal(selected.copy(externalUrl = chapterUrl)) }
                 }
                 else -> null
             },
-            onOpenOfficialChapterLabel = "在番茄官网打开",
+            onOpenOfficialChapterLabel = aliceWebsiteAction?.label ?: "在番茄官网打开",
             onReturnToLoaded = if (error == null) null else ({
                 val index = keys.indexOf(state.page?.chapter?.id)
                 if (index >= 0) current = index

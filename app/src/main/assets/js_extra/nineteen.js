@@ -68,7 +68,7 @@ class Nineteen extends ComicSource {
         return url ? this.abs(url) : "";
     }
 
-    parseCards(html, page) {
+    parseCards(html, page, discoverPath = null) {
         const doc = new HtmlDocument(html);
         try {
             const comics = [], seen = new Set();
@@ -77,7 +77,8 @@ class Nineteen extends ComicSource {
                 return match ? this.abs(match[1]) : "";
             };
             // 新模板（2026-11）：ul.comic-sort > li.comic-item > a[href=/comic/N]
-            for (const item of doc.querySelectorAll(".comic-item")) {
+            const rowClass = discoverPath ? this.__cialloRules?.discoverCardClass : this.__cialloRules?.searchCardClass;
+            for (const item of doc.querySelectorAll(rowClass ? ".comic-sort > li." + rowClass : ".comic-item")) {
                 const link = item.querySelector("a[href]");
                 const href = link ? (link.attributes.href || "") : "";
                 const id = canonical(href);
@@ -92,7 +93,7 @@ class Nineteen extends ComicSource {
                     latestChapter: latest ? latest.text.trim() : null, tags: []}));
             }
             // 旧模板兜底：.common-comic-item
-            if (!comics.length) {
+            if (!comics.length && !rowClass) {
                 for (const item of doc.querySelectorAll(".common-comic-item")) {
                     const title = item.querySelector(".comic__title a"), image = item.querySelector("img");
                     const id = title && canonical(title.attributes.href);
@@ -106,7 +107,7 @@ class Nineteen extends ComicSource {
                 }
             }
             if (!comics.length) {
-                const malformed = doc.querySelector(".comic-item, .common-comic-item");
+                const malformed = doc.querySelector(rowClass ? ".comic-sort > li." + rowClass : ".comic-item, .common-comic-item");
                 const list = doc.querySelector(".comic-sort, .comic-list");
                 const emptyList = doc.querySelector(".empty-results, .no-data, .no-result") || (list && !list.text.trim());
                 const explicit = /(?:没有找到|未找到|暂无|沒有找到|暫無)(?:相关|匹配|符合条件的|符合條件的|相關)?(?:作品|漫画|漫畫|数据|结果|結果)/.test(html);
@@ -114,9 +115,24 @@ class Nineteen extends ComicSource {
                     throw new Error("19漫画未返回有效列表，请更新书源后重试");
             }
             let maxPage = page;
-            for (const link of doc.querySelectorAll("a[href]")) {
-                const match = (link.attributes.href || "").match(/(?:[?&]page=|\/page\/)(\d+)/);
-                if (match) maxPage = Math.max(maxPage, Number(match[1]));
+            const pageClass = discoverPath && this.__cialloRules?.discoverPageLinkClass;
+            for (const link of doc.querySelectorAll(pageClass ? "a." + pageClass + "[href]" : "a[href]")) {
+                const href = String(link.attributes.href || "").replace(/^https:\/\/(?:m|www)\.sxchex\.com(?=\/)/, "");
+                let match;
+                if (discoverPath && this.__cialloRules?.discoverRequireOwnPagePath === "true") {
+                    const linkWithoutFragment = href.split("#", 1)[0];
+                    const queryAt = linkWithoutFragment.indexOf("?");
+                    const route = queryAt < 0 ? linkWithoutFragment : linkWithoutFragment.slice(0, queryAt);
+                    if (route === discoverPath) {
+                        match = queryAt < 0 ? null : linkWithoutFragment.slice(queryAt + 1).match(/(?:^|&)page=(\d+)(?=&|$)/);
+                    } else if (route.startsWith(discoverPath + "/page/")) {
+                        match = route.slice(discoverPath.length).match(/^\/page\/(\d+)\/?$/);
+                    }
+                } else {
+                    if (pageClass && !(href.startsWith(discoverPath + "/page/") || href.startsWith(discoverPath + "?page="))) continue;
+                    match = href.match(/(?:[?&]page=|\/page\/)(\d+)/);
+                }
+                if (match && Number(match[1]) <= 10000) maxPage = Math.max(maxPage, Number(match[1]));
             }
             return {comics, maxPage};
         } finally { doc.dispose(); }
@@ -135,7 +151,7 @@ class Nineteen extends ComicSource {
     explore = [
         {title:"最新更新", type:"multiPageComicList", load:async page => {
             page = Math.max(1, Number(page) || 1);
-            return this.parseCards(await this.page("/custom/update?page=" + page), page);
+            return this.parseCards(await this.page("/custom/update?page=" + page), page, "/custom/update");
         }},
         {title:"热门", type:"multiPageComicList", load:page => this.browse("/category/order/hits", [], page)},
         {title:"完结", type:"multiPageComicList", load:page => this.browse("/category/finish/2/order/hits", [], page)}
@@ -148,7 +164,11 @@ class Nineteen extends ComicSource {
                 const rows = [], seen = new Set();
                 // The site's mobile blocks can be reordered. Use the URL field, not
                 // the display position, and keep distinct same-label IDs intact.
-                for (const link of doc.querySelectorAll(".sort-class-container a[href], .cate-col a[href]")) {
+                const categoryClass = this.__cialloRules?.discoverCategoryLinkClass;
+                const categorySelector = categoryClass
+                    ? ".sort-class-container a." + categoryClass + "[href], .cate-col a." + categoryClass + "[href]"
+                    : ".sort-class-container a[href], .cate-col a[href]";
+                for (const link of doc.querySelectorAll(categorySelector)) {
                     const route = String(link.attributes.href || "").replace(/^https:\/\/(?:m|www)\.sxchex\.com/, "").replace(/\/$/, "");
                     const label = link.text.trim();
                     const match = route.match(/^\/category\/(list|tags|city)\/\d+$/);
@@ -177,7 +197,7 @@ class Nineteen extends ComicSource {
         if (options[0]) filters.finish = options[0];
         if (options[1]) filters.order = options[1];
         const path = "/category" + Object.entries(filters).map(([key,value]) => "/" + key + "/" + encodeURIComponent(value)).join("");
-        return this.parseCards(await this.page(path + "/page/" + page), page);
+        return this.parseCards(await this.page(path + "/page/" + page), page, path);
     }
 
     categoryComics = {
@@ -192,10 +212,11 @@ class Nineteen extends ComicSource {
         const cached = this.catalogs[id];
         if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.rows;
         const data = JSON.parse(await this.page("/api/comic/chapter?mid=" + id));
-        if (data.code !== 1 || !Array.isArray(data.data) || !data.data.length)
+        const chapterRows = data[this.__cialloRules?.catalogRowsKey || "data"];
+        if (data.code !== 1 || !Array.isArray(chapterRows) || !chapterRows.length)
             throw new Error("19漫画未返回完整章节目录");
         const seen = new Set();
-        const rows = data.data.map(item => {
+        const rows = chapterRows.map(item => {
             const path = String(item.link || "");
             if (!/^\/chapter\/\d+$/.test(path) || !item.name || seen.has(path))
                 throw new Error("19漫画章节目录数据不完整");
@@ -207,21 +228,37 @@ class Nineteen extends ComicSource {
         return rows;
     }
 
+    detailBlock(doc, field) {
+        const token = this.__cialloRules?.[field];
+        if (!token) return null;
+        const nodes = doc.querySelectorAll(".comic-detail ." + token).filter(node =>
+            node.attributes.hidden === undefined && node.attributes["aria-hidden"] !== "true" &&
+            ["p","div","section","ul","a","span"].includes(node.localName));
+        if (nodes.length !== 1) throw new Error("19漫画详情元数据结构已变化，请更新书源");
+        return nodes[0];
+    }
+
     parseMetadata(html, book) {
         const doc = new HtmlDocument(html);
         try {
             // 新模板（2026-11）
-            let title = doc.querySelector(".comic-detail h1.name") || doc.querySelector("h1.name");
+            const heading = this.__cialloRules?.detailTitleClass || "name";
+            let title = doc.querySelector(".comic-detail h1." + heading) || doc.querySelector("h1." + heading);
             let cover = doc.querySelector(".comic-cover img");
-            let description = doc.querySelector(".comic-describe") || doc.querySelector("#js_desc_content");
-            const author = doc.querySelector(".comic-author .name");
-            let tags = doc.querySelectorAll('.comic-types a[href*="/category/tags/"]').map(n => n.text.trim()).filter(Boolean);
+            let description = this.detailBlock(doc, "detailDescriptionClass") ||
+                doc.querySelector(".comic-describe") || doc.querySelector("#js_desc_content");
+            const author = this.detailBlock(doc, "detailAuthorClass") || doc.querySelector(".comic-author .name");
+            const topicBlock = this.detailBlock(doc, "detailTagsClass");
+            let tags = topicBlock ? topicBlock.querySelectorAll("a[href]").filter(n =>
+                /^(?:https:\/\/(?:m|www)\.sxchex\.com)?\/category\/tags\/\d+\/?$/.test(String(n.attributes.href || "")) &&
+                n.attributes.hidden === undefined && n.attributes["aria-hidden"] !== "true").map(n => n.text.trim()).filter(Boolean)
+                : doc.querySelectorAll('.comic-types a[href*="/category/tags/"]').map(n => n.text.trim()).filter(Boolean);
             // 旧模板兜底
             if (!title) {
                 title = doc.querySelector(".de-info__box .j-comic-title");
                 cover = cover || doc.querySelector(".de-info__cover img");
                 description = description || doc.querySelector(".comic-intro .intro-total") || doc.querySelector(".comic-intro .intro");
-                if (!tags.length) tags = doc.querySelectorAll('.comic-status a[href*="/category/tags/"]').map(n => n.text.trim()).filter(Boolean);
+                if (!topicBlock && !tags.length) tags = doc.querySelectorAll('.comic-status a[href*="/category/tags/"]').map(n => n.text.trim()).filter(Boolean);
             }
             if (!title || !title.text.trim()) throw new Error("19漫画作品已下架或详情页面无效");
             const descText = (description ? description.text.trim() : "").replace(/(全文|收起)$/, "").trim();
@@ -244,7 +281,7 @@ class Nineteen extends ComicSource {
             try {
                 const counter = doc.querySelector(".page-index__btn .count");
                 const expected = counter ? Number(counter.text.trim()) : 0;
-                const pages = doc.querySelectorAll(".rd-article-wr .rd-article__pic");
+                const pages = doc.querySelectorAll(".rd-article-wr ." + (this.__cialloRules?.readerRowClass || "rd-article__pic"));
                 if (!Number.isInteger(expected) || expected <= 0 || pages.length !== expected)
                     throw new Error("19漫画章节图片不完整：" + pages.length + "/" + expected);
                 const seen = new Set();

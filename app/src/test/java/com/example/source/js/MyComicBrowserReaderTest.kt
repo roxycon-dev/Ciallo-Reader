@@ -81,6 +81,19 @@ class MyComicBrowserReaderTest {
         assertEquals(502, JSONObject(MyComicBrowserReader.response(url, "Advertisement", "<html>unrelated</html>", 200)).getInt("status"))
     }
 
+    @Test fun brandedDenialPagesNeverBecomeReadResults() {
+        val url = "https://mycomic.com/cn/comics"
+        val html = "<html>MYCOMIC <a href='/cn/comics/fixture'>Recommendation</a><form>SITE_SECRET</form></html>"
+        for (title in listOf("MYCOMIC | Access Denied", "HTTP 403: Forbidden", "access denied - MYCOMIC")) {
+            val result = JSONObject(MyComicBrowserReader.response("$url?session=FIXTURE", title, html, 200))
+            assertEquals(title, 403, result.getInt("status"))
+            assertEquals(title, "", result.getString("body"))
+            assertEquals(title, url, result.getString("url"))
+        }
+        val legitimate = JSONObject(MyComicBrowserReader.response(url, "Forbidden Forest | MYCOMIC", html, 200))
+        assertEquals(200, legitimate.getInt("status"))
+    }
+
     @Test fun publicHtmlRoundTripsQuotedTitlesAndChapterAttributes() {
         val html = "<html><title>MYCOMIC \"作品\"</title><img class=\"page\" data-src=\"https://biccam.com/chapters/1.jpg\"></html>"
         val response = JSONObject(MyComicBrowserReader.response("https://mycomic.com/cn/comics/1/1", "MYCOMIC", html, 200))

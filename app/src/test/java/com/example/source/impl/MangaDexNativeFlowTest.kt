@@ -20,20 +20,31 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MangaDexNativeFlowTest {
-    private data class Reply(val body: String, val code: Int = 200, val type: String? = null)
+    private data class Reply(
+        val body: String,
+        val code: Int = 200,
+        val type: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+    )
     private val requests = CopyOnWriteArrayList<Request>()
 
-    private fun source(reply: (Request) -> Reply): MangaDexSource {
+    private fun source(
+        managedRoutes: () -> ManagedMangaDexRoutes? = { null },
+        reply: (Request) -> Reply,
+    ): MangaDexSource {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
             val response = reply(request)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(response.code).message("fixture")
-                .apply { response.type?.let { header("Content-Type", it) } }
+                .apply {
+                    response.type?.let { header("Content-Type", it) }
+                    response.headers.forEach { (name, value) -> header(name, value) }
+                }
                 .body(response.body.toResponseBody()).build()
         }.build()
-        return MangaDexSource(http)
+        return MangaDexSource(http, managedRoutes = managedRoutes)
     }
 
     private val book = """{"id":"work","attributes":{"title":{"en":"Studio"},"altTitles":[{},{"zh":"画室"}]},"relationships":[{"type":"author","attributes":{"name":"A"}}]}"""
@@ -69,7 +80,7 @@ class MangaDexNativeFlowTest {
                 else -> throw AssertionError("Unexpected route: $url")
             }
         }
-        val src = source(responder)
+        val src = source(reply = responder)
         assertTrue(src.capabilities.supportDownload)
         assertTrue(src.getDownloadInfo("mdapi:work") is SourceResult.Error)
         val work = src.search("画室").getOrNull()!!.single()
@@ -84,10 +95,50 @@ class MangaDexNativeFlowTest {
         assertEquals("https://publisher.example/episode/2", chapters.single { it.external }.externalUrl)
         val pages = src.getChapterImages(hosted.id).getOrNull()!!
         assertEquals(listOf("https://images.example/data/abc/01.png", "https://images.example/data/abc/02.png"), pages)
-        val restarted = source(responder)
+        val restarted = source(reply = responder)
         assertEquals(pages, restarted.getChapterImages(hosted.id).getOrNull())
         assertEquals(src.getChapterImageHeaders(hosted.id, pages), restarted.getChapterImageHeaders(hosted.id, pages))
         assertFalse(requests.any { it.url.host == "publisher.example" })
+    }
+
+    @Test fun oneInstanceUsesPatchedSearchDetailCatalogAndPagesWithoutChangingStoredIds() = runBlocking {
+        var managed: ManagedMangaDexRoutes? = null
+        val responder: (Request) -> Reply = { request ->
+            val url = request.url
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("Cookie"))
+            if (url.encodedPath.startsWith("/v2/")) assertEquals("api.mangadex.org", url.host)
+            when (url.encodedPath) {
+                "/manga" -> Reply("{}", 404)
+                "/v2/work" -> {
+                    assertEquals("literal + & query", url.queryParameter("text"))
+                    assertEquals("7", url.queryParameter("limit"))
+                    assertEquals(listOf("safe", "suggestive"), url.queryParameterValues("contentRating[]"))
+                    Reply("""{"data":[$book]}""")
+                }
+                "/v2/work/work" -> Reply("""{"data":$book}""")
+                "/v2/work/work/chapters" -> Reply("""{"data":[${chapter("ep", 1, """"pages":2""")}],"total":1}""")
+                "/v2/read/ep" -> Reply(manifest)
+                "/data/abc/01.png" -> Reply("fixture", 206, "image/png")
+                else -> throw AssertionError("Unexpected route: $url")
+            }
+        }
+        val src = source({ managed }, responder)
+        assertTrue(src.search("literal + & query") is SourceResult.Error)
+        managed = com.example.source.sync.ManagedNativeComic.decode("mangadex", mapOf(
+            "searchPath" to "/v2/work", "searchKey" to "text", "searchLimit" to "7",
+            "detailPath" to "/v2/work/{id}", "catalogPath" to "/v2/work/{id}/chapters",
+            "pagesPath" to "/v2/read/{id}",
+        )).mangaDexRoutes
+        val work = src.search("literal + & query").getOrNull()!!.single()
+        assertEquals("mdapi:work", work.id)
+        assertEquals(work.id, src.getDetail(work.id).getOrNull()!!.id)
+        val ep = src.getChapters(work.id).getOrNull()!!.single()
+        assertEquals("mdapich:work:ep:1.0", ep.id)
+        assertEquals(2, src.getChapterImages(ep.id).getOrNull()!!.size)
+        assertEquals(2, src.getChapterImages("mdapich:ep").getOrNull()!!.size)
+        managed = null
+        assertTrue(src.search("literal + & query") is SourceResult.Error)
     }
 
     @Test fun shortPagesFollowActualOffsetAndKeepRestartedVolumeNumbers() = runBlocking {
@@ -159,6 +210,40 @@ class MangaDexNativeFlowTest {
         }
         assertEquals(6, requests.count { it.url.encodedPath == "/chapter/id" })
         assertTrue(requests.none { it.url.host == "mangadex.live" })
+    }
+
+    @Test fun explicitOfficialChallengeOffersTheOriginalWebsiteAndNeverFollowsOrRetries() = runBlocking {
+        val work = "391b0423-d847-456f-aff0-8b0cfc03066b"
+        val chapter = "423e2eae-a7a2-4a8b-ac03-a8351462d71d"
+        val src = source { request ->
+            assertEquals("api.mangadex.org", request.url.host)
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("Pragma"))
+            Reply("", 302, "text/plain", mapOf("Location" to "https://mangadex.org/edge/challenge?return=ignored"))
+        }
+        fun action(result: SourceResult<*>): String? =
+            (((result as SourceResult.Error).exception as com.example.source.SourceException.NetworkError).websiteAction)?.officialHttpsUrl
+        assertEquals("https://mangadex.org/", action(src.search("Manga")))
+        assertEquals("https://mangadex.org/", action(src.discoverCatalog(true)))
+        assertEquals("https://mangadex.org/title/$work", action(src.getDetail("mdapi:$work")))
+        assertEquals("https://mangadex.org/title/$work", action(src.getChapters("mdapi:$work")))
+        assertEquals("https://mangadex.org/chapter/$chapter", action(src.getChapterImages("mdapich:$work:$chapter:1.0")))
+        assertEquals(listOf("/manga", "/manga/tag", "/manga/$work", "/manga/$work/feed", "/at-home/server/$chapter"),
+            requests.map { it.url.encodedPath })
+    }
+
+    @Test fun unrelatedRedirectsAndBareDenialsDoNotOfferVerificationOrRetry() = runBlocking {
+        for (reply in listOf(
+            Reply("", 302, headers = mapOf("Location" to "https://mangadex.org.evil.invalid/edge/challenge")),
+            Reply("", 302, headers = mapOf("Location" to "https://mangadex.org/somewhere")),
+            Reply("", 403),
+            Reply("", 429),
+        )) {
+            val failure = (source { reply }.search("query") as SourceResult.Error).exception as com.example.source.SourceException.NetworkError
+            assertNull(failure.websiteAction)
+        }
+        assertEquals(4, requests.size)
     }
 
     @Test fun searchDoesNotWaitOnAnOptionalMirrorOrRedirectSiteDenials() = runBlocking {

@@ -85,13 +85,15 @@ class Xipi extends ComicSource {
     search = {load: async (keyword, options, page) => {
         keyword = String(keyword).trim().replace("这个勇者是个金钱至上主义者", "这个勇者是金钱至上主义者");
         const data = await this.api("/v1/search?q=" + encodeURIComponent(keyword) + "&page=" + page + "&page_size=20");
-        if (!Array.isArray(data.data) || !Number.isInteger(data.total_pages)) throw new Error("嬉皮漫画搜索数据不完整");
+        const rows = data[this.__cialloRules?.searchRowsKey || "data"];
+        const totalPages = data[this.__cialloRules?.searchPageCountKey || "total_pages"];
+        if (!Array.isArray(rows) || !Number.isInteger(totalPages)) throw new Error("嬉皮漫画搜索数据不完整");
         const seen = new Set();
-        const comics = data.data.map(item => this.card(item)).filter(item => {
+        const comics = rows.map(item => this.card(item)).filter(item => {
             if (seen.has(item.id)) return false;
             seen.add(item.id); return true;
         });
-        return {comics, maxPage: Math.max(1, data.total_pages)};
+        return {comics, maxPage: Math.max(1, totalPages)};
     }};
 
     async browse(page, filters = {}) {
@@ -99,8 +101,10 @@ class Xipi extends ComicSource {
             .filter(([, value]) => value !== "" && value != null)
             .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&");
         const data = await this.api("/v1/mangas?" + query);
-        if (!Array.isArray(data.items) || !Number.isInteger(data.total_pages)) throw new Error("嬉皮漫画更新列表不完整");
-        return {comics: data.items.map(item => this.card(item, filters.status)), maxPage: Math.max(1, data.total_pages)};
+        const rows = data[this.__cialloRules?.discoverRowsKey || "items"];
+        const totalPages = data[this.__cialloRules?.discoverPageCountKey || "total_pages"];
+        if (!Array.isArray(rows) || !Number.isInteger(totalPages)) throw new Error("嬉皮漫画更新列表不完整");
+        return {comics: rows.map(item => this.card(item, filters.status)), maxPage: Math.max(1, totalPages)};
     }
 
     explore = [
@@ -122,7 +126,8 @@ class Xipi extends ComicSource {
             const doc = await this.browseHtml("/");
             try {
                 const seen = new Set(), rows = [];
-                for (const link of doc.querySelectorAll("a[href]")) {
+                const categoryClass = this.__cialloRules?.discoverCategoryLinkClass;
+                for (const link of doc.querySelectorAll(categoryClass ? "a." + categoryClass + "[href]" : "a[href]")) {
                     const route = link.attributes.href || "", label = link.text.trim();
                     const match = route.match(/^\/(category|genre)\/[a-z0-9-]+$/);
                     if (!match || !label || seen.has(route)) continue;
@@ -146,7 +151,12 @@ class Xipi extends ComicSource {
         if (cached && Date.now() - cached.at < 300000) return cached.value;
         const doc = await this.browseHtml(route);
         try {
-            const node = doc.querySelector("[data-category-id][data-genre-id]");
+            const filterClass = this.__cialloRules?.discoverFilterNodeClass;
+            const attributes = "[data-category-id][data-genre-id]";
+            const nodes = filterClass ? doc.querySelectorAll("." + filterClass + attributes).filter(candidate =>
+                candidate.attributes.hidden === undefined && candidate.attributes["aria-hidden"] !== "true") : null;
+            if (filterClass && (!nodes || nodes.length !== 1)) throw new Error("嬉皮漫画分类节点已变化，请刷新分类");
+            const node = nodes ? nodes[0] : doc.querySelector(attributes);
             const field = route.startsWith("/category/") ? "category" : "genre";
             const id = node && node.attributes["data-" + field + "-id"];
             if (!/^\d+$/.test(id || "")) throw new Error("嬉皮漫画分类编号缺失，请刷新分类");
@@ -173,21 +183,22 @@ class Xipi extends ComicSource {
         const load = page => this.api("/v1/manga/chapters?mid=" + mid + "&page=" + page + "&per_page=50&order=desc");
         const first = await load(1);
         const count = first.total_pages;
-        if (!Number.isInteger(count) || count < 1 || count > 512 || !Array.isArray(first.items))
+        const rowsKey = this.__cialloRules?.catalogRowsKey || "items";
+        if (!Number.isInteger(count) || count < 1 || count > 512 || !Array.isArray(first[rowsKey]))
             throw new Error("嬉皮漫画目录分页数据无效");
         if (first.page != null && Number(first.page) !== 1) throw new Error("嬉皮漫画目录分页数据无效");
-        const rows = [...first.items];
+        const rows = [...first[rowsKey]];
         for (let start = 2; start <= count; start += 3) {
             const requests = [];
             for (let page = start; page <= Math.min(start + 2, count); page++) requests.push(load(page));
             const batches = await Promise.all(requests);
             for (let i = 0; i < batches.length; i++) {
                 const batch = batches[i];
-                if (!Array.isArray(batch.items) || !batch.items.length || batch.total_pages !== count ||
+                if (!Array.isArray(batch[rowsKey]) || !batch[rowsKey].length || batch.total_pages !== count ||
                     (batch.page != null && Number(batch.page) !== start + i) ||
                     (batch.total != null && first.total != null && Number(batch.total) !== Number(first.total)))
                     throw new Error("嬉皮漫画目录已变化，请重试");
-                rows.push(...batch.items);
+                rows.push(...batch[rowsKey]);
             }
         }
         if (!rows.length || (Number.isInteger(first.total) && rows.length !== first.total)) throw new Error("嬉皮漫画章节目录不完整");
@@ -203,16 +214,30 @@ class Xipi extends ComicSource {
         return rows;
     }
 
+    detailField(data, ruleKey, fallback, accepts, empty) {
+        const field = this.__cialloRules?.[ruleKey];
+        const value = data[field || fallback];
+        if (!accepts(value)) {
+            if (field) throw new Error("嬉皮漫画详情元数据结构已变化，请更新书源");
+            return empty;
+        }
+        return value;
+    }
+
     metadata(mid, data) {
-        const author = (data.authors || []).map(item => String(item.name || "").trim()).filter(Boolean).join("、");
-        const tags = [...(data.categories || []), ...(data.genres || [])].map(item => item.name).filter(Boolean);
         // Search uses an encoded key with slug; the detail API returns a numeric ID.
         const identity = data.mid ?? data.id;
         if (identity != null && (/^\d+$/.test(String(identity))
             ? this.decode64(mid) !== "m:" + String(identity) : this.mid(identity) !== mid))
             throw new Error("嬉皮漫画返回了其他作品");
-        if (!String(data.title || "").trim()) throw new Error("嬉皮漫画详情数据不完整");
-        return {id:mid, title:String(data.title).trim(), description:data.description || "", author,
+        const title = data[this.__cialloRules?.detailTitleKey || "title"];
+        if (!String(title || "").trim()) throw new Error("嬉皮漫画详情数据不完整");
+        const list = (key, name) => this.detailField(data, key, name, Array.isArray, []);
+        const author = list("detailAuthorsKey", "authors").map(item => String(item?.name || "").trim()).filter(Boolean).join("、");
+        const tags = [...list("detailCategoriesKey", "categories"), ...list("detailGenresKey", "genres")]
+            .map(item => item?.name).filter(Boolean);
+        const description = this.detailField(data, "detailDescriptionKey", "description", value => typeof value === "string", "");
+        return {id:mid, title:String(title).trim(), description, author,
             cover:this.cover(data.vertical_image_url || data.cover_image_url), tags,
             status:{ongoing:"连载",completed:"完结",hiatus:"休刊"}[data.status] || null,
             updatedAt:data.updated_at || null, latestChapter:data.last_chapter ? data.last_chapter.title : null};
@@ -224,7 +249,7 @@ class Xipi extends ComicSource {
     }
 
     decodeImages(data) {
-        const encoded = data.images;
+        const encoded = data[this.__cialloRules?.pagesPayloadKey || "images"];
         if (typeof encoded !== "string" || !encoded.startsWith("qM9") || !encoded.endsWith("Z7"))
             throw new Error("嬉皮漫画图片列表格式已变化");
         const body = encoded.substring(3, encoded.length - 2);

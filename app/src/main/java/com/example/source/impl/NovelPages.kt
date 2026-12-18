@@ -30,9 +30,17 @@ internal fun HttpUrl.novelPageNumber(): Int? =
 /** Follow only contiguous subpages of the selected chapter. Never guess URLs or follow another book. */
 internal fun nextNovelPage(
     doc: Document, current: HttpUrl, first: HttpUrl, number: Int, selector: String? = null,
+): HttpUrl? = nextNovelPage(doc, current, first, number, selector, requireVisibleScope = false)
+
+internal fun nextNovelPage(
+    doc: Document, current: HttpUrl, first: HttpUrl, number: Int, selector: String?,
+    requireVisibleScope: Boolean,
 ): HttpUrl? {
-    val links = (selector?.let { doc.select(it).toList() }.orEmpty() +
-        doc.select("a[href]").filter { nextLabel.matches(it.text().trim()) }).distinct()
+    val scoped = selector?.let { doc.select(it).toList() }.orEmpty()
+    val links = if (requireVisibleScope) {
+        require(selector != null)
+        scoped.filter { managedNovelVisible(it) && nextLabel.matches(it.text().trim()) }
+    } else (scoped + doc.select("a[href]").filter { nextLabel.matches(it.text().trim()) }).distinct()
     val firstPath = first.encodedPath.replace(Regex("""_1(?=\.html?$)"""), "")
     val dir = firstPath.substringBeforeLast('/')
     var broken = false
@@ -64,5 +72,12 @@ internal fun nextNovelPage(
         // Several sites label the link to the first page of the next chapter “下一页”.
     }
     require(!expected && !broken) { "第 $number 页之后的分页链接不连续，请重试或查看源站" }
+    if (requireVisibleScope) {
+        // An actual continuation outside the rule means the rule needs repair. Detect it
+        // without issuing a request or silently exporting an incomplete chapter.
+        require(nextNovelPage(doc, current, first, number) == null) {
+            "The selected Sudugu next-page scope would omit a chapter page"
+        }
+    }
     return null
 }

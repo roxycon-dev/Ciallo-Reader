@@ -96,6 +96,7 @@ object ComicLocalImporter {
         concurrency: Int = 3,
         coverHeaders: (suspend (String) -> Map<String, String>)? = null,
         catalogIndex: Int? = null,
+        pageCacheRevision: String? = null,
     ): Result<Book> = withContext(Dispatchers.IO) {
         var comicDir: File? = null
         var pendingCover: File? = null
@@ -128,7 +129,7 @@ object ComicLocalImporter {
                 coroutineContext.ensureActive()
                 val url = imageUrls[index]
                 val stamp = File(chapterDir, "page_${index + 1}.url")
-                val identity = com.example.download.downloadSha256(url.toByteArray())
+                val identity = comicDownloadPageIdentity(url, pageCacheRevision)
                 val filePrefix = String.format("img_%04d.", index + 1)
                 val page = ComicDownloadPage(
                     chapterDir, filePrefix, stamp, identity,

@@ -10,8 +10,6 @@ import java.io.IOException
 import java.net.URI
 import javax.net.ssl.HttpsURLConnection
 
-private const val FANQIE_OFFICIAL_HOST = "fanqienovel.com"
-private val fanqieChapterPath = Regex("/reader/[0-9]{18,20}")
 private val fanqieAssetPath = Regex("[A-Za-z0-9_./-]+")
 private const val FANQIE_ASSET_LIMIT = 12 * 1024 * 1024
 
@@ -112,18 +110,16 @@ private fun loadFanqieStaticAsset(request: WebResourceRequest): WebResourceRespo
     }
 }
 
-internal fun fanqieOfficialReaderUrl(sourceId: String?, chapterId: String?, loadFailed: Boolean): String? =
-    chapterId?.takeIf { loadFailed && sourceId == "fanqie" && fanqieOfficialWebRequestAllowed(it, true) }
-
-internal fun fanqieOfficialWebRequestAllowed(target: String, mainFrame: Boolean): Boolean {
-    val uri = runCatching { URI(target) }.getOrNull() ?: return false
-    if (uri.scheme != "https" || uri.host != FANQIE_OFFICIAL_HOST || uri.rawUserInfo != null ||
-        uri.port !in setOf(-1, 443)) return false
-    return !mainFrame || fanqieChapterPath.matches(uri.rawPath.orEmpty()) && uri.rawQuery == null && uri.rawFragment == null
-}
-
 /** User-initiated official webpage only, not a native chapter or download substitute. */
 @Composable
 internal fun FanqieOfficialReader(url: String, onClose: () -> Unit) {
-    ConstrainedOfficialReader(url, tr("番茄小说原站"), ::fanqieOfficialWebRequestAllowed, onClose, ::loadFanqieStaticAsset)
+    val chapterUrl = fanqieBrowserChapterUrl(url) ?: return
+    ConstrainedOfficialReader(
+        url = chapterUrl,
+        label = tr("番茄小说原站"),
+        allowed = ::fanqieOfficialWebRequestAllowed,
+        onClose = onClose,
+        interceptStaticAsset = ::loadFanqieStaticAsset,
+        browserChapterUrl = chapterUrl,
+    )
 }

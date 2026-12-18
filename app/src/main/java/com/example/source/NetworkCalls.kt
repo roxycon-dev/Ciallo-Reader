@@ -44,6 +44,7 @@ internal object SharedHttpTransport {
             .connectionPool(pool)
             .dispatcher(dispatcher)
     )
+        .addInterceptor(com.example.source.sync.ManagedPublicTransfer.interceptor)
         // Outermost application interceptor: turn low-level transport failures into
         // messages that tell the reader which network-toolbox switch to try.
         .addInterceptor { chain ->

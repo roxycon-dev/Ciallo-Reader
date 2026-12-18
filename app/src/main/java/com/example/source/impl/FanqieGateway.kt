@@ -3,6 +3,8 @@ package com.example.source.impl
 import com.example.i18n.tr
 
 import com.example.source.*
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.Normalizer
@@ -16,7 +18,9 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 
 /** Anonymous public catalogues; chapter text is supplied by the named third-party API. */
-internal class FanqieGateway(private val http: OkHttpClient) {
+internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpClient? = null) {
+    private val managedHttp by lazy { ManagedNativeNovelTransport(setOf("novel.snssdk.com", "fanqienovel.com"), testClient) }
+    private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel("fanqie")
     private val notice = "搜索与目录来自番茄公开接口，书荒殿补充检索；正文由张老师API提供。接口可能缺章或停止服务，更新与覆盖以实际返回为准。"
     private companion object {
         /** Illustrations inside chapter bodies are relative paths; resolve them here. */
@@ -51,9 +55,9 @@ internal class FanqieGateway(private val http: OkHttpClient) {
             else -> null
         }
     }.orEmpty()
-    private fun book(data: JSONObject, index: Boolean = false): SearchBook {
+    private fun book(data: JSONObject, index: Boolean = false, rules: ManagedNativeNovel? = null): SearchBook {
         val bookId = id(text(data, if (index) "bookId" else "book_id"))
-        val title = Jsoup.parse(text(data, if (index) "bookTitle" else "title", "book_name")).text()
+        val title = Jsoup.parse(text(data, if (index) "bookTitle" else rules?.get("titleKey") ?: "title", "book_name")).text()
         require(title.isNotBlank() && !title.contains("***")) { tr("番茄未返回可用书名，作品可能已下架") }
         val intro = text(data, if (index) "bookIntro" else "abstract")
         val status = if (index) text(data, "bookStatus") else when (text(data, "creation_status")) {
@@ -84,23 +88,34 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         // A shared link or numeric ID can open works omitted from the current search index.
         val direct = Regex("^(?:https://fanqienovel\\.com/page/)?([0-9]{18,20})/?(?:\\?.*)?$").matchEntire(query)
         if (direct != null) return listOf(detail(direct.groupValues[1]))
+        val active = rules()
+        val rules = active?.forOperation("search", "title")
         val found = linkedMapOf<String, SearchBook>()
         var succeeded = false
         var failure: Exception? = null
         try {
             val url = "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/".toHttpUrl().newBuilder()
+                .useNativePath(rules, "searchPath")
                 .addQueryParameter("device_platform", "android").addQueryParameter("parent_enterfrom", "novel_channel_search.tab.")
                 .addQueryParameter("offset", "0").addQueryParameter("aid", "1967").addQueryParameter("q", query).build()
-            val items = json(url).getJSONObject("data").getJSONArray("ret_data")
+            val envelope = if (active == null) json(url) else managedHttp.json(url)
+            require(envelope.optInt("code", -1) in setOf(0, 200)) { "Source search unavailable" }
+            val items = envelope.getJSONObject("data").getJSONArray(rules?.get("searchListKey") ?: "ret_data")
             array(items).filter { it.optString("genre") == "0" }.forEach { item ->
-                runCatching { book(item) }.getOrNull()?.let { found[it.id] = it }
+                runCatching { book(item, rules = rules) }.getOrNull()?.let { found[it.id] = it }
             }
             succeeded = true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { failure = e }
+        // Repository profiles are confined to the first-party catalogue; a failure must not
+        // transfer the request, results, or user's keyword to an unrelated index.
+        if (active != null) {
+            if (!succeeded) throw requireNotNull(failure)
+            return found.values.toList()
+        }
         // An exact official result is already sufficient. An optional, slow index must not mask it.
         val target = normalizedTitle(query)
-        fun ordered() = found.values.sortedByDescending { normalizedTitle(it.title) == target }
+        fun ordered() = found.values.toList()
         if (target.isNotEmpty() && found.values.any { normalizedTitle(it.title) == target }) return ordered()
 
         try {
@@ -123,6 +138,22 @@ internal class FanqieGateway(private val http: OkHttpClient) {
         Normalizer.normalize(value, Normalizer.Form.NFKC).filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
     suspend fun detail(bookId: String): SearchBook {
         id(bookId)
+        val active = rules()
+        if (active != null) {
+            val url = BASE_URL.toHttpUrl().newBuilder().addPathSegments("page/$bookId").build()
+            val doc = managedHttp.html(url)
+            val title = (doc.managedValue(active, "detailTitle")
+                ?: doc.selectFirst("h1")?.text()).orEmpty()
+            require(title.isNotBlank() && !title.contains("***") && title.none { it.code in 0xe000..0xf8ff }) {
+                "Official Fanqie page did not return a plain-text book title"
+            }
+            val author = doc.managedValue(active, "detailAuthor").orEmpty()
+            val synopsis = doc.managedValue(active, "detailSynopsis")
+            val toc = chapters(bookId, active)
+            return SearchBook(bookId, "fanqie", title, author, format = "epub", language = "中文", description = synopsis,
+                novelInfo = NovelInfo(synopsis = synopsis, chapterCount = toc.size, latestChapter = toc.last().title,
+                    translation = "中文网文", notice = "书目与目录来自番茄公开页面；正文请在原站按权限阅读。"))
+        }
         // 书荒殿详情通常 <1s 且带分类/状态；张老师详情偶发挂起（2026-12 实测数次 40s+），作为兜底。
         val fromIndex = try {
             val url = "https://www.shuhuangdian.com/api/book".toHttpUrl().newBuilder().addQueryParameter("id", "fq$bookId").build()
@@ -136,22 +167,25 @@ internal class FanqieGateway(private val http: OkHttpClient) {
             array(data).firstOrNull { it.optString("book_id") == bookId }?.let { book(it) }
                 ?: error(tr("番茄详情接口未返回该作品"))
         }
-        val toc = chapters(bookId)
+        val toc = chapters(bookId, active)
         return result.copy(novelInfo = result.novelInfo?.copy(chapterCount = toc.size, latestChapter = toc.last().title))
     }
-    suspend fun chapters(bookId: String): List<ComicChapter> {
-        val url = "https://fanqienovel.com/api/reader/directory/detail".toHttpUrl().newBuilder().addQueryParameter("bookId", id(bookId)).build()
+    suspend fun chapters(bookId: String): List<ComicChapter> = chapters(bookId, rules())
+    private suspend fun chapters(bookId: String, active: ManagedNativeNovel?): List<ComicChapter> {
+        val rules = active?.forOperation("catalog", "chapterTitle")
+        val url = "https://fanqienovel.com/api/reader/directory/detail".toHttpUrl().newBuilder()
+            .useNativePath(rules, "catalogPath").addQueryParameter("bookId", id(bookId)).build()
         // This official endpoint has no code field, unlike the other gateways.
         val request = Request.Builder().url(url).header("Accept", "application/json").build()
-        val data = guestNovelIoRetry { http.newCall(request).executeCancellable().use { r ->
+        val data = if (active != null) managedHttp.json(url).getJSONObject("data") else guestNovelIoRetry { http.newCall(request).executeCancellable().use { r ->
             if (!r.isSuccessful) throw SourceException.NetworkError("番茄目录返回 HTTP ${r.code}")
             SourceResponse.jsonObject(r.readSourceText(6 * 1024 * 1024)).getJSONObject("data")
         } }
-        return parseChapters(data)
+        return parseChapters(data, rules)
     }
-    internal fun parseChapters(data: JSONObject): List<ComicChapter> {
+    internal fun parseChapters(data: JSONObject, rules: ManagedNativeNovel? = null): List<ComicChapter> {
         val expected = data.getJSONArray("allItemIds").let { a -> (0 until a.length()).map { id(a.getString(it)) } }
-        val volumes = data.getJSONArray("chapterListWithVolume")
+        val volumes = data.getJSONArray(rules?.get("catalogListKey") ?: "chapterListWithVolume")
         val rows = (0 until volumes.length()).flatMap { array(volumes.getJSONArray(it)) }
         require(expected.size in 1..30_000 && expected.distinct().size == expected.size && rows.map { it.optString("itemId") } == expected) { tr("番茄目录为空、重复或不完整") }
         return rows.mapIndexed { i, item ->
@@ -161,7 +195,7 @@ internal class FanqieGateway(private val http: OkHttpClient) {
                 !item.optBoolean("isPaidPublication") && !item.optBoolean("isPaidStory")) {
                 "此书含付费章节，不能免登录完整下载"
             }
-            val title = item.optString("title").trim()
+            val title = item.optString(rules?.get("chapterTitleKey") ?: "title").trim()
             require(title.isNotBlank()) { tr("番茄章节标题缺失") }
             ComicChapter("https://fanqienovel.com/reader/${id(item.getString("itemId"))}", title,
                 volume = item.optString("volume_name"), order = i.toFloat())
@@ -170,7 +204,11 @@ internal class FanqieGateway(private val http: OkHttpClient) {
     suspend fun parts(chapterUrl: String): List<NovelPart> {
         val url = chapterUrl.toHttpUrl()
         require(url.scheme == "https" && url.host == "fanqienovel.com" && url.username.isEmpty() && url.password.isEmpty() &&
-            Regex("^/reader/[0-9]{18,20}$").matches(url.encodedPath) && url.query == null && url.fragment == null) { "番茄章节地址无效" }
+            Regex("^/reader/[0-9]{18,20}$").matches(url.encodedPath) && url.port == 443 &&
+            url.query == null && url.fragment == null) { "番茄章节地址无效" }
+        if (rules() != null) {
+            throw SourceException.ParseError(tr("番茄当前未提供可验证的公开正文；请在番茄原站阅读"))
+        }
         val data = json(api("content", "item_id", id(url.pathSegments.last())))
         return parseParts(data)
     }

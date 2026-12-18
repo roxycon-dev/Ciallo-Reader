@@ -8,6 +8,7 @@ import com.example.discover.DiscoverNativeCategory
 import com.example.discover.DiscoverPage
 import com.example.discover.DiscoverQuery
 import com.example.source.SearchBook
+import com.example.source.sync.ManagedNativeNovel
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -40,11 +41,11 @@ internal object AliceSwDiscover {
     data class Route(val url: String, val json: Boolean, val ranked: Boolean)
 
     /** 分类目录 + 三个栏目；categoriesJson 解析失败时只保留栏目（站点改版不致发现页全空）。 */
-    fun catalog(categoriesJson: String?): DiscoverCatalog {
+    fun catalog(categoriesJson: String?, rules: ManagedNativeNovel? = null): DiscoverCatalog {
         val categories = mutableListOf<DiscoverNativeCategory>()
         if (!categoriesJson.isNullOrBlank()) {
             runCatching {
-                val arr = JSONObject(categoriesJson).optJSONArray("data") ?: return@runCatching
+                val arr = JSONObject(categoriesJson).optJSONArray(rules?.get("discoverCategoryListKey") ?: "data") ?: return@runCatching
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
                     val id = item.optInt("id", 0)
@@ -72,8 +73,14 @@ internal object AliceSwDiscover {
     /** 把维度/档位/分类翻译成站点地址；null 表示该维度确实没有数据。 */
     fun route(base: String, query: DiscoverQuery): Route? {
         query.cursor?.takeIf { it.isNotBlank() }?.let { url ->
-            val json = url.contains("/api/v1/")
-            return Route(url, json = json, ranked = !json)
+            val current = base.toHttpUrlOrNull()
+            val target = url.toHttpUrlOrNull()
+            if (current != null && target != null && target.isHttps && target.host == current.host &&
+                target.port == current.port && target.username.isEmpty() && target.password.isEmpty() &&
+                target.fragment == null && target.encodedPath in setOf("/search", "/api/v1/search", "/api/v1/books")) {
+                val json = target.encodedPath.startsWith("/api/v1/")
+                return Route(target.toString(), json = json, ranked = !json)
+            }
         }
         val categoryId = (listOfNotNull(query.categoryId) + query.categoryIds)
             .firstOrNull { it.startsWith(CATEGORY_PREFIX) }
@@ -94,14 +101,17 @@ internal object AliceSwDiscover {
     }
 
     /** JSON 列表条目（/api/v1/search 的 items 或 /api/v1/books 的 books 统一封装后的 data）。 */
-    fun entriesFromApi(data: JSONObject, sourceId: String, base: String, ranked: Boolean, offset: Int = 0): List<DiscoverEntry> {
-        val arr = data.optJSONArray("items") ?: data.optJSONArray("books") ?: return emptyList()
+    fun entriesFromApi(data: JSONObject, sourceId: String, base: String, ranked: Boolean, offset: Int = 0,
+        rules: ManagedNativeNovel? = null): List<DiscoverEntry> {
+        val arr = rules?.get("discoverListKey")?.let(data::optJSONArray) ?: data.optJSONArray("items") ?: data.optJSONArray("books") ?: return emptyList()
         val rows = mutableListOf<DiscoverEntry>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val parsed = AliceSwParser.bookFromApi(item, sourceId, base) ?: continue
             rows += DiscoverEntry(
-                book = parsed.book,
+                book = rules?.get("discoverTitleKey")?.let { key ->
+                    (item.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)?.let { parsed.book.copy(title = it) }
+                } ?: parsed.book,
                 updatedAt = epochOf(item.optString("updated_at")),
                 clicks = item.optLong("view_count", -1L).takeIf { it >= 0 },
                 rank = (offset + rows.size + 1).takeIf { ranked },
@@ -129,8 +139,9 @@ internal object AliceSwDiscover {
     }
 
     /** HTML 列表（热度榜）条目：卡片顺序即名次。 */
-    fun entriesFromHtml(html: String, sourceId: String, base: String, ranked: Boolean, offset: Int = 0): List<DiscoverEntry> {
-        val books: List<SearchBook> = AliceSwParser.booksFromHtml(html, sourceId, base)
+    fun entriesFromHtml(html: String, sourceId: String, base: String, ranked: Boolean, offset: Int = 0,
+        rules: ManagedNativeNovel? = null): List<DiscoverEntry> {
+        val books: List<SearchBook> = AliceSwParser.booksFromHtml(html, sourceId, base, rules)
         return books.mapIndexed { index, book ->
             DiscoverEntry(
                 book = book,
@@ -149,7 +160,8 @@ internal object AliceSwDiscover {
         } ?: return null
         val here = current.toHttpUrlOrNull() ?: return null
         val next = here.resolve(anchor.attr("href").trim()) ?: return null
-        if (next == here || next.host != here.host) return null
+        if (next == here || !next.isHttps || next.host != here.host || next.port != here.port || next.fragment != null ||
+            next.username.isNotEmpty() || next.password.isNotEmpty() || next.encodedPath != here.encodedPath) return null
         return next.toString()
     }
 

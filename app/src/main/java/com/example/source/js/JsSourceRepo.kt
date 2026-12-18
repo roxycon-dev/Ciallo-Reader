@@ -6,6 +6,8 @@ import android.content.Context
 import android.util.AtomicFile
 import com.example.data.readImportBytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.util.Log
@@ -58,7 +60,7 @@ object JsSourceRepo {
         }
     }
 
-    internal fun importPortable(context: Context, scripts: JSONArray, replace: Boolean) {
+    internal fun importPortable(context: Context, scripts: JSONArray, replace: Boolean) = synchronized(cacheLock) {
         validatePortable(scripts)
         val index=indexFile(context)
         val original=if(index.isFile)JSONArray(index.readText()) else JSONArray()
@@ -88,6 +90,74 @@ object JsSourceRepo {
     private val cacheLock = Any()
     // Raw cache format stays stable when compatibility patches change.
     private const val RAW_CACHE_PREFIX = "// EASYREADER_RAW_SOURCE_V28\n"
+
+    private fun activePin(id: String): TargetedVeneraPin? =
+        com.example.source.sync.ManagedSourceCatalogRegistry.current()?.sources
+            ?.singleOrNull { it.id == id && !it.paused }?.manualVenera
+
+    internal fun isConfirmedReferenceCurrent(pin: TargetedVeneraPin): Boolean = activePin(pin.sourceId) == pin
+
+    // This transport is reachable only after the user confirms a specific revision.
+    internal suspend fun refreshSelected(context: Context, selection: TargetedVeneraPin) =
+        refreshTargetedCache(context, selection.sourceId, true) { pin ->
+            if (pin != selection) return@refreshTargetedCache null
+            val url = "https://raw.githubusercontent.com/venera-app/venera-configs/" +
+                "${pin.upstreamCommit}/${pin.upstreamFileName}"
+            val request = Request.Builder().url(url).build()
+            val client = baseClient.newBuilder().followRedirects(false).followSslRedirects(false)
+                .cookieJar(okhttp3.CookieJar.NO_COOKIES).authenticator(okhttp3.Authenticator.NONE)
+                .callTimeout(40, TimeUnit.SECONDS).build()
+            client.newCall(request).execute().use { response ->
+                if (response.code != 200 || response.request.url != request.url) return@use null
+                val bytes = response.body?.byteStream()?.use { it.readImportBytes(MAX_SCRIPT_BYTES) }
+                    ?: return@use null
+                TargetedVeneraCandidate(pin.upstreamCommit, pin.upstreamFileName, bytes)
+            }
+        }
+
+    /** Stage a single pinned cache replacement on explicit selection. Does not reload/execute the provider. */
+    internal suspend fun refreshTargetedCache(
+        context: Context,
+        selectedSourceId: String,
+        explicitUserAction: Boolean,
+        candidateProvider: suspend (TargetedVeneraPin) -> TargetedVeneraCandidate?,
+    ): TargetedVeneraCacheResult {
+        fun outcome(value: TargetedVeneraOutcome) = TargetedVeneraCacheResult(value)
+        if (!explicitUserAction) return outcome(TargetedVeneraOutcome.NOT_EXPLICIT)
+        val pin = activePin(selectedSourceId)
+            ?: return outcome(TargetedVeneraOutcome.NO_APPROVED_PIN)
+        return withContext(Dispatchers.IO) {
+            refreshMutex.withLock {
+                try {
+                    val cache = targetedCachePort(context.applicationContext, pin.key)
+                    val baseline = synchronized(cacheLock) { cache.current() }
+                    if (baseline == null || !TargetedVeneraCacheContract.hasOneOwnedSelection(baseline, selectedSourceId)) {
+                        return@withLock outcome(TargetedVeneraOutcome.NO_LOCAL_SOURCE)
+                    }
+                    val candidate = candidateProvider(pin) ?: return@withLock outcome(TargetedVeneraOutcome.NO_ARTIFACT)
+                    val raw = TargetedVeneraCacheContract.verifyRaw(pin, candidate, MAX_SCRIPT_BYTES - RAW_CACHE_PREFIX.length)
+                        ?: return@withLock outcome(TargetedVeneraOutcome.PIN_MISMATCH)
+                    suspend fun declaration(content: String): TargetedVeneraCacheContract.StaticIdentity? = try {
+                        val info = ImportedComicSources.inspectScript(context, content, requireExplicitIdentity = true)
+                        TargetedVeneraCacheContract.StaticIdentity(info.key, info.version, info.hasSearch)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                    val rawIdentity = declaration(raw.text)
+                        ?: return@withLock outcome(TargetedVeneraOutcome.STATIC_IDENTITY_MISMATCH)
+                    val patchedIdentity = declaration(patchScript(pin.key, raw.text))
+                        ?: return@withLock outcome(TargetedVeneraOutcome.STATIC_IDENTITY_MISMATCH)
+                    currentCoroutineContext().ensureActive()
+                    synchronized(cacheLock) {
+                        if (activePin(selectedSourceId) != pin) return@withLock outcome(TargetedVeneraOutcome.STALE_CACHE)
+                        TargetedVeneraCacheContract.publish(baseline, raw, rawIdentity, patchedIdentity,
+                            RAW_CACHE_PREFIX, MAX_SCRIPT_BYTES, cache)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: TargetedVeneraCacheCommitUncertain) { outcome(TargetedVeneraOutcome.CACHE_COMMIT_UNCERTAIN) }
+                catch (_: Exception) { outcome(TargetedVeneraOutcome.CACHE_FAILURE) }
+            }
+        }
+    }
 
     /** 成人源分类；主应用固定包含这些来源，保留分类供兼容接口使用。 */
     val ADULT_KEYS = setOf(
@@ -150,7 +220,8 @@ object JsSourceRepo {
                     script = patchScript(key, body),
                     insecureTls = key in INSECURE_KEYS,
                     loginRequired = key in LOGIN_KEYS,
-                    apkOwnsAiManhuaSearch = key == "aimanhua" && fileName == "aimanhua.js"
+                    apkOwnsAiManhuaSearch = key == "aimanhua" && fileName == "aimanhua.js",
+                    apkOwnsManagedProfile = true,
                 )
             }.onFailure { Log.w("JsRepo", "load local extra failed: $fileName", it) }.getOrNull()
         }
@@ -175,7 +246,8 @@ object JsSourceRepo {
         val fileName: String,
         val version: String,
         val adult: Boolean,
-        val insecure: Boolean
+        val insecure: Boolean,
+        val userImported: Boolean = false,
     )
 
     private fun dir(context: Context): File =
@@ -228,9 +300,87 @@ object JsSourceRepo {
         null
     }
 
-    private fun loadCachedSource(context: Context, meta: SourceMeta): JsComicSource? {
+    /** Called under cacheLock. It changes only the version and filename of the exact selected index object. */
+    private fun targetedCachePort(context: Context, selectedKey: String) = object : TargetedVeneraCacheContract.CachePort {
+        private fun readExactIndex(): Pair<String, String> {
+            val raw = AtomicFile(indexFile(context)).openRead().use { it.readImportBytes(MAX_INDEX_BYTES) }
+            val json = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString()
+            return json to TargetedVeneraCacheContract.sha256(raw)
+        }
+
+        override fun current(): TargetedVeneraCacheContract.IndexSnapshot? {
+            val (index, generation) = try { readExactIndex() } catch (_: java.io.FileNotFoundException) { return null }
+            val selected = parseIndex(index, strict = true).singleOrNull { it.key == selectedKey }
+            val objects = JSONArray(index)
+            var selectedFingerprint: String? = null
+            val rows = (0 until objects.length()).mapNotNull { position ->
+                val obj = objects.optJSONObject(position) ?: return@mapNotNull null
+                val key = obj.opt("key") as? String ?: return@mapNotNull null
+                val file = obj.opt("fileName") as? String ?: return@mapNotNull null
+                if (key == selectedKey) selectedFingerprint = TargetedVeneraCacheContract.sha256(obj.toString().toByteArray())
+                val version = obj.optString("version", "0")
+                val knownFormat = blobName.matches(file) || file == "$key.js"
+                val repoOwned = key == selectedKey && selected != null && knownFormat && !obj.optBoolean("userImported") &&
+                    cachedBody(context, selected)?.let { declaredKey.find(it)?.groupValues?.get(1) } == key
+                ManualVeneraRefreshPlan.Installed("js_$key", when {
+                    repoOwned -> ManualVeneraRefreshPlan.Owner.LEGACY_VENERA
+                    file.startsWith("transfer_") || obj.optBoolean("userImported") -> ManualVeneraRefreshPlan.Owner.LOCAL_IMPORT
+                    else -> ManualVeneraRefreshPlan.Owner.OTHER_LOCAL
+                }, version, file, file.takeIf { repoOwned && blobName.matches(it) }?.removePrefix("venera_")?.removeSuffix(".js"))
+            }
+            return TargetedVeneraCacheContract.IndexSnapshot(generation, selectedFingerprint, rows)
+        }
+
+        override fun stageBlob(filename: String, sha256: String, bytes: ByteArray) {
+            require(filename == "venera_$sha256.js" && blobName.matches(filename) && bytes.size in 1..MAX_SCRIPT_BYTES &&
+                TargetedVeneraCacheContract.sha256(bytes) == sha256)
+            val file = File(dir(context), filename)
+            val item = AtomicFile(file)
+            fun storedBytes() = item.openRead().use { it.readImportBytes(MAX_SCRIPT_BYTES) }
+            val stored = try { storedBytes() } catch (_: java.io.FileNotFoundException) {
+                atomicWrite(file, bytes)
+                storedBytes()
+            }
+            check(stored.contentEquals(bytes)) { "Staged blob did not match approved content" }
+        }
+
+        override fun commitOne(generation: String, old: ManualVeneraRefreshPlan.Installed, next: ManualVeneraRefreshPlan.Installed) {
+            require(old.sourceId == "js_$selectedKey" && next.sourceId == old.sourceId)
+            val (index, actualGeneration) = readExactIndex()
+            check(actualGeneration == generation)
+            val data = JSONArray(index)
+            val row = (0 until data.length()).mapNotNull { data.optJSONObject(it) }
+                .single { it.opt("key") == selectedKey }
+            check(row.opt("fileName") == old.filename && row.optString("version", "0") == old.version &&
+                !row.optBoolean("userImported"))
+            // Preserve root array order, unknown row fields, and every other entry, including portable imports.
+            row.put("fileName", next.filename).put("version", next.version)
+            val rendered = data.toString()
+            val bytes = rendered.toByteArray()
+            check(bytes.size in 1..MAX_INDEX_BYTES)
+            try {
+                atomicWrite(indexFile(context), bytes)
+                check(readExactIndex().second == TargetedVeneraCacheContract.sha256(bytes))
+            } catch (failure: Exception) { throw TargetedVeneraCacheCommitUncertain(failure) }
+            // Never GC either the previous blob or newly staged data on a failed/uncertain commit.
+        }
+    }
+
+    private fun hasReviewedLegacyDefaultsBytes(meta: SourceMeta, body: String): Boolean {
+        val rawHash = when (meta.key) {
+            "copy_manga_multi_accounts" -> "1d8d8f855fed67ab34b6b349001731795abeae8c41ef008a2557fc8aadaf4859"
+            "mycomic" -> "85432d15a15e71a03192a27e73ee61b09cd68878561c9f5543ecb5dcb2933c67"
+            else -> return false
+        }
+        if (meta.userImported || !body.startsWith(RAW_CACHE_PREFIX) || !blobName.matches(meta.fileName)) return false
+        if (scriptFileName(body.toByteArray(Charsets.UTF_8)) != meta.fileName) return false
+        val actualRawName = scriptFileName(body.removePrefix(RAW_CACHE_PREFIX).toByteArray(Charsets.UTF_8))
+        return actualRawName == "venera_$rawHash.js"
+    }
+
+    private fun loadCachedSource(context: Context, meta: SourceMeta, checkedBody: String? = null): JsComicSource? {
         return try {
-            val body = cachedBody(context, meta) ?: return null
+            val body = checkedBody ?: cachedBody(context, meta) ?: return null
             // Old caches contain patched code; new caches contain the untouched source.
             val script = when {
                 body.startsWith(RAW_CACHE_PREFIX) -> patchScript(meta.key, body.removePrefix(RAW_CACHE_PREFIX))
@@ -238,13 +388,42 @@ object JsSourceRepo {
                     patchScript(meta.key, body)
                 else -> patchDiscoverSource(meta.key, body)
             }
-            JsComicSource(context, meta.key, meta.name, meta.version, script, meta.insecure, meta.key in LOGIN_KEYS)
+            JsComicSource(
+                context, meta.key, meta.name, meta.version, script, meta.insecure, meta.key in LOGIN_KEYS,
+                catalogDefaultsEligible = hasReviewedLegacyDefaultsBytes(meta, body),
+            )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.w("JsRepo", "Invalid cached source: " + meta.key)
             null
         }
     }
+
+    /** Load exactly the confirmed cache snapshot; never claim success for a different same-version blob. */
+    internal suspend fun loadConfirmedSelection(context: Context, pin: TargetedVeneraPin): JsComicSource? =
+        withContext(Dispatchers.IO) {
+            try {
+                synchronized(cacheLock) {
+                    TargetedVeneraCacheContract.loadConfirmedSnapshot(
+                        pin, RAW_CACHE_PREFIX, activePin = { activePin(pin.sourceId) },
+                        readSelected = { key ->
+                            parseIndex(readIndex(context), strict = true)
+                                .singleOrNull { it.key == key && !it.userImported }
+                                ?.let { meta ->
+                                    cachedBody(context, meta)?.let { body ->
+                                        TargetedVeneraCacheContract.ReloadSnapshot(meta.key, meta.version, meta.fileName, body, meta)
+                                    }
+                                }
+                        },
+                        construct = { snapshot -> loadCachedSource(context, snapshot.row, snapshot.body) },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // Bad or missing cache metadata must not replace the running provider.
+            }
+        }
 
     /** One unreadable entry does not remove unrelated sources or the bundled fallback. */
     suspend fun loadCached(context: Context, includeAdult: Boolean): List<JsComicSource> =
@@ -461,7 +640,7 @@ object JsSourceRepo {
             seen.add(key)
             files.add(fileName)
             SourceMeta(key, obj.optString("name", key).ifBlank { key }, fileName, obj.optString("version", "0"),
-                key in ADULT_KEYS, key in INSECURE_KEYS)
+                key in ADULT_KEYS, key in INSECURE_KEYS, userImported = obj.optBoolean("userImported"))
         }
     }
 
@@ -471,28 +650,35 @@ object JsSourceRepo {
         if (searchStart < 0 || searchEnd <= searchStart) return script
         return script.replaceRange(searchStart, searchEnd, """
             search = {
-                load: async (keyword, options, page) => {
+                __cialloWnacgScopedSearch: true,
+                load: async (keyword, options, page, resultLayout = null) => {
+                    ${ManagedWnacgSearchLayout.javascript}
                     const url = this.baseUrl + '/search/?q=' + encodeURIComponent(keyword)
                         + '&f=_all&s=create_time_DESC&syn=yes&p=' + Math.max(1, Number(page) || 1);
                     const res = await Network.get(url, {});
                     if (res.status !== 200) throw 'Invalid Status Code ' + res.status;
                     const document = new HtmlDocument(res.body);
                     try {
-                        const container = document.querySelector('div.gallary_wrap > ul.cc, #classify_container, ul.imgBox');
+                        const region = resultSelector == null ? null :
+                            document.querySelectorAll(resultSelector).filter(node => cleanTrail(node, null));
+                        if (region && region.length !== 1) throw new Error('CIALLO_WNACG_SEARCH_LAYOUT');
+                        const container = region ? region[0] :
+                            document.querySelector('div.gallary_wrap > ul.cc, #classify_container, ul.imgBox');
                         if (!container) throw '搜索页面未返回漫画列表，请稍后重试';
                         const comics = [];
                         const seen = new Set();
                         for (const item of container.children) {
-                            const link = item.querySelector('a[href*="photos-index-aid-"]');
+                            if (region && (item.localName !== 'li' || !cleanTrail(item, container))) continue;
+                            const link = scopedChild(item, 'a[href*="photos-index-aid-"]');
                             const match = (link?.attributes?.href || '').match(/photos-index-aid-(\d+)/);
                             const img = link?.querySelector('img');
-                            const titleEl = item.querySelector('div.info > div.title > a, a.ImgA span');
+                            const titleEl = scopedChild(item, 'div.info > div.title > a, a.ImgA span');
                             const title = (titleEl?.text || link?.attributes?.title || link?.text || '').trim();
                             if (!match || !title || seen.has(match[1])) continue;
                             let cover = String(img?.attributes?.['data-original'] || img?.attributes?.['data-src'] || img?.attributes?.src || '').trim();
                             if (cover.startsWith('//')) cover = 'https://' + cover.replace(/^\/+/, '');
                             else if (cover.startsWith('/')) cover = this.baseUrl + cover;
-                            const info = item.querySelector('div.info_col, span.info');
+                            const info = scopedChild(item, 'div.info_col, span.info');
                             comics.push(new Comic({id:match[1],title:title,cover:cover,description:info?.text?.trim() || ''}));
                             seen.add(match[1]);
                         }
@@ -515,17 +701,17 @@ object JsSourceRepo {
     ) {
         """
         loadEp: async (comicId, epId) => {
-            const url = this.baseUrl + '/chapter/' + epId;
+            const mxsOrigin = this.baseUrl;
+            const useMxsReaderPreference = mxsOrigin === "https://www.mxshm.top" &&
+                this.${ManagedMxsReaderPreference.PROPERTY} === true;
+            ${ManagedMxsReaderPreference.imagePathJavascript}
+            const url = mxsOrigin + '/chapter/' + epId;
             const doc = await this.fetchDocument(url);
             try {
                 const images = [];
                 for (const img of doc.querySelectorAll('img.lazy, .comicpage img, #manga-reader img')) {
                     const attrs = img.attributes || {};
-                    let value = String(attrs['data-original'] || attrs['data-src'] || attrs['data-lazy-src'] || attrs.src || '').trim();
-                    if (!value || /^(data:|javascript:)/i.test(value)) continue;
-                    if (value.startsWith('//')) value = 'https://' + value.replace(/^\/+/, '');
-                    else if (!/^https?:\/\//i.test(value)) value = this.baseUrl + (value.startsWith('/') ? '' : '/') + value;
-                    images.push(value);
+                    ${LegacyPublicSourceCompatibility.mxsDataImageChoice}
                 }
                 if (!images.length) throw '本章中未找到图片';
                 return {images:images};
@@ -706,6 +892,29 @@ object JsSourceRepo {
         return addHome(patched)
     }
 
+    private fun patchPicacgDetailRecovery(script: String): String {
+        // Match only the reviewed catch shape. Leave the App's no-relogin policy intact.
+        val beforeLf = listOf(
+            "            catch (e) {",
+            "                if (e === 'Invalid status code: 401') {",
+            "                    await this.account.reLogin();",
+            "                    [info, eps, related] = await Promise.all([infoLoader(), epsLoader(), relatedLoader()]);",
+            "                }",
+            "                throw e",
+            "            }",
+        ).joinToString("\n")
+        val afterLf = beforeLf.replace(
+            "                }\n                throw e",
+            "                } else {\n                    throw e\n                }",
+        )
+        val newline = if ("\r\n" in script) "\r\n" else "\n"
+        val before = beforeLf.replace("\n", newline)
+        val after = afterLf.replace("\n", newline)
+        val at = script.indexOf(before)
+        if (at < 0 || script.indexOf(before, at + before.length) >= 0) return script
+        return script.replaceRange(at, at + before.length, after)
+    }
+
     /** Repairs confirmed against live catalogue responses; applied after the existing reader repairs. */
     private fun patchDiscoverSource(key: String, script: String): String = when (key) {
         "comick" -> {
@@ -858,9 +1067,11 @@ Comick.prototype.discover = {
             "let res = await Network.sendRequest(method, url, headers, payload);",
             "let requestHeaders = Object.assign({}, headers || {}, method === 'POST' ? {'Content-Type':'application/json; charset=utf-8'} : {});\n      let res = await Network.sendRequest(method, url, requestHeaders, payload);"
         ).let { patched -> if (patched.contains("author: comic.author,")) patched else
-            patched.replace("subTitle: comic.author,", "subTitle: comic.author, author: comic.author,") }
-        "picacg" -> if (script.contains("author: comic.author,")) script else
-            script.replace("subTitle: comic.author,", "subTitle: comic.author, author: comic.author,")
+            patched.replace("subTitle: comic.author,", "subTitle: comic.author, author: comic.author,") }.let(ManwabaSearchKeyword::patch)
+        "picacg" -> patchPicacgDetailRecovery(
+            if (script.contains("author: comic.author,")) script else
+                script.replace("subTitle: comic.author,", "subTitle: comic.author, author: comic.author,"),
+        )
         "wnacg" -> patchWnacgDiscovery(script)
         "hcomic" -> if (script.contains("return { comics: [], maxPage: 0 };")) {
             val patched = script.replace("Chrome/120.0.0.0", "Chrome/131.0.0.0")
@@ -916,6 +1127,63 @@ function __cialloChapterJson(doc, html) {
         else -> script
     }
 
+    /** Scope public discovery to the existing multi-account routes without forwarding account headers. */
+    private fun preserveCopyMultiPagination(script: String): String {
+        val old = """maxPage: (data["results"]["total"] - (data["results"]["total"] % 21)) / 21 + 1"""
+        val replacement = """maxPage: data["results"]["total"] != null && Number.isFinite(Number(data["results"]["total"])) && Number(data["results"]["total"]) >= 0 ? Math.max(1, Math.ceil(Number(data["results"]["total"]) / 30)) : null"""
+        val first = script.indexOf(old)
+        if (first < 0) return script
+        val second = script.indexOf(old, first + old.length)
+        if (second < 0 || script.indexOf(old, second + old.length) >= 0) return script
+        return script.replace(old, replacement)
+    }
+
+    private fun preserveCopyMultiDetailStatus(script: String): String {
+        val guard = "if (results[0].status !== 200) {"
+        val old = "throw `Invalid status code: \${res.status}`;"
+        val fix = "throw `Invalid status code: \${results[0].status}`;"
+        val guardAt = script.indexOf(guard)
+        if (guardAt < 0 || script.indexOf(guard, guardAt + guard.length) >= 0) return script
+        val afterGuard = guardAt + guard.length
+        val sentenceAt = script.indexOf(old, afterGuard)
+        if (sentenceAt < 0 || script.substring(afterGuard, sentenceAt).any { !it.isWhitespace() }) return script
+        return script.replaceRange(sentenceAt, sentenceAt + old.length, fix)
+    }
+
+    private fun restrictCopyMultiPublicNegotiation(script: String): String {
+        val getter = """if (dynamic && dynamic.startsWith("http")) return dynamic;"""
+        val getterStart = script.indexOf("get apiUrl() {")
+        val getterGuard = script.indexOf(getter, getterStart.coerceAtLeast(0))
+        val refreshStart = script.indexOf("async refreshAppApi() {")
+        val refreshGuard = script.indexOf("for (const url of candidates) {", refreshStart.coerceAtLeast(0))
+        if (getterStart < 0 || getterGuard <= getterStart || refreshStart <= getterGuard || refreshGuard <= refreshStart)
+            return script
+
+        val fetch = "const res = await fetch(url, { headers: this.headers });"
+        val host = """? String(apiList[0][0]).replace(/^https?:\/\//, "").replace(/\/.*$/, "")"""
+        val accept = "if (host) {"
+        val fetchAt = script.indexOf(fetch, refreshGuard)
+        val hostAt = script.indexOf(host, refreshGuard)
+        val acceptAt = script.indexOf(accept, refreshGuard)
+        // These are already the five HTTPS discovery candidates immediately below.
+        val hosts = """["api.copy202601.com","api.copy2000.online","api.2026copy.com","api.mangacopy.com","api.copy-manga.com"]"""
+        val publicFetch = """const res = await fetch(url, { headers: { "Accept": "application/json" } });"""
+        val normalizedHost = """? String(apiList[0][0]).trim().replace(/^https:\/\//, "").replace(/\/$/, "")"""
+        val cached = """if ($hosts.some(host => dynamic === "https://" + host)) return dynamic;"""
+        // Markerless compatibility code can be replayed; its original getter is regenerated
+        // before this method, even when its discovery body is already protected.
+        val alreadyProtected = script.indexOf(publicFetch, refreshGuard)
+        if (alreadyProtected in (refreshGuard + 1)..(refreshGuard + 1_200) &&
+            script.indexOf("if ($hosts.includes(host)) {", alreadyProtected) in (alreadyProtected + 1)..(refreshGuard + 1_200))
+            return script.replaceRange(getterGuard, getterGuard + getter.length, cached)
+        if (fetchAt <= refreshGuard || hostAt <= fetchAt || acceptAt <= hostAt ||
+            acceptAt - refreshGuard > 1_200) return script
+        return script.replaceRange(acceptAt, acceptAt + accept.length, "if ($hosts.includes(host)) {")
+            .replaceRange(hostAt, hostAt + host.length, normalizedHost)
+            .replaceRange(fetchAt, fetchAt + fetch.length, publicFetch)
+            .replaceRange(getterGuard, getterGuard + getter.length, cached)
+    }
+
     private fun patchCopyInit(script: String): String {
         val start = script.indexOf("init() {")
         if (start < 0) return script
@@ -939,6 +1207,7 @@ function __cialloChapterJson(doc, html) {
         """.trimIndent()
     )
     private fun patchScript(key: String, script: String): String = patchDiscoverSource(key, when (key) {
+        "hot_manga" -> HotMangaPublicCompatibility.patch(script)
         // 漫蛙吧 API 域名迁移（mwuu.cc 301 → manwaxu.cc），2026-09-26 实测
         "manwaba" -> script.replace("https://mwuu.cc", "https://manwaxu.cc")
         "ehentai" -> {
@@ -1031,7 +1300,7 @@ function __cialloChapterJson(doc, html) {
                     let pageIndex = Math.floor(page / pageSize)
                     let index = page % pageSize
                     let more = await this.getThumbPage(comicId, pageIndex)
-                    url = more[index] || urls[urls.length - 1]
+                    url = Array.isArray(more) ? more[index] : null
                 }
             }
             if (!url) throw "Failed to get image page url"
@@ -1040,11 +1309,17 @@ function __cialloChapterJson(doc, html) {
                 'referer': this.baseUrl + '/',
             })
             if (res.status !== 200) throw 'Invalid status code: ' + res.status
-            let document = new HtmlDocument(res.body)
-            let img = document.querySelector('#img')
-            let imgUrl = img ? img.attributes["src"] : ""
-            document.dispose()
-            if (!imgUrl) throw "Failed to get image url"
+            const document = new HtmlDocument(res.body)
+            let imgUrl
+            try {
+                const matches = document.querySelectorAll("img#img")
+                if (matches.length !== 1) throw new Error("Missing or ambiguous image on the source page")
+                imgUrl = matches[0].attributes["src"]
+                if (typeof imgUrl !== "string" || !imgUrl.trim())
+                    throw new Error("Missing image address on the source page")
+            } finally {
+                document.dispose()
+            }
             return {
                 url: imgUrl,
                 headers: { 'referer': this.baseUrl + '/' },
@@ -1063,8 +1338,14 @@ function __cialloChapterJson(doc, html) {
         },""",
                 """        loadEp: async (comicId, epId) => {
             let comic = await this.comic.loadInfo(comicId)
-            let total = comic.maxPage || 0
+            const total = Number(comic.maxPage)
+            if (!Number.isSafeInteger(total) || total < 0 || total > 10000)
+                throw new Error("Invalid gallery page count")
             if (total === 0) return { images: [] }
+            const pageAt = (value) => {
+                if (typeof value !== "string" || !value.trim()) throw new Error("Missing gallery page")
+                return value
+            }
             let cache = await this.getThumbUrls(comicId)
             let urls = cache.urls || []
             let pageSize = cache.pageSize || Math.max(urls.length, 1)
@@ -1072,7 +1353,7 @@ function __cialloChapterJson(doc, html) {
             let pageIndices = new Set()
             for (let p = 0; p < total; p++) {
                 if (p < urls.length) {
-                    results[p] = urls[p]
+                    results[p] = pageAt(urls[p])
                 } else {
                     pageIndices.add(Math.floor(p / pageSize))
                 }
@@ -1083,9 +1364,10 @@ function __cialloChapterJson(doc, html) {
                     let pi = Math.floor(p / pageSize)
                     let idx = p % pageSize
                     let more = await this.getThumbPage(comicId, pi)
-                    results[p] = more[idx] || urls[urls.length - 1]
+                    results[p] = pageAt(Array.isArray(more) ? more[idx] : null)
                 }
             }
+            if (new Set(results).size !== results.length) throw new Error("Repeated gallery page")
             return { images: results }
         },"""
             )
@@ -1272,19 +1554,18 @@ function __cialloChapterJson(doc, html) {
                     this.__cialloHitomiCategoryKey = queryKey;
                 """.trimIndent())
             }
-            patched.replace(
+            patchPublicRouting(key, patched).replace(
                 Regex("""return files\.map\(\(image\) => url_from_url_from_hash\(0, image, "avif"\)\);"""),
                 """return files.map((image) => url_from_url_from_hash(0, image, "webp"));"""
             )
         }
-        "mxs" -> patchMxsReader(script)
+        "hcomic" -> patchPublicRouting(key, script)
+        "mxs" -> ManagedMxsCanonicalDetail.patch(ManagedMxsChapterLinks.patch(ManagedMxsRankHeading.patch(patchMxsReader(script))))
         // 漫画人：loadEp 直接把 epId 拼成相对路径，Cronet 无法请求；补成绝对 URL
-        "manhuaren" -> script.replace(
-            Regex("""let url = `\$\{epId\}/`;"""),
-            """
-            let url = epId.startsWith('http') ? epId : this.baseUrl + epId;
-            if (!url.endsWith('/')) url += '/';
-            """.trimIndent()
+        "manhuaren" -> ManagedManhuarenCategoryPagination.patch(
+            script.replace(Regex("""let url = `\$\{epId\}/`;""")) {
+                LegacyPublicSourceCompatibility.manhuarenChapterUrl
+            },
         )
         // comick：loadEp 请求章节页没带 headers，容易被反爬拒绝导致图片列表为空；
         // 且章节列表 key 含 hid，同语言同章节号被不同汉化组重复上传时会出现 11、11、22、22 的重复章节
@@ -1487,7 +1768,8 @@ function __cialloChapterJson(doc, html) {
                     }
                 }
             }
-            patched
+            if (key == "copy_manga_multi_accounts") preserveCopyMultiPagination(preserveCopyMultiDetailStatus(restrictCopyMultiPublicNegotiation(patched)))
+            else ManagedCopyMangaSearchRows.patch(patched)
         }
         "jm" -> patchJm(script)
         "nhentai" -> script.replace(

@@ -135,6 +135,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val categoryStatus by model.categoryStatus.collectAsStateWithLifecycle()
     val all by manager.allSources.collectAsStateWithLifecycle()
     val enabled by manager.enabledStates.collectAsStateWithLifecycle()
+    val sourceCatalog by com.example.source.sync.ManagedSourceCatalogRegistry.updates.collectAsStateWithLifecycle()
     val sources = all.filter(partition::accepts)
     var sourceId by rememberSaveable { mutableStateOf(store.string("last_source", "aggregate")) }
     var dimension by rememberSaveable { mutableStateOf(DiscoverDimension.entries.firstOrNull {
@@ -220,7 +221,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         lifecycle.awaitPaneSelection()
         if (model.consumeRefreshRequest(refreshRequest)) { grid.scrollToItem(0); model.refresh() }
     }
-    LaunchedEffect(sources, enabled, sourceId, dimension, range, nativeFeed, nativeCategory, selected, effectiveStatus) {
+    LaunchedEffect(sources, enabled, sourceCatalog, sourceId, dimension, range, nativeFeed, nativeCategory, selected, effectiveStatus) {
         lifecycle.awaitPaneSelection()
         if (sourceId != "aggregate" && sources.isNotEmpty() && !disabled && sources.none { it.id == sourceId }) {
             sourceId = "aggregate"
@@ -488,6 +489,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     if (rows.isEmpty() && !state.loading) item(span = { GridItemSpan(maxLineSpan) }) {
                         DiscoverGlass(Modifier.fillMaxWidth()) {
                             val notice = state.notices[sourceId]
+                            val websiteAction = state.websiteActions[sourceId]
                             val comics = partition == DiscoverPartition.COMIC
                             val login = comics && (notice == "该源需要登录：请在书源管理中登录" ||
                                 state.errors[sourceId] == tr("该源需要登录：请在书源管理中登录"))
@@ -501,6 +503,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             DiscoverEmptyState(if (filtered) MascotSpriteSheet.sadDrawable else MascotSpriteSheet.idleDrawable,
                                 when {
                                     disabled -> tr("已停用")
+                                    websiteAction != null -> tr("需要官网验证")
                                     login -> tr("登录")
                                     canSearch -> tr("已加载作品暂无匹配")
                                     filtered -> tr("换个分类，遇见新故事")
@@ -508,6 +511,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                 },
                                 when {
                                     disabled -> tr("该漫画的书源已停用")
+                                    websiteAction != null -> state.errors[sourceId] ?: tr("请在官网按提示操作")
                                     login -> tr("该源需要登录：请在书源管理中登录")
                                     canSearch -> tr("还有更多原站内容，可以继续查找")
                                     filtered -> tr("试试其他分类，或清除筛选继续浏览")
@@ -516,6 +520,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     else -> tr("下拉刷新，或换个书源继续发现")
                                 },
                                 actionLabel = when {
+                                    disabled -> tr("管理书源")
+                                    websiteAction != null -> websiteAction.label
                                     manage -> tr("管理书源")
                                     canSearch -> tr("继续查找")
                                     filtered -> tr("清除筛选")
@@ -526,6 +532,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                 },
                                 onActionClick = {
                                     when {
+                                        disabled -> onSourceManagement()
+                                        websiteAction != null -> com.example.ui.source.openSourceWebsiteAction(context, websiteAction)
                                         manage -> onSourceManagement()
                                         canSearch -> model.more()
                                         filtered -> { store.put("categories", emptySet()); statusFilter = SerialStatus.ALL }

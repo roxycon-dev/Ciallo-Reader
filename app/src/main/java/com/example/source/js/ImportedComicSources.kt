@@ -84,7 +84,7 @@ internal object ImportedComicSources {
     }
 
     /** Parse the AST without evaluating source code or attaching the app's JS bridge. */
-    suspend fun inspectScript(context: Context, script: String): Definition = parserLock.withLock {
+    suspend fun inspectScript(context: Context, script: String, requireExplicitIdentity: Boolean = false): Definition = parserLock.withLock {
         require(script.isNotBlank() && script.toByteArray().size <= MAX_SCRIPT_BYTES) { tr("JS 文件为空或超过 512 KB") }
         val runtime = parser ?: QuickJs.create(Dispatchers.IO).apply {
             memoryLimit = 32L * 1024 * 1024
@@ -99,6 +99,13 @@ internal object ImportedComicSources {
         requireNotNull(raw) { tr("JS 文件语法无效或内容过于复杂") }
         val fields = JSONObject(raw)
         require(fields.optInt("count") == 1) { tr("每个文件须声明一个继承 ComicSource 的类") }
+        if (requireExplicitIdentity) {
+            require(!fields.optBoolean("hasDynamicInstanceKey") && listOf("key", "version").all { property ->
+                val actual = fields.opt(property) as? String
+                fields.optInt(property + "Declarations") == 1 && fields.optBoolean(property + "PlainLiteral") &&
+                    actual != null && actual.isNotBlank() && actual == actual.trim() && actual.none(Char::isISOControl)
+            }) { "Targeted Venera artifact must declare an exact literal key and version once" }
+        }
         val version = fields.optString("version").trim().ifBlank { "1.0.0" }
         val data = fields.put("version", version).put("script", script)
         decode(data)
@@ -200,6 +207,14 @@ internal object ImportedComicSources {
               return names.includes(k) && !["Literal", "ArrayExpression", "ObjectExpression"].includes(p.value?.type);
           });
       };
+      for (const member of source.body.body.filter(item => !item.static)) {
+          if (member.computed && member.key?.type !== "Literal") fields.hasDynamicInstanceKey = true;
+          const k = member.computed ? member.key?.value : (member.key?.name ?? member.key?.value);
+          if (k !== "key" && k !== "version") continue;
+          fields[k + "Declarations"] = (fields[k + "Declarations"] ?? 0) + 1;
+          fields[k + "PlainLiteral"] = member.type === "PropertyDefinition" && !member.computed &&
+              member.value?.type === "Literal" && typeof member.value.value === "string";
+      }
       const members = source.body.body.filter(item => !item.static && !item.computed);
       for (const member of members) {
           const key = member.key?.name ?? member.key?.value;

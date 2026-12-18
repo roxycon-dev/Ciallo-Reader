@@ -27,12 +27,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ZLibrarySource(
     private val context: Context,
     val credentialStorage: ZLibraryCredentialStorage = ZLibraryCredentialStorage(context),
-    val httpClient: ZLibraryHttpClient = ZLibraryHttpClient(credentialStorage, context = context),
-    val sessionManager: ZLibrarySessionManager = ZLibrarySessionManager(httpClient, credentialStorage)
+    httpClient: ZLibraryHttpClient? = null,
+    sessionManager: ZLibrarySessionManager? = null,
+    managedMetadataClient: okhttp3.OkHttpClient? = null,
+    managedSelectedNode: () -> String = { ZLibraryNodeConfig.domain },
 ) : BookSource {
 
+    // Constructing the source for public metadata must not open the saved account or session.
+    val httpClient: ZLibraryHttpClient by lazy { httpClient ?: ZLibraryHttpClient(credentialStorage, context = context) }
+    val sessionManager: ZLibrarySessionManager by lazy {
+        sessionManager ?: ZLibrarySessionManager(this.httpClient, credentialStorage)
+    }
+
     /** eapi（bipinkrish 方案）兜底客户端：登录/搜索/详情/多格式下载。 */
-    val eapiClient = ZLibraryEapiClient(httpClient, credentialStorage)
+    val eapiClient by lazy { ZLibraryEapiClient(this.httpClient, credentialStorage) }
 
     override val id: String = "zlibrary"
     override val name: String = "Z-Library"
@@ -49,9 +57,11 @@ class ZLibrarySource(
         supportDebug = true
     )
 
-    val domainResolver = ZLibraryDomainResolver(context, credentialStorage)
+    val domainResolver by lazy { ZLibraryDomainResolver(context, credentialStorage) }
     private val downloadBooks = java.util.concurrent.ConcurrentHashMap<String, SearchBook>()
     private val bookOrigins = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val managedMetadata by lazy { ZLibraryManagedMetadata(managedSelectedNode, managedMetadataClient) }
+    private fun metadataProfile() = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeNovel(id)
 
     private fun rememberSearch(books: List<SearchBook>, domain: String): SourceResult<List<SearchBook>> {
         if (downloadBooks.size > 300) { downloadBooks.clear(); bookOrigins.clear() }
@@ -288,6 +298,7 @@ class ZLibrarySource(
     }
 
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> {
+        metadataProfile()?.let { profile -> return managedMetadata.search(keyword, profile) }
         return try {
             val domain = domainResolver.resolveDomain()
             sessionManager.ensureSessionInitialized(domain)
@@ -492,7 +503,8 @@ class ZLibrarySource(
     }
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> =
-        getDetailAtDomain(bookId, bookOrigins[bookId] ?: domainResolver.resolveDomain())
+        metadataProfile()?.let { managedMetadata.detail(bookId, it) }
+            ?: getDetailAtDomain(bookId, bookOrigins[bookId] ?: domainResolver.resolveDomain())
 
     private suspend fun getDetailAtDomain(bookId: String, domain: String): SourceResult<SearchBook> {
         return try {

@@ -23,12 +23,15 @@ import com.example.source.js.JsSourceProxy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.util.concurrent.TimeUnit
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedSourceCatalogRegistry
 
 /**
  * 书阁（xbookcn.app）—— po18 系中文成人小说站。
@@ -69,13 +72,41 @@ class XbookcnSource(
     /** 详情与目录通常连续调用，60 秒内复用同一页 HTML。 */
     private val pageCache = LruCache<String, Pair<Long, String>>(8)
 
+    private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
+    private val managedHome by lazy {
+        val url = (baseUrl.trimEnd('/') + "/").toHttpUrl()
+        require(url.isHttps && url.host == SOURCE_HOST && url.port == 443 && url.encodedPath == "/" &&
+            url.query == null && url.fragment == null && url.username.isEmpty() && url.password.isEmpty()) {
+            "Unexpected governed Xbookcn origin"
+        }
+        url
+    }
+    private val managedHttp by lazy { ManagedNativeNovelTransport(setOf(managedHome.host), client) }
+    private suspend fun managedPage(url: HttpUrl): org.jsoup.nodes.Document {
+        // Separate from the user's legacy browser verification and stored sessions; there is
+        // deliberately no challenge fallback or cached legacy HTML on the catalog route.
+        val doc = managedHttp.html(url)
+        require(doc.selectFirst("#age-verification, .age-confirmation, [data-age-verification=true]") == null) {
+            "Xbookcn requires reader verification"
+        }
+        return doc
+    }
+
     override suspend fun getShareUrl(bookId: String): String = bookUrl(bookId)
 
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> = result {
         val query = keyword.trim()
         if (query.isEmpty()) return@result emptyList()
-        val path = "/search?q=" + java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
-        XbookcnParser.books(fetchHtml(path), id)
+        val active = rules()
+        val html = if (active == null) {
+            val path = "/search?q=" + java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+            fetchHtml(path)
+        } else {
+            val url = managedHome.newBuilder().addPathSegment("search").useNativePath(active, "searchPath")
+                .addQueryParameter(active.get("searchParam") ?: "q", query).build()
+            managedPage(url).outerHtml()
+        }
+        XbookcnParser.books(html, id, active)
     }
 
     private val discovery by lazy {
@@ -84,24 +115,43 @@ class XbookcnSource(
             Jsoup.parse(fetchHtml(url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")), url.toString())
         }, { url -> Regex("^/book/([0-9a-f]{6,16})(?:-[^/]+)?/?$").matchEntire(url.encodedPath)?.groupValues?.get(1) })
     }
-    override suspend fun discoverCatalog(resolveDynamic: Boolean) = result { discovery.catalog() }
-    override suspend fun discover(query: com.example.discover.DiscoverQuery) = result { discovery.discover(query) }
+    private val managedDiscovery by lazy {
+        HtmlNovelDiscovery(id, managedHome, ::managedPage, { url ->
+            Regex("^/book/([0-9a-f]{6,16})(?:-[^/?#]+)?/?$").matchEntire(url.encodedPath)?.groupValues?.get(1)
+        }, fetchManaged = { url, json ->
+            require(!json) { "Unexpected Xbookcn discovery response" }
+            managedPage(url)
+        })
+    }
+    override suspend fun discoverCatalog(resolveDynamic: Boolean) = result {
+        val active = rules()
+        (if (active == null) discovery else managedDiscovery).catalog(active?.forOperation("discover"))
+    }
+    override suspend fun discover(query: com.example.discover.DiscoverQuery) = result {
+        val active = rules()
+        (if (active == null) discovery else managedDiscovery).discover(query, active?.forOperation("discover"))
+    }
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> = result {
-        val html = fetchBook(bookId)
-        XbookcnParser.detail(html, bookId, id)
+        val active = rules()
+        XbookcnParser.detail(fetchBook(bookId, active), bookId, id, active)
     }
 
     override suspend fun refreshNovelDetail(bookId: String): SourceResult<SearchBook> = getDetail(bookId)
 
     override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> = result {
-        XbookcnParser.chapters(fetchBook(bookId), bookId)
+        val active = rules()
+        XbookcnParser.chapters(fetchBook(bookId, active), bookId, active).also {
+            if (active != null) require(it.isNotEmpty()) { "Xbookcn public catalogue is empty" }
+        }
     }
 
     override suspend fun getChapterText(chapterId: String): SourceResult<String> = result {
         val (bookId, number) = parseChapterId(chapterId)
-        val html = fetchHtml("/book/$bookId/$number")
-        XbookcnParser.chapterText(html)
+        val active = rules()
+        val path = "/book/$bookId/$number"
+        val html = if (active == null) fetchHtml(path) else managedPage(requireNotNull(managedHome.resolve(path))).outerHtml()
+        XbookcnParser.chapterText(html, active)
     }
 
     override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> =
@@ -109,8 +159,13 @@ class XbookcnSource(
 
     override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> = result {
         requireBookId(bookId)
-        val title = try {
-            XbookcnParser.detail(fetchBook(bookId), bookId, id).title
+        val active = rules()
+        val title = if (active != null) {
+            val html = fetchBook(bookId, active)
+            require(XbookcnParser.chapters(html, bookId, active).isNotEmpty()) { "Xbookcn public catalogue is empty" }
+            XbookcnParser.detail(html, bookId, id, active).title
+        } else try {
+            XbookcnParser.detail(fetchBook(bookId, null), bookId, id).title
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -121,7 +176,7 @@ class XbookcnSource(
             url = "$baseUrl/book/$bookId#$EPUB_MARKER",
             fileName = "$fileName.epub",
             format = "epub",
-            referer = "$baseUrl/"
+            referer = if (active == null) "$baseUrl/" else null
         )
     }
 
@@ -186,8 +241,11 @@ class XbookcnSource(
     override suspend fun getAuthenticationState(): AuthenticationState =
         if (isLoggedIn()) AuthenticationState.Authenticated else AuthenticationState.Required
 
-    private suspend fun fetchBook(bookId: String): String {
+    private suspend fun fetchBook(bookId: String, active: ManagedNativeNovel?): String {
         requireBookId(bookId)
+        if (active != null) {
+            return managedPage(managedHome.newBuilder().addPathSegment("book").addPathSegment(bookId).build()).outerHtml()
+        }
         val now = System.currentTimeMillis()
         pageCache.get(bookId)?.takeIf { now - it.first < 60_000 }?.let { return it.second }
         return fetchHtml("/book/$bookId").also { pageCache.put(bookId, now to it) }
@@ -225,20 +283,15 @@ class XbookcnSource(
         val url = (baseUrl + path).toHttpUrl()
 
         fun buildRequest(cookie: String?): Request {
-            // 客户端提示头必须与 UA 一致：WebView 过盾用的是移动 UA，若这里仍报桌面
-            // Windows，Cloudflare 会因 UA/头矛盾拒收 cf_clearance。
+            // 2026-12 实测：OkHttp(HTTP/2) 同时伪造 Sec-Ch-Ua-* / Sec-Fetch-* / Upgrade-Insecure-Requests
+            // 时，Cloudflare managed challenge 会直接 403（cf-mitigated: challenge），连公开详情/正文页
+            // 也一起拦；去掉这组浏览器专用头后同一 H2 请求返回 200 正常页面。UA 仍按验证 WebView 的
+            // 记录固定，保证有 cf_clearance 时 UA 与过盾环境一致。
             val ua = currentUserAgent()
-            val mobile = ua.contains("Mobile", ignoreCase = true)
             return Request.Builder().url(url)
                 .header("User-Agent", ua)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-                .header("Sec-Ch-Ua-Mobile", if (mobile) "?1" else "?0")
-                .header("Sec-Ch-Ua-Platform", if (mobile) "\"Android\"" else "\"Windows\"")
-                .header("Sec-Fetch-Dest", "document")
-                .header("Sec-Fetch-Mode", "navigate")
-                .header("Sec-Fetch-Site", "same-origin")
-                .header("Upgrade-Insecure-Requests", "1")
                 .header("Referer", "$baseUrl/")
                 .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
                 .build()
@@ -384,22 +437,28 @@ class XbookcnSource(
 internal object XbookcnParser {
     private val BOOK_HREF = Regex("""/book/([0-9a-f]{6,16})(?:[-/?#]|$)""")
     private val CHAPTER_HREF = Regex("""/book/([0-9a-f]{6,16})[^/]*/([0-9]{1,7})(?:[?#]|$)""")
+    private val MANAGED_BOOK = Regex("^/book/([0-9a-f]{6,16})(?:-[^/?#]+)?/?$")
+    private val MANAGED_CHAPTER = Regex("^/book/([0-9a-f]{6,16})(?:-[^/?#]+)?/([0-9]{1,7})$")
     private val CHAPTER_COUNT = Regex("""([0-9]+)\s*章""")
     private val WORD_COUNT = Regex("""([0-9]+(?:\.[0-9]+)?)\s*万字""")
     private val UPDATED_AT = Regex("""([0-9]{4}-[0-9]{2}-[0-9]{2})\s*更新""")
 
-    fun books(html: String, sourceId: String): List<SearchBook> {
+    fun books(html: String, sourceId: String, rules: ManagedNativeNovel? = null): List<SearchBook> {
         val doc = Jsoup.parse(html)
-        val container = doc.selectFirst("#search-books") ?: return emptyList()
+        if (rules != null) requireManagedNovelOpenPage(doc)
+        val items = rules?.get("searchCards")?.let { doc.select(it) }
+            ?: doc.selectFirst("#search-books")?.select("li") ?: return emptyList()
         val books = mutableListOf<SearchBook>()
-        for (item in container.select("li")) {
-            val link = item.selectFirst("h3 a[href^=/book/]") ?: continue
-            val bookId = BOOK_HREF.find(link.attr("href"))?.groupValues?.get(1) ?: continue
+        for (item in items) {
+            val link = item.selectFirst(rules?.get("searchTitle") ?: "h3 a[href^=/book/]") ?: continue
+            if (rules != null && (!managedNovelVisible(item) || !managedNovelVisible(link) || !link.attr("href").startsWith("/book/"))) continue
+            val matched = if (rules == null) BOOK_HREF.find(link.attr("href")) else MANAGED_BOOK.matchEntire(link.attr("href"))
+            val bookId = matched?.groupValues?.get(1) ?: continue
             val title = link.text().trim()
             if (title.isBlank()) continue
             val paragraphs = item.select("p")
-            val author = paragraphs.getOrNull(0)?.text()?.trim().orEmpty()
-            val intro = paragraphs.getOrNull(1)?.text()?.trim()?.takeIf { it.isNotBlank() }
+            val author = (item.managedValue(rules, "searchAuthor") ?: paragraphs.getOrNull(0)?.text()?.trim()).orEmpty()
+            val intro = item.managedValue(rules, "searchSynopsis") ?: paragraphs.getOrNull(1)?.text()?.trim()?.takeIf { it.isNotBlank() }
             books += SearchBook(
                 id = bookId,
                 sourceId = sourceId,
@@ -413,15 +472,17 @@ internal object XbookcnParser {
         return books.distinctBy { it.id }
     }
 
-    fun detail(html: String, bookId: String, sourceId: String): SearchBook {
+    fun detail(html: String, bookId: String, sourceId: String, rules: ManagedNativeNovel? = null): SearchBook {
         val doc = Jsoup.parse(html)
-        val header = doc.selectFirst("main > header") ?: doc.selectFirst("header")
-        val title = header?.selectFirst("h1")?.text()?.trim()
+        if (rules != null) requireManagedNovelOpenPage(doc)
+        val header = doc.selectFirst("main > header") ?: doc.selectFirst("header") ?: doc
+        val title = doc.managedValue(rules, "detailTitle") ?: header.selectFirst("h1")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: throw SourceException.ParseError(tr("书阁未返回作品标题，页面可能已变化"))
-        val author = header.select("a[href^=/author/]").firstOrNull()?.text()?.trim().orEmpty()
+        val author = (doc.managedValue(rules, "detailAuthor")
+            ?: header.select("a[href^=/author/]").firstOrNull()?.text()?.trim()).orEmpty()
         val metaText = header.select("p").firstOrNull()?.text().orEmpty()
-        val synopsis = header.selectFirst("p.mt-3")?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val synopsis = doc.managedValue(rules, "detailSynopsis") ?: header.selectFirst("p.mt-3")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: header.select("p").firstOrNull {
                 val text = it.text().trim()
                 text.length >= 40 && !text.startsWith("标签")
@@ -433,7 +494,7 @@ internal object XbookcnParser {
         val chapterCount = CHAPTER_COUNT.find(metaText)?.groupValues?.get(1)?.toIntOrNull()
         val wordCount = WORD_COUNT.find(metaText)?.groupValues?.get(1)?.let { "$it 万字" }
         val updatedAt = UPDATED_AT.find(metaText)?.groupValues?.get(1)
-        val chapters = chapters(html, bookId)
+        val chapters = chapters(html, bookId, rules)
         return SearchBook(
             id = bookId,
             sourceId = sourceId,
@@ -458,14 +519,17 @@ internal object XbookcnParser {
         )
     }
 
-    fun chapters(html: String, bookId: String): List<ComicChapter> {
+    fun chapters(html: String, bookId: String, rules: ManagedNativeNovel? = null): List<ComicChapter> {
         val doc = Jsoup.parse(html)
-        val section = doc.select("section").firstOrNull { section ->
+        if (rules != null) requireManagedNovelOpenPage(doc)
+        val links = rules?.get("catalog")?.let { doc.select(it) } ?: doc.select("section").firstOrNull { section ->
             section.selectFirst("h2")?.text()?.trim()?.startsWith("目录") == true
-        } ?: return emptyList()
+        }?.select("ol li a[href*=/book/]") ?: return emptyList()
         val chapters = mutableListOf<ComicChapter>()
-        for (link in section.select("ol li a[href*=/book/]")) {
-            val match = CHAPTER_HREF.find(link.attr("href")) ?: continue
+        for (link in links) {
+            if (rules != null && (!managedNovelVisible(link) || !link.attr("href").startsWith("/book/"))) continue
+            val match = (if (rules == null) CHAPTER_HREF.find(link.attr("href"))
+                else MANAGED_CHAPTER.matchEntire(link.attr("href"))) ?: continue
             if (match.groupValues[1] != bookId) continue
             val number = match.groupValues[2].toIntOrNull()?.takeIf { it in 1..100_000 } ?: continue
             val label = link.selectFirst("span.truncate")?.text()?.trim()
@@ -481,11 +545,13 @@ internal object XbookcnParser {
         return chapters.distinctBy { it.id }.sortedBy { it.order }
     }
 
-    fun chapterText(html: String): String {
+    fun chapterText(html: String, rules: ManagedNativeNovel? = null): String {
         val doc = Jsoup.parse(html)
-        val article = doc.selectFirst("article.reading-text") ?: doc.selectFirst("article")
+        if (rules != null) requireManagedNovelOpenPage(doc)
+        val article = (if (rules?.get("reader") != null) doc.managedNode(rules, "reader")
+            else doc.selectFirst("article.reading-text") ?: doc.selectFirst("article"))
             ?: throw SourceException.ParseError(tr("书阁未返回正文，页面可能已变化"))
-        val paragraphs = article.select("p").map { element: Element ->
+        val paragraphs = article.select("p").filter { rules == null || managedNovelVisible(it) }.map { element: Element ->
             val content = if (element.select("pre, code").isEmpty()) element.text() else element.html()
             SourceBodyNormalizer.normalizeBlock(content)
                 .filter { it == '\n' || it == '\t' || it.code >= 32 }.trim()
@@ -494,7 +560,9 @@ internal object XbookcnParser {
             throw SourceException.ParseError(tr("本章正文为空，可能已下架或需要登录"))
         }
         val text = paragraphs.joinToString("\n\n")
-        if (listOf("请登录后阅读", "請登入後閱讀", "购买本章", "購買本章", "本章未完").any(text::contains)) {
+        if (listOf("请登录后阅读", "請登入後閱讀", "购买本章", "購買本章", "本章未完").any(text::contains) ||
+            (rules != null && (com.example.source.hasMissingNovelContent(text) ||
+                listOf("完成年龄验证", "完成年齡驗證", "age verification required", "access denied").any { text.contains(it, true) }))) {
             throw SourceException.ParseError(tr("该章节未完整公开，书源无法读取"))
         }
         return text

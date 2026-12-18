@@ -8,6 +8,8 @@ import com.example.source.importer.SourceImporter
 import com.example.source.js.JsSourceRepo
 import com.example.source.js.ImportedComicSources
 import com.example.source.js.JsComicSource
+import com.example.source.js.TargetedVeneraOutcome
+import com.example.source.js.TargetedVeneraPin
 import com.example.i18n.tr
 import com.example.source.storage.SharedPreferencesSourceStorage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +37,38 @@ class SourceViewModel(
     val availableSources: StateFlow<List<BookSource>> = sourceManager.availableSources
     val activeSource: StateFlow<BookSource?> = sourceManager.activeSource
     val enabledStates: StateFlow<Map<String, Boolean>> = sourceManager.enabledStates
+    internal val pausedOfficialSourceIds = sourceManager.pausedOfficialSourceIds
 
     val ordering = sourceManager.ordering
+
+    internal val runtimeCatalog = com.example.source.sync.ManagedSourceCatalogRegistry.updates
+
+    internal fun updateSelected(pin: TargetedVeneraPin) {
+        if (!_refresh.compareAndSet(SourceRefresh.IDLE, SourceRefresh.BUSY)) return
+        viewModelScope.launch {
+            try {
+                var outcome: TargetedVeneraOutcome? = null
+                val loaded = sourceManager.refreshOneComic(
+                    pin.sourceId, isStillCurrent = { JsSourceRepo.isConfirmedReferenceCurrent(pin) },
+                ) {
+                    outcome = JsSourceRepo.refreshSelected(getApplication(), pin).outcome
+                    if (outcome == TargetedVeneraOutcome.COMMITTED || outcome == TargetedVeneraOutcome.UNCHANGED)
+                        JsSourceRepo.loadConfirmedSelection(getApplication(), pin)
+                    else null
+                }
+                _importStatus.value = when {
+                    loaded -> SourceNotice(tr("已加载所选版本") + " " + pin.explicitAstVersion)
+                    outcome == TargetedVeneraOutcome.NO_LOCAL_SOURCE ->
+                        SourceNotice(tr("未找到可更新的旧源，已保留本地配置"), true)
+                    outcome == TargetedVeneraOutcome.COMMITTED || outcome == TargetedVeneraOutcome.CACHE_COMMIT_UNCERTAIN ->
+                        SourceNotice(tr("请重新打开应用核对已安装版本"), true)
+                    else -> SourceNotice(tr("单源更新未完成，请检查网络或重新同步版本信息"), true)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { _importStatus.value = SourceNotice(tr("请重新打开应用核对已安装版本"), true) }
+            finally { _refresh.value = SourceRefresh.IDLE }
+        }
+    }
 
     fun setSortMode(mode: SourceSortMode) = viewModelScope.launch {
         sourceManager.setSortMode(mode)

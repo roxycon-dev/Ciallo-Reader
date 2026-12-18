@@ -20,10 +20,12 @@ import com.example.source.SourceResponse
 import com.example.source.readSourceText
 import com.example.source.executeCancellable
 import com.example.source.js.JsSourceProxy
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import com.example.discover.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -40,8 +42,13 @@ import java.util.concurrent.TimeUnit
  */
 class MangaDexSource(
     private val client: OkHttpClient = defaultClient,
-    context: Context? = null
+    context: Context? = null,
+    private val managedRoutes: () -> ManagedMangaDexRoutes? = {
+        ManagedSourceCatalogRegistry.currentNativeComic("mangadex")?.mangaDexRoutes
+    },
 ) : ComicSource {
+
+    private fun routes(): ManagedMangaDexRoutes = managedRoutes() ?: ManagedMangaDexRoutes.DEFAULT
 
     private val http = context?.let {
         JsSourceProxy.failoverClient(it.applicationContext, client)
@@ -54,11 +61,13 @@ class MangaDexSource(
 
     override val id: String = "mangadex"
     override val name: String = "MangaDex 漫画"
-    @Volatile private var discoverTags: List<DiscoverNativeCategory>? = null
+    @Volatile private var discoverTagCache: Pair<String, List<DiscoverNativeCategory>>? = null
     override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<DiscoverCatalog> = withContext(Dispatchers.IO) {
+        val tagsPath = routes().tagsPath
+        var discoverTags = discoverTagCache?.takeIf { it.first == tagsPath }?.second
         if (discoverTags == null) {
             try {
-                val tags = apiGet("$OFFICIAL_API/manga/tag").optJSONArray("data")
+                val tags = apiGet("$OFFICIAL_API$tagsPath").optJSONArray("data")
                     ?: throw SourceException.ParseError(tr("MangaDex 标签列表异常"))
                 val categories = (0 until tags.length()).mapNotNull { i ->
                     val tag = tags.optJSONObject(i) ?: return@mapNotNull null
@@ -69,6 +78,7 @@ class MangaDexSource(
                 }.distinctBy { it.id }
                 if (categories.isEmpty()) throw SourceException.ParseError(tr("MangaDex 未返回有效标签"))
                 discoverTags = categories
+                discoverTagCache = tagsPath to categories
             } catch (e: CancellationException) { throw e }
             catch (e: SourceException) {
                 if (resolveDynamic) return@withContext SourceResult.Error(e)
@@ -90,7 +100,7 @@ class MangaDexSource(
             }
         }
         // Never turn stale category/feed IDs into a different unfiltered list.
-        if (tagIds.size != requestedTags.size || query.page !in 1..334) return@withContext unsupported()
+        if (tagIds.size != requestedTags.size || query.page !in 1..10_000) return@withContext unsupported()
         val tagBrowse = tagIds.isNotEmpty()
         if (query.feedId != null) {
             val nativeQuery = when (query.feedId) {
@@ -110,8 +120,10 @@ class MangaDexSource(
             query.range !in query.dimension.ranges || query.range == "飙升")
             return@withContext SourceResult.Success(DiscoverPage(supported = false, notice = "MangaDex 未提供此维度数据"))
         try {
-            val offset = (query.page - 1) * 30
-            val limit = minOf(30, 10_000 - offset)
+            val managed = routes()
+            val offset = (query.page - 1) * managed.discoverPageLimit
+            if (offset >= 10_000) return@withContext unsupported()
+            val limit = minOf(managed.discoverPageLimit, 10_000 - offset)
             val includes = "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist"
             val ratings = "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive" +
                 if (query.includeAdult) "&contentRating%5B%5D=erotica&contentRating%5B%5D=pornographic" else ""
@@ -122,7 +134,7 @@ class MangaDexSource(
                 val start = DiscoverEngine.rangeStart(query.range, System.currentTimeMillis()) ?: 0L
                 val since = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.ROOT).apply {
                     timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(start))
-                response = apiGet("$OFFICIAL_API/chapter?limit=$limit&offset=$offset&order%5BpublishAt%5D=desc" +
+                response = apiGet("$OFFICIAL_API${managed.updatesPath}?limit=$limit&offset=$offset&order%5BpublishAt%5D=desc" +
                     "&translatedLanguage%5B%5D=zh&translatedLanguage%5B%5D=zh-hk&translatedLanguage%5B%5D=en" +
                     "&publishAtSince=${URLEncoder.encode(since, "UTF-8")}$ratings")
                 val chapters = response.optJSONArray("data")
@@ -140,7 +152,7 @@ class MangaDexSource(
                     val number = attrs.optString("chapter").takeUnless { it.isBlank() || it == "null" }
                     if (uuid !in updates) updates[uuid] = time to (title ?: number?.let { "第${it}话" } ?: "单话")
                 }
-                collection = if (updates.isEmpty()) org.json.JSONArray() else apiGet("$OFFICIAL_API/manga?limit=$limit$includes$ratings&" +
+                collection = if (updates.isEmpty()) org.json.JSONArray() else apiGet("$OFFICIAL_API${managed.updatesWorkPath}?limit=$limit$includes$ratings&" +
                     updates.keys.joinToString("&") { "ids%5B%5D=$it" }).optJSONArray("data")
                     ?: return@withContext SourceResult.Error(SourceException.NetworkError(tr("MangaDex 作品信息加载失败")))
             } else {
@@ -151,7 +163,8 @@ class MangaDexSource(
                 }
                 val status = if (query.range == "完结") "&status%5B%5D=completed" else ""
                 val tagsFilter = if (tagBrowse) "&includedTagsMode=OR" + tagIds.joinToString("") { "&includedTags%5B%5D=$it" } else ""
-                response = apiGet("$OFFICIAL_API/manga?limit=$limit&offset=$offset&order%5B$order%5D=desc$includes$ratings$status$tagsFilter$AVAILABLE_CHAPTERS")
+                val browsePath = if (tagBrowse) managed.categoryPath else managed.rankingsPath
+                response = apiGet("$OFFICIAL_API$browsePath?limit=$limit&offset=$offset&order%5B$order%5D=desc$includes$ratings$status$tagsFilter$AVAILABLE_CHAPTERS")
                 collection = response.optJSONArray("data")
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("MangaDex 榜单数据异常")))
             }
@@ -170,7 +183,7 @@ class MangaDexSource(
                 val tags = info.tags + listOfNotNull(attrs.optString("publicationDemographic").takeUnless { it.isBlank() || it == "null" },
                     attrs.optString("contentRating").takeIf { it in setOf("erotica", "pornographic") })
                 DiscoverEntry(SearchBook("mdapi:$uuid", id, displayTitle(attrs) ?: mainTitle, officialCreators(item, "author").joinToString("、"),
-                    fileName?.let { "https://uploads.mangadex.org/covers/$uuid/$it.512.jpg" }, format = "漫画", comicId = "mdapi:$uuid",
+                    officialCover(uuid, fileName, managed.coverSize), format = "漫画", comicId = "mdapi:$uuid",
                     comicInfo = info.copy(tags = tags)), updatedAt = updates[uuid]?.first, latestChapter = updates[uuid]?.second,
                     rank = if (!tagBrowse && query.dimension == DiscoverDimension.RANKING) offset + i + 1 else null,
                     native = tagBrowse, origin = if (tagBrowse) tr("分类推荐") else null,
@@ -200,6 +213,7 @@ class MangaDexSource(
     companion object {
         private const val TAG = "MangaDex"
         private val TAG_ID = Regex("[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}")
+        private val COVER_FILE_NAME = Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}")
         private val API_GATE = Regex("""(?i)captcha|verification|challenge-platform|access denied|forbidden|sign in|login|人机验证|请登录|访问受限""")
         private const val BASE = "https://mangadex.live"
         private const val REFERER = "https://mangadex.live/"
@@ -253,6 +267,10 @@ class MangaDexSource(
     private fun normalizeTitle(t: String): String =
         t.lowercase().replace(Regex("[\\s＆&！!？?，,。·・:：\\-—～~]"), "")
 
+    private fun officialCover(id: String, file: String?, size: Int): String? =
+        file?.takeIf { TAG_ID.matches(id) && COVER_FILE_NAME.matches(it) && it != "null" }
+            ?.let { "https://uploads.mangadex.org/covers/$id/$it.$size.jpg" }
+
     /** 镜像站 HTML 搜索（原实现抽出，行为不变） */
     private fun searchMirror(encoded: String): List<SearchBook> {
         val doc = Jsoup.parse(getHtml("$BASE/search?q=$encoded"))
@@ -290,7 +308,8 @@ class MangaDexSource(
      */
     private suspend fun searchOfficialApi(keyword: String): List<SearchBook> {
         val encoded = URLEncoder.encode(keyword, "UTF-8")
-        val url = "$OFFICIAL_API/manga?title=$encoded&limit=12" +
+        val managed = routes()
+        val url = "$OFFICIAL_API${managed.searchPath}?${managed.searchKey}=$encoded&limit=${managed.searchLimit}" +
             "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive" +
             "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist&order%5Brelevance%5D=desc$AVAILABLE_CHAPTERS"
         return apiGet(url).let { root ->
@@ -312,7 +331,7 @@ class MangaDexSource(
                         if (rel.optString("type") == "cover_art") {
                             val fileName = rel.optJSONObject("attributes")?.optString("fileName")
                             if (!fileName.isNullOrBlank()) {
-                                cover = "https://uploads.mangadex.org/covers/$uuid/$fileName.512.jpg"
+                                cover = officialCover(uuid, fileName, managed.coverSize)
                             }
                             break
                         }
@@ -412,7 +431,7 @@ class MangaDexSource(
     private suspend fun mirrorSlugFor(uuid: String): String? {
         synchronized(mirrorSlugCache) { mirrorSlugCache[uuid] }?.let { return it }
         val mainTitle = synchronized(officialTitleCache) { officialTitleCache[uuid] }
-            ?: apiGet("$OFFICIAL_API/manga/$uuid").optJSONObject("data")
+            ?: routes().let { apiGet("$OFFICIAL_API${it.withId(it.detailPath, uuid)}") }.optJSONObject("data")
                 ?.optJSONObject("attributes")?.optJSONObject("title")?.let { titles ->
                     listOf("en", "ja-ro", "ja", "zh-hans", "zh")
                         .firstNotNullOfOrNull { key ->
@@ -432,7 +451,7 @@ class MangaDexSource(
         return slug
     }
 
-    private suspend fun apiGet(url: String): JSONObject {
+    private suspend fun apiGet(url: String, workUuid: String? = null, chapterUuid: String? = null): JSONObject {
         // A stale HTML shell sometimes comes back as HTTP 200. Revalidate the same
         // official GET once, never after an access or rate-limit response.
         val request = Request.Builder().url(url)
@@ -442,11 +461,13 @@ class MangaDexSource(
             val call = if (attempt == 0) request else request.newBuilder()
                 .header("Cache-Control", "no-cache").header("Pragma", "no-cache").build()
             api.newCall(call).executeCancellable().use { response ->
+                if (MangaDexOfficialRecovery.recognized(
+                        response.request.url, response.code, response.header("Location"), response.header("cf-mitigated"),
+                    )) throw MangaDexOfficialRecovery.error(workUuid, chapterUuid)
                 if (!response.isSuccessful) throw SourceException.NetworkError("MangaDex 官方接口 HTTP ${response.code}")
                 val body = response.readSourceText()
                 val sample = body.trimStart().take(32768)
-                if (response.header("cf-mitigated").equals("challenge", true) ||
-                    (sample.startsWith('<') && (SourceResponse.problem(sample) != null || API_GATE.containsMatchIn(sample))))
+                if (sample.startsWith('<') && (SourceResponse.problem(sample) != null || API_GATE.containsMatchIn(sample)))
                     throw SourceException.NetworkError(tr("MangaDex 源站要求验证或拒绝访问，请稍后重试"))
                 // A valid JSON body is authoritative even if a gateway mislabeled its MIME type.
                 if (attempt == 0 && (sample.startsWith('<') || sample.isEmpty())) return@repeat
@@ -461,23 +482,30 @@ class MangaDexSource(
     }
 
     /** 官方章节 id 直接交给 at-home API；章节列表已提供这个 id。 */
-    private suspend fun officialChapterImages(chapterId: String): List<String> {
+    private suspend fun officialChapterImages(chapterId: String, managed: ManagedMangaDexRoutes): List<String> {
         if (!chapterId.matches(Regex("[a-zA-Z0-9_-]+"))) throw SourceException.ParseError(tr("章节标识无效"))
-        val atHome = apiGet("$OFFICIAL_API/at-home/server/$chapterId")
+        val atHome = apiGet("$OFFICIAL_API${managed.withId(managed.pagesPath, chapterId)}", chapterUuid = chapterId)
         fun invalid(): Nothing = throw SourceException.ParseError(tr("MangaDex 章节图片不完整"))
         val baseUrl = DetailLink.valid(atHome.optString("baseUrl"))?.trimEnd('/')
             ?.takeIf { it.startsWith("https://") && '?' !in it && '#' !in it } ?: invalid()
         val chapter = atHome.optJSONObject("chapter") ?: invalid()
         val hash = chapter.optString("hash")
         if (hash == "null" || !hash.matches(Regex("[a-zA-Z0-9_-]+"))) invalid()
-        val pages = chapter.optJSONArray("data") ?: invalid()
+        val quality = managed.chapterImageQuality
+        // The new variant is restricted to an official CDN origin family. It never turns arbitrary
+        // URLs (including credentials, local origins or unfamiliar CDN nodes) into new requests.
+        if (quality == MangaDexImageQuality.DATA_SAVER) {
+            val endpoint = baseUrl.toHttpUrl()
+            if (endpoint.host != "uploads.mangadex.org" && !endpoint.host.endsWith(".mangadex.network")) invalid()
+        }
+        val pages = chapter.optJSONArray(quality.responseKey) ?: invalid()
         if (pages.length() !in 1..2000) invalid()
         val seen = HashSet<String>()
         val validFile = Regex("[a-zA-Z0-9_.-]+")
         return (0 until pages.length()).map { i ->
             val file = pages.opt(i) as? String ?: invalid()
             if (!file.matches(validFile) || file == "." || file == ".." || !seen.add(file)) invalid()
-            "$baseUrl/data/$hash/$file"
+            "$baseUrl/${quality.pathSegment}/$hash/$file"
         }
     }
 
@@ -564,8 +592,10 @@ class MangaDexSource(
                 val officialId = officialUuid(bookId)
                 if (officialId != null) {
                     val uuid = officialId
+                    val managed = routes()
                     val json = apiGet(
-                        "$OFFICIAL_API/manga/$uuid?includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist"
+                        "$OFFICIAL_API${managed.withId(managed.detailPath, uuid)}?includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist",
+                        workUuid = uuid,
                     )
                     val item = json.optJSONObject("data")
                         ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("作品不存在")))
@@ -581,7 +611,7 @@ class MangaDexSource(
                             if (rel.optString("type") == "cover_art") {
                                 val fileName = rel.optJSONObject("attributes")?.optString("fileName")
                                 if (!fileName.isNullOrBlank()) {
-                                    cover = "https://uploads.mangadex.org/covers/$uuid/$fileName.512.jpg"
+                                    cover = officialCover(uuid, fileName, managed.coverSize)
                                 }
                                 break
                             }
@@ -640,12 +670,15 @@ class MangaDexSource(
         val seen = HashSet<String>()
         var offset = 0
         var expected: Int? = null
-        val pageSize = 500
         fun incomplete(): Nothing = throw SourceException.ParseError(tr("MangaDex 目录不完整，请稍后重试"))
+        val managed = routes()
+        val pageSize = managed.catalogPageLimit
+        val feedPath = managed.withId(managed.catalogPath, officialId)
         do {
             val feed = apiGet(
-                "$OFFICIAL_API/manga/$officialId/feed?order%5Bchapter%5D=asc&limit=$pageSize&offset=$offset" +
-                    "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica"
+                "$OFFICIAL_API$feedPath?order%5Bchapter%5D=asc&limit=$pageSize&offset=$offset" +
+                    "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica",
+                workUuid = officialId,
             )
             val data = feed.optJSONArray("data") ?: incomplete()
             val total = feed.optInt("total", offset + data.length())
@@ -795,15 +828,20 @@ class MangaDexSource(
                     val mangaUuid = parts.getOrNull(0).takeIf { parts.size >= 3 }
                     val chapterUuid = parts.getOrNull(if (mangaUuid == null) 0 else 1).orEmpty()
                     val chapterNum = parts.getOrNull(if (mangaUuid == null) 1 else 2)?.toFloatOrNull()
-                    val images = officialChapterImages(chapterUuid)
+                    val managed = routes()
+                    val images = officialChapterImages(chapterUuid, managed)
                     Log.i(TAG, "official chapter images $chapterUuid -> ${images.size}")
                     if (officialImagesAvailable(images)) {
                         return@withContext SourceResult.Success(images)
                     }
+                    if (managed.chapterImageQuality != MangaDexImageQuality.ORIGINAL) {
+                        throw SourceException.NetworkError(tr("MangaDex 所选画质的官方图片不存在"))
+                    }
                     // The chapter can become external or unavailable after the
                     // catalogue is cached. Revalidate identity and access for every
                     // ID format before attempting a missing-file recovery.
-                    val metadata = apiGet("$OFFICIAL_API/chapter/$chapterUuid").optJSONObject("data")
+                    val metadata = apiGet("$OFFICIAL_API${managed.withId(managed.chapterPath, chapterUuid)}", chapterUuid = chapterUuid)
+                        .optJSONObject("data")
                         ?: throw SourceException.ParseError(tr("无法确认章节状态，请刷新目录"))
                     val attrs = metadata.optJSONObject("attributes")
                         ?: throw SourceException.ParseError(tr("无法确认章节状态，请刷新目录"))

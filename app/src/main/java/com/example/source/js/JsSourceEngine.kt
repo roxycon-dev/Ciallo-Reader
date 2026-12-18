@@ -25,9 +25,10 @@ class JsSourceEngine(
     context: Context,
     insecureTls: Boolean = false,
     private val importedClassName: String? = null,
+    catalogDefaultsEligible: Boolean = false,
 ) {
     private val app = context.applicationContext
-    private val handler = JsMessageHandler(app, sourceKey, insecureTls, importedClassName != null)
+    private val handler = JsMessageHandler(app, sourceKey, insecureTls, importedClassName != null, catalogDefaultsEligible)
     @Volatile private var executionDeadline = 0L
     @Volatile private var executionJob: kotlinx.coroutines.Job? = null
     private var initializing = false
@@ -35,6 +36,7 @@ class JsSourceEngine(
         executionJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         executionDeadline = android.os.SystemClock.elapsedRealtime() + 45_000
         handler.requestJob = executionJob
+        handler.captureCatalogDefaults()
     }
     private fun checkBudget() {
         if (!initializing && executionJob?.isActive == false) throw kotlinx.coroutines.CancellationException("JS request cancelled")
@@ -81,6 +83,23 @@ class JsSourceEngine(
     /** 执行一段以 src 为实例的 JS 表达式，返回 JSON 字符串 {ok, data|error}。 */
     suspend fun call(jsCall: String): String? = withRuntime {
         ensureReadyLocked()
+        evaluateCallLocked(jsCall)
+    }
+
+    /** Evaluate the already-authorized guest metadata branch and its guard under one engine lock. */
+    internal suspend fun callVomicGuestMetadata(regular: String, preview: String): Pair<String?, Boolean> = withRuntime {
+        ensureReadyLocked()
+        val guest = handler.permitsVomicGuestMetadata() && runCatching {
+            quickJs.evaluate<Boolean>(
+                """!!globalThis.__veneraSrc && !Object.keys(globalThis.__veneraSrc.headers || {})
+                    .some(name => /^(?:authorization|cookie|proxy-authorization)$/i.test(name))""".trimIndent(),
+                filename = "guest_metadata_guard.js",
+            ) == true
+        }.getOrDefault(false)
+        evaluateCallLocked(if (guest) preview else regular) to guest
+    }
+
+    private suspend fun evaluateCallLocked(jsCall: String): String? {
         val code = """
             await (async () => {
                 const __normalize = (value) => {
@@ -119,7 +138,7 @@ class JsSourceEngine(
                 }
             })();
         """.trimIndent()
-        try {
+        return try {
             val raw = quickJs.evaluate<String?>(instrument(code), filename = "call.js")
             if (raw?.contains("\"ok\":false") == true) {
                 // Adapter exceptions can contain account data, signed URLs or response bodies.

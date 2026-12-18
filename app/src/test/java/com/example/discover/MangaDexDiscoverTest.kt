@@ -102,4 +102,68 @@ class MangaDexDiscoverTest {
         assertTrue(first.supports(DiscoverDimension.UPDATES, "今日"))
         assertFalse(first.supports(DiscoverDimension.DISCUSSION, "7d"))
     }
+
+    @Test fun twoRepositorySnapshotsChangeNativeRankingKeepPaginationAndOpenSelectedOrSavedWork() = runBlocking {
+        val tag = "391b0423-d847-456f-aff0-8b0cfc03066b"
+        val requests = mutableListOf<Request>()
+        fun profile(prefix: String, size: String) = com.example.source.sync.ManagedNativeComic.decode("mangadex", mapOf(
+            "rankingsPath" to "/$prefix/rank",
+            "categoryPath" to "/$prefix/categories",
+            "tagsPath" to "/$prefix/tags",
+            "detailPath" to "/$prefix/work/{id}",
+            "discoverPageLimit" to size,
+        )).mangaDexRoutes
+        var active = profile("one", "2")
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val url = request.url
+            assertEquals("api.mangadex.org", url.host)
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Authorization"))
+            fun row(id: String, title: String) = JSONObject().put("id", id).put("attributes",
+                JSONObject().put("title", JSONObject().put("en", title)))
+            val body = when (url.encodedPath) {
+                "/one/rank", "/two/rank" -> {
+                    val isFirst = url.encodedPath.startsWith("/one/")
+                    val limit = if (isFirst) 2 else 3
+                    assertEquals(limit.toString(), url.queryParameter("limit"))
+                    assertEquals(limit.toString(), url.queryParameter("offset"))
+                    assertEquals("desc", url.queryParameter("order[followedCount]"))
+                    assertEquals(listOf("safe", "suggestive"), url.queryParameterValues("contentRating[]"))
+                    JSONObject().put("data", JSONArray().put(row(if (isFirst) "old-work" else "new-work", if (isFirst) "Old" else "New")))
+                        .put("limit", limit).put("total", 7)
+                }
+                "/one/tags", "/two/tags" -> JSONObject().put("data", JSONArray().put(JSONObject()
+                    .put("id",tag).put("attributes",JSONObject().put("group", "genre").put("name",
+                        JSONObject().put("en", if (url.encodedPath.startsWith("/one/")) "Adventure" else "Mystery")))))
+                "/two/categories" -> {
+                    assertEquals(tag, url.queryParameter("includedTags[]"))
+                    JSONObject().put("data", JSONArray().put(row("new-work","Tagged New"))).put("total",1)
+                }
+                "/two/work/new-work" -> JSONObject().put("data", row("new-work","New detail"))
+                "/two/work/old-work" -> JSONObject().put("data", row("old-work","Old detail"))
+                else -> throw AssertionError("Unexpected request: $url")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toString().toResponseBody()).build()
+        }.build()
+        val src = MangaDexSource(http, managedRoutes = { active })
+        val q = DiscoverQuery(DiscoverDimension.RANKING, "热门", page = 2, includeAdult = false)
+        assertEquals("Adventure", src.discoverCatalog(true).getOrNull()!!.categories.single().label)
+        val old = src.discover(q).getOrNull()!!
+        assertEquals("mdapi:old-work", old.entries.single().book.id)
+        assertEquals(3, old.entries.single().rank)
+        active = profile("two", "3")
+        assertEquals("Mystery", src.discoverCatalog(true).getOrNull()!!.categories.single().label)
+        val latest = src.discover(q).getOrNull()!!
+        assertEquals("mdapi:new-work", latest.entries.single().book.id)
+        assertEquals(4, latest.entries.single().rank)
+        assertTrue(latest.hasMore)
+        assertEquals("New detail", src.getDetail(latest.entries.single().book.id).getOrNull()!!.title)
+        assertEquals("Old detail", src.getDetail(old.entries.single().book.id).getOrNull()!!.title)
+        val tagged = src.discover(q.copy(page = 1, categoryId = "md:tag:$tag")).getOrNull()!!
+        assertEquals("Tagged New", tagged.entries.single().book.title)
+        assertEquals(1, requests.count { it.url.encodedPath == "/two/tags" })
+    }
 }

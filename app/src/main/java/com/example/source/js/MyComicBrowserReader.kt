@@ -46,11 +46,12 @@ internal object MyComicBrowserReader {
         val siteChallenge = title.contains("Just a moment", true) || title.contains("Attention Required", true) ||
             html.contains("__cf_chl_") || html.contains("cf-browser-verification") ||
             html.contains("/cdn-cgi/challenge-platform/")
+        val myComicDenied = source == "mycomic" && isMyComicDenialTitle(title)
         val biliChallenge = source == "bilimanga" && (title.contains("搜尋驗證") || title.contains("搜索验证") ||
             html.contains("aui-ver-form") || html.contains("search_challenge"))
         val status = when {
             httpStatus >= 400 -> httpStatus
-            siteChallenge || biliChallenge -> 403
+            siteChallenge || biliChallenge || myComicDenied -> 403
             html.isBlank() || source == "mycomic" && !html.contains("MYCOMIC", true) -> 502
             else -> 200
         }
@@ -61,6 +62,13 @@ internal object MyComicBrowserReader {
         return JSONObject().put("status", status).put("url", publicUrl).put("headers", headers)
             .put("body", if (status == 200) html else "").toString()
     }
+
+    private val myComicDenialTitle = Regex(
+        """^(?:(?:MYCOMIC)\s*[|:\-]\s*)?(?:HTTP\s+)?(?:403\s*[-:\u2013]?\s*)?(?:Access Denied|Forbidden)(?:\s*[|:\-]\s*MYCOMIC)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isMyComicDenialTitle(title: String): Boolean = myComicDenialTitle.matches(title.trim())
 
     @SuppressLint("SetJavaScriptEnabled")
     fun read(context: Context, url: String, userAgent: String, job: Job?, source: String = "mycomic"): String {

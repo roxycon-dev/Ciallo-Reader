@@ -1,0 +1,8 @@
+# Batch E: xyuzhaiwu (新御宅屋) owned fixture
+
+This isolates one previously unverified source operation family. No site request, account, live work, user settings, source origin or release change. A previous public timeout was not retried and does not prove a permanent outage.
+
+- `nativeNovel.catalogNextClass` takes one allowed ASCII CSS class token on `xyuzhaiwu` only. It scopes link collection to that container; absent the field it remains `.showpage a[href]`. The stock unconfigured path is unchanged.
+- In the managed catalogue path the native transport rejects HTTP denial/redirects and page gates. The actual fetched address, not HTML `<base>`, resolves links. A next page must stay on the fixed HTTPS host and canonical shard of the same book, without credentials, query or fragment, within existing pages 2–200. Hidden and marked private elements do not supply links. The profile cannot change origin, request method, GBK fields, stable saved IDs, or runtime enablement.
+- `ManagedXyuzhaiwuBatchEDeviceTest#xyuzhaiwuOwnedCore` consumes exact compiled rev63/rev64 assets in one backend/store/source. It observes GBK POST and HTML, distinct search author and detail, same saved book and first chapter IDs, actual chapter differences from a second catalog page, and changed text. Fixtures also verify no off-origin/legacy-selector fetch, bad token rejection, and no partial directory after HTTP, redirect or markup denial. Four positive receipts only, no download or discovery receipt. `WebNovelSource` and `PublisherNovelSource` inherit `BookSource`'s unsupported Discover default.
+- Scope: synthesized public layout, not a real upstream contract or assertion that the live source works. Android execution belongs to the integrated Batch E candidate.

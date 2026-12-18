@@ -84,7 +84,9 @@ fun OnlineComicReaderScreen(
     onGodMomentSaved: ((com.example.god.GodMomentEntity) -> Unit)? = null,
     sourceId: String? = null,
     comicId: String? = null,
+    websiteAction: com.example.source.SourceWebsiteAction? = null,
 ) {
+    val websiteContext = LocalContext.current
     // 在线阅读计时：只在 App 前台 + 屏幕亮着时累计
     ReadingTimerEffect(
         bookId = null,
@@ -142,7 +144,9 @@ fun OnlineComicReaderScreen(
                             modifier = Modifier.padding(horizontal = 32.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        AppLiquidButton(text = tr("重试"), onClick = onRetry)
+                        if (websiteAction == null) AppLiquidButton(text = tr("重试"), onClick = onRetry)
+                        else AppLiquidButton(text = websiteAction.label,
+                            onClick = { com.example.ui.source.openSourceWebsiteAction(websiteContext, websiteAction) })
                     }
                 }
             }

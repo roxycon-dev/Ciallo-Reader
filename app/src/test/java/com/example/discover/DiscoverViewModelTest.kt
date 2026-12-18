@@ -133,6 +133,80 @@ class DiscoverViewModelTest {
         assertFalse(model.consumeRefreshRequest(1))
         assertTrue(model.consumeRefreshRequest(2))
     }
+    @Test fun unmanagedProviderReplacementAcceptsAnEquivalentInFlightPageWithoutRestartingIt() = runTest(dispatcher) {
+        val manager = SourceManager()
+        val releaseFirstPage = CompletableDeferred<Unit>()
+        val received = mutableListOf<String>()
+        manager.registerSource(object : DiscoverUiTest.FixtureSource("same") {
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                received += "prior:${query.page}"
+                releaseFirstPage.await()
+                return page(id, "first", more = true)
+            }
+        })
+        val model = model(manager)
+        model.configure("same", DiscoverDimension.UPDATES, "最新", "native")
+        assertTrue(model.state.value.loading)
+        manager.registerSource(object : DiscoverUiTest.FixtureSource("same") {
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                received += "current:${query.page}"
+                return page(id, "second")
+            }
+        })
+        model.configure("same", DiscoverDimension.UPDATES, "最新", "native")
+        assertEquals(listOf("prior:1"), received)
+        releaseFirstPage.complete(Unit)
+        assertEquals("first", model.state.value.entries.single().book.id)
+        model.more()
+        assertEquals(listOf("prior:1", "current:2"), received)
+        assertEquals(setOf("first", "second"), model.state.value.entries.map { it.book.id }.toSet())
+    }
+
+    @Test fun changedOfficialSnapshotRestartsSameNativeSourceAndPauseBlocksItsNextQuery() = runTest(dispatcher) {
+        val registry = com.example.source.sync.ManagedSourceCatalogRegistry
+        val prior = registry.current()
+        fun install(token: String, paused: Boolean = false) {
+            val entry = com.example.source.sync.ManagedSourceEntry("mangadex", "comic", "Fixture", null, null, paused = paused)
+            registry.install(com.example.source.sync.ManagedSourceCatalog(listOf(entry), entryDigests = mapOf(entry.id to token)))
+        }
+        try {
+            val manager = SourceManager()
+            val requests = mutableListOf<String?>()
+            val oldResponse = CompletableDeferred<Unit>()
+            manager.registerSource(object : DiscoverUiTest.FixtureSource("mangadex") {
+                override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                    val token = registry.discoveryToken(id)
+                    requests += token
+                    if (token == "r1") oldResponse.await()
+                    return page(id, token.orEmpty())
+                }
+            })
+            val model = model(manager)
+            install("r1")
+            model.configure("mangadex", DiscoverDimension.UPDATES, "最新", "native")
+            assertEquals(listOf("r1"), requests)
+            install("r2")
+            model.configure("mangadex", DiscoverDimension.UPDATES, "最新", "native")
+            oldResponse.complete(Unit)
+            assertEquals(listOf("r1", "r2"), requests)
+            assertEquals("r2", model.state.value.entries.single().book.id)
+            // Registry has published pause, but the app's SourceManager has not
+            // yet consumed its availability overlay.
+            install("r3", paused = true)
+            assertTrue(manager.isSourceEnabled("mangadex"))
+            model.configure("mangadex", DiscoverDimension.UPDATES, "最新", "native", force = true)
+            assertEquals(listOf("r1", "r2"), requests)
+        } finally {
+            if (prior != null) registry.install(prior)
+            else {
+                val active = registry::class.java.getDeclaredField("active")
+                active.isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                (active.get(registry) as kotlinx.coroutines.flow.MutableStateFlow<com.example.source.sync.ManagedSourceCatalog?>).value = null
+            }
+        }
+    }
+
     private val dispatcher = UnconfinedTestDispatcher()
     private val models = mutableListOf<DiscoverViewModel>()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }

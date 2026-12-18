@@ -312,6 +312,7 @@ fun SourceManagementScreen(
     val allSources by viewModel.allSources.collectAsStateWithLifecycle()
     val activeSource by viewModel.activeSource.collectAsStateWithLifecycle()
     val enabledStates by viewModel.enabledStates.collectAsStateWithLifecycle()
+    val pausedOfficialSources by viewModel.pausedOfficialSourceIds.collectAsStateWithLifecycle()
     val importStatus by viewModel.importStatus.collectAsStateWithLifecycle()
     val comicImport by viewModel.comicImport.collectAsStateWithLifecycle()
     val ordering by viewModel.ordering.collectAsStateWithLifecycle()
@@ -502,6 +503,16 @@ fun SourceManagementScreen(
                         )
                     }
 
+                    item(key = "venera_targeted_references", span = StaggeredGridItemSpan.FullLine) {
+                        VeneraReferenceSection(viewModel)
+                    }
+
+                    if (DEVELOPMENT_WHOLE_SOURCE_PREVIEW) {
+                        item(key = "development_whole_source_preview", span = StaggeredGridItemSpan.FullLine) {
+                            DevelopmentWholeSourcePreviewSection()
+                        }
+                    }
+
                     item(key = "source_order", span = StaggeredGridItemSpan.FullLine) {
                         SourceOrderEntry(ordering.mode, onClick = { showSourceOrder = true })
                     }
@@ -537,6 +548,7 @@ fun SourceManagementScreen(
                                 },
                                 activeSourceId = activeSource?.id,
                                 enabledStates = enabledStates,
+                                pausedOfficialSources = pausedOfficialSources,
                                 onToggleEnable = { source, enabled ->
                                     if (enabled) viewModel.enableSource(source.id)
                                     else viewModel.disableSource(source.id)
@@ -1060,6 +1072,7 @@ internal fun SourceGroupCard(
     onOpenNodeManager: () -> Unit,
     onDelete: (BookSource) -> Unit,
     modifier: Modifier = Modifier,
+    pausedOfficialSources: Set<String> = emptySet(),
 ) {
     val previewLimit = if (group.kind == SourceGroupKind.COMIC) {
         COMIC_GROUP_PREVIEW_COUNT
@@ -1067,8 +1080,8 @@ internal fun SourceGroupCard(
         Int.MAX_VALUE
     }
     val hidden = (group.sources.size - previewLimit).coerceAtLeast(0)
-    val enabledCount = remember(group.sources, enabledStates) {
-        group.sources.count { enabledStates[it.id] ?: true }
+    val enabledCount = remember(group.sources, enabledStates, pausedOfficialSources) {
+        group.sources.count { (enabledStates[it.id] ?: true) && it.id !in pausedOfficialSources }
     }
 
     // 列表大卡：只有这一层玻璃（blur + lens）。卡内的行、标签、按钮一律不得再做玻璃，
@@ -1112,6 +1125,7 @@ internal fun SourceGroupCard(
                             source = source,
                             isActive = activeSourceId == source.id,
                             isEnabled = enabledStates[source.id] ?: true,
+                            pausedByRepository = source.id in pausedOfficialSources,
                             isCustom = group.kind == SourceGroupKind.CUSTOM,
                             onToggleEnable = { onToggleEnable(source, it) },
                             onOpenLogin = if (
@@ -1298,6 +1312,7 @@ private fun SourceRow(
     source: BookSource,
     isActive: Boolean,
     isEnabled: Boolean,
+    pausedByRepository: Boolean,
     isCustom: Boolean,
     onToggleEnable: (Boolean) -> Unit,
     onOpenLogin: (() -> Unit)?,
@@ -1320,12 +1335,12 @@ private fun SourceRow(
         (source as? com.example.source.js.JsComicSource)?.supportsImportedLogin == true ||
         source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn", "alicesw")
     var authed by remember(source.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(source.id, sourceAuthEpoch.intValue) {
-        if (needsAuth) authed = runCatching { source.isLoggedIn() }.getOrDefault(false)
+    LaunchedEffect(source.id, sourceAuthEpoch.intValue, pausedByRepository) {
+        if (needsAuth && !pausedByRepository) authed = runCatching { source.isLoggedIn() }.getOrDefault(false)
     }
     val motion = rememberWenkuAccessibility().decorativeMotion
     val strength = animateFloatAsState(
-        targetValue = if (isEnabled) 1f else 0f,
+        targetValue = if (isEnabled && !pausedByRepository) 1f else 0f,
         animationSpec = tween(if (motion) 260 else 0, easing = WenkuMotion.ease),
         label = "sourceStrength",
     )
@@ -1360,7 +1375,17 @@ private fun SourceRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     ActiveDot()
                 }
-                if (needsAuth) {
+                if (pausedByRepository) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    val runtime by com.example.source.sync.ManagedSourceCatalogRegistry.updates.collectAsStateWithLifecycle()
+                    val retired = runtime?.retiredIds?.contains(source.id) == true
+                    val chinese = com.example.i18n.AppLocale.language == com.example.i18n.AppLanguage.ZH
+                    SourceMiniLabel(
+                        text = if (retired) (if (chinese) "已退役" else "Retired")
+                            else (if (chinese) "仓库维护中" else "Maintenance"),
+                        success = false,
+                    )
+                } else if (needsAuth) {
                     Spacer(modifier = Modifier.width(6.dp))
                     // 书阁是 Cloudflare 站点验证而非账号登录，标签用「需验证/已验证」更准确；爱丽丝书屋前 3 章免登录，标「可登录」。
                     val verifySource = source.id == "xbookcn"
@@ -1397,10 +1422,10 @@ private fun SourceRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (onOpenLogin != null) {
+            if (onOpenLogin != null && !pausedByRepository) {
                 SourceMiniActionChip(text = if (source.id in setOf("js_mycomic", "js_bilimanga", "xbookcn")) tr("验证") else tr("登录"), onClick = onOpenLogin)
             }
-            if (onOpenNodeManager != null) {
+            if (onOpenNodeManager != null && !pausedByRepository) {
                 SourceMiniActionChip(text = tr("节点"), onClick = onOpenNodeManager)
             }
             AppSwitch(

@@ -34,11 +34,19 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 slots.withPermit {
                     currentCoroutineContext().ensureActive()
                     if (ComicDownloadManager.task(applicationContext, key)?.status != ComicDownloadStatus.DOWNLOADING) return@withPermit
-                    setForeground(getForegroundInfo())
                     val dao=AppDatabase.getDatabase(applicationContext).bookDao()
                     val dir=ComicDownloadManager.directory(applicationContext,key)
                     if(dao.getBookByFilePath(dir.absolutePath)==null) {
-                        val source=ComicDownloadManager.source(applicationContext,task.book.sourceId) ?: error(com.example.i18n.tr("书源未安装，请重新启用该书源后重试"))
+                        val source=when (val resolution=ComicDownloadManager.source(applicationContext,task.book.sourceId)) {
+                            is ComicDownloadSourceResolution.Available -> resolution.source
+                            is ComicDownloadSourceResolution.PolicyHeld -> {
+                                // No chapter request or WorkManager retry; only the already dispatched job is held.
+                                withContext(NonCancellable) { ComicDownloadManager.holdForSourcePolicy(key) }
+                                return@withPermit
+                            }
+                            ComicDownloadSourceResolution.Missing -> error(com.example.i18n.tr("书源未安装，请重新启用该书源后重试"))
+                        }
+                        setForeground(getForegroundInfo())
                         val images=when(val result=source.getChapterImages(task.chapter.id)) {
                             is SourceResult.Success -> result.data
                             is SourceResult.Error -> throw result.exception
@@ -47,6 +55,7 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             headers=source.getChapterImageHeaders(task.chapter.id,images),targetDir=dir,
                             resolveImage={ source.resolveChapterImage(it) },resolveHeaders={ source.getResolvedHeaders(it) },concurrency=3,
                             coverHeaders={ source.getCoverHeaders(it) }, catalogIndex=task.catalogIndex,
+                            pageCacheRevision=(source as? com.example.source.js.JsComicSource)?.downloadPageCacheRevision,
                             onProgress={ progress -> ComicDownloadManager.update(key,false) { it.copy(progress=progress) } }).getOrThrow()
                     }
                     withContext(NonCancellable) {

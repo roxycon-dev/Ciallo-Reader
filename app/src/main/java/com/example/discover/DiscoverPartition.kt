@@ -18,4 +18,5 @@ internal val SearchBook.discoverTags get() =
 
 /** Imported chapter novels keep their existing catalogue/online-reading route. */
 internal val BookSource.discoverUsesNovelDetails get() = isNovelSource &&
-    (WholeBookNovelSources.contains(id) || this !is ComicSource)
+    (WholeBookNovelSources.contains(id) || this !is ComicSource ||
+        capabilities.supportEbook && !capabilities.supportOnlineText)

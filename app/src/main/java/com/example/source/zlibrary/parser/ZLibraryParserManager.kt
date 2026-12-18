@@ -40,6 +40,7 @@ object ZLibraryParserManager {
                 RegexOption.IGNORE_CASE).containsMatchIn(element.attr("style"))
         }.forEach { it.remove() }
 
+        // Legacy and authenticated callers use only locally trusted parser behavior.
         val selectedParser = parsers.firstOrNull { it.canParseSearch(doc) }
             ?: parsers.last()
 

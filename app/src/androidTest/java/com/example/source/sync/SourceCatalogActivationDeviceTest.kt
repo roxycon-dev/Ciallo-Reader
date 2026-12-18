@@ -12,11 +12,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
-import java.security.KeyPairGenerator
-import java.security.Signature
 import java.util.UUID
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,35 +21,25 @@ import kotlinx.coroutines.runBlocking
 
 
 /** One installed APK, ephemeral proof of two cryptographically authenticated source revisions. */
-@OptIn(ExperimentalEncodingApi::class)
 @RunWith(AndroidJUnit4::class)
-class SourceCatalogSignedActivationDeviceTest {
+class SourceCatalogActivationDeviceTest {
     // Generated locally in the test APK process only. Production trusted keys are never used or copied.
     private val verifier = SourceCatalogVerifier(
-        mapOf(KEY_ID to fixtureKey.public), decodeSources = ManagedSourceCatalogDecoder::decode
+        decodeSources = ManagedSourceCatalogDecoder::decode
     )
     private val context get() = ApplicationProvider.getApplicationContext<Application>()
     private fun sources(catalog: String = ".catalog-v1 a[href]", reader: String = "#reader-v1") =
         """[{"id":"sudugu","kind":"novel","title":"速读谷","publicHtml":{"catalog":"$catalog","reader":"$reader"}},{"id":"fixture","kind":"comic","title":"合成"}]"""
 
-    private fun envelope(revision: Int, members: String = sources(), engine: Int = 1): ByteArray {
+    private fun document(revision: Int, members: String = sources(), engine: Int = 1): ByteArray {
         val payload = """{"schema":1,"channel":"stable","revision":$revision,"minEngine":$engine,"maxEngine":$engine,"sources":$members}"""
             .toByteArray(Charsets.UTF_8)
-        val signature = Signature.getInstance("SHA256withRSA").run {
-            initSign(fixtureKey.private)
-            update("CIALLO-SOURCES-V1\n".toByteArray(Charsets.US_ASCII))
-            update(payload)
-            sign()
-        }
-        val payloadText = Base64.Default.encode(payload)
-        val signatureText = Base64.Default.encode(signature)
-        return """{"format":1,"keyId":"$KEY_ID","payload":"$payloadText","signature":"$signatureText"}"""
-            .toByteArray(Charsets.UTF_8)
+        return payload
     }
 
     private fun fixtureFile() = File(context.noBackupFilesDir, "fixture-catalog-" + UUID.randomUUID())
 
-    @Test fun twoSignedRevisionsChangeThreeExistingNovelParsersWithoutReinstallingApp() = runBlocking {
+    @Test fun twoPlainRevisionsChangeThreeExistingNovelParsersWithoutReinstallingApp() = runBlocking {
         data class Scenario(val site: WebNovelSite, val book: String, val chapter: String)
         val cases = listOf(
             Scenario(WebNovelSite.SUDUGU, "/100/", "/100/200.html"),
@@ -89,7 +75,7 @@ class SourceCatalogSignedActivationDeviceTest {
             }
             val layouts = listOf("first" to "Old", "second" to "New")
             layouts.forEachIndexed { step, (layout, expected) ->
-                val result = store.install(envelope(step + 1, rules(layout)))
+                val result = store.install(document(step + 1, rules(layout)))
                 assertTrue(result.changed)
                 assertEquals(3, result.catalog.sources.appliedRuleCount)
                 ManagedSourceCatalogRegistry.install(result.catalog.sources)
@@ -102,17 +88,13 @@ class SourceCatalogSignedActivationDeviceTest {
                     assertEquals("$expected fixture paragraph.", content)
                 }
             }
-            assertFalse(store.install(envelope(2, rules("second"))).changed)
+            assertFalse(store.install(document(2, rules("second"))).changed)
             val error = assertThrows(SourceCatalogRejected::class.java) {
-                store.install(envelope(1, rules("first")))
+                store.install(document(1, rules("first")))
             }
             assertEquals(SourceCatalogRejectReason.ROLLBACK, error.reason)
         } finally {
             AtomicFile(file).delete()
         }
-    }
-    private companion object {
-        const val KEY_ID = "stable-rsa-2026-01"
-        val fixtureKey = KeyPairGenerator.getInstance("RSA").apply { initialize(3072) }.generateKeyPair()
     }
 }

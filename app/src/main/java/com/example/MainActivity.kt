@@ -938,9 +938,11 @@ class MainActivity : ComponentActivity() {
                                                 favorites = if (dockPrivacy.favoritesProtected) emptyList() else favoriteItems,
                                                 favoriteKeys = favoriteKeys,
                                                 onFollow = { book, next -> viewModel.toggleFavorite(book, next) },
-                                                onOpen = { book ->
+                                                onOpen = open@ { book ->
+                                                    val provider = libraryViewModel.sourceManager.availableSources.value
+                                                        .firstOrNull { it.id == book.sourceId } ?: return@open
                                                     discoverReadJob?.cancel()
-                                                    if (libraryViewModel.sourceManager.getSource(book.sourceId)?.discoverUsesNovelDetails == true) discoveredNovel = book
+                                                    if (provider.discoverUsesNovelDetails) discoveredNovel = book
                                                     else { libraryViewModel.openComic(book); navController.openPaperPage(libraryViewModel.workRoute()) }
                                                 },
                                                 onLatest = {},
@@ -1615,6 +1617,7 @@ class MainActivity : ComponentActivity() {
                             val comicChapters by libraryViewModel.comicChapters.collectAsStateWithLifecycle()
                             val comicChaptersLoading by libraryViewModel.comicChaptersLoading.collectAsStateWithLifecycle()
                             val comicChaptersError by libraryViewModel.comicChaptersError.collectAsStateWithLifecycle()
+                            val comicChaptersWebsiteAction by libraryViewModel.comicChaptersWebsiteAction.collectAsStateWithLifecycle()
                             val comicDownloading by libraryViewModel.comicDownloading.collectAsStateWithLifecycle()
                             val comicDownloadProgress by libraryViewModel.comicDownloadProgress.collectAsStateWithLifecycle()
                             val comicPaused by libraryViewModel.comicPaused.collectAsStateWithLifecycle()
@@ -1749,6 +1752,7 @@ class MainActivity : ComponentActivity() {
                                 chapters = comicChapters,
                                 loading = comicChaptersLoading,
                                 error = comicChaptersError,
+                                websiteAction = comicChaptersWebsiteAction,
                                 bookmarkedChapterIds = chapterReadStates.values.filter { it.bookmarked }.map { it.chapterId }.toSet(),
                                 onSetChapterBookmark = { chapterId, chapterIndex, bookmarked ->
                                     // 神回章节不可加书签（定稿）：写入回调这层兜底拦掉
@@ -1898,6 +1902,7 @@ class MainActivity : ComponentActivity() {
                             val imageHeaders by libraryViewModel.comicChapterHeaders.collectAsStateWithLifecycle()
                             val loading by libraryViewModel.comicChapterLoading.collectAsStateWithLifecycle()
                             val error by libraryViewModel.comicChapterError.collectAsStateWithLifecycle()
+                            val websiteAction by libraryViewModel.comicChapterWebsiteAction.collectAsStateWithLifecycle()
                             val sourceChapters by libraryViewModel.comicChapters.collectAsStateWithLifecycle()
                             val chapterNavigation = remember(sourceChapters, activeChapter?.id) {
                                 com.example.data.favorite.ComicReadingLogic.navigation(sourceChapters, activeChapter?.id)
@@ -1914,6 +1919,7 @@ class MainActivity : ComponentActivity() {
                                 imageUrls = images,
                                 loading = loading,
                                 error = error,
+                                websiteAction = websiteAction,
                                 imageHeaders = imageHeaders,
                                 resolveImage = { url -> libraryViewModel.resolveComicImage(url) },
                                 resolveImageHeaders = { url -> libraryViewModel.resolveComicImageHeaders(url) },

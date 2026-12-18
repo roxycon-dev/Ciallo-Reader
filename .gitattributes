@@ -16,4 +16,5 @@ docs/promo-site/** linguist-documentation
 promo/** linguist-documentation
 app/src/test/resources/** linguist-vendored
 app/src/androidTest/assets/** linguist-vendored
+app/src/androidTest/assets/catalog-*.json text eol=lf
 *.html linguist-documentation

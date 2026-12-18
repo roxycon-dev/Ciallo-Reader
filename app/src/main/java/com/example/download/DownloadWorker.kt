@@ -509,6 +509,9 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
 
     /** Cancellation closes the active socket even during a blocking body read. */
     private suspend fun <T> withResponse(request: Request, sourceId: String, block: suspend (Response) -> T): T {
+        if (com.example.source.sync.ManagedPublicTransfer.isRoute(request.url)) {
+            return com.example.source.sync.ManagedPublicTransfer.executeBook(request).use { block(it) }
+        }
         val origin=request.url
         val guarded=(if (sourceId == "zlibrary") client else publicClient).newBuilder()
             .apply {

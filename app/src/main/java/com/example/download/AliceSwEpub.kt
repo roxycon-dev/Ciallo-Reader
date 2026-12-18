@@ -1,6 +1,7 @@
 package com.example.download
 
 import com.example.source.impl.NovelPart
+import com.example.source.impl.AliceSwParser
 import com.example.source.impl.AliceSwSource
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.File
@@ -16,7 +17,7 @@ internal object AliceSwEpub {
         val url = downloadUrl.toHttpUrl()
         require(url.fragment == AliceSwSource.EPUB_MARKER) { "爱丽丝书屋下载标识无效" }
         val id = url.pathSegments.getOrNull(1)?.substringBefore(".") ?: error("爱丽丝书屋下载地址无效")
-        require(id.matches(Regex("""\d{1,9}"""))) { "爱丽丝书屋作品标识无效" }
+        require(AliceSwParser.isBookId(id)) { "爱丽丝书屋作品标识无效" }
         ChapterEpub.write(source, id, downloadUrl, target, pending, progress, fetch = { chapter ->
             source.getChapterText(chapter).downloadValue().split("\n\n")
                 .map(String::trim).filter(String::isNotEmpty).map { NovelPart.Text(it) }

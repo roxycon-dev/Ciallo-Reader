@@ -631,10 +631,14 @@ fun LibraryScreen(
                                 return@item
                             } else if (uiState is LibraryUiState.Error) {
                                 val error = (uiState as LibraryUiState.Error).error
+                                val websiteAction = (error as? LibraryError.NetworkDetail)?.websiteAction
                                 val (title, desc, action) = when (error) {
                                     is LibraryError.NetworkUnavailable -> Triple(com.example.i18n.AppLocale.t("无网络连接"), com.example.i18n.AppLocale.t("请检查网络设置后重试"), com.example.i18n.AppLocale.t("重试"))
                                     // v1.0.1：网络失败展示真实原因（HTTP 状态码 / DNS / TLS / 超时），便于排查
-                                    is LibraryError.NetworkDetail -> Triple(com.example.i18n.AppLocale.t("请求失败"), error.message, com.example.i18n.AppLocale.t("重试"))
+                                    is LibraryError.NetworkDetail -> Triple(
+                                        if (websiteAction == null) tr("请求失败") else tr("需要官网验证"),
+                                        error.message, websiteAction?.label ?: tr("重试"),
+                                    )
                                     is LibraryError.SourceUnavailable -> Triple(com.example.i18n.AppLocale.t("服务无响应"), com.example.i18n.AppLocale.t("当前书源站点暂无响应，请稍后重试或切换书源"), com.example.i18n.AppLocale.t("重试"))
                                     is LibraryError.AuthenticationRequired -> Triple(com.example.i18n.AppLocale.t("需要登录"), com.example.i18n.AppLocale.t("当前书源需要账号身份验证"), com.example.i18n.AppLocale.t("去登录"))
                                     is LibraryError.CloudflareBlocked -> Triple(com.example.i18n.AppLocale.t("安全验证拦截"), com.example.i18n.AppLocale.t("目标站点已启用安全防护，请稍后重试"), com.example.i18n.AppLocale.t("重试"))
@@ -644,10 +648,13 @@ fun LibraryScreen(
                                 LibrarySearchNotice(
                                     title, desc, action, "search_error_state",
                                     onAction = {
-                                        if (error is LibraryError.AuthenticationRequired) onOpenSourceManagement()
-                                        else performSearch(searchQuery)
+                                        when {
+                                            websiteAction != null -> com.example.ui.source.openSourceWebsiteAction(context, websiteAction)
+                                            error is LibraryError.AuthenticationRequired -> onOpenSourceManagement()
+                                            else -> performSearch(searchQuery)
+                                        }
                                     },
-                                    symbol = if (error is LibraryError.AuthenticationRequired) WenkuSymbol.Shield else WenkuSymbol.Refresh,
+                                    symbol = if (error is LibraryError.AuthenticationRequired || websiteAction != null) WenkuSymbol.Shield else WenkuSymbol.Refresh,
                                 )
                             } else {
                                 LibrarySearchNotice(

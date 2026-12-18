@@ -5,11 +5,15 @@ import com.example.i18n.tr
 import android.content.Context
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedPublicTransfer
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -55,14 +59,31 @@ class PublicNovelSource(
     override val id = site.sourceId
     override val name = site.label
     // The reader and EPUB writer share the same text and illustration extraction.
-    override suspend fun getCoverHeaders(url: String) = mapOf("Referer" to baseUrl.toString())
+    override suspend fun getCoverHeaders(url: String): Map<String, String> =
+        if (site == PublicNovelSite.QUANBEN && url.toHttpUrlOrNull()?.let(ManagedPublicTransfer::isRoute) == true)
+            emptyMap() else mapOf("Referer" to baseUrl.toString())
     override val supportsInlineArtwork = true
     override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = true)
     internal val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
             .callTimeout(40, TimeUnit.SECONDS).build())
-    private val fanqie by lazy { FanqieGateway(http) }
+    private val fanqie by lazy { FanqieGateway(http, client) }
+    private val publicHosts = setOf(baseUrl.host) + when (site) {
+        PublicNovelSite.IHUABEN -> setOf("so.ihuaben.com")
+        PublicNovelSite.SFACG -> setOf("s.sfacg.com", "book.sfacg.com")
+        else -> emptySet()
+    }
+    private val nativeHttp by lazy { ManagedNativeNovelTransport(publicHosts, client) }
+    private fun nativeRules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
+    private fun operationRules(vararg prefixes: String): Pair<ManagedNativeNovel?, Boolean> =
+        when (site) {
+            PublicNovelSite.SFACG -> ManagedSourceCatalogRegistry.resolveDevelopmentSfacgOperation(*prefixes)
+            PublicNovelSite.IHUABEN -> ManagedSourceCatalogRegistry.resolveDevelopmentIhuabenOperation(*prefixes)
+            else -> nativeRules()?.forOperation(*prefixes) to false
+        }
+    private suspend fun html(url: HttpUrl, rules: ManagedNativeNovel?, keepSfNative: Boolean = false) =
+        if (rules == null || keepSfNative) page(url) else nativeHttp.html(url)
 
     private fun validId(id: String): String = id.also {
         require(it.matches(Regex("[A-Za-z0-9_-]{1,100}"))) { tr("小说标识无效") }
@@ -91,11 +112,7 @@ class PublicNovelSource(
     internal suspend fun page(url: HttpUrl): Document = guestNovelIoRetry { pageOnce(url) }
 
     private suspend fun pageOnce(url: HttpUrl, userAgent: String = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36"): Document = withContext(Dispatchers.IO) {
-        val hosts = setOf(baseUrl.host) + when (site) {
-            PublicNovelSite.IHUABEN -> setOf("so.ihuaben.com")
-            PublicNovelSite.SFACG -> setOf("s.sfacg.com", "book.sfacg.com")
-            else -> emptySet()
-        }
+        val hosts = publicHosts
         require(url.host in hosts && url.scheme == baseUrl.scheme) { tr("源站页面地址异常") }
         val request = Request.Builder().url(url).header("User-Agent", userAgent)
             .header("Referer", baseUrl.toString()).header("Accept", "text/html").build()
@@ -124,19 +141,30 @@ class PublicNovelSource(
     override suspend fun search(keyword: String) = result {
         if (keyword.isBlank()) return@result emptyList<SearchBook>()
         if (site == PublicNovelSite.FANQIE) return@result fanqie.search(keyword)
+        val (rules, keepSfNative) = operationRules("search")
         val url = if (site == PublicNovelSite.CZBOOKS) baseUrl.newBuilder().addPathSegment("s").addPathSegment(keyword.trim()).build()
-            else if (site == PublicNovelSite.IHUABEN) "https://so.ihuaben.com/search".toHttpUrl().newBuilder().addQueryParameter("keyword", keyword.trim()).build()
-            else if (site == PublicNovelSite.SFACG) "https://s.sfacg.com/".toHttpUrl().newBuilder().addQueryParameter("Key", keyword.trim()).addQueryParameter("S", "1").build()
+            else if (site == PublicNovelSite.IHUABEN) "https://so.ihuaben.com/search".toHttpUrl().newBuilder().useNativePath(rules, "searchPath")
+                .addQueryParameter(rules?.value("searchParam", "keyword") ?: "keyword", keyword.trim()).build()
+            else if (site == PublicNovelSite.SFACG) "https://s.sfacg.com/".toHttpUrl().newBuilder().useNativePath(rules, "searchPath")
+                .addQueryParameter(rules?.value("searchParam", "Key") ?: "Key", keyword.trim()).addQueryParameter("S", "1").build()
             else if (site == PublicNovelSite.LINOVEL) baseUrl.newBuilder().addPathSegment("search").addPathSegment("").addQueryParameter("kw", keyword.trim()).build()
-            else baseUrl.newBuilder().addPathSegment("index.php").addQueryParameter("c", "book")
-                .addQueryParameter("a", "search").addQueryParameter("keywords", keyword.trim()).build()
-        val doc = page(url)
+            else baseUrl.newBuilder().addPathSegment("index.php").useNativePath(rules, "searchPath").addQueryParameter("c", "book")
+                .addQueryParameter("a", "search").addQueryParameter(rules?.value("searchParam", "keywords") ?: "keywords", keyword.trim()).build()
+        require(url.queryParameterNames.none { url.queryParameterValues(it).size > 1 }) { "Duplicate source search parameter" }
+        val doc = html(url, rules, keepSfNative)
+        if (site == PublicNovelSite.IHUABEN && keepSfNative) requireManagedNovelOpenPage(doc)
         if (site == PublicNovelSite.SFACG) {
-            return@result doc.select("a[href*='book.sfacg.com/Novel/']").mapNotNull { a ->
-                val resource = Regex("/Novel/([0-9]+)").find(a.attr("href"))?.groupValues?.get(1) ?: return@mapNotNull null
+            return@result doc.select(rules?.get("searchCards") ?: "a[href*='book.sfacg.com/Novel/']").mapNotNull { card ->
+                val a = if (rules?.get("searchTitle") != null) card.managedNode(rules, "searchTitle") ?: return@mapNotNull null else card
+                if (rules != null && (!managedNovelVisible(card) || !managedNovelVisible(a))) return@mapNotNull null
+                val book = url.resolve(a.attr("href")) ?: return@mapNotNull null
+                if (!book.isHttps || book.host != "book.sfacg.com" || book.port != 443 ||
+                    book.username.isNotEmpty() || book.password.isNotEmpty()) return@mapNotNull null
+                val resource = Regex("^/Novel/([0-9]+)/?$").matchEntire(book.encodedPath)?.groupValues?.get(1) ?: return@mapNotNull null
                 if (a.text().isBlank()) return@mapNotNull null
-                SearchBook(resource, id, a.text(), "", format = "epub", language = "中文",
-                    novelInfo = NovelInfo(translation = "中文原创", notice = "只支持整本公开作品；目录含 VIP 或锁定章节时会拒绝整本下载。"))
+                SearchBook(resource, id, a.text(), card.managedValue(rules, "searchAuthor").orEmpty(),
+                    format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = card.managedValue(rules, "searchSynopsis"),
+                        translation = "中文原创", notice = "只支持整本公开作品；目录含 VIP 或锁定章节时会拒绝整本下载。"))
             }.distinctBy { it.id }
         }
         if (site == PublicNovelSite.LINOVEL) {
@@ -148,33 +176,45 @@ class PublicNovelSource(
                     cover = a.selectFirst("img[src]")?.absUrl("src"), format = "epub", language = "中文")
             }.distinctBy { it.id }
         }
-        val cards = when (site) {
-            PublicNovelSite.CZBOOKS -> doc.select(".novel-list .novel-item")
-            PublicNovelSite.IHUABEN -> doc.select(".searchresult")
-            else -> doc.select(".list2")
-        }
+        val cards = doc.select(rules?.get("searchCards") ?: when (site) {
+            PublicNovelSite.CZBOOKS -> ".novel-list .novel-item"
+            PublicNovelSite.IHUABEN -> ".searchresult"
+            else -> ".list2"
+        })
         require(cards.isNotEmpty() || doc.text().contains("没有") || doc.text().contains("沒有") || doc.text().contains("找不到")) {
             "源站搜索结果格式变化，请稍后重试"
         }
         cards.mapNotNull { card ->
-            val a = card.selectFirst(when (site) {
+            if (rules != null && !managedNovelVisible(card)) return@mapNotNull null
+            val a = card.selectFirst(rules?.get("searchTitle") ?: when (site) {
                 PublicNovelSite.CZBOOKS -> ".novel-item-title a, .novel-item-thumbnail a, a[href*=/n/]"
                 PublicNovelSite.IHUABEN -> "h2 a[href]"
                 else -> "h3 a[href]"
             })
                 ?: return@mapNotNull null
+            if (rules != null && !managedNovelVisible(a)) return@mapNotNull null
             val link = baseUrl.resolve(a.attr("href")) ?: return@mapNotNull null
+            if (site == PublicNovelSite.QUANBEN && rules != null && !ManagedPublicTransfer.validEndpoint(link))
+                return@mapNotNull null
             val resource = runCatching { bookId(link) }.getOrNull() ?: return@mapNotNull null
             val title = if (site == PublicNovelSite.CZBOOKS) card.selectFirst(".novel-item-title")?.text().orEmpty() else a.text()
             if (title.isBlank()) return@mapNotNull null
             SearchBook(resource, id, title,
-                card.selectFirst(when (site) {
+                card.managedValue(rules, "searchAuthor") ?: card.selectFirst(when (site) {
                     PublicNovelSite.CZBOOKS -> ".novel-item-author a"
                     PublicNovelSite.IHUABEN -> "p.text-muted a"
                     else -> "p.author, .author"
                 })?.text().orEmpty(),
-                cover = if (site == PublicNovelSite.IHUABEN) null else card.selectFirst("img[src]")?.absUrl("src"), format = "epub", language = "中文",
-                novelInfo = NovelInfo(latestChapter = card.selectFirst(".novel-item-newest-chapter a")?.text(),
+                cover = when {
+                    site == PublicNovelSite.QUANBEN && rules != null -> card.select("img[src]").asSequence()
+                        .filter(::managedNovelVisible).mapNotNull { image ->
+                            managedNovelSameOriginAsset(baseUrl, url, image.attr("src"))
+                        }.firstOrNull()
+                    site == PublicNovelSite.IHUABEN || rules != null -> null
+                    else -> card.selectFirst("img[src]")?.absUrl("src")
+                }, format = "epub", language = "中文",
+                novelInfo = NovelInfo(synopsis = card.managedValue(rules, "searchSynopsis"),
+                    latestChapter = card.selectFirst(".novel-item-newest-chapter a")?.text(),
                     status = card.selectFirst(".novel-item-state")?.text(), translation = "中文", notice = "支持单章、多选和整本下载。若有缺章，可在在线目录筛选「未下载」，再点「整本下载」补齐。"))
         }.distinctBy { it.id }
     }
@@ -194,20 +234,36 @@ class PublicNovelSource(
         } else page(url)
     }, { url ->
         runCatching { bookId(url) }.getOrNull()
+    }, fetchManaged = { url, json ->
+        if (json) {
+            val payload = if (site == PublicNovelSite.SFACG && isSfPublicLatestRequest(url)) nativeHttp.sfPublicLatest(url)
+                else nativeHttp.jsonp(url)
+            Jsoup.parse("<body></body>", url.toString()).also { doc -> doc.body().text(payload) }
+        } else nativeHttp.html(url)
     }) }
-    private val fanqieDiscovery by lazy { FanqieDiscovery(baseUrl, http) }
+    private val fanqieDiscovery by lazy { FanqieDiscovery(baseUrl, http, client) }
     override suspend fun discoverCatalog(resolveDynamic: Boolean) = result {
-        if (site == PublicNovelSite.FANQIE) fanqieDiscovery.catalog() else discovery.catalog()
+        if (site == PublicNovelSite.FANQIE) fanqieDiscovery.catalog(nativeRules())
+        else {
+            val (rules, keepSfNative) = operationRules("discover")
+            discovery.catalog(rules, keepSfNative)
+        }
     }
     override suspend fun discover(query: com.example.discover.DiscoverQuery) = result {
-        if (site == PublicNovelSite.FANQIE) fanqieDiscovery.discover(query) else discovery.discover(query)
+        if (site == PublicNovelSite.FANQIE) fanqieDiscovery.discover(query, nativeRules())
+        else {
+            val (rules, keepSfNative) = operationRules("discover")
+            discovery.discover(query, rules, keepSfNative)
+        }
     }
 
     override suspend fun getDetail(bookId: String) = result { detail(bookId) }
     override suspend fun refreshNovelDetail(bookId: String) = result { detail(bookId) }
     private suspend fun detail(bookId: String): SearchBook {
         if (site == PublicNovelSite.FANQIE) return fanqie.detail(bookId)
-        val doc = page(bookUrl(bookId))
+        val (rules, keepSfNative) = operationRules("detail")
+        val workUrl = bookUrl(bookId)
+        val doc = html(workUrl, rules, keepSfNative)
         val title: String
         val author: String
         val synopsis: String
@@ -234,7 +290,10 @@ class PublicNovelSource(
             author = meta(doc, "og:novel:author")
             synopsis = doc.selectFirst(".description")?.text().orEmpty()
         }
-        require(title.isNotBlank()) { tr("未找到小说标题") }
+        val effectiveTitle = doc.managedValue(rules, "detailTitle") ?: title
+        val effectiveAuthor = doc.managedValue(rules, "detailAuthor") ?: author
+        val effectiveSynopsis = doc.managedValue(rules, "detailSynopsis") ?: synopsis
+        require(effectiveTitle.isNotBlank()) { tr("未找到小说标题") }
         var vipNotice: String? = null
         val toc = if (site == PublicNovelSite.CZBOOKS) {
             parseChapters(bookId, doc)
@@ -255,8 +314,14 @@ class PublicNovelSource(
         } else {
             chapters(bookId)
         }
-        return SearchBook(bookId, id, title, author, cover = meta(doc, "og:image").takeIf { it.isNotBlank() },
-            description = synopsis, format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = synopsis,
+        return SearchBook(bookId, id, effectiveTitle, effectiveAuthor,
+            cover = when {
+                site == PublicNovelSite.QUANBEN && rules != null ->
+                    managedNovelSameOriginAsset(baseUrl, workUrl, meta(doc, "og:image"))
+                rules == null || keepSfNative -> meta(doc, "og:image").takeIf(String::isNotBlank)
+                else -> null
+            },
+            description = effectiveSynopsis, format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = effectiveSynopsis,
                 status = meta(doc, "og:novel:status").takeIf { it.isNotBlank() }
                     ?: doc.selectFirst(".novel-detail .state")?.text(),
                 chapterCount = toc.size.takeIf { it > 0 },
@@ -267,6 +332,7 @@ class PublicNovelSource(
     override suspend fun getChapters(bookId: String) = result { chapters(bookId) }
     internal suspend fun chapters(bookId: String): List<ComicChapter> {
         if (site == PublicNovelSite.FANQIE) return fanqie.chapters(bookId)
+        val (rules, keepSfNative) = operationRules("catalog", "chapterTitle")
         if (site == PublicNovelSite.LINOVEL) {
             val doc = page(bookUrl(bookId))
             val volumes = doc.select(".catalog-list .volume-wrp")
@@ -292,10 +358,14 @@ class PublicNovelSource(
             return chapters.mapIndexed { i, c -> c.copy(order = i.toFloat()) }
         }
         if (site == PublicNovelSite.SFACG) {
-            val doc = page(baseUrl.newBuilder().addPathSegment("i").addPathSegment(validId(bookId)).addPathSegment("").build())
-            val links = doc.select(".mulu_list a[href]")
+            val tocUrl = baseUrl.newBuilder().addPathSegment("i").useNativePath(rules, "catalogPath")
+                .addPathSegment(validId(bookId)).addPathSegment("").build()
+            val doc = html(tocUrl, rules, keepSfNative)
+            val links = doc.select(rules?.get("catalog") ?: ".mulu_list a[href]")
+                .filter { rules == null || managedNovelVisible(it) }
             require(links.isNotEmpty()) { tr("SF 未返回完整目录") }
-            require(links.none { it.select(".icon-lock2, .icon-lock, .vip").isNotEmpty() }) {
+            require(links.none { it.select(".icon-lock2, .icon-lock, .vip").isNotEmpty() } &&
+                (rules?.get("catalog") == null || doc.select(".mulu_list .icon-lock2, .mulu_list .icon-lock, .mulu_list .vip").isEmpty())) {
                 "此书含 VIP 或锁定章节，不能免登录完整下载；请另选全本公开作品"
             }
             return links.mapIndexed { i, a ->
@@ -305,14 +375,15 @@ class PublicNovelSource(
             }.also { require(it.size <= 30_000 && it.map { c -> c.id }.distinct().size == it.size) { tr("SF 目录异常") } }
         }
         if (site == PublicNovelSite.IHUABEN) {
-            val url = baseUrl.newBuilder().addPathSegments("book/chapters").addPathSegment(validId(bookId)).build()
+            val url = baseUrl.newBuilder().addPathSegments("book/chapters").useNativePath(rules, "catalogPath")
+                .addPathSegment(validId(bookId)).build()
             val request = Request.Builder().url(url).header("Referer", bookUrl(bookId).toString()).header("User-Agent", "Mozilla/5.0").build()
-            val data = http.newCall(request).executeCancellable().use { response ->
+            val data = if (rules != null && !keepSfNative) nativeHttp.json(url) else http.newCall(request).executeCancellable().use { response ->
                 require(response.isSuccessful) { "话本目录请求失败（HTTP ${response.code}）" }
                 SourceResponse.jsonObject(response.readSourceText(6 * 1024 * 1024))
             }
             require(data.optInt("code", -1) == 0) { tr("话本未返回公开目录") }
-            val items = data.getJSONArray("chapters")
+            val items = data.getJSONArray(rules?.value("catalogListKey", "chapters") ?: "chapters")
             require(items.length() in 1..30_000) { tr("话本目录为空或过大") }
             return (0 until items.length()).map { i ->
                 val item = items.getJSONObject(i)
@@ -321,15 +392,17 @@ class PublicNovelSource(
                 }
                 require(item.optString("bookId") == bookId) { tr("话本目录归属异常") }
                 val chapter = item.getLong("chapterId")
-                require(chapter > 0 && item.optString("title").isNotBlank()) { tr("章节标识或标题为空") }
-                ComicChapter(baseUrl.resolve("book/$bookId/$chapter.html")!!.toString(), item.getString("title"), order = i.toFloat())
+                val chapterTitle = item.optString(rules?.value("chapterTitleKey", "title") ?: "title")
+                require(chapter > 0 && chapterTitle.isNotBlank()) { tr("章节标识或标题为空") }
+                ComicChapter(baseUrl.resolve("book/$bookId/$chapter.html")!!.toString(), chapterTitle, order = i.toFloat())
             }.also { require(it.map { c -> c.id }.distinct().size == it.size) { tr("话本目录有重复章节地址") } }
         }
-        val url = if (site == PublicNovelSite.QUANBEN) bookUrl(bookId).newBuilder().addPathSegment("list.html").build() else bookUrl(bookId)
-        val doc = page(url)
+        val url = if (site == PublicNovelSite.QUANBEN) bookUrl(bookId).newBuilder()
+            .addPathSegment(rules?.get("catalogPath")?.removePrefix("/") ?: "list.html").build() else bookUrl(bookId)
+        val doc = html(url, rules, keepSfNative)
         if (site == PublicNovelSite.QUANBEN) {
             quanbenListJsonpUrl(doc, baseUrl)?.let { (callback, jsonpUrl) ->
-                val raw = guestNovelIoRetry {
+                val raw = if (rules != null) nativeHttp.jsonp(jsonpUrl) else guestNovelIoRetry {
                     val request = Request.Builder().url(jsonpUrl)
                         .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36")
                         .header("Referer", url.toString())
@@ -341,10 +414,12 @@ class PublicNovelSource(
                         response.readSourceText(8 * 1024 * 1024)
                     }
                 }
-                return parseChapters(bookId, parseQuanbenJsonpHtml(raw, callback, baseUrl))
+                val list = parseQuanbenJsonpHtml(raw, callback, baseUrl, rules?.get("catalogContentKey") ?: "content")
+                if (rules != null) requireManagedNovelOpenPage(list)
+                return parseChapters(bookId, list, rules)
             }
         }
-        return parseChapters(bookId, doc)
+        return parseChapters(bookId, doc, rules)
     }
 
     internal fun quanbenListJsonpUrl(listDoc: Document, rootBase: HttpUrl = baseUrl): Pair<String, HttpUrl>? {
@@ -363,7 +438,7 @@ class PublicNovelSource(
         return callback to url
     }
 
-    internal fun parseQuanbenJsonpHtml(raw: String, callback: String, rootBase: HttpUrl = baseUrl): Document {
+    internal fun parseQuanbenJsonpHtml(raw: String, callback: String, rootBase: HttpUrl = baseUrl, contentKey: String = "content"): Document {
         val trimmed = raw.trim().trimEnd(';')
         val payload = when {
             trimmed.startsWith("{") -> trimmed
@@ -377,16 +452,20 @@ class PublicNovelSource(
                 inner.dropLast(1).trim()
             }
         }
-        val content = SourceResponse.jsonObject(payload).optString("content")
+        val content = SourceResponse.jsonObject(payload).optString(contentKey)
         require(content.isNotBlank()) { tr("全本小说未返回完整目录内容") }
         return Jsoup.parse(content, rootBase.toString())
     }
-    private fun parseChapters(bookId: String, doc: Document): List<ComicChapter> {
-        val root = doc.selectFirst(if (site == PublicNovelSite.CZBOOKS) "#chapter-list" else ".list3")
-            ?: error("源站未返回完整章节目录")
-        val chapters = root.select("a[href]").mapNotNull { a ->
+    private fun parseChapters(bookId: String, doc: Document, rules: ManagedNativeNovel? = null): List<ComicChapter> {
+        val links = rules?.get("catalog")?.let { doc.select(it) }
+            ?: (doc.selectFirst(if (site == PublicNovelSite.CZBOOKS) "#chapter-list" else ".list3")
+                ?: error("源站未返回完整章节目录")).select("a[href]")
+        val chapters = links.mapNotNull { a ->
+            if (rules != null && !managedNovelVisible(a)) return@mapNotNull null
             val url = baseUrl.resolve(a.attr("href")) ?: return@mapNotNull null
             if (url.host != baseUrl.host || !url.encodedPath.startsWith("/n/${validId(bookId)}/") || a.text().isBlank()) return@mapNotNull null
+            if (site == PublicNovelSite.QUANBEN && rules != null && !ManagedPublicTransfer.validEndpoint(url))
+                return@mapNotNull null
             require(!a.text().contains("[锁]") && !a.hasClass("vip")) { tr("此书含非公开章节，不能免登录整本下载") }
             ComicChapter(url.toString(), a.text(), order = 0f)
         }
@@ -397,13 +476,19 @@ class PublicNovelSource(
 
     internal suspend fun chapterParts(chapterId: String): List<NovelPart> {
         if (site == PublicNovelSite.FANQIE) return fanqie.parts(chapterId)
+        val (rules, keepSfNative) = operationRules("reader")
         val first = chapterId.toHttpUrl()
+        if (site == PublicNovelSite.QUANBEN && rules != null) {
+            require(first.host == baseUrl.host && first.port == baseUrl.port && ManagedPublicTransfer.validEndpoint(first)) {
+                "Unexpected managed Quanben chapter origin"
+            }
+        }
         var url = first
         val all = mutableListOf<NovelPart>()
         for (number in 1..128) {
-            val doc = page(url)
+            val doc = html(url, rules, keepSfNative)
             val next = nextNovelPage(doc, url, first, number)
-            all += publicPageParts(doc, next != null)
+            all += publicPageParts(doc, url, next != null, rules, keepSfNative)
             if (next == null) {
                 validateParts(all)
                 return all
@@ -413,8 +498,11 @@ class PublicNovelSource(
         error("章节分页过多，请打开在线目录核对")
     }
 
-    private fun publicPageParts(doc: Document, continues: Boolean): List<NovelPart> {
-        val root = doc.selectFirst(when (site) {
+    private fun publicPageParts(
+        doc: Document, url: HttpUrl, continues: Boolean, rules: ManagedNativeNovel?, keepSfNative: Boolean,
+    ): List<NovelPart> {
+        val selector = rules?.get("reader")
+        val root = doc.selectFirst(selector ?: when (site) {
             PublicNovelSite.CZBOOKS -> ".content"
             PublicNovelSite.IHUABEN -> "#contentsource[data-ssr-read=true]"
             PublicNovelSite.SFACG -> ".yuedu"
@@ -422,8 +510,29 @@ class PublicNovelSource(
             else -> "#content"
         })
             ?: error("未找到章节正文，不能保存空章")
+        if (rules != null) require(managedNovelVisible(root)) { "Selected public chapter is hidden" }
+        if (site == PublicNovelSite.IHUABEN) {
+            require(root.closest("[data-ssr-read=true]") != null) { tr("此章非公开免费正文") }
+        }
         val copy = root.clone()
         copy.select("script, style, noscript, #ad, ins, iframe").remove()
+        if (rules != null) {
+            copy.select("[hidden], [aria-hidden=true], [data-gated=true], .hidden, .sr-only").remove()
+            if (site == PublicNovelSite.QUANBEN) {
+                copy.select("[style], .is-hidden, .visually-hidden").filterNot(::managedNovelVisible).forEach { it.remove() }
+                copy.select("img").forEach { image ->
+                    val raw = image.attr("data-original").ifBlank { image.attr("data-src") }.ifBlank { image.attr("src") }
+                    val route = managedNovelSameOriginAsset(baseUrl, url, raw)
+                    if (route == null) image.remove() else image.removeAttr("data-original").removeAttr("data-src").attr("src", route)
+                }
+            } else if (!keepSfNative) {
+                copy.select("img").filterNot { image ->
+                    val imageUrl = image.absUrl("data-original").ifBlank { image.absUrl("data-src") }.ifBlank { image.absUrl("src") }
+                    imageUrl.toHttpUrlOrNull()?.let { it.isHttps && it.host == baseUrl.host && it.port == 443 &&
+                        it.username.isEmpty() && it.password.isEmpty() } == true
+                }.forEach { it.remove() }
+            }
+        }
         if (site == PublicNovelSite.IHUABEN) copy.select(".avatar, .num, .passage-cosplay-preview").remove()
         require(copy.select("canvas, video, audio").isEmpty()) { tr("章节包含尚不支持的正文格式，未生成残缺下载") }
         val hadSvg = copy.select("svg").isNotEmpty()
@@ -448,7 +557,7 @@ class PublicNovelSource(
         val blocks = parts.map { part ->
             when (part) {
                 is NovelPart.Text -> NovelChapterBlock(text = part.value, isHeading = part.isHeading)
-                is NovelPart.Image -> NovelChapterBlock(imageUrl = part.url, headers = mapOf("Referer" to baseUrl.toString()))
+                is NovelPart.Image -> NovelChapterBlock(imageUrl = part.url, headers = getCoverHeaders(part.url))
             }
         }
         NovelChapterContent(parts.filterIsInstance<NovelPart.Text>().joinToString("\n\n") { it.value }, blocks)
@@ -460,8 +569,14 @@ class PublicNovelSource(
             is NovelPart.Image -> "[插图] ${it.url}"
         } }
     }
+    internal fun requireNativeDownloadAvailable() {
+        if (site == PublicNovelSite.FANQIE && nativeRules() != null) {
+            throw SourceException.ParseError(tr("番茄当前仅支持在原站阅读，暂不支持下载"))
+        }
+    }
     override suspend fun getDownloadInfo(bookId: String) = result {
         validId(bookId)
+        requireNativeDownloadAvailable()
         DownloadInfo(bookUrl(bookId).newBuilder().fragment("ciallo-public-epub-v1").build().toString(), "$bookId.epub", "epub")
     }
     override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> = SourceResult.Error(SourceException.ParseError(tr("请使用小说阅读器")))

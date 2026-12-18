@@ -40,7 +40,7 @@
         },
         // First-page searches used to pass [] even when the adapter needs a sort key
         // (e.g. JM or Picacg). Resolve the source's own defaults, not per-site guesses.
-        async search(src, keyword) {
+        async search(src, keyword, managedDefaultSort = null, wnacgResultLayout = null) {
             const search = src.search;
             if (!search || (typeof search.load !== 'function' && typeof search.loadNext !== 'function'))
                 throw new Error('该源未提供搜索接口');
@@ -60,6 +60,16 @@
                 }
                 return Array.isArray(value) ? JSON.stringify(value) : value == null ? null : String(value);
             });
+            const sortOptions = Array.isArray(definitions?.[0]?.options) ? definitions[0].options : [];
+            if (src.key === 'mycomic' && ['-id', '-update', '-views'].includes(managedDefaultSort) &&
+                sortOptions.some(item => typeof item === 'string' && item.startsWith(managedDefaultSort + '-'))) {
+                options[0] = managedDefaultSort;
+            }
+            if (wnacgResultLayout != null) {
+                if (src.key !== 'wnacg' || search.__cialloWnacgScopedSearch !== true || typeof search.load !== 'function')
+                    throw new Error('CIALLO_WNACG_SEARCH_LAYOUT');
+                return search.load.call(src, keyword, options, 1, wnacgResultLayout);
+            }
             return search.__cialloCursorOnly || typeof search.load !== 'function'
                 ? search.loadNext.call(src, keyword, options, null)
                 : search.load.call(src, keyword, options, 1);

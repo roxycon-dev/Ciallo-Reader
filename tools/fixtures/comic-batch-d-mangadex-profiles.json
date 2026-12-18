@@ -1,0 +1,24 @@
+{
+  "before": {
+    "mangadex": {
+      "nativeComic": {
+        "searchLimit": "2",
+        "coverSize": "512",
+        "catalogPageLimit": "55",
+        "chapterImageQuality": "original",
+        "discoverPageLimit": "2"
+      }
+    }
+  },
+  "after": {
+    "mangadex": {
+      "nativeComic": {
+        "searchLimit": "3",
+        "coverSize": "256",
+        "catalogPageLimit": "60",
+        "chapterImageQuality": "data-saver",
+        "discoverPageLimit": "3"
+      }
+    }
+  }
+}

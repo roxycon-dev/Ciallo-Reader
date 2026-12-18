@@ -29,8 +29,14 @@ class Pufei extends ComicSource {
         return match ? "https://" + (match[1].toLowerCase() === "www" ? "m" : "www") + "." + match[2] + match[3] : null;
     }
 
+    managedStamp() {
+        return this.__cialloRules && Object.keys(this.__cialloRules).length ? this.__cialloRuleKey || null : null;
+    }
+
     cachedPages() {
-        const stored = this.loadData("reader_pages_v3");
+        const stamp = this.managedStamp();
+        const record = stamp === null ? this.loadData("reader_pages_v3") : this.loadData("reader_pages_v4_rule");
+        const stored = stamp === null ? record : record?.stamp === stamp ? record.rows : null;
         return stored && Array.isArray(stored) ? stored : [];
     }
 
@@ -40,13 +46,16 @@ class Pufei extends ComicSource {
         const stored = this.cachedPages().filter(v => v && v.key !== key && now - v.at < 10 * 60 * 1000);
         stored.unshift({ key, at: now, images });
         let count = 0;
-        this.saveData("reader_pages_v3", stored.filter((v, i) => {
+        const rows = stored.filter((v, i) => {
             count += Array.isArray(v.images) ? v.images.length : 2001;
             return i < 8 && count <= 2000;
-        }));
+        });
+        const stamp = this.managedStamp();
+        if (stamp === null) this.saveData("reader_pages_v3", rows);
+        else this.saveData("reader_pages_v4_rule", {stamp, rows});
     }
 
-    async json(url) {
+    async json(url, rowsKey = "data") {
         const r = await this.request(url, this.headers);
         if (!r) throw new Error("扑飞接口暂时无法连接，请重试");
         if (r.status !== 200) throw new Error("扑飞接口 HTTP " + r.status + "，请稍后重试");
@@ -57,10 +66,11 @@ class Pufei extends ComicSource {
             text = text.slice(6, text.lastIndexOf(")"));
         }
         const data = JSON.parse(text);
-        if (data?.code !== 1 || !Array.isArray(data.data)) throw new Error("扑飞接口未返回列表");
-        if (data.data.length && !data.data.some(item => item && item.url && item.name))
+        const rows = data?.[rowsKey];
+        if (data?.code !== 1 || !Array.isArray(rows)) throw new Error("扑飞接口未返回列表");
+        if (rows.length && !rows.some(item => item && item.url && item.name))
             throw new Error("扑飞接口返回的作品列表格式已变化");
-        return data.data;
+        return rows;
     }
 
     initial(text) {
@@ -88,7 +98,8 @@ class Pufei extends ComicSource {
         const doc = new HtmlDocument(html);
         try {
             const rows = [], seen = new Set();
-            for (const a of doc.querySelectorAll("a[href]")) {
+            const categoryClass = this.__cialloRules?.discoverCategoryLinkClass;
+            for (const a of doc.querySelectorAll(categoryClass ? "a." + categoryClass + "[href]" : "a[href]")) {
                 const label = a.text.trim();
                 const param = String(a.attributes.href || "").replace(/^https:\/\/(?:m|www)\.pufeimh\.com/, "").replace(/\/$/, "");
                 if (!label || !/^\/category\/(tags|list)\/\d+$/.test(param) || seen.has(param)) continue;
@@ -108,8 +119,10 @@ class Pufei extends ComicSource {
         {title:"点击总榜",type:"multiPageComicList",load:async page=>this.discoverRows(page)}
     ];
     async discoverRows(page,field,value) {
-        const url=this.catalogueUrl("",page).replace("size=300","size=40")+(field?'&type%5B'+field+'%5D='+encodeURIComponent(value):'');
-        const raw = await this.json(url);
+        const limit = Number(this.__cialloRules?.discoverPageLimit || "40");
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 48) throw new Error("Invalid Pufei discovery page size");
+        const url=this.catalogueUrl("",page).replace("size=300","size="+limit)+(field?'&type%5B'+field+'%5D='+encodeURIComponent(value):'');
+        const raw = await this.json(url, this.__cialloRules?.discoverRowsKey || "data");
         const items = this.compact(raw);
         this.rememberSearchLinks(items);
         const seen = new Set();
@@ -122,7 +135,7 @@ class Pufei extends ComicSource {
             cover:b.pic_local || b.pic ? this.abs(b.pic_local || b.pic) : "",author:b.author||'',
             tags:Array.isArray(b.tags)?b.tags:[],status:b.serialize||null,latestChapter:b.chapter_name||null,
             clicks:/^\d+$/.test(String(b.hits))?Number(b.hits):null}));
-        return { comics, maxPage: raw.length === 40 ? Number(page) + 1 : Number(page) };
+        return { comics, maxPage: raw.length === limit ? Number(page) + 1 : Number(page) };
     }
 
     readableCard(book) {
@@ -199,9 +212,11 @@ class Pufei extends ComicSource {
             keyword = keyword.trim().replace("我家娘子来自一千年前", "我家老婆来自一千年前");
             if (!keyword) return { comics: [], maxPage: 1 };
             const mark = this.initial(keyword);
-            const cacheKey = "catalogue_v4_" + (mark || "popular");
+            const managedRowsKey = this.__cialloRules?.searchRowsKey;
+            const cacheKey = (managedRowsKey ? "catalogue_v5_rule_" : "catalogue_v4_") + (mark || "popular");
             const cached = this.loadData(cacheKey);
-            if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+            if (cached && (!managedRowsKey || cached.rowsKey === managedRowsKey)
+                && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
                 const comics = this.matches(cached.items, keyword);
                 if (comics.length || cached.complete) return { comics, maxPage: 1 };
             }
@@ -209,12 +224,12 @@ class Pufei extends ComicSource {
             // The first 300 titles contain the popular matches; do not make readers wait
             // for the entire catalogue. Only continue paging when no match is found.
             for (let p = 1; p <= 16; p++) {
-                const rows = await this.json(this.catalogueUrl(mark, p));
+                const rows = await this.json(this.catalogueUrl(mark, p), managedRowsKey || "data");
                 items.push(...this.compact(rows));
                 const comics = this.matches(items, keyword);
                 const complete = rows.length < 300;
                 if (comics.length || complete || p === 16) {
-                    this.saveData(cacheKey, { at: Date.now(), items, complete });
+                    this.saveData(cacheKey, { at: Date.now(), items, complete, rowsKey: managedRowsKey || null });
                     if (!comics.length && !complete)
                         throw new Error("扑飞索引尚未搜完，请使用更完整的作品名或其他书源");
                     return { comics, maxPage: 1 };
@@ -285,15 +300,26 @@ class Pufei extends ComicSource {
         return url;
     }
 
+    detailBlock(doc, field, fallback) {
+        const token = this.__cialloRules?.[field];
+        if (!token) return doc.querySelector(fallback);
+        const query = ".detail-info ." + token + ", .detail-main ." + token + ", .detail-bar ." + token;
+        const nodes = doc.querySelectorAll(query).filter(node => node.attributes.hidden === undefined &&
+            node.attributes["aria-hidden"] !== "true" && ["p","div","section","a","span"].includes(node.localName));
+        if (nodes.length !== 1) throw new Error("扑飞详情元数据结构已变化，请更新书源");
+        return nodes[0];
+    }
+
     parseDetails(text, origin = this.baseUrl) {
         if (typeof text !== "string" || !text) return null;
         const doc = new HtmlDocument(text);
         try {
             // The mobile site has no detail-info-title or chapterlistload at all.
-            const title = doc.querySelector(".detail-info-title, .detail-main-title");
+            const titleClass = this.__cialloRules?.detailTitleClass;
+            const title = doc.querySelector(titleClass ? "." + titleClass : ".detail-info-title, .detail-main-title");
             const cover = doc.querySelector(".detail-info-cover, .detail-bar-img");
-            const desc = doc.querySelector(".detail-info-content, .detail-main-content");
-            const author = doc.querySelector(".detail-info-tip a, .detail-main-subtitle .block a");
+            const desc = this.detailBlock(doc, "detailDescriptionClass", ".detail-info-content, .detail-main-content");
+            const author = this.detailBlock(doc, "detailAuthorClass", ".detail-info-tip a, .detail-main-subtitle .block a");
             const metaTitle = doc.querySelector('meta[property="og:title"]');
             const pageTitle = doc.querySelector("title");
             const name = String((title ? title.text : "") || (metaTitle ? metaTitle.attributes.content : "") || (pageTitle ? pageTitle.text : "") || "")
@@ -305,7 +331,8 @@ class Pufei extends ComicSource {
             const comic = hits < 0 ? null : text.slice(hits, hits + 48).match(/\/api\/hits\/comic\/(\d+)/);
             // Only catalogue containers: a recommendation/start-reading link is
             // not a complete catalogue. Absolute mobile URLs are also legitimate.
-            for (const a of doc.querySelectorAll("#chapterlistload a[href], .detail-list .detail-list-item a[href]")) {
+            const listClass = this.__cialloRules?.catalogListClass;
+            for (const a of doc.querySelectorAll(listClass ? ".detail-list ." + listClass + " a[href]" : "#chapterlistload a[href], .detail-list .detail-list-item a[href]")) {
                 const href = this.abs(a.attributes.href, origin);
                 const match = href.match(/^https:\/\/(?:(?:www|m)\.pufeimh\.com|www\.guoman\.net)\/chapter\/(\d+)-\d+\.html(?:[?#].*)?$/i);
                 const label = a.text.trim();
@@ -375,10 +402,11 @@ class Pufei extends ComicSource {
         const plain = Convert.decryptAesCbc(bytes.slice(16), Convert.encodeUtf8("9S8$vJnU2ANeSRoF"), bytes.slice(0,16));
         const params = JSON.parse(Convert.decodeUtf8(plain));
         this.requirePublic(params);
-        if (!["www.pufeimh.com", "m.pufeimh.com", "www.guoman.net", "m.guoman.net"].includes(params.host) || !Array.isArray(params.images) ||
-            !params.images.length ||
-            params.images.some(url => typeof url !== "string" || !/^https?:\/\//i.test(url))) return null;
-        return params.images.map(url => this.originalImage(url));
+        const images = params[this.__cialloRules?.readerImagesKey || "images"];
+        if (!["www.pufeimh.com", "m.pufeimh.com", "www.guoman.net", "m.guoman.net"].includes(params.host) || !Array.isArray(images) ||
+            !images.length ||
+            images.some(url => typeof url !== "string" || !/^https?:\/\//i.test(url))) return null;
+        return images.map(url => this.originalImage(url));
     }
 
     async supplierJson(path) {
@@ -583,14 +611,23 @@ class Pufei extends ComicSource {
         return images;
     }
 
+    detailsResult(data) {
+        // Stock ComicDetails constructor does not copy author's scalar field.
+        const result = new ComicDetails(data);
+        if (data.author) result.author = data.author;
+        return result;
+    }
+
     comic = {
         loadInfo: async (id) => {
             const key = this.pageKey(id);
-            const saved = this.loadData("details_v4");
+            const stamp = this.managedStamp();
+            const cached = this.loadData(stamp === null ? "details_v4" : "details_v5_rule");
+            const saved = stamp === null || cached?.stamp === stamp ? cached : null;
             // Same short freshness window as the host's chapter cache, also
             // available after recreating the source/opening the application.
             if (saved && saved.key === key && Date.now() - saved.at < 60 * 1000 && saved.data &&
-                saved.data.chapters && Object.keys(saved.data.chapters).length) return new ComicDetails(saved.data);
+                saved.data.chapters && Object.keys(saved.data.chapters).length) return this.detailsResult(saved.data);
             const url = this.abs(id);
             const links = this.loadData("book_links_v4");
             const hint = Array.isArray(links) ? links.find(v => v && v.key === key) : null;
@@ -628,8 +665,8 @@ class Pufei extends ComicSource {
             }
             if (!details && hint && !hint.supplier && !hint.publicSupplier) details = await this.publicDetails(hint);
             if (!details) throw new Error("扑飞没有返回完整漫画详情或章节目录，请重试");
-            this.saveData("details_v4", { key, at: Date.now(), data: details });
-            return new ComicDetails(details);
+            this.saveData(stamp === null ? "details_v4" : "details_v5_rule", { key, stamp, at: Date.now(), data: details });
+            return this.detailsResult(details);
         },
         loadEp: async (comicId, epId) => {
             const key = this.pageKey(epId);

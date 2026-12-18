@@ -1,0 +1,66 @@
+{
+  "before": {
+    "js_aimanhua": {
+      "comicSearch": {"resultClass": "search-alpha"},
+      "nativeComic": {
+        "catalogRowsKey": "chapters_alpha",
+        "readerRowClass": "page-alpha",
+        "discoverGridClass": "list-alpha",
+        "discoverCardClass": "comic-card",
+        "editorCardClass": "slide-alpha",
+        "discoverCategoryScopeClass": "genres-alpha",
+        "discoverPaginationScopeClass": "pager-alpha",
+        "detailCreditsClass": "credits-alpha",
+        "detailDescriptionClass": "synopsis-alpha"
+      }
+    },
+    "js_xipi": {
+      "nativeComic": {
+        "searchRowsKey": "found_alpha",
+        "searchPageCountKey": "found_pages_alpha",
+        "catalogRowsKey": "chapters_alpha",
+        "pagesPayloadKey": "pages_alpha",
+        "discoverRowsKey": "browse_alpha",
+        "discoverPageCountKey": "browse_pages_alpha",
+        "discoverCategoryLinkClass": "browse-link",
+        "discoverFilterNodeClass": "filter-alpha",
+        "detailDescriptionKey": "summary_alpha",
+        "detailAuthorsKey": "by_alpha",
+        "detailCategoriesKey": "regions_alpha",
+        "detailGenresKey": "genres_alpha"
+      }
+    }
+  },
+  "after": {
+    "js_aimanhua": {
+      "comicSearch": {"resultClass": "search-beta"},
+      "nativeComic": {
+        "catalogRowsKey": "chapters_beta",
+        "readerRowClass": "page-beta",
+        "discoverGridClass": "list-beta",
+        "discoverCardClass": "comic-card",
+        "editorCardClass": "slide-beta",
+        "discoverCategoryScopeClass": "genres-beta",
+        "discoverPaginationScopeClass": "pager-beta",
+        "detailCreditsClass": "credits-beta",
+        "detailDescriptionClass": "synopsis-beta"
+      }
+    },
+    "js_xipi": {
+      "nativeComic": {
+        "searchRowsKey": "found_beta",
+        "searchPageCountKey": "found_pages_beta",
+        "catalogRowsKey": "chapters_beta",
+        "pagesPayloadKey": "pages_beta",
+        "discoverRowsKey": "browse_beta",
+        "discoverPageCountKey": "browse_pages_beta",
+        "discoverCategoryLinkClass": "browse-link",
+        "discoverFilterNodeClass": "filter-beta",
+        "detailDescriptionKey": "summary_beta",
+        "detailAuthorsKey": "by_beta",
+        "detailCategoriesKey": "regions_beta",
+        "detailGenresKey": "genres_beta"
+      }
+    }
+  }
+}

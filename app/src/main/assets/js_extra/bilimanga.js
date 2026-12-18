@@ -87,10 +87,12 @@ class BiliManga extends ComicSource {
         const doc = new HtmlDocument(response.body);
         try {
             const comics = [];
-            for (const card of doc.querySelectorAll("a.book-layout[href*='/detail/']")) {
+            const cardClass = this.__cialloRules?.discoverCardClass || "book-layout";
+            for (const card of doc.querySelectorAll("a." + cardClass + "[href*='/detail/']")) {
                 const image = card.querySelector("img");
                 const href = card.attributes.href || "";
-                const title = image && image.attributes.alt;
+                const titleClass = this.__cialloRules?.discoverTitleClass;
+                const title = titleClass ? card.querySelector("." + titleClass)?.text.trim() : image && image.attributes.alt;
                 if (!title || !href) continue;
                 let id;
                 try { id = this.workId(href); } catch (_) { continue; }
@@ -99,13 +101,14 @@ class BiliManga extends ComicSource {
                 const author = card.querySelector('.book-author');
                 const count = card.querySelector('.tag-small.blue')?.text.trim().match(/^([\d.]+)(萬|万|億|亿)?$/);
                 const clicks = count ? Number(count[1]) * (count[2] === '萬' || count[2] === '万' ? 10000 : count[2] ? 100000000 : 1) : null;
-                comics.push({ id: this.baseUrl + "/detail/" + id + ".html", title, cover: this.absUrl(image.attributes["data-src"] || image.attributes.src || ""),
+                comics.push({ id: this.baseUrl + "/detail/" + id + ".html", title, cover: this.absUrl(image?.attributes["data-src"] || image?.attributes.src || ""),
                     author: author?.text.replace(/^作者\s*/, '').trim() || '', status: status?.text.trim() || null,
                     clicks, tags: [...new Set([...tags,...categoryTags])] });
             }
             if (!comics.length) this.requireEmptyList(doc);
             const prefix = path.slice(0, path.lastIndexOf('/') + 1);
-            const pages = doc.querySelectorAll('a[href]').map(a => a.attributes.href || '')
+            const pageClass = this.__cialloRules?.discoverPageLinkClass;
+            const pages = doc.querySelectorAll(pageClass ? "a." + pageClass + "[href]" : "a[href]").map(a => a.attributes.href || '')
                 .filter(href => href.startsWith(prefix)).map(href => Number(href.slice(prefix.length).match(/^(\d+)\.html/)?.[1] || 0));
             return { comics, maxPage: Math.max(page, ...pages) };
         } finally { doc.dispose(); }
@@ -117,6 +120,32 @@ class BiliManga extends ComicSource {
         if (!doc.querySelector(".empty-results, .no-result, .no-data") &&
             !/(?:没有找到|未找到|暂无|沒有找到|找不到|未能找到|未搜尋到|沒有符合|暫無|查無)(?:相关|匹配|符合条件的|相關|符合條件的)?(?:漫画|漫畫|内容|內容|作品|结果|結果|资料|資料)/.test(body))
             throw new Error("哔哩漫画未返回有效列表，请更新书源后重试");
+    }
+
+    scopedSearchCards(doc, res) {
+        const scope = this.__cialloRules?.searchScopeClass;
+        if (!scope) return doc.querySelectorAll('a.book-layout[href*="/detail/"]');
+        if (!String(res.url || "").startsWith(this.baseUrl + "/search/"))
+            throw new Error("站点未返回本次搜索结果");
+        const areas = doc.querySelectorAll("main ." + scope);
+        if (areas.length !== 1 || !["div","section","ul"].includes(areas[0].localName) ||
+            areas[0].attributes.hidden !== undefined || areas[0].attributes["aria-hidden"] === "true")
+            throw new Error("哔哩漫画未返回有效搜索区域");
+        const cards = areas[0].children.filter(el => el.localName === "a" && el.classNames.includes("book-layout") &&
+            el.attributes.hidden === undefined && el.attributes["aria-hidden"] !== "true" &&
+            !el.classNames.some(name => /recommend|related|promot|featured|advert|(?:^|-)ads?(?:-|$)/i.test(name)));
+        if (!cards.length && areas[0].children.length) throw new Error("哔哩漫画搜索条目结构已变化");
+        return cards;
+    }
+
+    detailBlock(doc, field) {
+        const token = this.__cialloRules?.[field];
+        if (!token) return null;
+        const nodes = doc.querySelectorAll("#bookDetailWrapper ." + token + ", .book-detail-info ." + token)
+            .filter(el => el.attributes.hidden === undefined && el.attributes["aria-hidden"] !== "true" &&
+                ["div","p","a","span","section"].includes(el.localName));
+        if (nodes.length !== 1) throw new Error("哔哩漫画详情元数据结构已变化");
+        return nodes[0];
     }
 
     parseSearch(res, page) {
@@ -138,11 +167,11 @@ class BiliManga extends ComicSource {
             if (res.url && !/\/search(?:\/|\.html)/.test(res.url)) throw "站点未返回搜索结果，请稍后重试";
             if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
             const comics = [], seen = new Set();
-            for (const el of doc.querySelectorAll('a.book-layout[href*="/detail/"]')) {
+            for (const el of this.scopedSearchCards(doc, res)) {
                 const img = el.querySelector("img");
                 let id;
                 try { id = this.workId(el.attributes.href); } catch (_) { continue; }
-                const title = String(img?.attributes.alt || el.attributes.title || el.querySelector(".book-title")?.text || "").trim();
+                const title = String(img?.attributes.alt || el.attributes.title || el.querySelector("." + (this.__cialloRules?.searchTitleClass || "book-title"))?.text || "").trim();
                 if (!title || seen.has(id)) continue;
                 seen.add(id);
                 comics.push(new Comic({
@@ -181,7 +210,7 @@ class BiliManga extends ComicSource {
 
     catalogLinks(doc, work) {
         const out = [];
-        for (const item of doc.querySelectorAll(".chapter-li-a")) {
+        for (const item of doc.querySelectorAll("a." + (this.__cialloRules?.catalogLinkClass || "chapter-li-a"))) {
             const href = this.episode(item.attributes.href, work);
             const title = this.toHalfWidthDigits(item.text.trim());
             if (!href || !title) continue;
@@ -199,15 +228,18 @@ class BiliManga extends ComicSource {
             let metadata;
             try {
                 if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
-                const title = doc.querySelector(".book-title")?.text.trim();
+                const heading = this.__cialloRules?.detailTitleClass;
+                const title = doc.querySelector(heading ? "#bookDetailWrapper ." + heading + ", .book-detail-info ." + heading : ".book-title")?.text.trim();
                 if (!title) throw new Error("哔哩漫画未返回作品详情");
                 const cover = doc.querySelector(".book-cover")?.attributes;
-                const author = doc.querySelector(".illname")?.text.trim() || doc.querySelector(".authorname")?.text.trim() || "";
+                const author = this.detailBlock(doc, "detailAuthorClass")?.text.trim() ||
+                    doc.querySelector(".illname")?.text.trim() || doc.querySelector(".authorname")?.text.trim() || "";
                 const status = doc.querySelectorAll(".book-meta em").map(item => item.text.trim())
                     .find(value => ["連載中", "已完結"].includes(value));
                 const genres = doc.querySelectorAll(".tag-small").map(item => item.text.trim()).filter(Boolean);
                 metadata = {title, url, cover: this.absUrl(cover?.["data-src"] || cover?.src || ""),
-                    description: doc.querySelector("#bookSummary > content")?.text.trim() || "",
+                    description: this.detailBlock(doc, "detailDescriptionClass")?.text.trim() ||
+                        doc.querySelector("#bookSummary > content")?.text.trim() || "",
                     tags: {"作者": author ? [author] : [], "分類": genres, "状态": status ? [status] : []}};
             } finally { doc.dispose(); }
             const catalogue = await this.page(this.baseUrl + "/read/" + mangaId + "/catalog", this.headers);
@@ -233,7 +265,7 @@ class BiliManga extends ComicSource {
             const doc = new HtmlDocument(res.body);
             try {
                 if (doc.querySelector(".aui-ver-form")) throw this.verificationError();
-                const images = doc.querySelectorAll(".imagecontent").map(img =>
+                const images = doc.querySelectorAll("." + (this.__cialloRules?.readerImageClass || "imagecontent")).map(img =>
                     this.absUrl(img.attributes["data-src"] || img.attributes["data-original"] || img.attributes.src));
                 if (!images.length) throw new Error("未取到章节图片（可能已下架或需要权限）");
                 if (new Set(images).size !== images.length || images.some(value => !/^https?:\/\/[^/?#\s]+\/[^?#\s]/i.test(value)))

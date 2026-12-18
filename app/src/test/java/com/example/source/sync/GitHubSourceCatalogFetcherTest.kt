@@ -48,7 +48,7 @@ class GitHubSourceCatalogFetcherTest {
     }
 
     @Test fun overLimitNeverReadsEntireUnknownLengthResponse() {
-        val buffer = Buffer().write(ByteArray(SourceCatalogLimits.ENVELOPE + 100))
+        val buffer = Buffer().write(ByteArray(SourceCatalogLimits.PAYLOAD + 100))
         val body = object : ResponseBody() {
             override fun contentType() = null
             override fun contentLength() = -1L

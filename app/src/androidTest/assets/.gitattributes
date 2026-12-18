@@ -1,0 +1,3 @@
+catalog-v2-fixture-revision-*.json text eol=lf
+catalog-v2-discover-revision-*.json text eol=lf
+catalog-v2-batch-a-revision-*.json text eol=lf

@@ -33,6 +33,7 @@ import com.example.ui.components.*
 @Composable
 internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSource>, rows: List<DiscoverWork>, state: DiscoverState,
     status: SerialStatus, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     // 6.2：第一块从 AcrylicBottomOverlay（Dialog + 实时模糊）换到 WenkuSheetHost 的面板。
     // 宿主自己负责遮罩/滑入/拖拽关闭，调用方只需保持它常驻并翻转 visible 才能看到退场。
     com.example.ui.wenku.WenkuSheetHost(
@@ -56,6 +57,10 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                     Column {
                         Text(source.name, style = MaterialTheme.typography.titleSmall)
                         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        state.websiteActions[source.id]?.let { action ->
+                            PullOutTextButton(onClick = { com.example.ui.source.openSourceWebsiteAction(context, action) },
+                                modifier = Modifier.testTag("discover_official_site_" + source.id)) { Text(action.label) }
+                        }
                     }
                 }
             }

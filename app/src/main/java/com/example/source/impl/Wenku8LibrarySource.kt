@@ -8,6 +8,9 @@ import android.util.LruCache
 import com.example.data.readImportBytes
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedPublicTransfer
+import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -37,13 +40,16 @@ class Wenku8LibrarySource(
     private val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS).build())
+    private val nativeHttp by lazy { ManagedNativeNovelTransport(setOf(baseUrl.host), client) }
+    private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
+    private data class CacheKey(val id: String, val rules: ManagedNativeNovel?)
     private data class Cached(val at: Long, val json: JSONObject)
-    private val cache = LruCache<String, Cached>(16)
+    private val cache = LruCache<CacheKey, Cached>(16)
     private val mutex = Mutex()
 
-    private fun bookUrl(bookId: String): HttpUrl {
+    private fun bookUrl(bookId: String, rules: ManagedNativeNovel? = null): HttpUrl {
         require(bookId.matches(Regex("[1-9][0-9]{0,8}"))) { tr("无效的文库书籍标识") }
-        return baseUrl.newBuilder().addPathSegments("api/books").addPathSegment(bookId).build()
+        return baseUrl.newBuilder().addPathSegments("api/books").useNativePath(rules, "detailPath").addPathSegment(bookId).build()
     }
     private suspend fun json(url: HttpUrl): JSONObject {
         val request = Request.Builder().url(url).header("Accept", "application/json")
@@ -53,16 +59,22 @@ class Wenku8LibrarySource(
             SourceResponse.jsonObject(response.readSourceText())
         } }
     }
-    private fun book(data: JSONObject): SearchBook {
+    private suspend fun json(url: HttpUrl, rules: ManagedNativeNovel?) =
+        if (rules == null || rules.keepsWenku8FixedMetadataRequest) json(url) else nativeHttp.json(url)
+
+    private fun book(data: JSONObject, rules: ManagedNativeNovel? = null, discovered: Boolean = false): SearchBook {
         val bookId = data.optLong("id").toString()
         bookUrl(bookId)
-        val title = (data.opt("title") as? String).orEmpty()
+        val discoverTitle = if (discovered) rules?.get("discoverTitleKey")?.let { data.opt(it) as? String } else null
+        val title = discoverTitle?.takeIf(String::isNotBlank)
+            ?: (data.opt(rules?.get("titleKey") ?: "title") as? String).orEmpty()
         require(title.isNotBlank()) { tr("文库书名为空") }
         val volumes = data.optInt("volumeCount")
         val updated = (data.opt("updatedAt") as? String).orEmpty()
-        val intro = (data.opt("synopsis") as? String).orEmpty()
-        return SearchBook(bookId, id, title, (data.opt("author") as? String).orEmpty(),
-            cover = (data.opt("coverUrl") as? String)?.takeIf(String::isNotBlank)?.let { baseUrl.resolve(it)?.toString() },
+        val intro = (data.opt(rules?.get("detailSynopsisKey") ?: "synopsis") as? String).orEmpty()
+        return SearchBook(bookId, id, title, (data.opt(rules?.get("authorKey") ?: "author") as? String).orEmpty(),
+            cover = if (rules != null && !rules.keepsWenku8FixedMetadataRequest) null
+                else (data.opt("coverUrl") as? String)?.takeIf(String::isNotBlank)?.let { baseUrl.resolve(it)?.toString() },
             format = "epub", language = "中文", size = data.optLong("epubBytes").takeIf { it > 0 },
             description = tr("中文轻小说文库版 EPUB，含插图，下载入书架后阅读。译本信息以书内注明为准。\n") +
                 "文库收录 $volumes 卷 · 更新 $updated；可能晚于原版发行。\n\n" + org.jsoup.Jsoup.parse(intro).text(),
@@ -75,10 +87,12 @@ class Wenku8LibrarySource(
                 tags = data.optJSONArray("tags")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) } }.orEmpty(),
                 translation = "中文译本 · 文库版", notice = "含插图；译者以书内标注为准，收录可能晚于原版发行。"))
     }
-    private suspend fun detail(bookId: String, fresh: Boolean = false): JSONObject = mutex.withLock {
-        cache[bookId]?.takeIf { !fresh && SystemClock.elapsedRealtime() - it.at < 60_000 }?.json
-            ?: json(bookUrl(bookId)).also { cache.put(bookId, Cached(SystemClock.elapsedRealtime(), it)) }
-    }
+    private suspend fun detail(bookId: String, fresh: Boolean = false, rules: ManagedNativeNovel? = rules()): JSONObject =
+        mutex.withLock {
+            val key = CacheKey(bookId, rules)
+            cache[key]?.takeIf { !fresh && SystemClock.elapsedRealtime() - it.at < 60_000 }?.json
+                ?: json(bookUrl(bookId, rules), rules).also { cache.put(key, Cached(SystemClock.elapsedRealtime(), it)) }
+        }
     private suspend fun <T> result(action: suspend () -> T): SourceResult<T> = withContext(Dispatchers.IO) {
         try { SourceResult.Success(action()) }
         catch (e: CancellationException) { throw e }
@@ -88,24 +102,46 @@ class Wenku8LibrarySource(
     }
     override suspend fun search(keyword: String) = result {
         if (keyword.isBlank()) return@result emptyList<SearchBook>()
-        val url = baseUrl.newBuilder().addPathSegments("api/books").addQueryParameter("q", keyword.trim())
+        val rules = rules()
+        val url = baseUrl.newBuilder().addPathSegments("api/books").useNativePath(rules, "searchPath")
+            .addQueryParameter(rules?.get("searchParam") ?: "q", keyword.trim())
             .addQueryParameter("page", "1").addQueryParameter("limit", "24").build()
-        val items = json(url).optJSONArray("items") ?: throw SourceException.ParseError(tr("未返回文库书籍列表"))
+        require(url.queryParameterNames.none { url.queryParameterValues(it).size > 1 }) { "Duplicate source search parameter" }
+        val items = json(url, rules).optJSONArray(rules?.get("searchListKey") ?: "items") ?: throw SourceException.ParseError(tr("未返回文库书籍列表"))
         (0 until items.length()).mapNotNull { i -> items.optJSONObject(i)?.let { data ->
-            book(data).also { cache.put(it.id, Cached(SystemClock.elapsedRealtime(), data)) }
+            book(data, rules).also { cache.put(CacheKey(it.id, rules), Cached(SystemClock.elapsedRealtime(), data)) }
         } }.distinctBy { it.id }
     }
     private val discoveryContext = context.applicationContext
     private val discovery by lazy { Wenku8Discovery(baseUrl,
-        java.io.File(discoveryContext.cacheDir, "wenku8-discover-${baseUrl.toString().hashCode()}.json"), ::json, ::book) }
-    override suspend fun discoverCatalog(resolveDynamic: Boolean) = result { discovery.catalog() }
-    override suspend fun discover(query: com.example.discover.DiscoverQuery) = result { discovery.discover(query) }
-    override suspend fun getDetail(bookId: String) = result { book(detail(bookId)) }
-    override suspend fun refreshNovelDetail(bookId: String) = result { book(detail(bookId, fresh = true)) }
+        java.io.File(discoveryContext.cacheDir, "wenku8-discover-${baseUrl.toString().hashCode()}.json"),
+        ::json, { row -> book(row) }, managedJson = { nativeHttp.json(it) },
+        fixedMetadataBook = { row, profile -> book(row, profile, discovered = true) }) }
+    override suspend fun discoverCatalog(resolveDynamic: Boolean) = result { discovery.catalog(rules()?.forOperation("discover")) }
+    override suspend fun discover(query: com.example.discover.DiscoverQuery) = result { discovery.discover(query, rules()?.forOperation("discover")) }
+    override suspend fun getDetail(bookId: String) = result {
+        val rules = rules()
+        book(detail(bookId, rules = rules), rules)
+    }
+    override suspend fun refreshNovelDetail(bookId: String) = result {
+        val rules = rules()
+        book(detail(bookId, fresh = true, rules = rules), rules)
+    }
     override suspend fun getDownloadInfo(bookId: String) = result {
-        val title = book(detail(bookId)).title.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        DownloadInfo(bookUrl(bookId).newBuilder().addPathSegment("download").build().toString(),
-            "$title.epub", "epub", referer = baseUrl.toString())
+        val rules = rules()
+        val linkKey = rules?.get("downloadLinkKey")
+        // A search result is metadata, not proof that this exact book has an authorized file URL.
+        val data = detail(bookId, fresh = linkKey != null, rules = rules)
+        val title = book(data, rules).title.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        if (linkKey == null) {
+            DownloadInfo(bookUrl(bookId).newBuilder().addPathSegment("download").build().toString(),
+                "$title.epub", "epub", referer = baseUrl.toString())
+        } else {
+            require(data.optLong("id").toString() == bookId) { "Book detail changed identity before EPUB download" }
+            val raw = data.opt(linkKey) as? String ?: error("Authorized direct EPUB link is unavailable")
+            val link = wenkuManagedEpubLink(baseUrl, bookId, raw)
+            DownloadInfo(ManagedPublicTransfer.bookUrl(link, "epub"), "$title.epub", "epub")
+        }
     }
     override suspend fun login(credential: LoginCredential) = SourceResult.Success(true)
     override suspend fun logout() = Unit

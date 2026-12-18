@@ -5,6 +5,8 @@ import com.example.i18n.tr
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.source.*
+import com.example.source.sync.ManagedSourceCatalogRegistry
+import com.example.source.sync.ManagedPublicAdapterSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
@@ -18,7 +20,8 @@ import org.json.JSONArray
 data class DiscoverState(val entries: List<DiscoverEntry> = emptyList(), val loading: Boolean = false,
     val more: Set<String> = emptySet(), val errors: Map<String, String> = emptyMap(),
     val notices: Map<String, String> = emptyMap(), val cached: Boolean = false,
-    val catalogs: Map<String, DiscoverCatalog> = emptyMap())
+    val catalogs: Map<String, DiscoverCatalog> = emptyMap(),
+    val websiteActions: Map<String, com.example.source.SourceWebsiteAction> = emptyMap())
 
 class DiscoverViewModel(private val manager: SourceManager, private val store: DiscoverStore, private val partition: DiscoverPartition = DiscoverPartition.COMIC) : ViewModel() {
     private val _state = MutableStateFlow(DiscoverState())
@@ -48,25 +51,61 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         val history: Map<String, Set<String>>, val progress: Map<String, Int>)
     private val sessions = LinkedHashMap<String, Session>(16, .75f, true)
     private val refreshTimes = mutableMapOf<String, Long>()
-    private val catalogOwners = mutableMapOf<String, BookSource>()
+    private class Provider(val source: BookSource, val token: String?) {
+        fun sameAs(other: Provider?) = other != null && other.source === source && other.token == token
+    }
+    private fun discoveryProvider(source: BookSource): BookSource =
+        if (manager.isCustomSource(source.id)) source
+        else ManagedSourceCatalogRegistry.current()?.discoveryFor(source.id) ?: source
+
+    private fun catalogToken(source: BookSource) =
+        ManagedSourceCatalogRegistry.discoveryToken(source.id).takeUnless { manager.isCustomSource(source.id) }
+    private fun sourceVersion(source: BookSource) = (source as? com.example.source.js.JsComicSource)?.version.orEmpty()
+    private fun owner(source: BookSource) = Provider(source, catalogToken(source))
+    private fun isCurrent(provider: Provider): Boolean {
+        val current = manager.availableSources.value.firstOrNull { it.id == provider.source.id && partition.accepts(it) }
+            ?: return false
+        if (!matchesInstalledProvider(current) || catalogToken(current) != provider.token) return false
+        return current === provider.source ||
+            (provider.token == null && current !is ManagedPublicAdapterSource && provider.source !is ManagedPublicAdapterSource &&
+                sourceVersion(current) == sourceVersion(provider.source))
+    }
+
+    private fun matchesInstalledProvider(source: BookSource): Boolean {
+        val installed = ManagedSourceCatalogRegistry.current() ?: return true
+        if (source.id in installed.pausedSourceIds && !manager.isCustomSource(source.id)) return false
+        val active = installed.publicSources.firstOrNull { it.id == source.id }
+        if (source is ManagedPublicAdapterSource) return active === source
+        return active == null || active === source || manager.isCustomSource(source.id)
+    }
+    private val catalogOwners = mutableMapOf<String, Provider>()
+    private val categoryRequests = mutableMapOf<String, Provider>()
+    private var activeOwners: Map<String, Provider> = emptyMap()
     private val dynamicResolved = mutableSetOf<String>()
     // Directory loading is independent of the current feed and must survive a
     // concurrent page finishing. Do not persist transient errors in page caches.
     private val _categoryStatus = MutableStateFlow<Map<String, String>>(emptyMap())
     val categoryStatus = _categoryStatus.asStateFlow()
-    private val catalogLocks = mutableMapOf<String, Mutex>()
+    private val catalogLocks = mutableMapOf<String, Pair<Provider, Mutex>>()
+    private fun lockFor(provider: Provider): Mutex {
+        val id = provider.source.id
+        val previous = catalogLocks[id]
+        return if (provider.sameAs(previous?.first)) requireNotNull(previous).second
+            else Mutex().also { catalogLocks[id] = provider to it }
+    }
     private val viewports = mutableMapOf<String, Pair<Int, Int>>()
     private val metadataJobs = mutableMapOf<String, Job>()
-    private val metadataAttempts = LinkedHashMap<Pair<String, String>, Long>()
+    private val metadataAttempts = LinkedHashMap<Triple<String, String, String?>, Long>()
     private fun enrich(source: BookSource, entries: List<DiscoverEntry>, key: String, generation: Long) {
         if (!source.supportsDiscoverMetadata) return
+        val sourceOwner = activeOwners[source.id] ?: return
         val previous = metadataJobs[source.id]
         metadataJobs[source.id] = viewModelScope.launch {
             previous?.join()
             for (entry in entries.filter { serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN || it.book.comicInfo?.tags.isNullOrEmpty() }.take(8)) {
                 ensureActive()
-                if (key != cacheKey) return@launch
-                val bookKey = source.id to entry.book.id
+                if (key != cacheKey || !isCurrent(sourceOwner)) return@launch
+                val bookKey = Triple(source.id, entry.book.id, sourceOwner.token)
                 if (System.currentTimeMillis() - (metadataAttempts[bookKey] ?: 0L) < 300_000) continue
                 metadataAttempts[bookKey] = System.currentTimeMillis()
                 if (metadataAttempts.size > 500) metadataAttempts.remove(metadataAttempts.keys.first())
@@ -74,7 +113,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                     catch (e: TimeoutCancellationException) { continue }
                     catch (e: CancellationException) { throw e }
                 ensureActive()
-                if (result is SourceResult.Success && key == cacheKey) {
+                if (result is SourceResult.Success && key == cacheKey && isCurrent(sourceOwner)) {
                     val detail = result.data
                     _state.update { state -> state.copy(entries = state.entries.map { row ->
                         if (row.book.sourceId == source.id && row.book.id == entry.book.id) row.copy(
@@ -88,7 +127,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 }
             }
             ensureActive()
-            if (key == cacheKey) {
+            if (key == cacheKey && isCurrent(sourceOwner)) {
                 rememberSession()
                 // In-flight source pages have partial cursor state. fetch() persists
                 // the complete batch, including enrichment which arrived early.
@@ -99,15 +138,17 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     fun saveViewport(key: String, index: Int, offset: Int) { viewports[key] = index to offset }
     fun viewport(key: String): Pair<Int, Int>? = viewports[key]
     fun loadCategories(sourceId: String) {
-        if (_categoryStatus.value[sourceId] == "") return
         val source = manager.availableSources.value.firstOrNull { it.id == sourceId && partition.accepts(it) } ?: return
-        if (sourceId in dynamicResolved && catalogOwners[sourceId] === source) return
+        val provider = owner(source)
+        if (!isCurrent(provider) || provider.sameAs(categoryRequests[sourceId])) return
+        if (sourceId in dynamicResolved && provider.sameAs(catalogOwners[sourceId])) return
+        categoryRequests[sourceId] = provider
         _categoryStatus.update { it + (sourceId to "") }
         viewModelScope.launch {
             var failure: String? = null
             try {
-                when (val result = directorySlots.withPermit { catalogFor(source, true) }) {
-                    is SourceResult.Success -> if (manager.availableSources.value.any { it === source })
+                when (val result = directorySlots.withPermit { catalogFor(source, true, provider) }) {
+                    is SourceResult.Success -> if (isCurrent(provider))
                         _state.update { it.copy(catalogs = catalogs.toMap()) }
                     is SourceResult.Error -> failure = result.exception.message ?: tr("分类加载失败")
                 }
@@ -116,22 +157,29 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { failure = tr("分类加载失败，请稍后重试") }
             finally {
-                val error = failure?.takeIf { manager.availableSources.value.any { it === source } }
-                _categoryStatus.update { if (error == null) it - sourceId else it + (sourceId to error) }
+                // A category request for the outgoing rules must not clear the incoming
+                // revision's loading state or replace its directory.
+                if (categoryRequests[sourceId] === provider) {
+                    categoryRequests.remove(sourceId)
+                    val error = failure?.takeIf { isCurrent(provider) }
+                    _categoryStatus.update { if (error == null) it - sourceId else it + (sourceId to error) }
+                }
             }
         }
     }
-    private suspend fun catalogFor(source: BookSource, resolveDynamic: Boolean): SourceResult<DiscoverCatalog> =
-        catalogLocks.getOrPut(source.id) { Mutex() }.withLock {
+
+    private suspend fun catalogFor(source: BookSource, resolveDynamic: Boolean, provider: Provider): SourceResult<DiscoverCatalog> =
+        lockFor(provider).withLock {
+            if (!isCurrent(provider)) return@withLock SourceResult.Error(SourceException.Unknown("Source rules changed"))
             val previous = catalogs[source.id]
-            if (catalogOwners[source.id] === source && previous != null &&
+            val sameOwner = provider.sameAs(catalogOwners[source.id])
+            if (sameOwner && previous != null &&
                 (!resolveDynamic || !previous.dynamicCategories || source.id in dynamicResolved))
                 return@withLock SourceResult.Success(previous)
-            val result = withTimeout(50_000) { source.discoverCatalog(resolveDynamic) }
-            if (result is SourceResult.Success) {
-                val sameOwner = catalogOwners[source.id]?.let { it === source } != false
+            val result = withTimeout(50_000) { discoveryProvider(source).discoverCatalog(resolveDynamic) }
+            if (result is SourceResult.Success && isCurrent(provider)) {
                 catalogs[source.id] = result.data.withDirectory(previous.takeIf { sameOwner }, resolveDynamic)
-                catalogOwners[source.id] = source
+                catalogOwners[source.id] = provider
                 if (resolveDynamic) {
                     dynamicResolved.add(source.id)
                     _categoryStatus.update { it - source.id }
@@ -151,14 +199,46 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         categoryId: String? = null, standardCategories: Set<String> = emptySet(), force: Boolean = false, status: String? = null) {
         val nextSources = manager.availableSources.value.filter {
             partition.accepts(it) && (sourceId == "aggregate" || it.id == sourceId) }
-        val signature = nextSources.sortedBy { it.id }.joinToString { "${it.id}@${(it as? com.example.source.js.JsComicSource)?.version.orEmpty()}" }
+        // Registry and SourceManager publish separate events. Never cache an
+        // outgoing repo provider's response under the incoming catalog's token.
+        if (nextSources.any { !matchesInstalledProvider(it) }) return
+        val providers = nextSources.associate { it.id to owner(it) }
+        val replaced = activeOwners.any { (id, prior) ->
+            val replacement = providers[id]
+            !prior.sameAs(replacement) && (prior.token != null || replacement?.token != null ||
+                prior.source is ManagedPublicAdapterSource || replacement?.source is ManagedPublicAdapterSource)
+        }
+        val signature = nextSources.sortedBy { it.id }.joinToString { source ->
+            val js = sourceVersion(source)
+            val catalogVersion = providers[source.id]?.token?.let { "@$it" }.orEmpty()
+            "${source.id}@$js$catalogVersion"
+        }
         val window = if (dimension == DiscoverDimension.UPDATES && feedId == null && categoryId == null) DiscoverEngine.rangeStart(range, System.currentTimeMillis()) ?: 0L else 0L
         val nextKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:$status:$window:v3"
-        if (!force && nextKey == cacheKey) { sources = nextSources; return }
+        if (!force && nextKey == cacheKey && (!replaced || !_state.value.loading)) {
+            // Recreated providers with the same version/token are equivalent for an
+            // already resolved page. Still use the current instance for subsequent pages.
+            sources = nextSources
+            activeOwners = providers
+            return
+        }
+        val stale = catalogOwners.filterValues { !isCurrent(it) }.keys.toList()
+        stale.forEach { id ->
+            catalogs.remove(id)
+            catalogOwners.remove(id)
+            dynamicResolved.remove(id)
+        }
+        val staleRequests = categoryRequests.filterValues { !isCurrent(it) }.keys.toList()
+        staleRequests.forEach { categoryRequests.remove(it) }
+        catalogLocks.entries.removeAll { !isCurrent(it.value.first) }
+        if (staleRequests.isNotEmpty()) _categoryStatus.update { it - staleRequests.toSet() }
+        val sameKeyReplacement = replaced && nextKey == cacheKey
         rememberSession()
+        if (sameKeyReplacement) sessions.remove(nextKey)
         job?.cancel()
         metadataJobs.values.forEach { it.cancel() }; metadataJobs.clear()
         sources = nextSources
+        activeOwners = providers
         selectedSource = sourceId
         query = DiscoverQuery(dimension, range, feedId = feedId, categoryId = categoryId, includeAdult = true,
             standardCategories = standardCategories, status = status)
@@ -179,10 +259,12 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         _state.value = DiscoverState(entries = previousRows, loading = true, catalogs = catalogs.toMap())
         val key = diskCacheKey
         val generation = store.generation
+        val owners = providers.values.toList()
         job = viewModelScope.launch {
             val now = System.currentTimeMillis()
             val start = if (dimension == DiscoverDimension.UPDATES && feedId == null && categoryId == null) DiscoverEngine.rangeStart(range, now) else null
-            val snapshot = if (store.flag("cache")) withContext(Dispatchers.IO) { store.readPage(key) } else null
+            val snapshot = if (!sameKeyReplacement && store.flag("cache")) withContext(Dispatchers.IO) { store.readPage(key) } else null
+            if (owners.any { !isCurrent(it) }) return@launch
             val saved = snapshot?.takeIf { generation == store.generation }?.entries.orEmpty()
             val cached = previousRows.ifEmpty { saved }.filter { e -> sources.any { it.id == e.book.sourceId } &&
                 (start == null || (e.updatedAt != null && e.updatedAt >= start && e.updatedAt <= now)) }
@@ -220,10 +302,12 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     ) = coroutineScope {
         val key = cacheKey
         val requested = query
+        val owners = activeOwners
         _state.update { it.copy(loading = true) }
         val completed = Channel<Triple<String, Int, SourceResult<DiscoverPage>>>(Channel.UNLIMITED)
         targets.forEach { source -> launch {
             val page = (pages[source.id] ?: 0) + 1
+            val provider = owners.getValue(source.id)
             val result = try {
                 val picks = partition == DiscoverPartition.COMIC && selectedSource == "aggregate" &&
                     requested.feedId == "native" && requested.categoryId == null
@@ -235,22 +319,33 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                     (requested.feedId == null && requested.dimension == DiscoverDimension.RANKING))
                 val dynamic = (!keepList && requested.standardCategories.isNotEmpty()) ||
                     requested.categoryId?.startsWith("dynamic:") == true
-                if (catalogOwners[source.id] !== source || (dynamic && source.id !in dynamicResolved && catalogs[source.id]?.dynamicCategories == true)) {
-                    val directory = directorySlots.withPermit { catalogFor(source, dynamic) }
+                if (!provider.sameAs(catalogOwners[source.id]) || (dynamic && source.id !in dynamicResolved && catalogs[source.id]?.dynamicCategories == true)) {
+                    val directory = directorySlots.withPermit { catalogFor(source, dynamic, provider) }
                     // A failed category resolution cannot be replaced with the default feed.
                     if (dynamic && directory is SourceResult.Error) throw directory.exception
                 }
                 val catalog = catalogs[source.id]
                 val routes = if (!keepList && requested.categoryId == null)
                     catalog?.routes(requested.standardCategories).orEmpty() else emptyList()
-                val feed = if (picks && source is com.example.source.js.JsComicSource) "recommend" else requested.feedId
-                if (picks && catalog?.declared == true && catalog.feeds.isNotEmpty() &&
+                val repoNative = discoveryProvider(source) is ManagedPublicAdapterSource && requested.feedId == "native" &&
+                    requested.categoryId == null
+                val repoPicks = picks && repoNative
+                val repoFeed = if (repoNative)
+                    catalog?.feeds?.firstOrNull { !repoPicks || it.kind == "recommend" } else null
+                val feed = when {
+                    repoFeed != null -> repoFeed.id
+                    picks && source is com.example.source.js.JsComicSource -> "recommend"
+                    else -> requested.feedId
+                }
+                if (repoPicks && repoFeed == null)
+                    SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("源站未提供原生推荐")))
+                else if (picks && catalog?.declared == true && catalog.feeds.isNotEmpty() &&
                     catalog.feeds.none { it.kind == "recommend" || it.kind == null })
                     SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("该站未提供独立推荐")))
                 else if (requested.feedId == null && requested.categoryId == null && catalog?.supports(requested.dimension, requested.range) == false &&
                     (catalog.explicit || (catalog.feeds.isEmpty() && catalog.categories.isEmpty() && catalog.capabilities.isNotEmpty())))
                     SourceResult.Success(DiscoverPage(supported = false, catalog = catalog))
-                else slots.withPermit { withTimeout(50_000) { source.discover(requested.copy(page = page, feedId = feed, cursor = cursors[source.id], categoryIds = routes,
+                else slots.withPermit { withTimeout(50_000) { discoveryProvider(source).discover(requested.copy(page = page, feedId = feed, cursor = cursors[source.id], categoryIds = routes,
                     offset = if (append) _state.value.entries.count { it.book.sourceId == source.id } else 0)) } }
             }
                 catch (_: TimeoutCancellationException) { SourceResult.Error(SourceException.NetworkError(tr("连接较慢，请稍后重试"))) }
@@ -261,6 +356,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         } }
         // Publish each completed source independently: one unavailable site cannot block the rest.
         val errors = if (append) _state.value.errors.toMutableMap() else mutableMapOf()
+        val websiteActions = if (append) _state.value.websiteActions.toMutableMap() else mutableMapOf()
         val notices = if (append) _state.value.notices.toMutableMap() else mutableMapOf()
         val more = if (append) _state.value.more.toMutableSet() else mutableSetOf()
         val cachedRows = _state.value.entries
@@ -268,7 +364,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         repeat(targets.size) {
             val (id, page, result) = completed.receive()
             ensureActive()
-            if (key != cacheKey) return@coroutineScope
+            if (key != cacheKey || owners.values.any { !isCurrent(it) }) return@coroutineScope
             when (result) {
                 is SourceResult.Success -> {
                     pages[id] = page
@@ -281,6 +377,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                         .sortedWith(compareBy<DiscoverEntry> { it.book.sourceId }.thenBy { it.nativeOrder ?: Int.MAX_VALUE })
                     data.catalog?.let { next -> catalogs[id] = next.withDirectory(catalogs[id]) }
                     errors.remove(id)
+                    websiteActions.remove(id)
                     if (!data.supported) notices[id] = data.notice ?: com.example.i18n.tr("该站未提供当前榜单或时间范围")
                     else if (!data.notice.isNullOrBlank()) notices[id] = data.notice
                     else if (data.entries.isEmpty() && !data.hasMore) notices[id] = com.example.i18n.tr("该站当前条件没有作品")
@@ -292,13 +389,16 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 }
                 is SourceResult.Error -> {
                     errors[id] = result.exception.message ?: "加载失败"
+                    val action = (result.exception as? SourceException.NetworkError)?.websiteAction
+                    if (action == null) websiteActions.remove(id) else websiteActions[id] = action
                     if (!append) rows = (rows + cachedRows.filter { it.book.sourceId == id })
                         .distinctBy { it.book.sourceId to it.book.id }
                 }
             }
             val enriched = _state.value.entries.associateBy { it.book.sourceId to it.book.id }
             rows = rows.map { row -> enriched[row.book.sourceId to row.book.id]?.takeIf { row.book.sourceId != id && it.updatedAt != null } ?: row }
-            _state.value = DiscoverState(rows, true, more.toSet(), errors.toMap(), notices.toMap(), errors.isNotEmpty(), catalogs.toMap())
+            _state.value = DiscoverState(rows, true, more.toSet(), errors.toMap(), notices.toMap(),
+                errors.isNotEmpty(), catalogs.toMap(), websiteActions.toMap())
             if (result is SourceResult.Success && result.data.supported) sources.firstOrNull { it.id == id }?.let { enrich(it, result.data.entries, key, generation) }
         }
         completed.close()
@@ -346,6 +446,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 capabilities = capabilities.keys().asSequence().associateWith { kind -> capabilities.getJSONArray(kind).let { a -> (0 until a.length()).map { a.getString(it) } } })
             // A cached list's older directory must not replace a newer live discovery.
             catalogs[source.id] = catalogs[source.id] ?: saved
+            activeOwners[source.id]?.let { catalogOwners[source.id] = it }
             pages[source.id] = savedPages.getInt(source.id)
             noProgress[source.id] = json.optJSONObject("progress")?.optInt(source.id) ?: 0
             json.optJSONObject("history")?.optJSONArray(source.id)?.let { a -> cursorHistory[source.id] = (0 until a.length()).map { a.getString(it) }.toMutableSet() }

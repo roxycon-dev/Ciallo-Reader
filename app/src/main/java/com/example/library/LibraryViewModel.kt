@@ -61,11 +61,17 @@ internal data class OnlineNovelPage(
     val blocks: List<NovelChapterBlock> = novelTextBlocks(text),
 )
 
+internal data class OnlineNovelWebsiteFailure(
+    val bookId: String,
+    val action: SourceWebsiteAction,
+)
+
 internal data class OnlineNovelChapterState(
     val page: OnlineNovelPage? = null,
     val requested: ComicChapter? = null,
     val loading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val websiteFailure: OnlineNovelWebsiteFailure? = null,
 )
 
 class LibraryViewModel private constructor(
@@ -193,6 +199,7 @@ class LibraryViewModel private constructor(
     private var novelRequestSeq = 0L
     private var novelLoadJob: Job? = null
     private var novelPrefetchJob: Job? = null
+    private var novelPagesRule: String? = null
     private val _novelPages = MutableStateFlow<Map<String, OnlineNovelPage>>(emptyMap())
     internal val novelPages = _novelPages.asStateFlow()
 
@@ -222,6 +229,8 @@ class LibraryViewModel private constructor(
 
     private val _comicChaptersError = MutableStateFlow<String?>(null)
     val comicChaptersError: StateFlow<String?> = _comicChaptersError.asStateFlow()
+    private val _comicChaptersWebsiteAction = MutableStateFlow<com.example.source.SourceWebsiteAction?>(null)
+    val comicChaptersWebsiteAction = _comicChaptersWebsiteAction.asStateFlow()
 
     private val _comicChapterImages = MutableStateFlow<List<String>>(emptyList())
     val comicChapterImages: StateFlow<List<String>> = _comicChapterImages.asStateFlow()
@@ -234,6 +243,8 @@ class LibraryViewModel private constructor(
 
     private val _comicChapterError = MutableStateFlow<String?>(null)
     val comicChapterError: StateFlow<String?> = _comicChapterError.asStateFlow()
+    private val _comicChapterWebsiteAction = MutableStateFlow<com.example.source.SourceWebsiteAction?>(null)
+    val comicChapterWebsiteAction = _comicChapterWebsiteAction.asStateFlow()
 
     private val _activeComicChapter = MutableStateFlow<ComicChapter?>(null)
     val activeComicChapter: StateFlow<ComicChapter?> = _activeComicChapter.asStateFlow()
@@ -333,6 +344,20 @@ class LibraryViewModel private constructor(
                 ) { emptyList() }
             }
             com.example.source.sync.SourceCatalogRuntime.get(application).restoreCached()
+            val registry = com.example.source.sync.ManagedSourceCatalogRegistry
+            val cachedCatalog = registry.current()
+            sourceManager.installOfficialCatalogSources(
+                cachedCatalog?.publicSources.orEmpty(), cachedCatalog?.comickReplacement,
+                cachedCatalog?.pausedSourceIds.orEmpty(),
+            )
+            viewModelScope.launch {
+                // Collection gets the latest snapshot even if a sync completed between restore and subscription.
+                registry.updates.collect { catalog ->
+                    sourceManager.installOfficialCatalogSources(
+                        catalog?.publicSources.orEmpty(), catalog?.comickReplacement, catalog?.pausedSourceIds.orEmpty(),
+                    )
+                }
+            }
             _sourcesReady.value = true
 
             sourceManager.activeSource.collect { source ->
@@ -356,9 +381,11 @@ class LibraryViewModel private constructor(
             .firstOrNull { it.id == book.sourceId }?.capabilities?.supportOnlineText == true
         _comicChapters.value = emptyList()
         _comicChaptersError.value = null
+        _comicChaptersWebsiteAction.value = null
         _comicChapterImages.value = emptyList()
         _comicChapterHeaders.value = emptyMap()
         _comicChapterError.value = null
+        _comicChapterWebsiteAction.value = null
         loadChapters(book)
     }
 
@@ -381,11 +408,18 @@ class LibraryViewModel private constructor(
     /** 文本小说源：加载章节正文 */
     fun loadChapterText(chapter: ComicChapter) {
         val previous = _onlineNovelChapter.value
-        if (previous.loading && previous.requested?.id == chapter.id) return
+        val book = _comicBook.value
+        val registry = com.example.source.sync.ManagedSourceCatalogRegistry
+        val rule = book?.sourceId?.let(registry::cacheToken)
+        val sourceRulesChanged = novelPagesRule != rule
+        if (previous.loading && previous.requested?.id == chapter.id && !sourceRulesChanged) return
+        if (sourceRulesChanged) {
+            novelPagesRule = rule
+            _novelPages.value = emptyMap()
+        }
         val request = ++novelRequestSeq
         novelLoadJob?.cancel()
         novelPrefetchJob?.cancel()
-        val book = _comicBook.value
         val source = sourceManager.availableSources.value
             .firstOrNull { it.id == book?.sourceId } as? ComicSource
         val pending = OnlineNovelChapterState(
@@ -410,17 +444,19 @@ class LibraryViewModel private constructor(
                 when (result) {
                     is SourceResult.Success -> {
                         val page = OnlineNovelPage(chapter, result.data.text, direction, result.data.blocks)
-                        rememberNovelPage(page, chapter.id)
+                        val shouldCache = book?.sourceId?.let(registry::cacheToken) == rule
+                        if (shouldCache) rememberNovelPage(page, chapter.id)
                         _onlineNovelChapter.value = pending.copy(page = page, loading = false)
                         // Do not visit external chapters or prefetch a second large illustrated volume.
                         val next = chapters.getOrNull(index + 1)
-                        if (index >= 0 && next != null && !next.external && next.id !in _novelPages.value &&
+                        if (shouldCache && index >= 0 && next != null && !next.external && next.id !in _novelPages.value &&
                             page.text.length < 100_000 && page.blocks.none { it.imageUrl != null }) {
                             novelPrefetchJob = viewModelScope.launch {
                                 try {
                                     kotlinx.coroutines.delay(350)
                                     val ahead = withContext(Dispatchers.IO) { source.getChapterContent(next.id) }
-                                    if (request == novelRequestSeq && ahead is SourceResult.Success) {
+                                    if (request == novelRequestSeq && ahead is SourceResult.Success &&
+                                        book?.sourceId?.let(registry::cacheToken) == rule) {
                                         rememberNovelPage(OnlineNovelPage(next, ahead.data.text, 1, ahead.data.blocks), chapter.id)
                                     }
                                 } catch (e: CancellationException) { throw e }
@@ -429,9 +465,15 @@ class LibraryViewModel private constructor(
                         }
                     }
                     is SourceResult.Error -> {
+                        val websiteFailure = if (source.id == "alicesw" && book != null && !chapter.external) {
+                            (result.exception as? SourceException.NetworkError)?.websiteAction?.let {
+                                OnlineNovelWebsiteFailure(book.id, it)
+                            }
+                        } else null
                         _onlineNovelChapter.value = pending.copy(
                             loading = false,
-                            error = result.exception.message ?: com.example.i18n.tr("章节加载失败")
+                            error = result.exception.message ?: com.example.i18n.tr("章节加载失败"),
+                            websiteFailure = websiteFailure,
                         )
                     }
                 }
@@ -700,6 +742,7 @@ class LibraryViewModel private constructor(
 
     fun loadChapters(book: SearchBook) {
         val requestSeq = ++chaptersRequestSeq
+        _comicChaptersWebsiteAction.value = null
         val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId } as? ComicSource
         if (source == null) {
             _comicChaptersError.value = com.example.i18n.tr("该漫画的书源已停用或不支持漫画")
@@ -710,6 +753,7 @@ class LibraryViewModel private constructor(
             if (requestSeq != chaptersRequestSeq) return@launch
             _comicChaptersLoading.value = true
             _comicChaptersError.value = null
+            _comicChaptersWebsiteAction.value = null
             try {
                 val result = source.getChapters(book.id)
                 if (requestSeq != chaptersRequestSeq) return@launch
@@ -731,7 +775,11 @@ class LibraryViewModel private constructor(
                         if (result.data.isEmpty()) _comicChaptersError.value = com.example.i18n.tr("暂无可用章节")
                     }
                     is SourceResult.Error -> {
+                        _comicChaptersWebsiteAction.value = (result.exception as? SourceException.NetworkError)?.websiteAction
                         _comicChaptersError.value = result.exception.message ?: com.example.i18n.tr("章节加载失败")
+                        // A failed Alice directory stops the automatic detail enrichment.
+                        // Keep the existing manual external-browser action, never run it here.
+                        if (source is com.example.source.impl.AliceSwSource) return@launch
                     }
                 }
                 // Enrich every comic source's search snapshot. JS reuses the loadInfo request above.
@@ -763,6 +811,7 @@ class LibraryViewModel private constructor(
 
     fun loadChapterImages(chapter: ComicChapter) {
         val requestSeq = ++imagesRequestSeq
+        _comicChapterWebsiteAction.value = null
         val book = _comicBook.value
         val source = sourceManager.availableSources.value
             .firstOrNull { it.id == book?.sourceId } as? ComicSource
@@ -776,6 +825,7 @@ class LibraryViewModel private constructor(
             _activeComicChapter.value = chapter
             _comicChapterLoading.value = true
             _comicChapterError.value = null
+            _comicChapterWebsiteAction.value = null
             _comicChapterImages.value = emptyList()
             try {
                 _comicChapterHeaders.value = emptyMap()
@@ -787,6 +837,7 @@ class LibraryViewModel private constructor(
                         _comicChapterImages.value = result.data.urls
                     }
                     is SourceResult.Error -> {
+                        _comicChapterWebsiteAction.value = (result.exception as? SourceException.NetworkError)?.websiteAction
                         _comicChapterError.value = result.exception.message ?: com.example.i18n.tr("图片加载失败")
                     }
                 }
@@ -924,9 +975,11 @@ class LibraryViewModel private constructor(
         _comicBook.value = null
         _comicChapters.value = emptyList()
         _comicChaptersError.value = null
+        _comicChaptersWebsiteAction.value = null
         _comicChapterImages.value = emptyList()
         _comicChapterHeaders.value = emptyMap()
         _comicChapterError.value = null
+        _comicChapterWebsiteAction.value = null
         _activeComicChapter.value = null
     }
 
@@ -1034,6 +1087,7 @@ class LibraryViewModel private constructor(
                         val msg = e.message ?: ""
                         com.example.source.SourceLog.log(source.name, "搜索「$keyword」失败: $msg")
                         when {
+                            e.websiteAction != null -> LibraryError.NetworkDetail(msg, e.websiteAction)
                             msg.contains("Cloudflare") || msg.contains("DiamWall") -> LibraryError.CloudflareBlocked
                             msg.contains("Z-Library 当前节点不可用") -> LibraryError.SourceUnavailable
                             msg.isNotBlank() -> LibraryError.NetworkDetail(msg)
@@ -1126,7 +1180,6 @@ class LibraryViewModel private constructor(
 
     fun startDownload(book: SearchBook) {
         val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId }
-            ?: currentSource.value
             ?: return
         val key = DownloadManager.taskId(book.sourceId, book.id)
         if (downloadJobs[key]?.isActive == true) return
@@ -1224,7 +1277,6 @@ class LibraryViewModel private constructor(
         _formatPickerBook.value = null
         _pendingFormats.value = emptyList()
         val source = sourceManager.availableSources.value.firstOrNull { it.id == book.sourceId }
-            ?: currentSource.value
             ?: return
         // 默认格式走软件自研 /dl/ + Cookie 方案，非默认格式走 eapi 多格式；
         // 具体路由由 getDownloadInfo 内部按 preferredFormat 决定，这里统一交给下载器。

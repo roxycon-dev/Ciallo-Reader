@@ -8,6 +8,7 @@ data class SourceCatalogSyncUiState(
     val managedSourceCount: Int? = null,
     val failure: SourceCatalogSyncFailure? = null,
     val appliedRuleCount: Int? = null,
+    val repositorySourceCount: Int? = null,
 )
 
 enum class SourceCatalogSyncPhase { Idle, Checking, UpToDate, Updated, Failed }

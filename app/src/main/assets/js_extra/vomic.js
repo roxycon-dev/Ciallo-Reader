@@ -109,9 +109,9 @@ class VomicSource extends ComicSource {
             .split("\\/").join("/");
     }
 
-    parseCards(text) {
-        const structured = this.structuredCards(text);
-        if (structured.length) return structured;
+    parseCards(text, discover = false) {
+        const structured = this.structuredCards(text, discover);
+        if (structured.length || (discover ? this.__cialloRules?.discoverRowsKey : this.__cialloRules?.searchRowsKey)) return structured;
         const out = [];
         const seen = {};
         const re = /\{"id":(\d{2,7}),"name":"([^"]{1,80})","cover":"([^"]{1,200})","intro":"([^"]{0,400})"/g;
@@ -130,8 +130,8 @@ class VomicSource extends ComicSource {
     }
 
     parseHomeCards(text) {
-        const structured = this.structuredCards(text);
-        if (structured.length) return structured.sort((a, b) => (b.subtitle || "").localeCompare(a.subtitle || ""));
+        const structured = this.structuredCards(text, true);
+        if (structured.length || this.__cialloRules?.discoverRowsKey) return structured.sort((a, b) => (b.subtitle || "").localeCompare(a.subtitle || ""));
         // The HTML embeds escaped Flight payloads; RSC returns those records directly.
         text = this.unesc(text);
         const out = [];
@@ -176,13 +176,29 @@ class VomicSource extends ComicSource {
         }
     }
 
-    structuredCards(text) {
-        const cards = [], seen = new Set();
+    scopedRecords(text, rowsKey, visit, requireScope = true) {
+        if (!rowsKey) return this.visitRecords(text, visit);
+        let found = false;
         this.visitRecords(text, value => {
-            if (value.id == null || !/^\d+$/.test(String(value.id)) || typeof value.name !== "string" ||
-                !value.name.trim() || typeof value.cover !== "string" || !value.cover || seen.has(String(value.id))) return;
+            const rows = value[rowsKey];
+            if (!Array.isArray(rows)) return;
+            found = true;
+            for (const row of rows) if (row && typeof row === "object" && !Array.isArray(row)) visit(row);
+        });
+        if (!found && requireScope) throw new Error("vomic 未返回已配置的列表结构，请更新书源");
+    }
+
+    structuredCards(text, discover = false) {
+        const cards = [], seen = new Set(), rules = this.__cialloRules;
+        const titleKey = (discover ? rules?.discoverTitleKey : rules?.searchTitleKey) || "name";
+        const introKey = (discover ? rules?.discoverIntroKey : rules?.introKey) || "intro";
+        const rowsKey = discover ? rules?.discoverRowsKey : rules?.searchRowsKey;
+        this.scopedRecords(text, rowsKey, value => {
+            const name = value[titleKey];
+            if (value.id == null || !/^\d+$/.test(String(value.id)) || typeof name !== "string" ||
+                !name.trim() || typeof value.cover !== "string" || !value.cover || seen.has(String(value.id))) return;
             seen.add(String(value.id));
-            cards.push({id:String(value.id), name:value.name, cover:value.cover, intro:value.intro || "",
+            cards.push({id:String(value.id), name, cover:value.cover, intro:value[introKey] || "",
                 subtitle:value.updated_at || "", author:typeof value.author === "string" ? value.author : "",
                 status:value.process || null, tags:typeof value.tags === "string" ? value.tags.split(/[,，]/).filter(Boolean) : [],
                 clicks:Number.isSafeInteger(value.view_num) && value.view_num >= 0 ? value.view_num : null,
@@ -191,34 +207,17 @@ class VomicSource extends ComicSource {
         return cards;
     }
 
-    parseDetail(text, work, url) {
-        const body = this.unesc(text);
-        if (body.includes("在线阅读，只收录")) throw new Error("源站只收录这部作品的信息，未提供在线章节");
+    seriesMetadata(text, work) {
         let selected;
-        const chapters = {}, groups = new Set();
-        let restricted = false;
         this.visitRecords(text, value => {
-            if (String(value.id) === work && typeof value.name === "string" && value.cover && value.car_id == null)
-                selected = value;
-            if (String(value.car_id) !== work || value.img_num == null) return;
-            if ([value.is_vip, value.is_lock, value.is_paid].some(flag => flag === true || Number(flag) > 0)) {
-                restricted = true;
-                return;
+            const rules = this.__cialloRules;
+            const selectedTitle = value[rules?.detailTitleKey || "name"];
+            if (String(value.id) === work && typeof selectedTitle === "string" && value.cover && value.car_id == null) {
+                const author = value[rules?.detailAuthorKey || "author"];
+                if (rules?.detailAuthorKey && typeof author !== "string") throw new Error("vomic 详情作者字段已变化");
+                selected = {...value, name:selectedTitle, intro:value[rules?.introKey || "intro"], author};
             }
-            const count = Number(value.img_num);
-            const identity = String(value.identity || value.id);
-            const name = typeof value.name === "string" ? value.name.trim() : "";
-            if (!Number.isSafeInteger(count) || count <= 0 || count > 2000 || !name ||
-                !/^(?:\d+|[a-f0-9]{32})$/i.test(identity)) throw new Error("vomic 章节数据不完整");
-            const group = typeof value.group_name === "string" ? value.group_name.trim() : "";
-            if (group && group !== "正篇") groups.add(group);
-            const key = [work, identity, count].join("|");
-            chapters[key] = (group && group !== "正篇" ? "[" + group + "] " : "") + name;
         });
-        if (!Object.keys(chapters).length) {
-            if (restricted) throw new Error("该作品章节需要源站授权");
-            return null;
-        }
         // 2026-12 起作品记录不再随 RSC flight 下发（只有章节记录带 car_id），
         // 页面改为把标题/封面/简介/作者放在 og meta 与 JSON-LD ComicSeries 里。
         let meta = selected;
@@ -266,6 +265,50 @@ class VomicSource extends ComicSource {
             meta = { name: title, cover, intro: description, author: author.trim(), updated_at: undefined };
         }
         if (!meta.name || !String(meta.name).trim()) throw new Error("vomic 详情未返回所选作品");
+        return meta;
+    }
+
+    async discoverMetadata(id) {
+        if (!/^\d+$/.test(String(id))) throw new Error("vomic 作品编号无效");
+        const url = this.site("/detail/" + id);
+        const headers = {...this.headers};
+        delete headers.Authorization;
+        const response = await Network.get(url, headers);
+        if (response.status !== 200) throw new Error("加载详情失败：HTTP " + response.status);
+        if (response.url && String(response.url).split(/[?#]/,1)[0].replace(/\/$/,"") !== url)
+            throw new Error("vomic 详情未返回所选作品");
+        const meta = this.seriesMetadata(response.body, String(id));
+        return { id:String(id), url, title: String(meta.name).trim(), cover: meta.cover,
+            description:meta.intro || "", author:typeof meta.author === "string" ? meta.author.trim() : "" };
+    }
+
+    parseDetail(text, work, url) {
+        const body = this.unesc(text);
+        if (body.includes("在线阅读，只收录")) throw new Error("源站只收录这部作品的信息，未提供在线章节");
+        const chapters = {}, groups = new Set();
+        let restricted = false;
+        this.scopedRecords(text, this.__cialloRules?.catalogRowsKey, value => {
+            if (String(value.car_id) !== work || value.img_num == null) return;
+            if ([value.is_vip, value.is_lock, value.is_paid].some(flag => flag === true || Number(flag) > 0)) {
+                restricted = true;
+                return;
+            }
+            const count = Number(value.img_num);
+            const identity = String(value.identity || value.id);
+            const chapterTitle = value[this.__cialloRules?.catalogTitleKey || "name"];
+            const name = typeof chapterTitle === "string" ? chapterTitle.trim() : "";
+            if (!Number.isSafeInteger(count) || count <= 0 || count > 2000 || !name ||
+                !/^(?:\d+|[a-f0-9]{32})$/i.test(identity)) throw new Error("vomic 章节数据不完整");
+            const group = typeof value.group_name === "string" ? value.group_name.trim() : "";
+            if (group && group !== "正篇") groups.add(group);
+            const key = [work, identity, count].join("|");
+            chapters[key] = (group && group !== "正篇" ? "[" + group + "] " : "") + name;
+        }, false);
+        if (!Object.keys(chapters).length) {
+            if (restricted) throw new Error("该作品章节需要源站授权");
+            return null;
+        }
+        const meta = this.seriesMetadata(text, work);
         const authors = typeof meta.author === "string" ? meta.author.trim() : "";
         return new ComicDetails({url, title:String(meta.name).trim(), cover:meta.cover, description:meta.intro || "",
             updateTime:meta.updated_at, chapters, tags:{"作者":authors ? [authors] : [], "分组":[...groups]}});
@@ -333,7 +376,7 @@ class VomicSource extends ComicSource {
             const url = `https://www.vomicmh.com/so/cate/${param}/${page}`;
             const res = await Network.get(url, this.rscHeaders(await this.token()));
             if (res.status !== 200) throw "加载失败";
-            const cards = this.parseCards(res.body);
+            const cards = this.parseCards(res.body,true);
             const comics = cards.map(function (c) {
                 return {
                     id: c.id, title: c.name, cover: c.cover,

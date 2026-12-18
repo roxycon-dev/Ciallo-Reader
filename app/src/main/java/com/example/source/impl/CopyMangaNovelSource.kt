@@ -29,6 +29,8 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.util.concurrent.TimeUnit
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedSourceCatalogRegistry
 
 class CopyMangaNovelSource(
     context: Context,
@@ -51,6 +53,8 @@ class CopyMangaNovelSource(
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
         .build()
+    private val nativeHttp by lazy { ManagedNativeNovelTransport(CopyMangaNovelSourceApi.HOSTS.toSet(), client) }
+    private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
     private val nodes = CopyMangaNodeRouter(
         loadPreferred = { preferences.getString("active_api_host", null) },
         savePreferred = { preferences.edit().putString("active_api_host", it).apply() },
@@ -59,33 +63,44 @@ class CopyMangaNovelSource(
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> = result {
         val query = keyword.trim()
         if (query.isEmpty()) emptyList() else {
+            val rules = rules()?.forOperation("search", "title")
+            val queryParam = rules?.get("searchParam") ?: "q"
+            require(queryParam !in setOf("q_type", "limit", "offset", "platform")) { "Duplicate source search parameter" }
             val results = apiGet(
-                "/api/v3/search/books",
-                mapOf("q" to query, "q_type" to "", "limit" to "30", "offset" to "0"),
+                rules?.get("searchPath") ?: "/api/v3/search/books",
+                mapOf(queryParam to query, "q_type" to "", "limit" to "30", "offset" to "0"),
+                managed = rules?.copyMangaV4MetadataOnly == false,
             )
-            CopyMangaNovelParser.books(results, id)
+            CopyMangaNovelParser.books(results, id, rules)
         }
     }
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> = result {
-        val results = apiGet("/api/v3/book/${encodePath(bookId)}")
-        CopyMangaNovelParser.detail(results, bookId, id)
+        val rules = rules()?.forOperation("detail", "title")
+        val results = apiGet((rules?.get("detailPath") ?: "/api/v3/book").trimEnd('/') + "/${encodePath(bookId)}",
+            managed = rules?.copyMangaV4MetadataOnly == false)
+        CopyMangaNovelParser.detail(results, bookId, id, rules)
     }
 
     override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> = result {
-        val results = apiGet("/api/v3/book/${encodePath(bookId)}/volumes")
-        CopyMangaNovelParser.volumes(results, bookId)
+        val rules = rules()?.forOperation("catalog", "chapterTitle")
+        val route = rules?.get("catalogPath")?.let { it.trimEnd('/') + "/${encodePath(bookId)}" }
+            ?: "/api/v3/book/${encodePath(bookId)}/volumes"
+        val results = apiGet(route, managed = rules?.copyMangaV4MetadataOnly == false)
+        CopyMangaNovelParser.volumes(results, bookId, rules)
     }
 
     override suspend fun getChapterContent(chapterId: String): SourceResult<NovelChapterContent> = result {
         val (bookId, volumeId) = parseChapterId(chapterId)
+        val encodingKey = rules()?.get("readerEncodingKey")
         val results = apiGet("/api/v3/book/${encodePath(bookId)}/volume/${encodePath(volumeId)}")
         val parsed = CopyMangaNovelParser.volume(results, bookId, volumeId)
         if (parsed.locked || parsed.txtUrl.isBlank()) {
             throw SourceException.ParseError("该卷尚未公开或需要登录")
         }
         val bytes = fetchBytes(parsed.txtUrl)
-        val text = CopyMangaNovelParser.decodeText(bytes, parsed.encoding)
+        val text = if (encodingKey == null) CopyMangaNovelParser.decodeText(bytes, parsed.encoding)
+            else CopyMangaNovelParser.decodeManagedText(bytes, results, encodingKey)
         CopyMangaNovelParser.content(text, parsed)
     }
 
@@ -117,7 +132,7 @@ class CopyMangaNovelSource(
 
     override suspend fun getAuthenticationState(): AuthenticationState = AuthenticationState.NotRequired
 
-    private suspend fun apiGet(path: String, params: Map<String, String> = emptyMap()): JSONObject =
+    private suspend fun apiGet(path: String, params: Map<String, String> = emptyMap(), managed: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
             var lastError: Exception? = null
             for (host in nodes.orderedCandidates()) {
@@ -131,7 +146,8 @@ class CopyMangaNovelSource(
                         .header("User-Agent", USER_AGENT)
                         .get()
                         .build()
-                    val body = http.newCall(request).executeCancellable().use { response ->
+                    val results = if (managed) CopyMangaNovelParser.results(nativeHttp.json(url.build()))
+                    else http.newCall(request).executeCancellable().use { response ->
                         val code = response.code
                         if (code in setOf(401, 403, 407, 429, 451)) {
                             throw SourceException.ParseError("拷贝漫画拒绝请求（HTTP $code），请在源站确认")
@@ -142,9 +158,8 @@ class CopyMangaNovelSource(
                             throw IOException("节点 $host 返回 HTTP ${response.code}")
                         }
                         SourceResponse.problem(text, expectJson = true)?.let { throw SourceException.ParseError(it) }
-                        text
+                        CopyMangaNovelParser.results(text)
                     }
-                    val results = CopyMangaNovelParser.results(body)
                     nodes.markHealthy(host)
                     return@withContext results
                 } catch (e: CancellationException) {
@@ -297,7 +312,10 @@ internal object CopyMangaNovelParser {
     private val numericReference = Regex("""&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));""")
 
     fun results(body: String): JSONObject {
-        val root = SourceResponse.jsonObject(body)
+        return results(SourceResponse.jsonObject(body))
+    }
+
+    fun results(root: JSONObject): JSONObject {
         if (root.optInt("code", -1) != 200) {
             val detail = root.optJSONObject("results")?.optString("detail").orEmpty()
             throw CopyMangaApiException(detail.ifBlank { "拷贝漫画接口返回错误 ${root.opt("code")}" })
@@ -305,15 +323,16 @@ internal object CopyMangaNovelParser {
         return root.optJSONObject("results") ?: throw SourceException.ParseError("拷贝漫画接口缺少 results")
     }
 
-    fun books(results: JSONObject, sourceId: String): List<SearchBook> =
-        requiredList(results, "搜索").mapNotNull { item ->
+    fun books(results: JSONObject, sourceId: String, rules: ManagedNativeNovel? = null): List<SearchBook> =
+        requiredList(results, "搜索", rules?.get("searchListKey") ?: "list").mapNotNull { item ->
             val bookId = item.string("path_word")
-            if (bookId.isBlank() || item.string("name").isBlank()) null else SearchBook(
+            val title = item.string(rules?.get("titleKey") ?: "name")
+            if (bookId.isBlank() || title.isBlank()) null else SearchBook(
                 id = bookId,
                 sourceId = sourceId,
-                title = item.string("name"),
+                title = title,
                 author = item.authors().ifBlank { "未知作者" },
-                cover = item.string("cover").ifBlank { null },
+                cover = item.string("cover").ifBlank { null }.takeIf { rules?.copyMangaV4MetadataOnly != false },
                 description = item.string("brief").ifBlank { null },
                 format = "epub",
                 language = "中文",
@@ -324,17 +343,20 @@ internal object CopyMangaNovelParser {
                     status = item.optJSONObject("status")?.string("display")?.ifBlank { null },
                 ),
             )
-        }.also { if (it.isEmpty() && requiredList(results, "搜索").isNotEmpty()) throw SourceException.ParseError("拷贝漫画搜索列表格式无效") }
+        }.also { if (it.isEmpty() && requiredList(results, "搜索", rules?.get("searchListKey") ?: "list").isNotEmpty()) throw SourceException.ParseError("拷贝漫画搜索列表格式无效") }
 
-    fun detail(results: JSONObject, bookId: String, sourceId: String): SearchBook {
+    fun detail(results: JSONObject, bookId: String, sourceId: String, rules: ManagedNativeNovel? = null): SearchBook {
         val book = results.optJSONObject("book") ?: results
-        val synopsis = book.string("brief").ifBlank { null }
+        if (rules?.copyMangaV4MetadataOnly == false) {
+            require(book.string("path_word") == bookId) { "Source detail returned a different book" }
+        }
+        val synopsis = book.string(rules?.get("detailSynopsisKey") ?: "brief").ifBlank { null }
         return SearchBook(
             id = bookId,
             sourceId = sourceId,
-            title = book.string("name").ifBlank { bookId },
+            title = book.string(rules?.get("titleKey") ?: "name").ifBlank { bookId },
             author = book.authors().ifBlank { "未知作者" },
-            cover = book.string("cover").ifBlank { null },
+            cover = book.string("cover").ifBlank { null }.takeIf { rules?.copyMangaV4MetadataOnly != false },
             description = synopsis,
             format = "epub",
             language = "中文",
@@ -349,21 +371,21 @@ internal object CopyMangaNovelParser {
         )
     }
 
-    fun volumes(results: JSONObject, bookId: String): List<ComicChapter> =
-        requiredList(results, "目录").mapIndexedNotNull { index, item ->
+    fun volumes(results: JSONObject, bookId: String, rules: ManagedNativeNovel? = null): List<ComicChapter> =
+        requiredList(results, "目录", rules?.get("catalogListKey") ?: "list").mapIndexedNotNull { index, item ->
             val volumeId = item.string("id")
             if (volumeId.isBlank()) null else ComicChapter(
                 id = CopyMangaNovelSource.chapterId(bookId, volumeId),
-                title = item.string("name").ifBlank { "第 ${index + 1} 卷" },
+                title = item.string(rules?.get("chapterTitleKey") ?: "name").ifBlank { "第 ${index + 1} 卷" },
                 volume = "分卷目录",
                 order = item.optInt("index", index).toFloat(),
             )
         }.sortedBy { it.order }.also {
-            if (it.isEmpty() && requiredList(results, "目录").isNotEmpty()) throw SourceException.ParseError("拷贝漫画目录列表格式无效")
+            if (it.isEmpty() && requiredList(results, "目录", rules?.get("catalogListKey") ?: "list").isNotEmpty()) throw SourceException.ParseError("拷贝漫画目录列表格式无效")
         }
 
-    private fun requiredList(results: JSONObject, label: String): List<JSONObject> {
-        val raw = results.optJSONArray("list") ?: throw SourceException.ParseError("拷贝漫画${label}缺少列表")
+    private fun requiredList(results: JSONObject, label: String, key: String): List<JSONObject> {
+        val raw = results.optJSONArray(key) ?: throw SourceException.ParseError("拷贝漫画${label}缺少列表")
         return raw.orEmptyObjects().also {
             if (it.isEmpty() && raw.length() != 0) throw SourceException.ParseError("拷贝漫画${label}列表格式无效")
         }
@@ -403,7 +425,24 @@ internal object CopyMangaNovelParser {
 
     private val lockFlags = listOf("is_lock", "is_locked", "is_vip", "isVip", "need_pay", "needPay")
 
-    fun decodeText(bytes: ByteArray, encodingName: String): String {
+    fun decodeText(bytes: ByteArray, encodingName: String): String = decodeText(bytes) { charsetFor(encodingName) }
+
+    /** Only the fallback encoding of already-authorized TXT bytes is configurable.
+     * It never changes the volume response, body URL, transport, line ranges or access checks. */
+    fun decodeManagedText(bytes: ByteArray, results: JSONObject, key: String): String = decodeText(bytes) {
+        val volume = results.optJSONObject("volume") ?: results
+        val value = volume.opt(key) as? String ?: throw SourceException.ParseError("Public TXT encoding is missing")
+        require(value.length in 1..24) { "Invalid public TXT encoding" }
+        when (value.trim().lowercase().replace("-", "").replace("_", "")) {
+            "utf8" -> Charsets.UTF_8
+            "gbk", "gb2312", "cp936", "gb18030" -> Charset.forName("GB18030")
+            "big5" -> Charset.forName("Big5")
+            "iso88591", "latin1" -> Charsets.ISO_8859_1
+            else -> throw SourceException.ParseError("Unsupported public TXT encoding")
+        }
+    }
+
+    private fun decodeText(bytes: ByteArray, fallback: () -> Charset): String {
         val text = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
             String(bytes, Charsets.UTF_8)
         } else {
@@ -412,7 +451,7 @@ internal object CopyMangaNovelParser {
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
             }.getOrNull()
-            strictUtf8 ?: String(bytes, charsetFor(encodingName))
+            strictUtf8 ?: String(bytes, fallback())
         }
         return text.removePrefix("\uFEFF")
     }

@@ -1,0 +1,38 @@
+{
+  "before": {
+    "js_bilimanga": {
+      "nativeComic": {
+        "searchScopeClass": "search-alpha", "searchTitleClass": "name-alpha", "detailAuthorClass": "author-alpha",
+        "detailDescriptionClass": "summary-alpha", "catalogLinkClass": "chapter-alpha",
+        "readerImageClass": "page-alpha", "discoverCardClass": "browse-alpha", "discoverTitleClass": "name-alpha",
+        "discoverPageLinkClass": "nav-alpha"
+      }
+    },
+    "js_vomic": {
+      "nativeComic": {
+        "searchRowsKey": "result_alpha", "searchTitleKey": "title_alpha", "discoverRowsKey": "browse_alpha",
+        "discoverTitleKey": "visible_alpha", "discoverIntroKey": "summary_alpha", "detailTitleKey": "title_alpha",
+        "detailAuthorKey": "writer_alpha", "introKey": "summary_alpha", "catalogRowsKey": "directory_alpha",
+        "catalogTitleKey": "chapter_alpha"
+      }
+    }
+  },
+  "after": {
+    "js_bilimanga": {
+      "nativeComic": {
+        "searchScopeClass": "search-beta", "searchTitleClass": "name-beta", "detailAuthorClass": "author-beta",
+        "detailDescriptionClass": "summary-beta", "catalogLinkClass": "chapter-beta",
+        "readerImageClass": "page-beta", "discoverCardClass": "browse-beta", "discoverTitleClass": "name-beta",
+        "discoverPageLinkClass": "nav-beta"
+      }
+    },
+    "js_vomic": {
+      "nativeComic": {
+        "searchRowsKey": "result_beta", "searchTitleKey": "title_beta", "discoverRowsKey": "browse_beta",
+        "discoverTitleKey": "visible_beta", "discoverIntroKey": "summary_beta", "detailTitleKey": "title_beta",
+        "detailAuthorKey": "writer_beta", "introKey": "summary_beta", "catalogRowsKey": "directory_beta",
+        "catalogTitleKey": "chapter_beta"
+      }
+    }
+  }
+}

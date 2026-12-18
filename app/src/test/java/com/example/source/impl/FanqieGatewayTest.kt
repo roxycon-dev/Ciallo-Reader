@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.download.GuestNovelEpub
 import com.example.source.*
+import com.example.source.sync.ManagedNativeNovel
+import com.example.source.sync.ManagedSourceCatalog
+import com.example.source.sync.ManagedSourceCatalogRegistry
+import com.example.source.sync.ManagedSourceEntry
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -84,7 +88,7 @@ class FanqieGatewayTest {
         assertEquals(listOf("novel.snssdk.com"), visited)
     }
 
-    @Test fun secondaryIndexStillFindsExactTitleWhenOfficialOnlyProvidesNearHit() = runBlocking {
+    @Test fun secondaryIndexAppendsExactHitWithoutReorderingOfficialHit() = runBlocking {
         val extraId = "7600000000000000003"
         val visited = mutableListOf<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -96,8 +100,37 @@ class FanqieGatewayTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(payload.toResponseBody()).build()
         }.build()
-        assertEquals(listOf(extraId, bookId), FanqieGateway(client).search("纸舟小记").map { it.id })
+        assertEquals(listOf(bookId, extraId), FanqieGateway(client).search("纸舟小记").map { it.id })
         assertEquals(listOf("novel.snssdk.com", "www.shuhuangdian.com"), visited)
+    }
+
+    @Test fun managedFanqieBlocksNewAndQueuedDownloadsBeforeAnyRequest() = runBlocking {
+        val registry = ManagedSourceCatalogRegistry
+        val previous = registry.current()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("Download must not request the network") }.build()
+        val source = PublicNovelSource(context, PublicNovelSite.FANQIE, client = client)
+        val output = File(context.cacheDir, "unwritten-fanqie-${java.util.UUID.randomUUID()}.epub")
+        val profile = ManagedNativeNovel.decode("fanqie", mapOf("titleKey" to "title"))
+        try {
+            registry.install(ManagedSourceCatalog(listOf(ManagedSourceEntry(
+                "fanqie", "novel", "Fixture", null, null, nativeNovel = profile,
+            ))))
+            val blocked = source.getDownloadInfo(bookId) as SourceResult.Error
+            assertTrue(blocked.exception is SourceException.ParseError)
+            val beforeWriting = runCatching {
+                GuestNovelEpub.write(source, "https://fanqienovel.com/page/$bookId#ciallo-public-epub-v1", output) { _, _ ->
+                    fail("Blocked downloads must not report write progress")
+                }
+            }.exceptionOrNull()
+            assertEquals(blocked.exception.message, beforeWriting?.message)
+            assertFalse(output.exists())
+
+            registry.install(ManagedSourceCatalog(emptyList()))
+            assertTrue(source.getDownloadInfo(bookId) is SourceResult.Success)
+        } finally {
+            registry.install(previous ?: ManagedSourceCatalog(emptyList()))
+        }
     }
 
     @Test fun rejectsPaidIncompleteAndDuplicateDirectoriesAndBrokenContent() {

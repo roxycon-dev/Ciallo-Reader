@@ -207,6 +207,7 @@ fun ComicChaptersScreen(
     readingStateReady: Boolean = true,
     onOpenCover: ((SearchBook) -> Unit)? = null,
     onOpenExternalChapter: ((ComicChapter) -> Unit)? = null,
+    websiteAction: com.example.source.SourceWebsiteAction? = null,
 ) {
     val context = LocalContext.current
     val ordered = remember(chapters) { ComicReadingLogic.ordered(chapters) }
@@ -688,10 +689,15 @@ fun ComicChaptersScreen(
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (error != null && chapters.isNotEmpty()) {
                     SourceUnavailableBanner(
-                        message = tr("来源暂不可用（已保留缓存信息与阅读进度）"),
+                        message = if (websiteAction == null) tr("来源暂不可用（已保留缓存信息与阅读进度）") else error,
                         onRetry = onRetry,
                         onChangeSource = onChangeSource,
                     )
+                    websiteAction?.let { action ->
+                        WenkuTextButton(action.label,
+                            { com.example.ui.source.openSourceWebsiteAction(context, action) },
+                            wenkuSymbol = WenkuSymbol.Shield)
+                    }
                 }
                 if (pinnedTools && !loadingDirectory && !(error != null && chapters.isEmpty())) {
                     Column(Modifier.fillMaxWidth().heightIn(max = 232.dp).verticalScroll(rememberScrollState())
@@ -730,7 +736,13 @@ fun ComicChaptersScreen(
                                 ) {
                                     Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        WenkuTextButton(tr("重试"), onRetry, selected = true, wenkuSymbol = WenkuSymbol.Refresh)
+                                        if (websiteAction == null) {
+                                            WenkuTextButton(tr("重试"), onRetry, selected = true, wenkuSymbol = WenkuSymbol.Refresh)
+                                        } else {
+                                            WenkuTextButton(websiteAction.label,
+                                                { com.example.ui.source.openSourceWebsiteAction(context, websiteAction) },
+                                                selected = true, wenkuSymbol = WenkuSymbol.Shield)
+                                        }
                                         WenkuTextButton(tr("换源"), onChangeSource, wenkuSymbol = WenkuSymbol.Branch)
                                     }
                                 }

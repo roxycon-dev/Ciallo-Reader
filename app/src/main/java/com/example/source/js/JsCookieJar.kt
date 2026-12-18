@@ -31,6 +31,13 @@ object JsCookieJar {
         return merged.values.joinToString("; ")
     }
 
+    /** Presence only: never disclose, transfer, prune or alter stored session values here. */
+    internal fun hasStoredHostState(context: Context, hosts: Set<String>, sourceScope: String?): Boolean =
+        synchronized(lock) {
+            val prefs = preferences(context, sourceScope)
+            hosts.any { !prefs.getString("ck_$it", null).isNullOrBlank() }
+        }
+
     fun cookieHeader(context: Context, url: String, sourceScope: String? = null): String = synchronized(lock) {
         val parsed = url.toHttpUrlOrNull() ?: return@synchronized ""
         if (!parsed.isHttps) return@synchronized ""

@@ -4,22 +4,15 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
-import java.security.PublicKey
-import java.security.Signature
-import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.CancellationException
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 
 internal object SourceCatalogLimits {
-    const val ENVELOPE = 384 * 1024
     const val PAYLOAD = 256 * 1024
-    const val SIGNATURE = 384
-    const val STATE = 2 * ENVELOPE + 128
+    const val STATE = 2 * PAYLOAD + 128
 }
 
 enum class SourceCatalogRejectReason {
-    TOO_LARGE, MALFORMED, UNTRUSTED_KEY, BAD_SIGNATURE, INCOMPATIBLE,
+    TOO_LARGE, MALFORMED, INCOMPATIBLE,
     INVALID_SOURCES, ROLLBACK, EQUIVOCATION, STORAGE, NETWORK, HTTP_STATUS
 }
 
@@ -35,106 +28,74 @@ class VerifiedSourceCatalog<T> internal constructor(
     val maxEngine: Int,
     val payloadSha256Hex: String,
     val sources: T,
-    internal val envelope: ByteArray
+    internal val document: ByteArray
 )
 
-/**
- * Verify the raw signing domain before reading source definitions. The decoder must perform
- * the application-specific, side-effect-free source schema check and return immutable data.
- */
+/** Validates the plain catalog from the fixed HTTPS publication channel, not executable code. */
 class SourceCatalogVerifier<T>(
-    trustedKeys: Map<String, PublicKey>,
     private val engine: Int = 1,
+    private val schema: Int = 1,
+    private val channel: String = "stable",
+    private val decodeWithApprovals: ((String, String) -> T)? = null,
     private val decodeSources: (String) -> T
 ) {
-    private val keys = trustedKeys.toMap()
-
     init {
-        require(engine > 0)
-        require(keys.size in 1..8 && keys.all { (id, key) ->
-            id.matches(Regex("[a-z0-9-]{1,64}")) && key is RSAPublicKey &&
-                key.modulus.bitLength() == 3072 && key.publicExponent.toLong() == 65537L &&
-                key.publicExponent.bitLength() == 17
-        })
+        require(engine > 0 && schema in 1..4)
+        require(if (schema == 4) engine == 5 && channel == "stable" && decodeWithApprovals != null
+                else if (schema == 3) engine in 3..4 && channel == "development" && decodeWithApprovals != null
+                else channel == "stable" && decodeWithApprovals == null)
     }
 
-    fun verify(envelope: ByteArray): VerifiedSourceCatalog<T> {
-        if (envelope.size > SourceCatalogLimits.ENVELOPE) reject(SourceCatalogRejectReason.TOO_LARGE)
-        // Do not return or retain a caller-mutable array.
-        val input = envelope.copyOf()
-        val envelopeJson = decodeUtf8(input)
-        val outer = StrictCatalogJson(envelopeJson).parseObject()
-        if (outer.keys != setOf("format", "keyId", "payload", "signature") ||
-            outer["format"]?.integerOrNull() != 1
-        ) reject(SourceCatalogRejectReason.MALFORMED)
-        val keyId = outer["keyId"]?.string ?: reject(SourceCatalogRejectReason.MALFORMED)
-        val key = keys[keyId] ?: reject(SourceCatalogRejectReason.UNTRUSTED_KEY)
-        val payload = canonicalBase64(outer["payload"]?.string, SourceCatalogLimits.PAYLOAD)
-        val signature = canonicalBase64(outer["signature"]?.string, SourceCatalogLimits.SIGNATURE)
-        if (signature.size != SourceCatalogLimits.SIGNATURE) {
-            reject(SourceCatalogRejectReason.BAD_SIGNATURE)
-        }
-        val trusted = try {
-            Signature.getInstance("SHA256withRSA").run {
-                initVerify(key)
-                update(SIGNING_DOMAIN)
-                update(payload)
-                verify(signature)
-            }
-        } catch (_: java.security.GeneralSecurityException) {
-            false
-        }
-        if (!trusted) reject(SourceCatalogRejectReason.BAD_SIGNATURE)
-
-        val payloadJson = decodeUtf8(payload)
+    fun verify(document: ByteArray): VerifiedSourceCatalog<T> {
+        if (document.size > SourceCatalogLimits.PAYLOAD) reject(SourceCatalogRejectReason.TOO_LARGE)
+        val input = document.copyOf()
+        val payloadJson = decodeUtf8(input)
         val inner = StrictCatalogJson(payloadJson).parseObject()
         val revision = inner["revision"]?.integerOrNull()
         val minEngine = inner["minEngine"]?.integerOrNull()
         val maxEngine = inner["maxEngine"]?.integerOrNull()
         val sources = inner["sources"]
-        if (inner.keys != setOf("schema", "channel", "revision", "minEngine", "maxEngine", "sources") ||
-            inner["schema"]?.integerOrNull() != 1 || inner["channel"]?.string != "stable" ||
+        val approvals = inner["approvals"]
+        val keys = setOf("schema", "channel", "revision", "minEngine", "maxEngine", "sources")
+        val expectedKeys = if (schema >= 3) keys + "approvals" else keys
+        if (inner.keys != expectedKeys || (schema >= 3 && approvals?.kind != JsonKind.ARRAY) ||
+            inner["schema"]?.integerOrNull() != schema || inner["channel"]?.string != channel ||
             revision == null || minEngine == null || maxEngine == null || maxEngine < minEngine ||
+            (schema == 3 && (minEngine != maxEngine || minEngine !in 3..4)) ||
             sources == null || sources.kind != JsonKind.ARRAY
         ) reject(SourceCatalogRejectReason.MALFORMED)
         if (engine !in minEngine..maxEngine) reject(SourceCatalogRejectReason.INCOMPATIBLE)
         val checked = try {
-            decodeSources(payloadJson.substring(sources.start, sources.end))
+            val rows = payloadJson.substring(sources.start, sources.end)
+            if (decodeWithApprovals != null && approvals != null)
+                decodeWithApprovals.invoke(rows, payloadJson.substring(approvals.start, approvals.end))
+            else decodeSources(rows)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             reject(SourceCatalogRejectReason.INVALID_SOURCES)
         }
         return VerifiedSourceCatalog(
-            revision, minEngine, maxEngine, sha256(payload).hexLower(), checked, input
+            revision, minEngine, maxEngine, sha256(input).hexLower(), checked, input
         )
-    }
-
-    @OptIn(ExperimentalEncodingApi::class)
-    private fun canonicalBase64(raw: String?, dataLimit: Int): ByteArray {
-        if (raw == null || raw.isEmpty()) reject(SourceCatalogRejectReason.MALFORMED)
-        if (raw.length > ((dataLimit + 2) / 3) * 4) reject(SourceCatalogRejectReason.TOO_LARGE)
-        if (raw.length % 4 != 0 || raw.any { it !in 'A'..'Z' && it !in 'a'..'z' &&
-                it !in '0'..'9' && it != '+' && it != '/' && it != '='
-            }) reject(SourceCatalogRejectReason.MALFORMED)
-        val data = try {
-            Base64.Default.decode(raw)
-        } catch (_: IllegalArgumentException) {
-            reject(SourceCatalogRejectReason.MALFORMED)
-        }
-        if (data.size > dataLimit) reject(SourceCatalogRejectReason.TOO_LARGE)
-        if (Base64.Default.encode(data) != raw) reject(SourceCatalogRejectReason.MALFORMED)
-        return data
-    }
-
-    private companion object {
-        val SIGNING_DOMAIN = "CIALLO-SOURCES-V1\n".toByteArray(Charsets.US_ASCII)
     }
 }
 
 internal fun reject(reason: SourceCatalogRejectReason): Nothing = throw SourceCatalogRejected(reason)
 
 internal fun sha256(value: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(value)
+
+/** Exact entry bytes keep discovery cache keys stable across launches and across unrelated source updates. */
+internal fun sourceEntryFingerprints(sources: String): List<String> = buildList {
+    StrictCatalogJson(sources).parseObjectArray(128) { start, end ->
+        add(sha256(sources.substring(start, end).toByteArray(Charsets.UTF_8)).hexLower())
+    }
+}
+
+/** Validate an anonymous JSON list without retaining any upstream rows. */
+internal fun requireStrictSourceObjectArray(source: String, maxEntries: Int) {
+    StrictCatalogJson(source).parseObjectArray(maxEntries) { _, _ -> }
+}
 
 internal fun ByteArray.hexLower(): String = buildString(size * 2) {
     val hex = "0123456789abcdef"
@@ -184,6 +145,24 @@ private class StrictCatalogJson(private val input: String) {
         skipWhite()
         if (index != input.length) malformed()
         return fields
+    }
+
+    fun parseObjectArray(maxEntries: Int, entrySpan: (Int, Int) -> Unit) {
+        var count = 0
+        skipWhite()
+        need('[')
+        skipWhite()
+        if (!take(']')) {
+            do {
+                val entry = value(1)
+                if (entry.kind != JsonKind.OBJECT || ++count > maxEntries) malformed()
+                entrySpan(entry.start, entry.end)
+                skipWhite()
+            } while (take(','))
+            need(']')
+        }
+        skipWhite()
+        if (index != input.length) malformed()
     }
 
     private fun value(depth: Int): JsonSpan {

@@ -4,7 +4,9 @@ import com.example.source.ComicChapter
 import com.example.source.NovelInfo
 import com.example.source.SearchBook
 import com.example.source.SourceException
+import com.example.source.sync.ManagedNativeNovel
 import org.json.JSONObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -33,6 +35,9 @@ import java.util.concurrent.ConcurrentHashMap
 internal object AliceSwParser {
 
     private val BOOK_HREF = Regex("""/books/(\d{1,12})""")
+    private val EMBEDDED_BOOK_ID = Regex("""\\?"id\\?":(\d{1,12}),\\?"book_no\\?":(\d{1,12})""")
+    private val EMBEDDED_BOOK_ID_LONE = Regex("""\\?"bookId\\?":(\d{1,12})""")
+    private val INVISIBLE_CHARS = Regex("[\u200B-\u200D\u2060\u2063\uFEFF]")
     private val META_WORD = Regex("""([0-9]+(?:\.[0-9]+)?)万""")
     private val META_STATUS = Regex("""(已完结|连载中|完本)""")
     private val API_DATE = Regex("""(\d{4}-\d{2}-\d{2})""")
@@ -43,14 +48,23 @@ internal object AliceSwParser {
         "td", "tfoot", "th", "thead", "tr", "ul"
     )
 
-    /** 详情/搜索解析出来的 book_no 缓存（id → 页面地址里的公开书号），供分享链接使用。 */
+    /** 详情/搜索解析出来的 book_no 缓存（id ↔ 页面地址里的公开书号），供分享链接与旧书号回查使用。 */
     private val bookNos = ConcurrentHashMap<String, String>()
+    private val internalIds = ConcurrentHashMap<String, String>()
 
     fun bookNoFor(bookId: String): String? = bookNos[bookId]
 
+    fun internalIdForBookNo(bookNo: String): String? = internalIds[bookNo]
+
     private fun rememberBookNo(id: String, bookNo: String?) {
-        if (!bookNo.isNullOrBlank() && bookNos.size > 800) bookNos.clear()
-        bookNo?.let { bookNos[id] = it }
+        if (!bookNo.isNullOrBlank() && (bookNos.size > 800 || internalIds.size > 800)) {
+            bookNos.clear()
+            internalIds.clear()
+        }
+        bookNo?.let {
+            bookNos[id] = it
+            internalIds[it] = id
+        }
     }
 
     // ---------- JSON（主路径） ----------
@@ -62,17 +76,18 @@ internal object AliceSwParser {
      * （/api/v1/books/{id} 的 data）共用一套字段解析；搜索是扁平 author_name + 字符串
      * tags，列表/详情是 author 对象 + 对象 tags，两种形态都接。
      */
-    fun bookFromApi(item: JSONObject, sourceId: String, base: String, categoryOverride: String? = null): ApiBook? {
+    fun bookFromApi(item: JSONObject, sourceId: String, base: String, categoryOverride: String? = null,
+        rules: ManagedNativeNovel? = null): ApiBook? {
         val id = item.optString("id").trim()
-        val title = item.optString("title").trim()
+        val title = (item.opt(rules?.get("titleKey") ?: "title") as? String).orEmpty().trim()
         if (id.isEmpty() || title.isEmpty()) return null
-        val synopsis = item.optString("synopsis").trim().takeIf { it.isNotEmpty() }
+        val synopsis = (item.opt(rules?.get("detailSynopsisKey") ?: "synopsis") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val category = categoryOverride?.takeIf { it.isNotBlank() }
         val book = SearchBook(
             id = id,
             sourceId = sourceId,
             title = title,
-            author = authorOf(item).ifBlank { "未知作者" },
+            author = (rules?.get("authorKey")?.let { item.opt(it) as? String } ?: authorOf(item)).ifBlank { "未知作者" },
             cover = coverFromApi(item, base),
             description = synopsis,
             format = "epub",
@@ -94,10 +109,15 @@ internal object AliceSwParser {
     }
 
     /** /api/v1/search 的 data.items → 搜索结果。 */
-    fun searchFromApi(json: JSONObject, sourceId: String, base: String): List<SearchBook> {
-        val arr = json.optJSONObject("data")?.optJSONArray("items") ?: return emptyList()
+    fun searchFromApi(json: JSONObject, sourceId: String, base: String, rules: ManagedNativeNovel? = null): List<SearchBook> {
+        val arr = json.optJSONObject("data")?.optJSONArray(rules?.get("searchListKey") ?: "items")
+            ?: throw SourceException.ParseError("爱丽丝书屋搜索接口返回缺少作品列表")
         return (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { bookFromApi(it, sourceId, base) }?.book
+            arr.optJSONObject(i)?.let { bookFromApi(it, sourceId, base, rules = rules) }?.book
+        }.also { books ->
+            if (arr.length() != 0 && books.isEmpty()) {
+                throw SourceException.ParseError("爱丽丝书屋搜索作品列表格式无效")
+            }
         }
     }
 
@@ -110,10 +130,10 @@ internal object AliceSwParser {
     }
 
     /** /api/v1/books/{id} 的 data → 详情；顺带记下 book_no 供分享链接使用。 */
-    fun detailFromApi(json: JSONObject, sourceId: String, base: String): SearchBook {
+    fun detailFromApi(json: JSONObject, sourceId: String, base: String, rules: ManagedNativeNovel? = null): SearchBook {
         val data = json.optJSONObject("data") ?: throw SourceException.ParseError("爱丽丝书屋详情接口返回缺少数据")
         val category = data.optJSONObject("category")?.optString("name")?.trim()?.takeIf { it.isNotEmpty() }
-        val parsed = bookFromApi(data, sourceId, base, categoryOverride = category)
+        val parsed = bookFromApi(data, sourceId, base, categoryOverride = category, rules = rules)
             ?: throw SourceException.ParseError("爱丽丝书屋详情缺少作品标识，页面可能已变化")
         return parsed.book
     }
@@ -121,8 +141,8 @@ internal object AliceSwParser {
     private val chapterId = Regex("""\d{1,15}""")
 
     /** chapter_no is an opaque lookup key. Explicit ordering may restart in each volume. */
-    fun chaptersFromApi(json: JSONObject, sourceId: String): List<ComicChapter> {
-        val arr = json.optJSONArray("data") ?: return emptyList()
+    fun chaptersFromApi(json: JSONObject, sourceId: String, rules: ManagedNativeNovel? = null): List<ComicChapter> {
+        val arr = json.optJSONArray(rules?.get("catalogListKey") ?: "data") ?: return emptyList()
         val rows = (0 until arr.length()).map { i ->
             val row = arr.optJSONObject(i)
             if (row == null || !chapterId.matches(row.optString("chapter_no").trim())) {
@@ -148,7 +168,8 @@ internal object AliceSwParser {
         }
         val volumeNumbers = ordered.map(::volume).distinct().withIndex().associate { it.value to it.index + 1 }
         return ordered.mapIndexed { i, item ->
-            val title = item.optString("display_title", "").ifBlank { item.optString("title", "") }
+            val title = (rules?.get("chapterTitleKey")?.let { item.opt(it) as? String }?.takeIf(String::isNotBlank)
+                ?: item.optString("display_title", "").ifBlank { item.optString("title", "") })
                 .trim().ifBlank { "第 ${i + 1} 节" }
             ComicChapter(id = item.getString("chapter_no").trim(), title = title, order = (i + 1).toFloat(),
                 volume = if (groups.size > 1) item.optString("volume_name", "").ifBlank {
@@ -157,13 +178,101 @@ internal object AliceSwParser {
         }
     }
 
-    /** /api/v1/chapters/{no} 的 data.content（\n 分段）→ 阅读器正文（\n\n 分段）。 */
-    fun chapterTextFromApi(json: JSONObject): String {
+    /**
+     * /api/v1/chapters/{no} 的正文 → 阅读器正文（\n\n 分段）。
+     * 2026-12 起站点开启 antiBookSource：带 X-Reader-Shield 请求时 data.content 为空，
+     * 正文放在 content_encoded + content_nonce，需用同一张读者票据的 token 解开。
+     */
+    fun chapterTextFromApi(json: JSONObject, readerToken: String? = null, rules: ManagedNativeNovel? = null): String {
         val data = json.optJSONObject("data") ?: throw SourceException.ParseError("爱丽丝书屋正文接口返回缺少数据")
-        if (!data.optBoolean("can_read", true)) {
+        if (data.optString("can_read") == "0" || !data.optBoolean("can_read", true)) {
             throw SourceException.ParseError("该章节未解锁或需要登录后阅读")
         }
-        return chapterText(data.optString("content"))
+        // A renamed field does not grant access. It is used only for an explicitly readable response.
+        val reader = rules?.get("readerKey")
+        if (reader != null && data.opt("can_read") != true) {
+            throw SourceException.ParseError("该章节未解锁或需要登录后阅读")
+        }
+        val plain = (data.opt(reader ?: "content") as? String).orEmpty()
+        val content = if (plain.isNotBlank()) {
+            plain
+        } else {
+            val encoded = data.optString("content_encoded")
+            val nonce = data.optString("content_nonce")
+            if (encoded.isBlank() || nonce.isBlank()) {
+                throw SourceException.ParseError("本章正文为空，可能已下架或需要登录")
+            }
+            if (readerToken.isNullOrBlank()) {
+                throw SourceException.ParseError("爱丽丝书屋缺少读者票据，无法解密正文")
+            }
+            decodeChapterContent(encoded, nonce, readerToken)
+        }
+        return chapterText(content)
+    }
+
+    // ---------- 读者票据 / 正文解码（站点前端 42014 模块等价实现） ----------
+
+    const val READER_CLIENT_ID = "web-reader-1"
+    private const val READER_PROOF_PREFIX = "nb-rtk-v1:"
+    private const val READER_PROOF_CHAIN_PREFIX = "nb-rtk-v1#:"
+    private const val READER_CONTENT_KEY_PREFIX = "nb-rs-v1:"
+
+    /** FNV-1a 32 位，与站点前端 computeClientProof 保持一致。 */
+    internal fun fnv1a32(text: String): Long {
+        var hash = 0x811c9dc5L
+        for (ch in text) {
+            hash = hash xor (ch.code and 0xFF).toLong()
+            hash = (hash * 0x01000193L) and 0xFFFFFFFFL
+        }
+        return hash
+    }
+
+    /** POST /api/v1/reader/ticket 的 sig 字段：ts 为秒，nonce 为 16 位十六进制随机串。 */
+    fun readerTicketProof(clientId: String, tsSeconds: Long, nonce: String): String {
+        val first = fnv1a32("$READER_PROOF_PREFIX$clientId:$tsSeconds:$nonce")
+        val firstHex = first.toString(16).padStart(8, '0')
+        val second = fnv1a32("$READER_PROOF_CHAIN_PREFIX$nonce:$tsSeconds:$clientId:$firstHex")
+        return firstHex + second.toString(16).padStart(8, '0')
+    }
+
+    /**
+     * content_encoded（base64）→ 明文：站点用 RC4 同构流密码，密钥为
+     * "nb-rs-v1:" + content_nonce + ":" + 读者票据 token；握手后再空跑 256 步才开始取密钥流。
+     */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    fun decodeChapterContent(encoded: String, nonce: String, token: String): String {
+        val data = try {
+            kotlin.io.encoding.Base64.decode(encoded.trim())
+        } catch (_: Exception) {
+            throw SourceException.ParseError("爱丽丝书屋正文数据格式无效")
+        }
+        val key = "$READER_CONTENT_KEY_PREFIX$nonce:$token".encodeToByteArray()
+        return readerStreamXor(data, key).toString(Charsets.UTF_8)
+    }
+
+    private fun readerStreamXor(data: ByteArray, key: ByteArray): ByteArray {
+        val state = IntArray(256) { it }
+        var j = 0
+        for (i in 0 until 256) {
+            val k = if (key.isNotEmpty()) key[i % key.size].toInt() and 0xFF else 0
+            j = (j + state[i] + k) and 0xFF
+            val tmp = state[i]; state[i] = state[j]; state[j] = tmp
+        }
+        var a = 0
+        j = 0
+        repeat(256) {
+            a = (a + 1) and 0xFF
+            j = (j + state[a]) and 0xFF
+            val tmp = state[a]; state[a] = state[j]; state[j] = tmp
+        }
+        val out = ByteArray(data.size)
+        for (i in data.indices) {
+            a = (a + 1) and 0xFF
+            j = (j + state[a]) and 0xFF
+            val tmp = state[a]; state[a] = state[j]; state[j] = tmp
+            out[i] = (data[i].toInt() xor state[(state[a] + state[j]) and 0xFF]).toByte()
+        }
+        return out
     }
 
     /** /api/v1/categories 的 data → (id, 名称) 列表。 */
@@ -186,30 +295,48 @@ internal object AliceSwParser {
      * `article.book-feature`，链接 `a.book-feature__link[href="/books/{book_no}"]`。
      * 注意卡片链接用的是公开书号 book_no，与 API 的内部 id 不同。
      */
-    fun booksFromHtml(html: String, sourceId: String, base: String): List<SearchBook> {
+    fun booksFromHtml(html: String, sourceId: String, base: String, rules: ManagedNativeNovel? = null): List<SearchBook> {
         val doc = Jsoup.parse(html)
+        val internalIds = bookIdsFromHtml(html)
+        val configuredCards = rules?.get("discoverCards")
+        val home = if (configuredCards != null) base.toHttpUrl() else null
+        if (home != null) requireManagedNovelOpenPage(doc)
         val books = mutableListOf<SearchBook>()
-        for (article in doc.select("article.book-feature")) {
-            val link = article.selectFirst("a.book-feature__link[href]") ?: continue
-            val bookNo = BOOK_HREF.find(link.attr("href"))?.groupValues?.get(1) ?: continue
+        for (article in doc.select(configuredCards ?: "article.book-feature")) {
+            val link = (if (configuredCards != null) article.managedNode(rules, "discoverLink")
+                else article.selectFirst("a.book-feature__link[href]")) ?: continue
+            val href = if (home == null) link.attr("href") else {
+                if (!managedNovelVisible(article) || !managedNovelVisible(link)) continue
+                val target = home.resolve(link.attr("href"))?.takeIf {
+                    it.isHttps && it.host == home.host && it.port == home.port && it.username.isEmpty() && it.password.isEmpty()
+                } ?: continue
+                target.encodedPath.takeIf { BOOK_HREF.matches(it) } ?: continue
+            }
+            val bookNo = BOOK_HREF.find(href)?.groupValues?.get(1) ?: continue
             // 标题三种来源：卡片 h3 → 无封面占位文案 → 封面图 alt（部分栏目只有图卡片）
-            val title = article.selectFirst("h3.book-feature__title")?.text()?.trim()
+            val title = article.managedValue(rules, "discoverTitle")
+                ?: if (configuredCards != null) link.text().trim() else article.selectFirst("h3.book-feature__title")?.text()?.trim()
                 ?: article.selectFirst(".book-cover span.line-clamp-2")?.text()?.trim()
                 ?: article.selectFirst("img[alt]")?.attr("alt")?.trim()
                 ?: continue
             if (title.isEmpty()) continue
-            val author = article.selectFirst("p.book-feature__author span[data-zh-skip]")?.text()?.trim().orEmpty()
-            val summary = article.selectFirst("p.book-feature__summary")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            val author = (article.managedValue(rules, "discoverAuthor")
+                ?: article.selectFirst("p.book-feature__author span[data-zh-skip]")?.text()?.trim()).orEmpty()
+            val summary = article.managedValue(rules, "discoverSynopsis")
+                ?: article.selectFirst("p.book-feature__summary")?.text()?.trim()?.takeIf { it.isNotEmpty() }
             val meta = article.selectFirst("p.book-feature__meta")?.text()?.trim().orEmpty()
             val tags = article.select("p.book-feature__tags span[title]").eachAttr("title")
                 .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val wordCount = META_WORD.find(meta)?.groupValues?.get(1)?.let { "${it}万" }
+            // 卡片只暴露公开书号，但后续详情/目录接口只认内部 id；从页面内嵌数据换回内部 id。
+            val id = internalIds[bookNo] ?: bookNo
+            rememberBookNo(id, bookNo)
             books += SearchBook(
-                id = bookNo,
+                id = id,
                 sourceId = sourceId,
                 title = title,
                 author = author.ifBlank { "未知作者" },
-                cover = coverFromHtml(article, base),
+                cover = if (configuredCards == null) coverFromHtml(article, base) else null,
                 description = summary,
                 format = "epub",
                 language = "中文",
@@ -224,6 +351,19 @@ internal object AliceSwParser {
         }
         return books.distinctBy { it.id }
     }
+
+    /** 页面内嵌 RSC 数据里的 `"id":内部id,"book_no":公开书号` → 公开书号到内部 id 的映射。 */
+    fun bookIdsFromHtml(html: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (match in EMBEDDED_BOOK_ID.findAll(html)) {
+            out[match.groupValues[2]] = match.groupValues[1]
+        }
+        return out
+    }
+
+    /** 从 /books/{book_no} 页面取内部 id，供旧书架里只存了公开书号的条目回查。 */
+    fun internalIdFromHtml(html: String, bookNo: String): String? =
+        bookIdsFromHtml(html)[bookNo] ?: EMBEDDED_BOOK_ID_LONE.find(html)?.groupValues?.get(1)
 
     /** /books/{book_no} 详情页兜底：标题/作者/简介/标签/徽章 + 章节列表（ChapterList）。 */
     fun detailFromHtml(html: String, bookNo: String, sourceId: String, base: String): SearchBook {
@@ -240,8 +380,10 @@ internal object AliceSwParser {
         val wordCount = META_WORD.find(doc.body().text().take(4000))?.groupValues?.get(1)?.let { "${it}万" }
         val chapters = chaptersFromHtml(html, sourceId)
         val coverRoot = doc.selectFirst("div[class*=page_cover]") ?: doc.body()
+        val internalId = internalIdFromHtml(html, bookNo) ?: bookNo
+        rememberBookNo(internalId, bookNo)
         return SearchBook(
-            id = bookNo,
+            id = internalId,
             sourceId = sourceId,
             title = title,
             author = author.ifBlank { "未知作者" },
@@ -296,7 +438,7 @@ internal object AliceSwParser {
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .split('\n')
-            .map { it.replace(Regex("""[\t\f ]+"""), " ").trim() }
+            .map { it.replace(INVISIBLE_CHARS, "").replace(Regex("""[\t\f ]+"""), " ").trim() }
             .filter { it.isNotEmpty() }
         if (paragraphs.isEmpty()) throw SourceException.ParseError("本章正文为空，可能已下架或需要登录")
         return paragraphs.joinToString("\n\n")

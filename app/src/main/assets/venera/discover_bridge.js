@@ -351,7 +351,12 @@ async function __cialloDiscover(src, q) {
         } else if (q.feedId) {
             feed = catalog.feeds.find(f => f.id === q.feedId || f.legacyId === q.feedId);
         } else {
-            feed = __cialloDiscoverSelect(catalog.feeds, q) ||
+            const matching = __cialloDiscoverSelect(catalog.feeds, q);
+            // The archived H-Comic independent ranking is an explicitly disabled placeholder.
+            // Its random homepage cannot fill the missing ranking and need not be fetched.
+            if (!matching && desired === 'ranking' && src.key === 'hcomic' && src.categoryComics?.ranking?.__cialloUnavailable)
+                return unavailable('该站未提供当前榜单或时间范围');
+            feed = matching ||
                 catalog.feeds.find(f => (!f.kind || f.kind === 'recommend') && /multiPart|mixed/i.test(f.type));
         }
         if (!feed) return unavailable(recommendationsOnly ? '该站未提供独立推荐' :

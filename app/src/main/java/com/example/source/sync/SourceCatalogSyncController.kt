@@ -11,7 +11,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal data class SourceCatalogStatus(val revision: Int, val managedSourceCount: Int, val appliedRuleCount: Int = 0)
+internal data class SourceCatalogStatus(
+    val revision: Int,
+    val managedSourceCount: Int,
+    val appliedRuleCount: Int = 0,
+    val repositorySourceCount: Int = 0,
+)
 internal data class SourceCatalogRefresh(val installed: SourceCatalogStatus, val changed: Boolean)
 
 internal interface SourceCatalogSyncBackend {
@@ -72,7 +77,14 @@ internal class SourceCatalogSyncController(
             null
         }
         if (cached != null) {
-            _state.update { it.copy(revision = cached.revision, managedSourceCount = cached.managedSourceCount, appliedRuleCount = cached.appliedRuleCount) }
+            _state.update {
+                it.copy(
+                    revision = cached.revision,
+                    managedSourceCount = cached.managedSourceCount,
+                    appliedRuleCount = cached.appliedRuleCount,
+                    repositorySourceCount = cached.repositorySourceCount,
+                )
+            }
         }
         restored = true
     }
@@ -139,7 +151,8 @@ internal class SourceCatalogSyncController(
                         revision = result.installed.revision,
                         lastCheckedAtMillis = checkedAt,
                         managedSourceCount = result.installed.managedSourceCount,
-                        appliedRuleCount = result.installed.appliedRuleCount
+                        appliedRuleCount = result.installed.appliedRuleCount,
+                        repositorySourceCount = result.installed.repositorySourceCount,
                     )
                 } catch (cancellation: CancellationException) {
                     _state.value = previous

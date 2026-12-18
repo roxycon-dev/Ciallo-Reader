@@ -11,9 +11,9 @@ internal object JsSourcePayload {
     fun requiredArray(data: JSONObject?, field: String): JSONArray = data?.opt(field) as? JSONArray
         ?: throw SourceException.ParseError("源站返回的${when (field) { "comics" -> tr("搜索列表"); "images" -> tr("图片列表"); else -> tr("目录") }}格式异常，请更新书源或稍后重试")
 
-    fun chapters(data: JSONObject): JSONArray {
-        if (!data.has("chapters") || data.isNull("chapters")) return JSONArray()
-        return requiredArray(data, "chapters")
+    fun chapters(data: JSONObject, field: String = "chapters"): JSONArray {
+        if (!data.has(field) || data.isNull(field)) return JSONArray()
+        return requiredArray(data, field)
     }
 
     fun string(data: JSONObject, key: String): String = when (val value = data.opt(key)) {
@@ -39,15 +39,15 @@ internal object JsSourcePayload {
         return valid ?: throw SourceException.ParseError(tr("源站图片列表包含缺失或异常的页面，请稍后重试"))
     }
 
-    fun pages(data: JSONObject?, imported: Boolean): List<String> {
-        val urls = images(data)
+    fun pages(data: JSONObject?, imported: Boolean, field: String = "images"): List<String> {
+        val urls = images(data, field)
         // A single rejected image invalidates the chapter. Filtering here shifts page numbers
         // and can turn a partial download into an apparently complete offline book.
         return if (imported) urls.map { pageUrl(it, true) } else urls
     }
 
-    fun images(data: JSONObject?): List<String> {
-        val array = requiredArray(data, "images")
+    fun images(data: JSONObject?, field: String = "images"): List<String> {
+        val array = requiredArray(data, field)
         return (0 until array.length()).map { index ->
             val value = array.opt(index) as? String
             if (value.isNullOrBlank()) throw SourceException.ParseError(tr("源站图片列表包含缺失或异常的页面，请稍后重试"))

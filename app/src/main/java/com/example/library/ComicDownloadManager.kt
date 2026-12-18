@@ -11,6 +11,7 @@ import com.example.download.DownloadStatus
 import com.example.data.AppDatabase
 import com.example.download.DownloadWorker
 import com.example.source.*
+import com.example.source.impl.ManagedComickSource
 import com.example.source.storage.SharedPreferencesSourceStorage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -258,16 +259,57 @@ object ComicDownloadManager {
     private fun pauseState(id:String) = synchronized(stateLock) {
         _tasks.value[id]?.let { _tasks.value=_tasks.value+(id to it.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)) }
     }
-    internal suspend fun source(context:Context,id:String):ComicSource? {
+    internal suspend fun source(context:Context,id:String):ComicDownloadSourceResolution {
         if (com.example.source.js.ImportedComicSources.isImportedId(id)) {
-            return com.example.source.js.ImportedComicSources.find(context, id)
+            return ComicDownloadSourceResolution.from(com.example.source.js.ImportedComicSources.find(context, id))
         }
-        sources[id]?.let { return it }
+        if (com.example.source.sync.ManagedSourceCatalogDecoder.isOfficialSourceId(id)) {
+            // A cold worker needs the same committed snapshot as the library, without a network refresh.
+            com.example.source.sync.SourceCatalogRuntime.get(context).restoreCached()
+            val snapshot = com.example.source.sync.ManagedSourceCatalogRegistry.current()
+            val managed = snapshot?.publicSources?.firstOrNull { it.id == id }
+            if (managed != null || snapshot?.pausedSourceIds?.contains(id) == true) {
+                val preferences = SourceManager(SharedPreferencesSourceStorage(context))
+                preferences.initialize()
+                if (!preferences.isSourceEnabled(id)) return ComicDownloadSourceResolution.PolicyHeld(
+                    ComicDownloadSourceResolution.HoldReason.USER_DISABLED)
+                if (preferences.isCustomSource(id)) return ComicDownloadSourceResolution.from(preferences.getSource(id) as? ComicSource)
+                if (snapshot?.pausedSourceIds?.contains(id) == true) return ComicDownloadSourceResolution.PolicyHeld(
+                    ComicDownloadSourceResolution.HoldReason.OFFICIAL_PAUSED)
+                return ComicDownloadSourceResolution.from(managed as? ComicSource)
+            }
+            if (com.example.source.sync.ManagedSourceCatalogDecoder.isRepositorySourceId(id))
+                return ComicDownloadSourceResolution.Missing
+        }
+        if (id in com.example.source.sync.ManagedSourceCatalogDecoder.legacyComicSourceIds) {
+            // This catalog restore and the fallback below read local state only.
+            // Apply ownership and pause checks before returning a cached provider.
+            com.example.source.sync.SourceCatalogRuntime.get(context).restoreCached()
+            val preferences = SourceManager(SharedPreferencesSourceStorage(context))
+            preferences.initialize()
+            return resolveLegacyComicWorkerSource(
+                id, preferences, com.example.source.sync.ManagedSourceCatalogRegistry.current(), sources[id],
+            ) {
+                com.example.source.js.JsSourceRepo.loadCached(context, includeAdult = true)
+                    .firstOrNull { it.id == id }
+                    ?.also { source ->
+                        // Keep the existing local cache optimization for the old sources.
+                        // Every later worker still rechecks user settings and the catalog.
+                        if (id != ManagedComickSource.SOURCE_ID) sources.putIfAbsent(id, source)
+                    }
+            }
+        }
+        sources[id]?.takeUnless { it is ManagedComickSource }?.let {
+            return ComicDownloadSourceResolution.Available(it)
+        }
         val manager=SourceManager(SharedPreferencesSourceStorage(context))
         manager.initialize()
         manager.registerSource(com.example.source.impl.MangaDexSource(context=context))
         com.example.source.js.JsSourceRepo.loadCached(context,includeAdult=true).forEach { manager.registerSource(it) }
-        return (manager.getSource(id) as? ComicSource)?.also { sources[id]=it }
+        return ComicDownloadSourceResolution.from((manager.getSource(id) as? ComicSource)?.also { sources[id]=it })
+    }
+    internal fun holdForSourcePolicy(id: String) = synchronized(stateLock) {
+        _tasks.value[id]?.pausedBySourcePolicy()?.let { replaceQueueStatus(id, it) }
     }
     internal fun message(text:String) { _message.value=text }
     internal suspend fun <T> withControlLock(block:suspend ()->T):T = operations.withLock { block() }
