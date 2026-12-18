@@ -160,6 +160,7 @@ internal object ChapterEpub {
             val parallelism = when (source) {
                 is com.example.source.impl.WebNovelSource -> CONCURRENCY
                 is com.example.source.impl.PublicNovelSource -> CONCURRENCY
+                is com.example.source.impl.AliceSwSource -> 2
                 else -> 4
             }
             val permits = gates.getOrPut(source.id) { Semaphore(parallelism) }

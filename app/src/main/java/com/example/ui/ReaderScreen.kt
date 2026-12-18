@@ -680,6 +680,9 @@ fun ReaderScreen(
 
 
     val currentChapter = chapters.getOrNull(currentChapterIndex)
+    val chapterWordCount = remember(currentChapter?.content) {
+        com.example.ui.reader.countChapterWords(currentChapter?.content.orEmpty())
+    }
 
     val scrollState = remember(book?.id, onlineBookKey, isScrollMode) { ContinuousScrollState() }
     val handoff = remember(book?.id, onlineBookKey) { ReaderHandoff<ReaderPaintFrame>() }
@@ -2558,7 +2561,7 @@ fun ReaderScreen(
                                     enabled = !showBars && !secondaryOpen && !scrubberVisible && !isAutoScrolling &&
                                         !readerLoading && readerLoadError == null,
                                     chapterIndex = currentChapterIndex, chapterCount = chapters.size,
-                                    chapterLength = formattedContent.length,
+                                    chapterLength = chapterWordCount,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = runningMargin)
                                         .wenkuReaderLocation(chrome),
                                     localProgress = {
@@ -2852,13 +2855,25 @@ fun ReaderScreen(
 
                                                 Spacer(modifier = Modifier.height(1.dp))
 
+                                                val topSubtitle = if (chapterWordCount > 0) {
+                                                    "${currentChapterIndex + 1}/${chapters.size} 章 · ${com.example.ui.reader.formatChapterWordCount(chapterWordCount)}"
+                                                } else {
+                                                    "${currentChapterIndex + 1}/${chapters.size} 章"
+                                                }
+
                                                 Text(
 
-                                                    text = "${currentChapterIndex + 1}/${chapters.size} 章",
+                                                    text = topSubtitle,
 
                                                     fontSize = DesignTokens.TypeCaptionSmall,
 
-                                                    color = barContentColor.copy(alpha = 0.55f)
+                                                    color = barContentColor.copy(alpha = 0.55f),
+
+                                                    maxLines = 1,
+
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+
+                                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = com.example.ui.reader.READER_FIGURES),
 
                                                 )
 

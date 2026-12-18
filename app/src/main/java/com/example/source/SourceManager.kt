@@ -20,6 +20,9 @@ class SourceManager(private val storage: SourceStorage? = null) {
     private var officialCatalogSources: Map<String, BookSource> = emptyMap()
     private var officialComick: ManagedComickSource? = null
     private var officialPausedIds: Set<String> = emptySet()
+    private var unifiedRepoSources: Map<String, BookSource> = emptyMap()
+    private var unifiedPausedIds: Set<String> = emptySet()
+    private var unifiedRemovedIds: Set<String> = emptySet()
     private val _pausedOfficialSourceIds = MutableStateFlow<Set<String>>(emptySet())
     internal val pausedOfficialSourceIds = _pausedOfficialSourceIds.asStateFlow()
     private val enabledStatesMap = mutableMapOf<String, Boolean>()
@@ -144,6 +147,36 @@ class SourceManager(private val storage: SourceStorage? = null) {
         officialPausedIds = pausedSourceIds.toSet()
         officialComick = comickReplacement
         comickReplacement?.id?.let { enabledStatesMap.putIfAbsent(it, true) }
+        for (id in next.keys) enabledStatesMap.putIfAbsent(id, true)
+        _enabledStates.value = enabledStatesMap.toMap()
+        updateFlowsInternal()
+    }
+
+    /**
+     * Installs verified `v6` unified repository sources. Repository entries supersede built-in
+     * implementations for matching IDs (while preserving user-imported custom sources) so source
+     * updates, pauses, additions, and removals take effect without updating the APK.
+     */
+    internal suspend fun installUnifiedRepoSources(
+        sources: List<BookSource>,
+        pausedIds: Set<String> = emptySet(),
+        removedIds: Set<String> = emptySet(),
+    ) = mutex.withLock {
+        val next = LinkedHashMap<String, BookSource>(sources.size)
+        for (source in sources) {
+            require(next.put(source.id, source) == null) { "Duplicate unified repository source: ${source.id}" }
+        }
+        val activeId = _activeSource.value?.id
+        val wasFromUnified = activeId != null && (activeId in unifiedRepoSources || activeId in unifiedPausedIds)
+        val removedNow = activeId != null && activeId in removedIds && !isCustomSource(activeId)
+        val pausedNow = activeId != null && activeId in pausedIds && !isCustomSource(activeId)
+        val missingNow = activeId != null && wasFromUnified && activeId !in next && activeId !in sourcesMap
+        if (activeId != null && (removedNow || pausedNow || missingNow) && isSourceEnabledInternal(activeId)) {
+            pendingActiveId = activeId
+        }
+        unifiedRepoSources = next
+        unifiedPausedIds = pausedIds.toSet()
+        unifiedRemovedIds = removedIds.toSet()
         for (id in next.keys) enabledStatesMap.putIfAbsent(id, true)
         _enabledStates.value = enabledStatesMap.toMap()
         updateFlowsInternal()
@@ -304,20 +337,28 @@ class SourceManager(private val storage: SourceStorage? = null) {
     private fun effectiveSource(id: String): BookSource? {
         val local = sourcesMap[id]
         // Do not replace a user import or another trusted implementation even if its ID collides.
+        if (isCustomSource(id)) {
+            return local ?: officialCatalogSources[id]
+        }
+        if (id in unifiedRemovedIds) return null
+        unifiedRepoSources[id]?.let { return it }
         if (id == officialComick?.id && id !in customJsonsMap &&
             (local == null || local is JsComicSource && !local.isUserImported)
         ) return officialComick
         val managed = officialCatalogSources[id]
-        if (managed is com.example.source.sync.ManagedPublicAdapterSource && !isCustomSource(id)) return managed
+        if (managed is com.example.source.sync.ManagedPublicAdapterSource) return managed
         return local ?: managed
     }
 
-    private fun isOfficiallyPaused(id: String): Boolean = id in officialPausedIds && !isCustomSource(id)
+    private fun isOfficiallyPaused(id: String): Boolean =
+        ((id in officialPausedIds) || (id in unifiedPausedIds)) && !isCustomSource(id)
 
     private fun updateFlowsInternal() {
         val knownIds = LinkedHashSet(sourcesMap.keys)
+        knownIds.addAll(unifiedRepoSources.keys)
         knownIds.addAll(officialCatalogSources.keys)
         officialComick?.id?.let(knownIds::add)
+        knownIds.removeAll { it in unifiedRemovedIds && !isCustomSource(it) }
         val allList = _ordering.value.applyTo(knownIds.mapNotNull(::effectiveSource))
         _allSources.update { allList }
         _pausedOfficialSourceIds.value = allList.mapNotNull { it.id.takeIf(::isOfficiallyPaused) }.toSet()

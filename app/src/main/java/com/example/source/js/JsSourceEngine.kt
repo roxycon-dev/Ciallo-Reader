@@ -275,7 +275,7 @@ class JsSourceEngine(
         // Venera App 在引擎初始化时注入的模型类（ComicDetails/Chapter 等）
         quickJs.evaluate<Any?>(PREAMBLE, filename = "models.js")
         quickJs.evaluate<Any?>(instrument(sourceJs), filename = "source.js")
-        className = importedClassName ?: Regex("""class\s+([A-Za-z_$][\w$]*)\s+extends\s+ComicSource""")
+        className = importedClassName ?: Regex("""class\s+([A-Za-z_$][\w$]*)\s+extends\s+(?:ComicSource|NovelSource)""")
             .find(sourceJs)
             ?.groupValues
             ?.get(1)
@@ -288,7 +288,8 @@ class JsSourceEngine(
                     const found = names.filter(n => {
                         try {
                             return typeof globalThis[n] === 'function'
-                                && globalThis[n].prototype instanceof ComicSource;
+                                && (globalThis[n].prototype instanceof ComicSource
+                                    || globalThis[n].prototype instanceof NovelSource);
                         } catch (e) { return false; }
                     });
                     return found[0] || '';

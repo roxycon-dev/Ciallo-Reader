@@ -263,6 +263,27 @@ object ComicDownloadManager {
         if (com.example.source.js.ImportedComicSources.isImportedId(id)) {
             return ComicDownloadSourceResolution.from(com.example.source.js.ImportedComicSources.find(context, id))
         }
+        com.example.source.sync.UnifiedSourceRepoRuntime.get(context).restoreCached()
+        val unified = com.example.source.sync.UnifiedSourceRepoRegistry.current()
+        if (unified != null) {
+            val preferences = SourceManager(SharedPreferencesSourceStorage(context))
+            preferences.initialize()
+            if (!preferences.isSourceEnabled(id)) {
+                return ComicDownloadSourceResolution.PolicyHeld(ComicDownloadSourceResolution.HoldReason.USER_DISABLED)
+            }
+            if (preferences.isCustomSource(id)) {
+                return ComicDownloadSourceResolution.from(preferences.getSource(id) as? ComicSource)
+            }
+            if (id in unified.removedIds) {
+                return ComicDownloadSourceResolution.Missing
+            }
+            if (id in unified.pausedIds) {
+                return ComicDownloadSourceResolution.PolicyHeld(ComicDownloadSourceResolution.HoldReason.OFFICIAL_PAUSED)
+            }
+            (unified.activeSources.firstOrNull { it.id == id } as? ComicSource)?.let {
+                return ComicDownloadSourceResolution.Available(it)
+            }
+        }
         if (com.example.source.sync.ManagedSourceCatalogDecoder.isOfficialSourceId(id)) {
             // A cold worker needs the same committed snapshot as the library, without a network refresh.
             com.example.source.sync.SourceCatalogRuntime.get(context).restoreCached()

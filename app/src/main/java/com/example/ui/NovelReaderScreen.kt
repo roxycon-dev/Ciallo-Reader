@@ -133,6 +133,9 @@ internal fun NovelReaderScreen(
     val canPrevious = hasPrevChapter && !state.loading
     val canNext = hasNextChapter && !state.loading
     val title = page?.chapter?.title ?: state.requested?.title.orEmpty()
+    val chapterWordCount = remember(page?.text) {
+        com.example.ui.reader.countChapterWords(page?.text.orEmpty())
+    }
     var delayedLoading by remember { mutableStateOf(false) }
     LaunchedEffect(state.requested?.id, state.loading, page != null) {
         delayedLoading = false
@@ -314,8 +317,17 @@ internal fun NovelReaderScreen(
                     Column {
                         Text(bookTitle ?: "阅读", fontFamily = AppFonts.Serif, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Text(title, color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                        val barSubtitle = if (chapterWordCount > 0) {
+                            "$title · ${com.example.ui.reader.formatChapterWordCount(chapterWordCount)}"
+                        } else title
+                        Text(
+                            barSubtitle,
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = com.example.ui.reader.READER_FIGURES),
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background.copy(alpha = .97f)),
@@ -498,6 +510,7 @@ private fun OnlineNovelBody(
     onNext: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val chapterWordCount = remember(page.text) { com.example.ui.reader.countChapterWords(page.text) }
     val selectionSurface = remember(page) { ReaderSelectionSurface(page.text, 0) }
     val rows = remember(page, blocks) {
         var cursor = 0
@@ -534,6 +547,15 @@ private fun OnlineNovelBody(
                 Column(if (motion) Modifier.wenkuReveal(0) else Modifier) {
                     Text(page.chapter.title, fontFamily = AppFonts.Serif, fontSize = (fontSizeSp + 4).sp, fontWeight = FontWeight.Bold,
                         color = colors.onSurface)
+                    if (chapterWordCount > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${com.example.ui.reader.formatChapterWordCount(chapterWordCount)} · ${tr("约")} ${com.example.ui.reader.estimatedChapterMinutes(chapterWordCount)} ${tr("分钟")}",
+                            color = colors.onSurfaceVariant.copy(alpha = .68f),
+                            fontSize = 12.sp,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = com.example.ui.reader.READER_FIGURES),
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .4f))
                 }

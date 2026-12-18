@@ -89,7 +89,9 @@ class AliceSwDiscoverTest {
         // 榜单页边流式渲染边返回：快照里只有首屏完整卡片，其余是骨架屏，按实际卡片数断言
         assertTrue("应解析出榜单：${entries.size}", entries.size >= 10)
         assertEquals(1, entries.first().rank)
-        assertEquals("776834", entries.first().book.id)
+        // 卡片链接是公开书号 776834，条目应换成接口认的内部 id 50221。
+        assertEquals("50221", entries.first().book.id)
+        assertEquals("776834", AliceSwParser.bookNoFor("50221"))
         assertEquals(2, entries[1].rank)
     }
 }

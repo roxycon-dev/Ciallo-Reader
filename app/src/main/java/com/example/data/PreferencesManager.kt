@@ -429,6 +429,10 @@ class PreferencesManager(context: Context) {
         ) ?: "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json"
         set(value) = prefs.edit().putString("js_source_repo_url", value).apply()
 
+    var unifiedSourceRepoUrl: String
+        get() = prefs.getString("unified_source_repo_url_v6", "") ?: ""
+        set(value) = prefs.edit().putString("unified_source_repo_url_v6", value.trim()).apply()
+
     var searchHistory: List<String>
         get() {
             val raw = prefs.getString("search_history_v1", "[]") ?: "[]"

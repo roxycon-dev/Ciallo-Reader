@@ -343,6 +343,26 @@ class LibraryViewModel private constructor(
                     loadCached = { JsSourceRepo.loadCached(application, prefs.showAdultSources) }
                 ) { emptyList() }
             }
+            com.example.source.sync.UnifiedSourceRepoRuntime.get(application).restoreCached()
+            val unifiedRegistry = com.example.source.sync.UnifiedSourceRepoRegistry
+            unifiedRegistry.current()?.let { unified ->
+                com.example.source.WholeBookNovelSources.updateDynamicIds(unified.wholeBookNovelIds)
+                sourceManager.installUnifiedRepoSources(
+                    unified.activeSources, unified.pausedIds, unified.removedIds,
+                )
+            }
+            viewModelScope.launch {
+                unifiedRegistry.updates.collect { unified ->
+                    com.example.source.WholeBookNovelSources.updateDynamicIds(
+                        unified?.wholeBookNovelIds.orEmpty()
+                    )
+                    sourceManager.installUnifiedRepoSources(
+                        unified?.activeSources.orEmpty(),
+                        unified?.pausedIds.orEmpty(),
+                        unified?.removedIds.orEmpty(),
+                    )
+                }
+            }
             com.example.source.sync.SourceCatalogRuntime.get(application).restoreCached()
             val registry = com.example.source.sync.ManagedSourceCatalogRegistry
             val cachedCatalog = registry.current()

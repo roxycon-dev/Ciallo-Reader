@@ -60,8 +60,11 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 com.example.source.network.NetworkErrorGuidance.diagnose(error) ?: "连接中断，请重试"
             else -> failureMessage(error.message.orEmpty())
         }
-        internal fun isChapterPackedNovel(sourceId: String): Boolean =
-            sourceId in com.example.source.impl.PublicNovelSources.ids ||
+        internal fun isChapterPackedNovel(sourceId: String, downloadUrl: String? = null): Boolean =
+            downloadUrl?.endsWith("#ciallo-unified-epub-v1") == true ||
+                (com.example.source.sync.UnifiedSourceRepoRegistry.currentSource(sourceId)
+                    as? com.example.source.js.JsComicSource)?.supportsWholeBookEpub == true ||
+                sourceId in com.example.source.impl.PublicNovelSources.ids ||
                 sourceId in com.example.source.impl.WebNovelSources.ids ||
                 sourceId in setOf(
                     com.example.source.impl.IxdzsSource.SOURCE_ID,
@@ -73,9 +76,14 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         internal fun shouldRetryPublicNovel(sourceId: String, error: Exception, attempt: Int): Boolean {
             if (!isChapterPackedNovel(sourceId) || attempt >= 5) return false
             if (error.message?.contains("ENOSPC", true) == true) return false
+            val retryPattern = if (sourceId == com.example.source.impl.AliceSwSource.SOURCE_ID) {
+                Regex("HTTP (?:403|408|429|5[0-9]{2})\\b")
+            } else {
+                Regex("HTTP (?:408|429|5[0-9]{2})\\b")
+            }
             return error is java.io.IOException && error !is java.io.FileNotFoundException ||
                 error is com.example.source.SourceException.NetworkError &&
-                (error.cause is java.io.IOException || Regex("HTTP (?:408|429|5[0-9]{2})\\b").containsMatchIn(error.message.orEmpty()))
+                (error.cause is java.io.IOException || retryPattern.containsMatchIn(error.message.orEmpty()))
         }
 
         internal suspend fun <T> withTaskLock(taskId: String, block: suspend () -> T): T {
@@ -143,8 +151,14 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
             setForeground(getForegroundInfo())
             slots.withPermit {
                 currentCoroutineContext().ensureActive()
+                com.example.source.sync.UnifiedSourceRepoRuntime.get(context).restoreCached()
+                val unifiedJsNovel = (com.example.source.sync.UnifiedSourceRepoRegistry.currentSource(task.sourceId)
+                    as? com.example.source.js.JsComicSource)?.takeIf {
+                    it.sourceKind == com.example.source.js.JsSourceKind.NOVEL && it.supportsWholeBookEpub
+                }
+                val isUnifiedPackedUrl = task.downloadUrl.endsWith("#ciallo-unified-epub-v1")
                 dao.updateProgressAndStatus(taskId, DownloadStatus.DOWNLOADING,
-                    if (isChapterPackedNovel(task.sourceId)) maxOf(temp.length(), task.downloadedBytes) else temp.length(), total, null)
+                    if (isChapterPackedNovel(task.sourceId, task.downloadUrl)) maxOf(temp.length(), task.downloadedBytes) else temp.length(), total, null)
                 // Failed imports can be retried from the completed file without consuming another download.
                 val metadata = runCatching { JSONObject(resume.readText()) }.getOrNull()
                 val novelStore = NovelDownloadStore(context)
@@ -153,7 +167,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                         it.book.id == DownloadManager.originalBookId(task.id, task.sourceId)
                 }
                 val autoChapters = task.sourceId == "auto_novel" && novel?.chapterIds != null
-                val packed = format == "epub" && (isChapterPackedNovel(task.sourceId) || autoChapters)
+                val packed = format == "epub" && (isChapterPackedNovel(task.sourceId, task.downloadUrl) || autoChapters)
                 val prior = if (packed && novel?.chapterIds != null) {
                     db.bookDao().getBookBySourceResource(task.sourceId, novel.book.id)?.let { book ->
                         Uri.parse(book.filePath).path?.let { File(it) }?.takeIf {
@@ -192,6 +206,23 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                             }
                         }
                         when {
+                            unifiedJsNovel != null && (isUnifiedPackedUrl || task.sourceId != "auto_novel" || novel?.chapterIds != null) -> {
+                                val bookId = plan?.book?.id
+                                    ?: DownloadManager.originalBookId(task.id, task.sourceId).takeIf { it.isNotBlank() }
+                                    ?: Uri.parse(task.downloadUrl).pathSegments.lastOrNull()?.let(Uri::decode)
+                                    ?: error(tr("小说下载标识无效"))
+                                val illustrations = GuestNovelIllustrationTransport(publicClient)
+                                ChapterEpub.write(
+                                    unifiedJsNovel,
+                                    bookId,
+                                    task.downloadUrl,
+                                    temp,
+                                    plan,
+                                    progress,
+                                    fetch = { chapter -> unifiedJsNovel.getChapterContent(chapter).downloadValue().asNovelParts() },
+                                    illustration = illustrations::read,
+                                )
+                            }
                             autoChapters -> {
                                 val source = com.example.source.impl.AutoNovelSource(context)
                                 ChapterEpub.write(source, requireNotNull(plan).book.id, task.downloadUrl, temp, plan, progress,
@@ -497,7 +528,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         // Explicit cancel may have deleted the row; never recreate it.
         val latest = dao.getTaskById(taskId)
         if (latest != null && latest.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
-            val bytes = if (isChapterPackedNovel(latest.sourceId))
+            val bytes = if (isChapterPackedNovel(latest.sourceId, latest.downloadUrl))
                 maxOf(temp.length(), latest.downloadedBytes) else temp.length()
             val waitingForNetwork = android.os.Build.VERSION.SDK_INT >= 31 &&
                 stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY

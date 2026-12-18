@@ -190,7 +190,8 @@ internal object ImportedComicSources {
     private const val INSPECT = """((text) => {
       const tree = acorn.parse(text, {ecmaVersion: "latest"});
       const classes = tree.body.filter(node => node.type === "ClassDeclaration" &&
-          node.superClass?.type === "Identifier" && node.superClass.name === "ComicSource");
+          node.superClass?.type === "Identifier" &&
+          (node.superClass.name === "ComicSource" || node.superClass.name === "NovelSource"));
       const fields = {count: classes.length};
       if (classes.length !== 1) return JSON.stringify(fields);
       const source = classes[0];

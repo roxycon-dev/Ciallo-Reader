@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -246,6 +247,14 @@ private fun PeekDetails(
             ReaderMinuteClock(ink)
             Text(tr("电量") + " " + battery, color = ink, fontSize = DesignTokens.TypeMicro)
             Text(tr("全书") + " " + percent + "%", color = ink, fontSize = DesignTokens.TypeMicro)
+            if (length > 0) {
+                Text(
+                    formatChapterWordCount(length),
+                    color = ink,
+                    fontSize = DesignTokens.TypeMicro,
+                    style = TextStyle(fontFeatureSettings = READER_FIGURES),
+                )
+            }
             Text(tr("本章约剩") + " " + minutes + " " + tr("分钟"), color = ink, fontSize = DesignTokens.TypeMicro)
         }
     }) { children, constraints ->

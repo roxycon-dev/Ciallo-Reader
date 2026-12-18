@@ -165,6 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         com.example.source.sync.SourceCatalogRuntime.get(application).onAppOpened()
+        com.example.source.sync.UnifiedSourceRepoRuntime.get(application).onAppOpened()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -242,6 +243,7 @@ class MainActivity : ComponentActivity() {
             )
 
             val sourceCatalogSync = com.example.source.sync.SourceCatalogRuntime.get(application)
+            val unifiedRepoSync = com.example.source.sync.UnifiedSourceRepoRuntime.get(application)
 
             LaunchedEffect(libraryViewModel) { libraryViewModel.runSourceSmokeTest(intent) }
 
@@ -2141,8 +2143,11 @@ class MainActivity : ComponentActivity() {
 
                         paperComposable("source_management", navController, revealContent = true) {
                             com.example.ui.source.SourceManagementScreen(
-                                sourceCatalogSyncState = sourceCatalogSync.state.collectAsStateWithLifecycle().value,
-                                onSourceCatalogSyncNow = sourceCatalogSync::syncNow,
+                                sourceCatalogSyncState = unifiedRepoSync.state.collectAsStateWithLifecycle().value,
+                                onSourceCatalogSyncNow = {
+                                    sourceCatalogSync.syncNow()
+                                    unifiedRepoSync.syncNow()
+                                },
                                 viewModel = sourceViewModel,
                                 onBack = { navController.dismissPaperPage() },
                                 onOpenNodeManagement = { navController.openPaperPage("source_nodes") }

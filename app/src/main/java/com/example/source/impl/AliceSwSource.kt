@@ -92,6 +92,8 @@ class AliceSwSource internal constructor(
         supportOnlineText = true
     )
 
+    private val hasCustomClient: Boolean = client != null
+
     private val http: OkHttpClient = client ?: SharedHttpTransport.builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -113,12 +115,12 @@ class AliceSwSource internal constructor(
 
     private val resolvedBookIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private data class ReaderTicket(val base: String, val token: String, val expiresAt: Long)
+    internal data class ReaderTicket(val base: String, val token: String, val expiresAt: Long)
 
-    private val readerTicketMutex = Mutex()
+    private val instanceTicketMutex = Mutex()
 
     @Volatile
-    private var readerTicket: ReaderTicket? = null
+    private var instanceReaderTicket: ReaderTicket? = null
 
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> = result {
         val profile = rules()
@@ -246,21 +248,53 @@ class AliceSwSource internal constructor(
         return parseBookMetadata(raw, id, base.toHttpUrl()) to base
     }
 
-    /** Ordinary public request only. It never accesses or reuses the App's account store. */
+    private fun allowMirrorFailover(): Boolean {
+        if (!hasCustomClient) return true
+        val host = endpoints.currentBase()?.let { runCatching { it.toHttpUrl().host }.getOrNull() }
+        return host == null || host in AliceSwEndpoints.PRESET_HOSTS
+    }
+
+    /** Ordinary public request only. It never accesses or reuse the App's account store. */
     private suspend fun requestBookMetadata(id: String, directory: Boolean): Pair<JSONObject, String> {
-        val base = AliceSwOfficialMetadata.origin(endpoints.currentBase())
-        val baseUrl = base.toString().trimEnd('/')
-        val target = base.newBuilder().encodedPath("/api/v1/books/$id")
-            .apply { if (directory) addPathSegment("chapters") }.build()
-        val request = Request.Builder().url(target)
-            .header("User-Agent", USER_AGENT).header("Accept", "application/json")
-            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-            .header("Referer", "$baseUrl/")
-            .get().build()
-        val raw = publicBookMetadataHttp.newCall(request).executeCancellable().use { response ->
-            readBookMetadataResponse(response, target, id, base)
+        val canFailover = allowMirrorFailover()
+        if (canFailover && endpoints.currentBase() == null) {
+            endpoints.baseUrl()
         }
-        return parseBookMetadata(raw, id, base) to baseUrl
+        var lastError: Exception? = null
+        val maxAttempts = if (canFailover) 3 else 1
+        for (attempt in 0 until maxAttempts) {
+            val selected = if (attempt == 0) {
+                endpoints.currentBase() ?: endpoints.baseUrl(forceRefresh = false)
+            } else {
+                endpoints.baseUrl(forceRefresh = true)
+            }
+            val base = AliceSwOfficialMetadata.origin(selected)
+            val baseUrl = base.toString().trimEnd('/')
+            val target = base.newBuilder().encodedPath("/api/v1/books/$id")
+                .apply { if (directory) addPathSegment("chapters") }.build()
+            val request = Request.Builder().url(target)
+                .header("User-Agent", USER_AGENT).header("Accept", "application/json")
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .header("Referer", "$baseUrl/")
+                .get().build()
+            try {
+                val raw = publicBookMetadataHttp.newCall(request).executeCancellable().use { response ->
+                    readBookMetadataResponse(response, target, id, base)
+                }
+                return parseBookMetadata(raw, id, base) to baseUrl
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SourceException.BookNotFound) {
+                throw e
+            } catch (e: SourceException.ParseError) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt + 1 >= maxAttempts) throw e
+                endpoints.reportFailure(baseUrl)
+            }
+        }
+        throw requireNotNull(lastError)
     }
 
     private fun readBookMetadataResponse(response: okhttp3.Response, target: HttpUrl, id: String, base: HttpUrl): String {
@@ -290,35 +324,62 @@ class AliceSwSource internal constructor(
 
     override suspend fun getChapterText(chapterId: String): SourceResult<String> = result {
         val id = requireChapterId(chapterId)
-        for (attempt in 0..1) {
-            val base = baseUrlOrThrow()
-            val ticket = cachedReaderTicket(base)
+        val maxMirrorRounds = if (allowMirrorFailover()) 3 else 1
+        var lastError: Exception? = null
+        for (mirrorAttempt in 0 until maxMirrorRounds) {
+            val base = endpoints.baseUrl(forceRefresh = mirrorAttempt > 0)
+                ?: throw SourceException.NetworkError("爱丽丝书屋当前所有线路都无法连接，请稍后重试")
             try {
-                val raw = try {
-                    request("$base/api/v1/chapters/$id", base, extraHeaders = readerHeaders(ticket))
-                } catch (_: SourceException.BookNotFound) {
-                    null
+                // On production instances, proactively obtain a shared reader ticket once before
+                // fetching chapters so parallel EPUB downloads don't stampede 403s on cold start.
+                if (!hasCustomClient && cachedReaderTicket(base) == null) {
+                    requestReaderTicket(base, staleToken = null)
                 }
-                if (raw != null) {
-                    val json = try {
-                        JSONObject(raw)
-                    } catch (_: org.json.JSONException) {
-                        throw SourceException.ParseError(tr("爱丽丝书屋返回的章节格式无法识别。"))
+                for (attempt in 0..1) {
+                    val activeBase = if (attempt == 0) base else baseUrlOrThrow()
+                    val ticket = cachedReaderTicket(activeBase)
+                    try {
+                        val raw = try {
+                            request("$activeBase/api/v1/chapters/$id", activeBase, extraHeaders = readerHeaders(ticket))
+                        } catch (_: SourceException.BookNotFound) {
+                            null
+                        }
+                        if (raw != null) {
+                            val json = try {
+                                JSONObject(raw)
+                            } catch (_: org.json.JSONException) {
+                                throw SourceException.ParseError(tr("爱丽丝书屋返回的章节格式无法识别。"))
+                            }
+                            return@result AliceSwParser.chapterTextFromApi(json, ticket, rules())
+                        }
+                        // 接口不可用时退回服务端渲染正文页（/read/{chapter_no}）
+                        return@result AliceSwParser.chapterTextFromHtml(request("$activeBase/read/$id", activeBase))
+                    } catch (e: AliceSwReaderTicketRequired) {
+                        clearReaderTicket(activeBase, ticket)
+                        if (attempt == 1) {
+                            throw SourceException.NetworkError("爱丽丝书屋读者校验未通过，请稍后重试")
+                        }
+                        requestReaderTicket(activeBase, staleToken = ticket)
+                            ?: throw SourceException.ParseError("爱丽丝书屋当前线路不支持读者校验，请稍后重试")
                     }
-                    return@result AliceSwParser.chapterTextFromApi(json, ticket, rules())
                 }
-                // 接口不可用时退回服务端渲染正文页（/read/{chapter_no}）
-                return@result AliceSwParser.chapterTextFromHtml(request("$base/read/$id", base))
-            } catch (e: AliceSwReaderTicketRequired) {
-                readerTicket?.takeIf { it.token == ticket }?.let { readerTicket = null }
-                if (attempt == 1) {
-                    throw SourceException.ParseError("爱丽丝书屋读者校验未通过，请稍后重试")
-                }
-                requestReaderTicket(baseUrlOrThrow(), staleToken = ticket)
-                    ?: throw SourceException.ParseError("爱丽丝书屋当前线路不支持读者校验，请稍后重试")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SourceException.BookNotFound) {
+                throw e
+            } catch (e: SourceException.LoginError) {
+                throw e
+            } catch (e: SourceException.ParseError) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (mirrorAttempt + 1 >= maxMirrorRounds) throw e
+                clearReaderTicket(base, null)
+                endpoints.reportFailure(base)
+                kotlinx.coroutines.delay(400L * (mirrorAttempt + 1))
             }
         }
-        throw SourceException.ParseError("爱丽丝书屋正文加载失败，请稍后重试")
+        throw lastError ?: SourceException.ParseError("爱丽丝书屋正文加载失败，请稍后重试")
     }
 
     override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> =
@@ -657,8 +718,24 @@ class AliceSwSource internal constructor(
         return internal
     }
 
+    private fun currentReaderTicket(base: String): ReaderTicket? =
+        if (hasCustomClient) instanceReaderTicket else sharedTickets[base]
+
+    private fun saveReaderTicket(base: String, ticket: ReaderTicket) {
+        if (hasCustomClient) instanceReaderTicket = ticket else sharedTickets[base] = ticket
+    }
+
+    private fun clearReaderTicket(base: String, expectedToken: String?) {
+        if (hasCustomClient) {
+            if (expectedToken == null || instanceReaderTicket?.token == expectedToken) instanceReaderTicket = null
+        } else {
+            val existing = sharedTickets[base] ?: return
+            if (expectedToken == null || existing.token == expectedToken) sharedTickets.remove(base, existing)
+        }
+    }
+
     private fun cachedReaderTicket(base: String): String? {
-        val ticket = readerTicket ?: return null
+        val ticket = currentReaderTicket(base) ?: return null
         return ticket.token.takeIf {
             ticket.base == base && System.currentTimeMillis() < ticket.expiresAt - READER_TICKET_SKEW_MS
         }
@@ -673,9 +750,10 @@ class AliceSwSource internal constructor(
      * 先 POST /api/v1/reader/ticket 提交 {ts, nonce, sig}（sig 见 AliceSwParser.readerTicketProof），
      * 换回 token 后在章节请求带 X-Reader-Token + X-Reader-Shield: 1。旧线路 404 时返回 null。
      */
-    private suspend fun requestReaderTicket(base: String, staleToken: String?): String? =
-        readerTicketMutex.withLock {
-            val cached = readerTicket
+    private suspend fun requestReaderTicket(base: String, staleToken: String?): String? {
+        val lock = if (hasCustomClient) instanceTicketMutex else sharedTicketMutex
+        return lock.withLock {
+            val cached = currentReaderTicket(base)
             if (cached != null && cached.base == base && cached.token != staleToken &&
                 System.currentTimeMillis() < cached.expiresAt - READER_TICKET_SKEW_MS
             ) return@withLock cached.token
@@ -698,10 +776,10 @@ class AliceSwSource internal constructor(
                     val text = response.body?.byteStream()?.use { it.readImportBytes(256 * 1024) }
                         ?.toString(Charsets.UTF_8).orEmpty()
                     if (response.code == 404) return@withLock null
-                    if (response.code == 403) {
-                        throw SourceException.LoginError(
-                            SourceException.LoginFailureKind.NEEDS_VERIFICATION,
-                            "爱丽丝书屋读者校验被拒绝（HTTP 403），请稍后重试",
+                    if (response.code == 403 || response.code == 429 || response.code >= 500) {
+                        endpoints.reportFailure(base)
+                        throw SourceException.NetworkError(
+                            "爱丽丝书屋读者校验暂时受限（HTTP ${response.code}），请稍后重试"
                         )
                     }
                     if (!response.isSuccessful) {
@@ -715,7 +793,7 @@ class AliceSwSource internal constructor(
                     val expiresIn = data?.optLong("expires_in", 0L)?.takeIf { it > 0L }
                         ?: json?.optLong("expires_in", 0L)?.takeIf { it > 0L }
                         ?: 1200L
-                    readerTicket = ReaderTicket(base, token, System.currentTimeMillis() + expiresIn * 1000L)
+                    saveReaderTicket(base, ReaderTicket(base, token, System.currentTimeMillis() + expiresIn * 1000L))
                     token
                 }
             } catch (e: CancellationException) {
@@ -727,6 +805,7 @@ class AliceSwSource internal constructor(
                 throw SourceException.NetworkError("爱丽丝书屋读者票据请求失败，请稍后重试", e)
             }
         }
+    }
 
     private suspend fun <T> optionalApi(block: suspend () -> T): T? = try {
         block()
@@ -857,17 +936,18 @@ class AliceSwSource internal constructor(
                     ?.toString(Charsets.UTF_8).orEmpty()
                 val errCode = runCatching { JSONObject(errBody).optString("code") }.getOrNull().orEmpty()
                 if (errCode == "READER_TICKET_REQUIRED") throw AliceSwReaderTicketRequired()
+                if (allowMirrorFailover()) {
+                    endpoints.reportFailure(base)
+                    throw SourceException.NetworkError("爱丽丝书屋拒绝请求（HTTP 403），请稍后重试")
+                }
                 throw SourceException.LoginError(
                     SourceException.LoginFailureKind.NEEDS_VERIFICATION,
-                    "爱丽丝书屋拒绝请求（HTTP 403），请稍后重试",
+                    "爱丽丝书屋拒绝请求（HTTP 403），请在书源管理登录后重试"
                 )
             }
             if (response.code in setOf(407, 429, 451)) {
-                throw SourceException.LoginError(
-                    if (response.code == 429) SourceException.LoginFailureKind.RATE_LIMITED
-                    else SourceException.LoginFailureKind.NEEDS_VERIFICATION,
-                    "爱丽丝书屋拒绝请求（HTTP ${response.code}），请稍后重试",
-                )
+                endpoints.reportFailure(base)
+                throw SourceException.NetworkError("爱丽丝书屋拒绝请求（HTTP ${response.code}），请稍后重试")
             }
             if (chapter) {
                 AliceSwOfficialMetadata.status(response.code, response.header("cf-mitigated"))?.let {
@@ -947,6 +1027,12 @@ class AliceSwSource internal constructor(
 
         private const val READER_TICKET_SKEW_MS = 60_000L
         private val READER_TICKET_RANDOM = java.security.SecureRandom()
+        private val sharedTicketMutex = Mutex()
+        private val sharedTickets = java.util.concurrent.ConcurrentHashMap<String, ReaderTicket>()
+
+        internal fun clearSharedTicketCache() {
+            sharedTickets.clear()
+        }
 
         private fun randomNonceHex(): String {
             val bytes = ByteArray(8)

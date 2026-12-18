@@ -1142,6 +1142,8 @@ class ComicSource {
     static sources = {}
 }
 
+class NovelSource extends ComicSource {}
+
 /// A reference to dart object.
 /// The api can only be used in the comic.onImageLoad.modifyImage function
 class Image {

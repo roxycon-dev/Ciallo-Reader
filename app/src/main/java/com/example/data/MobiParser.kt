@@ -102,18 +102,15 @@ object MobiParser {
 
                 var coverUri: String? = null
                 parsed.coverBytes?.let { cover ->
-                    val bitmap = BitmapFactory.decodeByteArray(cover, 0, cover.size)
-                    if (bitmap != null) {
-                        try {
-                            val coverDir = File(context.filesDir, "mobi_covers")
-                            if (!coverDir.exists()) coverDir.mkdirs()
-                            val ext = detectImageExt(cover) ?: "jpg"
-                            val destCover = File(coverDir, "cover_${bookId}_${System.currentTimeMillis()}.$ext")
-                            destCover.writeBytes(cover)
-                            coverUri = destCover.absolutePath
-                        } catch (e: Exception) {
-                            Log.w(TAG, "[MobiParser] Failed to save cover", e)
-                        }
+                    try {
+                        val coverDir = File(context.filesDir, "mobi_covers")
+                        if (!coverDir.exists()) coverDir.mkdirs()
+                        val ext = detectImageExt(cover) ?: "jpg"
+                        val destCover = File(coverDir, "cover_${bookId}_${System.currentTimeMillis()}.$ext")
+                        destCover.writeBytes(cover)
+                        coverUri = destCover.absolutePath
+                    } catch (e: Exception) {
+                        Log.w(TAG, "[MobiParser] Failed to save cover", e)
                     }
                 }
 
@@ -142,6 +139,7 @@ object MobiParser {
 
     private class MobiHeader(
         val recordIndex: Int,
+        val isKf8: Boolean,
         val compression: Int,
         val textLength: Long,
         val recordCount: Int,
@@ -183,12 +181,13 @@ object MobiParser {
         val count = file.readUnsignedShort()
         val tableEnd = 78L + count * 8L
         if (count == 0 || tableEnd > file.length()) return null
+        // Equal offsets represent empty records. Keep their indices across KF8 boundaries.
         val offsets = LongArray(count + 1)
         for (i in 0 until count) {
             checkActive()
             val offset = file.readInt().toLong() and 0xffffffffL
             file.skipBytes(4)
-            if (offset < tableEnd || offset >= file.length() || (i > 0 && offset <= offsets[i - 1])) return null
+            if (offset < tableEnd || offset > file.length() || (i > 0 && offset < offsets[i - 1])) return null
             offsets[i] = offset
         }
         offsets[count] = file.length()
@@ -227,15 +226,15 @@ object MobiParser {
     internal fun parseMobi(bytes: ByteArray, forDictionary: Boolean = false): ParsedMobi? {
         if (bytes.size < 80) return null
         val recordCount = readU16(bytes, 76)
-        if (recordCount <= 0 || recordCount > 100_000) return null
+        if (recordCount <= 0 || 78 + recordCount * 8 > bytes.size) return null
 
         val records = ArrayList<ByteArray>(recordCount)
         for (i in 0 until recordCount) {
             val off = readU32(bytes, 78 + i * 8)
-            if (off > bytes.size) break
+            if (off < 78 + recordCount * 8 || off > bytes.size) return null
             val end = if (i + 1 < recordCount) readU32(bytes, 78 + (i + 1) * 8) else bytes.size.toLong()
-            val endInt = minOf(end, bytes.size.toLong()).toInt()
-            if (off.toInt() >= endInt) break
+            if (end < off || end > bytes.size) return null
+            val endInt = end.toInt()
             records.add(bytes.copyOfRange(off.toInt(), endInt))
         }
         return parseRecords(records, forDictionary)
@@ -304,11 +303,18 @@ object MobiParser {
             )
         }
 
-        val html = decodeMobiText(decompressed, active.textEncoding)
-        val cover = extractCover(records, active, startRecord)
+        // A hybrid book shares the image table in the MOBI7 section. The KF8
+        // section can contain additional flows (CSS) after the declared text.
+        val resources = if (boundaryIndex >= 0 && firstHeader.firstImageIndex in 1 until boundaryIndex)
+            firstHeader else active
+        val body = if (!forDictionary && active.isKf8 && active.textLength in 1L until decompressed.size.toLong()) {
+            decompressed.copyOf(active.textLength.toInt())
+        } else decompressed
+        val html = decodeMobiText(body, active.textEncoding)
+        val cover = extractCover(records, resources, resources.recordIndex + 1)
         val orth = if (forDictionary) readU32(records[active.recordIndex], 40).takeIf { it < records.size }
             ?.toInt()?.plus(active.recordIndex) ?: -1 else -1
-        return ParsedMobi(title, author, 0, html, cover, null, records, active.firstImageIndex,
+        return ParsedMobi(title, author, 0, html, cover, null, records, resources.firstImageIndex,
             decompressed.takeIf { forDictionary }, active.textEncoding, orth)
     }
 
@@ -333,10 +339,12 @@ object MobiParser {
 
         var firstContentRecordIndex = 1
         var lastContentRecordIndex = -1
-        if (headerLength >= 194 && record.size >= 196) {
+        // KF8 stores the FDST index here, not MOBI7 content boundaries.
+        val isKf8 = readU32(record, 36) == 8L
+        if (!isKf8 && headerLength >= 194 && record.size >= 196) {
             firstContentRecordIndex = readU16(record, 192)
         }
-        if (headerLength >= 196 && record.size >= 198) {
+        if (!isKf8 && headerLength >= 196 && record.size >= 198) {
             lastContentRecordIndex = readU16(record, 194)
         }
 
@@ -364,6 +372,7 @@ object MobiParser {
         val exth = parseExth(record, headerLength, exthFlags)
         return MobiHeader(
             recordIndex = recordIndex,
+            isKf8 = isKf8,
             compression = compression,
             textLength = textLength,
             recordCount = recordCount,
@@ -805,11 +814,15 @@ object MobiParser {
 
     private fun normalizeImage(bytes: ByteArray): ByteArray? {
         if (bytes.isEmpty()) return null
-        if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) != null) return bytes
-        val candidates = ArrayList<ByteArray>()
+        fun valid(data: ByteArray): Boolean {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            return bounds.outWidth > 0 && bounds.outHeight > 0
+        }
+        if (valid(bytes)) return bytes
         if (bytes.size > 6) {
             val tail = bytes.copyOfRange(6, bytes.size)
-            if (BitmapFactory.decodeByteArray(tail, 0, tail.size) != null) candidates.add(tail)
+            if (valid(tail)) return tail
         }
         for (marker in listOf(
             byteArrayOf(0xFF.toByte(), 0xD8.toByte()),
@@ -819,10 +832,10 @@ object MobiParser {
             val idx = indexOfBytes(bytes, marker) ?: continue
             if (idx > 0) {
                 val sub = bytes.copyOfRange(idx, bytes.size)
-                if (BitmapFactory.decodeByteArray(sub, 0, sub.size) != null) candidates.add(sub)
+                if (valid(sub)) return sub
             }
         }
-        return candidates.firstOrNull()
+        return null
     }
 
     private fun indexOfBytes(data: ByteArray, pattern: ByteArray): Int? {
@@ -854,16 +867,17 @@ object MobiParser {
     // ------------------------------------------------------------------
 
     private val pageBreakRegex = Regex(
-        """(?i)<(?:mbp:pagebreak|pagebreak|hr)[^>]*>"""
+        """(?i)<(?:mbp:pagebreak|pagebreak|hr|html\b)[^>]*>"""
     )
     private val headingRegex = Regex(
         """(?is)<(h[1-6])([^>]*)>(.*?)</\1>"""
     )
 
-    /**
-     * 把正文 HTML 里的 <img recindex="N"> 替换为落盘图片占位符 [IMG:路径|宽|高]。
-     * 图片记录定位：records[firstImageIndex + N]（带多个候选回退，与封面提取同源）。
-     */
+    // MOBI7 recindex is decimal, KF8 kindle:embed is base 32. Both start at 1.
+    private val imageTag = Regex(
+        """(?i)<img\b[^>]*?\s(?:recindex\s*=\s*["']?(\d+)|src\s*=\s*["']?kindle:embed:([0-9a-v]+)\b)[^>]*>"""
+    )
+
     private fun embedMobiImages(
         html: String,
         records: List<ByteArray>,
@@ -871,36 +885,27 @@ object MobiParser {
         bookId: Int,
         context: Context
     ): String {
-        if (!html.contains("recindex", ignoreCase = true)) return html
+        if (!html.contains("<img", ignoreCase = true)) return html
         val imageDir = File(context.filesDir, "mobi_images/$bookId")
-        if (!imageDir.exists()) imageDir.mkdirs()
-
-        val imgRegex = Regex("""<img[^>]*recindex="?(\d+)"?[^>]*>""", setOf(RegexOption.IGNORE_CASE))
-        var seq = 0
-        return imgRegex.replace(html) { m ->
-            val rec = m.groupValues[1].toIntOrNull() ?: return@replace m.value
-            val candidates = listOf(
-                firstImageIndex + rec,
-                firstImageIndex + rec - 1,
-                startRecordFallback(rec, records.size),
-                rec
-            ).filter { it in records.indices }.distinct()
-            val bytes = candidates.mapNotNull { idx ->
-                imageRecord(records, idx)?.takeIf { looksLikeImage(it) }
-            }.firstOrNull() ?: return@replace m.value
+        imageDir.mkdirs()
+        val saved = mutableMapOf<Int, String>()
+        return imageTag.replace(html) { m ->
+            val rec = m.groupValues[1].toIntOrNull() ?: m.groupValues[2].toIntOrNull(32)
+                ?: return@replace m.value
+            if (rec !in 1..records.size) return@replace m.value
+            saved[rec]?.let { return@replace it }
+            val index = if (firstImageIndex in records.indices && firstImageIndex > 0)
+                firstImageIndex + rec - 1 else rec
+            val bytes = imageRecord(records, index)?.takeIf(::looksLikeImage) ?: return@replace m.value
             val normalized = normalizeImage(bytes) ?: return@replace m.value
-
-            seq++
             val ext = detectImageExt(normalized) ?: "jpg"
             val f = File(imageDir, "img_${rec}.$ext")
             f.writeBytes(normalized)
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, opts)
-            "[IMG:${f.absolutePath}|${opts.outWidth.coerceAtLeast(1)}|${opts.outHeight.coerceAtLeast(1)}]"
+            "[IMG:${f.absolutePath}|${opts.outWidth.coerceAtLeast(1)}|${opts.outHeight.coerceAtLeast(1)}]".also { saved[rec] = it }
         }
     }
-
-    private fun startRecordFallback(rec: Int, size: Int): Int = -1
 
     internal fun splitHtmlIntoChapters(html: String, bookId: Int): List<Chapter> {
         if (html.isBlank()) return emptyList()
@@ -908,7 +913,13 @@ object MobiParser {
         // 1. 按 pagebreak / hr 粗切
         val sections = ArrayList<String>()
         var pos = 0
+        var seenDocument = false
         for (m in pageBreakRegex.findAll(html)) {
+            // KF8 can concatenate one HTML document per page.
+            if (m.value.startsWith("<html", ignoreCase = true) && !seenDocument) {
+                seenDocument = true
+                continue
+            }
             sections.add(html.substring(pos, m.range.first))
             pos = m.range.last + 1
         }

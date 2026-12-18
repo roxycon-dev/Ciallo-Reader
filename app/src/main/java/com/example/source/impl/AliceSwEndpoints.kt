@@ -171,15 +171,15 @@ class AliceSwEndpoints(
     }.getOrNull()?.lowercase()
 
     companion object {
-        /** 站点自报的线路，按 2026-11-28 实测可达性排序；全部不可用时才会去发布页找新域名。 */
+        /** 站点自报的线路，按实测 API 可达性与稳定性排序；全部不可用时才会去发布页找新域名。 */
         val PRESET_HOSTS = listOf(
-            "alicesw1.homes",   // 官方发布 txt 的「大陆备用地址」，实测 200
+            "alicesw4.homes",   // 实测稳定 200（API + 票据 + 正文）
+            "alicesw5.homes",   // 实测稳定 200
             "alicesw2.homes",   // 实测 200
-            "alicesw4.homes",   // 实测 200
-            "alicesw5.homes",   // 站点页脚自曝的新线路，实测 200
-            "alicesw6.homes",   // 站点页脚自曝的新线路，实测 200
-            "www.alicesw.tw",   // 站点首页披露的台湾线路，实测 200
-            "www.alicesw.com"   // 官方「海外永久地址」，本机超时但保留给墙外/代理网络
+            "alicesw6.homes",   // 实测 200
+            "www.alicesw.tw",   // 台湾线路，实测 200
+            "alicesw1.homes",   // 大陆备用地址，部分节点偶发 403，降级备选
+            "www.alicesw.com"   // 官方海外永久地址，保留给墙外/代理网络
         )
 
         /** 发布页与跳转页：只用来发现域名，不参与选路。 */
@@ -200,5 +200,9 @@ class AliceSwEndpoints(
         private const val PROBE_ROUND_MS = 12_000L
 
         private val failedUntil = ConcurrentHashMap<String, Long>()
+
+        internal fun clearFailedHostsForTests() {
+            failedUntil.clear()
+        }
     }
 }

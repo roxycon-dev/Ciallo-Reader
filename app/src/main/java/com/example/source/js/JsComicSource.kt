@@ -111,6 +111,8 @@ internal fun jsSourceFailure(raw: String, sourceKey: String?, isDiscoverFeed: Bo
         SourceException.NetworkError(message) else SourceException.ParseError(message)
 }
 
+enum class JsSourceKind { COMIC, NOVEL, EBOOK }
+
 class JsComicSource(
     private val context: Context,
     val sourceKey: String,
@@ -125,11 +127,18 @@ class JsComicSource(
     private val apkOwnsAiManhuaSearch: Boolean = false,
     private val apkOwnsManagedProfile: Boolean = false,
     private val catalogDefaultsEligible: Boolean = false,
-) : ComicSource {
+    private val explicitId: String? = null,
+    val sourceKind: JsSourceKind = JsSourceKind.COMIC,
+    val supportsWholeBookEpub: Boolean = false,
+    val supportsChapterInlineArtwork: Boolean = false,
+    private val repoManaged: Boolean = false,
+    private val supportDownloadOverride: Boolean = true,
+) : ComicSource, UpdatableNovelSource {
 
     private fun sourceFailure(raw: String, isDiscoverFeed: Boolean = false) =
         jsSourceFailure(raw, sourceKey, isDiscoverFeed)
-    override val id: String get() = "js_$sourceKey"
+    override val id: String get() = explicitId ?: "js_$sourceKey"
+    override val supportsInlineArtwork: Boolean get() = supportsChapterInlineArtwork
     val isUserImported: Boolean get() = importedClassName != null
     // A confirmed replacement or rollback can carry a different script at the same displayed version.
     internal val downloadPageCacheRevision: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -142,8 +151,8 @@ class JsComicSource(
     override suspend fun getDiscoverMetadata(bookId: String): SourceResult<SearchBook> = withContext(Dispatchers.IO) {
         if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
         try {
-            val call = "typeof src.discoverMetadata === 'function' ? src.discoverMetadata(${q(bookId)}) : src.comic?.loadInfo(${q(bookId)})"
-            val detailCall = if (sourceKey == "mxs" && !isUserImported) {
+            val call = "typeof src.discoverMetadata === 'function' ? src.discoverMetadata(${q(bookId)}) : (src.comic?.loadInfo || src.novel?.loadInfo)?.call(src, ${q(bookId)})"
+            val detailCall = if (sourceKey == "mxs" && !isUserImported && !repoManaged) {
                 ManagedMxsCanonicalDetail.bind(syncMxsDetailRules(), call, script, "src.comic.loadInfo.call(src, ${q(bookId)})")
             } else call
             val result = callJsWithRetry(detailCall)
@@ -268,8 +277,10 @@ class JsComicSource(
     }
     override val capabilities: SourceCapabilities = SourceCapabilities(
         supportSearch = importedSearch,
-        supportDownload = true,
-        supportComic = true,
+        supportDownload = supportDownloadOverride,
+        supportComic = sourceKind == JsSourceKind.COMIC,
+        supportOnlineText = sourceKind == JsSourceKind.NOVEL,
+        supportEbook = sourceKind == JsSourceKind.EBOOK,
         searchRequiresLogin = loginRequired && sourceKey !in setOf("ikmmh", "vomic"),
         downloadRequiresLogin = loginRequired && sourceKey != "ikmmh"
     )
@@ -349,14 +360,14 @@ class JsComicSource(
         }
     }
 
-    private fun payloadRules() = if (isUserImported) null else
+    private fun payloadRules() = if (isUserImported || repoManaged) null else
         com.example.source.sync.ManagedSourceCatalogRegistry.current()?.comicPayload(id)
     private var payloadSnapshot: com.example.source.sync.ComicPayloadRules? = null
     private var managedComicSnapshot: Map<String, String> = emptyMap()
     private var lastMxsDetailRules = ManagedMxsCanonicalDetail.Selection()
 
     private fun syncMxsDetailRules(): ManagedMxsCanonicalDetail.Selection {
-        if (sourceKey != "mxs" || isUserImported) return ManagedMxsCanonicalDetail.Selection()
+        if (sourceKey != "mxs" || isUserImported || repoManaged) return ManagedMxsCanonicalDetail.Selection()
         val next = ManagedMxsCanonicalDetail.active(id)
         synchronized(chapterCacheMonitor) {
             if (next != lastMxsDetailRules) {
@@ -376,7 +387,7 @@ class JsComicSource(
                 invalidateChapterCache()
             }
         }
-        if (!apkOwnsManagedProfile || isUserImported)
+        if (!apkOwnsManagedProfile || isUserImported || repoManaged)
             return com.example.source.sync.BundledComicRuleSnapshot(emptyMap(), false)
         val invocation = com.example.source.sync.ManagedSourceCatalogRegistry.bundledComicRuleSnapshot(id)
         val fields = invocation.fields
@@ -535,19 +546,7 @@ class JsComicSource(
                     val id = JsSourcePayload.string(c, "id")
                     val title = JsSourcePayload.string(c, mapping?.get("searchTitle") ?: "title")
                     if (id.isBlank() || title.isBlank()) return@mapNotNull null
-                    val metadata = JsComicMetadata.book(c, this@JsComicSource.id, id)
-                    SearchBook(
-                        id = id,
-                        sourceId = this@JsComicSource.id,
-                        title = title,
-                        author = metadata.author,
-                        cover = coverUrl(c.optString("cover"), obj.optBoolean("_cialloProtectMedia")),
-                        description = c.optString("description", "").ifBlank { null },
-                        language = c.optString("language", "").ifBlank { null },
-                        comicId = metadata.comicId,
-                        format = "漫画",
-                        comicInfo = metadata.comicInfo,
-                    )
+                    buildSearchBook(c, id, titleOverride = title, managed = obj.optBoolean("_cialloProtectMedia"))
                 }
                 // 号码牌直达：搜索结果为空且关键词是纯数字号牌时，按 ID 直接加载详情
                 if (comics.length() > 0 && books.isEmpty()) throw SourceException.ParseError(tr("源站搜索条目缺少作品编号或标题，请更新书源后重试"))
@@ -626,8 +625,8 @@ class JsComicSource(
         withContext(Dispatchers.IO) {
             try {
                 val detailEpoch = synchronized(chapterCacheMonitor) { chapterCacheEpoch }
-                val call = "src.comic.loadInfo.call(src, ${q(bookId)})"
-                val detailCall = if (sourceKey == "mxs" && !isUserImported) ManagedMxsCanonicalDetail.bind(mxsDetailRules, call, script) else call
+                val call = "((src.comic?.loadInfo || src.novel?.loadInfo).call(src, ${q(bookId)}))"
+                val detailCall = if (sourceKey == "mxs" && !isUserImported && !repoManaged) ManagedMxsCanonicalDetail.bind(mxsDetailRules, call, script) else call
                 val obj = callJsWithRetry(detailCall)
                     ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
                 if (!obj.optBoolean("ok")) {
@@ -671,7 +670,9 @@ class JsComicSource(
                         while (detailCache.size > 8) detailCache.remove(detailCache.keys.first())
                     }
                 }
-                if (list.isEmpty() && (mapping?.episodic ?: JsSourcePayload.requiresCatalogue(sourceKey))) {
+                if (list.isEmpty() && sourceKind == JsSourceKind.NOVEL) {
+                    SourceResult.Success(emptyList())
+                } else if (list.isEmpty() && (mapping?.episodic ?: JsSourcePayload.requiresCatalogue(sourceKey))) {
                     SourceResult.Error(SourceException.ParseError(tr("源站当前未提供这部作品的在线章节")))
                 } else if (list.isEmpty()) {
                     SourceResult.Success(
@@ -924,9 +925,153 @@ class JsComicSource(
         else SourceResult.Error(SourceException.ParseError(tr("源站未返回作品详情")))
     }
 
-    override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> {
-        return SourceResult.Error(SourceException.ParseError(tr("JS 漫画源请通过章节下载")))
+    override suspend fun getChapterText(chapterId: String): SourceResult<String> =
+        when (val content = getChapterContent(chapterId)) {
+            is SourceResult.Success -> SourceResult.Success(content.data.text)
+            is SourceResult.Error -> content
+        }
+
+    override suspend fun getChapterContent(chapterId: String): SourceResult<NovelChapterContent> =
+        withContext(Dispatchers.IO) {
+            if (sourceKind != JsSourceKind.NOVEL) {
+                return@withContext SourceResult.Error(SourceException.ParseError(tr("该书源不支持文字章节")))
+            }
+            if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
+            val pair = splitChapterId(chapterId)
+                ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("无效章节 ID")))
+            try {
+                val call = """
+                    (() => {
+                        const b = ${q(pair.first)}, c = ${q(pair.second)};
+                        const fn = src.novel?.loadChapter || src.comic?.loadChapter || src.comic?.loadEp;
+                        if (typeof fn !== 'function') throw new Error('该小说源未实现 loadChapter');
+                        return fn.call(src, b, c);
+                    })()
+                """.trimIndent()
+                val obj = callJsWithRetry(call)
+                    ?: return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 源无响应")))
+                if (!obj.optBoolean("ok")) {
+                    val err = obj.optString("error", "JS 执行失败")
+                    return@withContext SourceResult.Error(sourceFailure(err))
+                }
+                val rawData = obj.opt("data")
+                when (rawData) {
+                    is String -> {
+                        val cleaned = rawData.replace("\r\n", "\n").trim()
+                        if (cleaned.isBlank()) {
+                            SourceResult.Error(SourceException.ParseError(tr("章节正文为空")))
+                        } else {
+                            SourceResult.Success(NovelChapterContent(cleaned))
+                        }
+                    }
+                    is JSONObject -> {
+                        val blocksArray = rawData.optJSONArray("blocks")
+                        val blocks = mutableListOf<NovelChapterBlock>()
+                        if (blocksArray != null) {
+                            for (i in 0 until blocksArray.length()) {
+                                val item = blocksArray.optJSONObject(i) ?: continue
+                                val blockText = item.optString("text").trim()
+                                val imageUrl = item.optString("imageUrl").trim().ifBlank { null }
+                                val isHeading = item.optBoolean("isHeading", false)
+                                val headersObj = item.optJSONObject("headers")
+                                val headers = if (headersObj != null) {
+                                    headersObj.keys().asSequence().associateWith { k -> headersObj.optString(k) }
+                                } else emptyMap()
+                                if (blockText.isNotEmpty() || imageUrl != null) {
+                                    blocks += NovelChapterBlock(
+                                        text = blockText,
+                                        imageUrl = imageUrl,
+                                        isHeading = isHeading,
+                                        headers = headers,
+                                    )
+                                }
+                            }
+                        }
+                        val rawText = rawData.optString("text").replace("\r\n", "\n").trim()
+                        val joinedText = if (rawText.isNotBlank()) rawText else blocks
+                            .mapNotNull { b -> b.text.takeIf { it.isNotBlank() } }
+                            .joinToString("\n\n")
+                        if (joinedText.isBlank() && blocks.isEmpty()) {
+                            SourceResult.Error(SourceException.ParseError(tr("章节正文为空")))
+                        } else if (blocks.isNotEmpty()) {
+                            SourceResult.Success(NovelChapterContent(joinedText, blocks))
+                        } else {
+                            SourceResult.Success(NovelChapterContent(joinedText))
+                        }
+                    }
+                    else -> SourceResult.Error(SourceException.ParseError(tr("章节正文格式无效")))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("JsComic[$sourceKey]", "chapter text failed", e)
+                SourceResult.Error(if (e is SourceException) e else SourceException.Unknown("JS 小说章节加载失败: ${e.message}", e))
+            }
+        }
+
+    override suspend fun refreshNovelDetail(bookId: String): SourceResult<SearchBook> {
+        synchronized(chapterCacheMonitor) {
+            chapterCache.remove(bookId)
+            detailCache.remove(bookId)
+        }
+        return getDetail(bookId)
     }
+
+    override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> =
+        getDownloadInfo(bookId, null)
+
+    override suspend fun getDownloadInfo(bookId: String, preferredFormat: String?): SourceResult<DownloadInfo> =
+        withContext(Dispatchers.IO) {
+            if (sourceKind == JsSourceKind.COMIC) {
+                return@withContext SourceResult.Error(SourceException.ParseError(tr("JS 漫画源请通过章节下载")))
+            }
+            if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
+            try {
+                val fmtExpr = preferredFormat?.let(::q) ?: "null"
+                val dlObj = callJsWithRetry(
+                    """
+                    (() => {
+                        const fn = src.novel?.loadDownload || src.comic?.loadDownload;
+                        return typeof fn === 'function' ? fn.call(src, ${q(bookId)}, $fmtExpr) : null;
+                    })()
+                    """.trimIndent()
+                )
+                val dlData = dlObj?.takeIf { it.optBoolean("ok") }?.optJSONObject("data")
+                val directUrl = dlData?.optString("url").orEmpty().trim()
+                if (directUrl.isNotBlank()) {
+                    val format = dlData!!.optString("format").ifBlank { preferredFormat ?: "epub" }
+                    val fileName = dlData.optString("fileName").ifBlank { "${sanitizeJsFileName(bookId)}.$format" }
+                    val size = if (dlData.has("size") && !dlData.isNull("size")) dlData.optLong("size") else null
+                    val headersObj = dlData.optJSONObject("headers")
+                    val headers = headersObj?.keys()?.asSequence()?.associateWith { k -> headersObj.optString(k) }.orEmpty()
+                    val referer = dlData.optString("referer").ifBlank { null }
+                    return@withContext SourceResult.Success(DownloadInfo(directUrl, fileName, format, size, headers, referer))
+                }
+                if (dlObj != null && !dlObj.optBoolean("ok")) {
+                    return@withContext SourceResult.Error(sourceFailure(dlObj.optString("error", "获取下载链接失败")))
+                }
+                if (!supportsWholeBookEpub) {
+                    return@withContext SourceResult.Error(SourceException.ParseError(tr("当前书源未提供整本下载")))
+                }
+                val title = when (val detail = getDetail(bookId)) {
+                    is SourceResult.Success -> detail.data.title.ifBlank { bookId }
+                    is SourceResult.Error -> return@withContext detail
+                }
+                val safeTitle = sanitizeJsFileName(title).ifBlank { sanitizeJsFileName(bookId) }.ifBlank { "book" }
+                val virtualUrl = "https://ciallo.local/unified-epub/${android.net.Uri.encode(id)}/${android.net.Uri.encode(bookId)}#ciallo-unified-epub-v1"
+                SourceResult.Success(
+                    DownloadInfo(
+                        url = virtualUrl,
+                        fileName = "$safeTitle.epub",
+                        format = "epub",
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SourceResult.Error(if (e is SourceException) e else SourceException.Unknown("获取下载信息失败: ${e.message}", e))
+            }
+        }
 
     override suspend fun login(credential: LoginCredential): SourceResult<Boolean> =
         withContext(Dispatchers.IO) {
@@ -1067,10 +1212,72 @@ class JsComicSource(
         else -> raw.ifBlank { null }
     }
 
-    private fun sourceBook(data: JSONObject, bookId: String, managed: Boolean = false): SearchBook =
-        JsComicMetadata.book(data, id, bookId).let {
-            if (isUserImported || managed) it.copy(cover = coverUrl(it.cover.orEmpty(), managed)) else it
+    private fun buildSearchBook(
+        data: JSONObject,
+        bookId: String,
+        titleOverride: String? = null,
+        managed: Boolean = false,
+    ): SearchBook {
+        if (sourceKind == JsSourceKind.NOVEL) {
+            val title = titleOverride?.takeIf { it.isNotBlank() } ?: data.optString("title").trim()
+            val author = data.optStringOrJoin("author").ifBlank { extractAuthorFromTags(data.optJSONArray("tags")) }
+            val desc = data.optString("description").ifBlank { null }
+            val tagsList = mutableListOf<String>()
+            data.optJSONArray("tags")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotBlank() }?.let(tagsList::add)
+                }
+            }
+            val chaptersArr = data.optJSONArray("chapters")
+            val chapterCount = when {
+                data.has("chapterCount") && !data.isNull("chapterCount") -> data.optInt("chapterCount").takeIf { it > 0 }
+                chaptersArr != null && chaptersArr.length() > 0 -> chaptersArr.length()
+                else -> null
+            }
+            val novelInfo = NovelInfo(
+                synopsis = data.optString("synopsis").ifBlank { desc },
+                originalTitle = data.optString("originalTitle").ifBlank { null },
+                status = data.optString("status").ifBlank { null },
+                category = data.optString("category").ifBlank { null },
+                latestChapter = data.optString("latestChapter").ifBlank { null },
+                updatedAt = data.optString("updatedAt").ifBlank { data.optString("updateTime").ifBlank { null } },
+                chapterCount = chapterCount,
+                volumeCount = data.optInt("volumeCount").takeIf { data.has("volumeCount") && it > 0 },
+                wordCount = data.optString("wordCount").ifBlank { null },
+                publisher = data.optString("publisher").ifBlank { null },
+                tags = tagsList.distinct(),
+                translation = data.optString("translation").ifBlank { null },
+                notice = data.optString("notice").ifBlank { null },
+            )
+            return SearchBook(
+                id = bookId,
+                sourceId = id,
+                title = title,
+                author = author,
+                cover = coverUrl(data.optString("cover"), managed),
+                description = desc,
+                format = data.optString("format").ifBlank { "epub" },
+                language = data.optString("language").ifBlank { null },
+                downloadUrl = data.optString("downloadUrl").ifBlank { null },
+                novelInfo = novelInfo,
+            )
         }
+        return JsComicMetadata.book(data, id, bookId).let { base ->
+            val finalTitle = titleOverride?.takeIf { it.isNotBlank() } ?: base.title
+            base.copy(
+                title = finalTitle,
+                cover = if (isUserImported || managed || titleOverride != null) {
+                    coverUrl(data.optString("cover").ifBlank { base.cover.orEmpty() }, managed)
+                } else base.cover,
+            )
+        }
+    }
+
+    private fun sanitizeJsFileName(raw: String): String =
+        raw.replace(Regex("[\\\\/:*?\"<>|\\r\\n]+"), "_").trim().take(80)
+
+    private fun sourceBook(data: JSONObject, bookId: String, managed: Boolean = false): SearchBook =
+        buildSearchBook(data, bookId, managed = managed)
 
     private fun mediaHeaders(url: String, headers: Map<String, String>): Map<String, String> {
         if (!isUserImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey))
