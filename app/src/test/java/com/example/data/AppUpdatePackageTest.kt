@@ -24,7 +24,10 @@ class AppUpdatePackageTest {
     private lateinit var context: Context
     private lateinit var store: AppUpdateStore
     private val asset = UpdateApkAsset("Ciallo-Reader-v1.2.4.apk", "$UPDATE_REPOSITORY/releases/download/v1.2.4/Ciallo-Reader-v1.2.4.apk")
-    private val release = UpdateRelease("v1.2.4", "$UPDATE_REPOSITORY/releases/tag/v1.2.4", "Changes", asset)
+    private fun sha256Of(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    private val release = UpdateRelease("v1.2.4", "$UPDATE_REPOSITORY/releases/tag/v1.2.4", "Changes",
+        asset.copy(sha256 = sha256Of("test APK")))
 
     @Before fun setup() {
         context = ApplicationProvider.getApplicationContext()
@@ -120,13 +123,27 @@ class AppUpdatePackageTest {
 
     @Test fun invalidArchiveAndChecksumNeverPassVerification() {
         val file = store.newTransferFile().apply { writeText("not an APK") }
-        try { UpdateApkVerifier(context).verify(file, release); fail("Archive should fail") }
+        try {
+            UpdateApkVerifier(context).verify(file, release.copy(apk = asset.copy(sha256 = sha256Of("not an APK"))))
+            fail("Archive should fail")
+        }
         catch (_: IllegalStateException) { }
         fixture(file)
         try {
             UpdateApkVerifier(context).verify(file, release.copy(apk = asset.copy(sha256 = "0".repeat(64))))
             fail("Checksum should fail")
         } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun missingOfficialChecksumNeverPassesVerification() {
+        val file = store.newTransferFile().apply { writeText("test APK") }
+        fixture(file)
+        for (apk in listOf(asset, asset.copy(sha256 = "not-a-sha256"))) {
+            try {
+                UpdateApkVerifier(context).verify(file, release.copy(apk = apk))
+                fail("Missing or malformed official digest must fail")
+            } catch (_: IllegalArgumentException) { }
+        }
     }
 
     @Test fun recordsCanBeRestoredAfterProcessDeath() {

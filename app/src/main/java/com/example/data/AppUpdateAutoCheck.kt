@@ -19,10 +19,13 @@ internal const val UPDATE_MIRROR_HOST = "gh-proxy.com"
 
 /** Exact mirror URL for an official asset; null when it cannot be verified end to end. */
 internal fun mirrorDownloadUrl(tag: String, asset: UpdateApkAsset): String? {
-    if (asset.sha256?.matches(Regex("[0-9a-f]{64}")) != true) return null
+    if (!asset.hasVerifiableSha256()) return null
     if (!officialUpdateAsset(tag, asset.name, asset.url)) return null
     return UPDATE_MIRROR_PREFIX + asset.url
 }
+
+internal fun UpdateApkAsset.hasVerifiableSha256(): Boolean =
+    sha256?.matches(Regex("[0-9a-f]{64}")) == true
 
 /** Browser downloads always use the official same-repository URL, never the mirror. */
 internal fun officialDownloadUrl(tag: String, asset: UpdateApkAsset): String? =

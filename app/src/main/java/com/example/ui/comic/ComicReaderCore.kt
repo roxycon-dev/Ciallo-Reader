@@ -2315,16 +2315,24 @@ internal fun SinglePageContent(
         }
         // A cover, odd tail or manually isolated page gets the first reading
         // pane only when the physical hinge actually crosses this viewport.
+        val rtl = config.direction == ComicDirection.RTL
         val foldedPage = fold.gutter?.let { gap ->
-            val rtl = config.direction == ComicDirection.RTL
             comicBookRects(intrinsic, null, container, config, density.density, gap)
                 ?.let { if (rtl) it.right else it.left }
         }
+        // 双页模式的单槽 spread（首页单独显示 / 奇数尾页 / 未拆宽页）按书籍奇偶落位：
+        // LTR 奇数页在右、偶数页在左；RTL 奇数页在左、偶数页在右。
+        val doublePage = if (config.mode == ComicMode.DOUBLE && intrinsic != Size.Zero) {
+            comicBookRects(intrinsic, null, container, config, density.density, fold.gutter)?.let {
+                if (singleSlotOnRight(slot.rawIndex, rtl)) it.right else it.left
+            }
+        } else null
+        val sidePage = doublePage ?: foldedPage
         androidx.compose.runtime.SideEffect {
-            if (intrinsic != Size.Zero) zoomState.contentSize = foldedPage?.size ?: fittedNow
-            zoomState.contentCenter = foldedPage?.center
+            if (intrinsic != Size.Zero) zoomState.contentSize = sidePage?.size ?: fittedNow
+            zoomState.contentCenter = sidePage?.center
         }
-        val pageFrame = foldedPage ?: PageRect(
+        val pageFrame = sidePage ?: PageRect(
             (container.width - fittedNow.width) * .5f, (container.height - fittedNow.height) * .5f,
             (container.width + fittedNow.width) * .5f, (container.height + fittedNow.height) * .5f,
         )

@@ -39,6 +39,7 @@ import com.example.data.AppUpdateSource
 import com.example.data.AppUpdateStage
 import com.example.data.AppUpdateState
 import com.example.data.PreferencesManager
+import com.example.data.hasVerifiableSha256
 import com.example.data.mirrorDownloadUrl
 import com.example.data.officialDownloadUrl
 import com.example.ui.components.AppToast
@@ -178,6 +179,7 @@ internal fun AppUpdateDialog(
     // The mirror is offered only when the official release published a SHA-256
     // for the same-repository asset URL.
     val mirrorUrl = release.apk?.let { mirrorDownloadUrl(release.tag, it) }
+    val downloadable = release.apk?.hasVerifiableSha256() == true
     WenkuSheetDialog(onDismissRequest = onDismiss, wideMaxWidth = 840.dp) {
         val close = LocalOverlayClose.current
         val title = when (state.stage) {
@@ -225,7 +227,10 @@ internal fun AppUpdateDialog(
                         release.apk?.size?.let { Text("安装包 ${updateBytes(it)}", style = MaterialTheme.typography.bodySmall) }
                         state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         if (release.apk != null) {
-                            if (mirrorUrl == null) {
+                            if (!downloadable) {
+                                Text(tr("官方发布未提供可验证的 SHA-256，应用内下载已禁用。请使用浏览器下载。"),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            } else if (mirrorUrl == null) {
                                 Text("官方发布未提供可验证的 SHA-256，HTTPS 镜像下载已禁用。请使用 GitHub 下载。",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             } else {
@@ -240,7 +245,9 @@ internal fun AppUpdateDialog(
                             Text(tr("系统仍需你确认安装。升级成功后自动清理应用内安装包；导出的副本由你保留。"), style = MaterialTheme.typography.bodySmall)
                             WenkuTextButton(if (exporting) tr("导出中…") else tr("导出安装包"), onExport, enabled = !exporting, wenkuSymbol = WenkuSymbol.Share)
                         }
-                        WenkuTextButton(tr("浏览器下载"), onBrowser, wenkuSymbol = WenkuSymbol.Globe)
+                        if (downloadable || release.apk == null) {
+                            WenkuTextButton(tr("浏览器下载"), onBrowser, wenkuSymbol = WenkuSymbol.Globe)
+                        }
                         WenkuTextButton(tr("查看完整更新说明"), onReleasePage, wenkuSymbol = WenkuSymbol.Document)
                     }
                 }
@@ -254,7 +261,7 @@ internal fun AppUpdateDialog(
                         WenkuTextButton(tr("允许安装"), onPermission, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Shield)
                     AppUpdateStage.READY, AppUpdateStage.INSTALLING ->
                         WenkuTextButton(tr("安装"), onInstall, full, selected = true, enabled = !exporting, wenkuSymbol = WenkuSymbol.Upload)
-                    AppUpdateStage.AVAILABLE, AppUpdateStage.FAILED -> if (release.apk != null) {
+                    AppUpdateStage.AVAILABLE, AppUpdateStage.FAILED -> if (downloadable) {
                         Column(full, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             WenkuTextButton(
                                 if (state.stage == AppUpdateStage.FAILED) tr("重新下载（GitHub）") else tr("GitHub 下载并安装"),
@@ -268,6 +275,8 @@ internal fun AppUpdateDialog(
                                 wenkuSymbol = WenkuSymbol.Globe,
                             )
                         }
+                    } else if (release.apk != null) {
+                        WenkuTextButton(tr("浏览器下载"), onBrowser, full, selected = true, wenkuSymbol = WenkuSymbol.Globe)
                     } else {
                         WenkuTextButton(tr("打开发布页"), onReleasePage, full, selected = true, wenkuSymbol = WenkuSymbol.External)
                     }

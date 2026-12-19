@@ -318,6 +318,7 @@ class LibraryViewModel private constructor(
                 com.example.source.impl.PublicNovelSources.all(application).forEach { sourceManager.registerSource(it) }
                 com.example.source.impl.additionalNovelSources(application).forEach { sourceManager.registerSource(it) }
                 sourceManager.registerSource(MangaDexSource(context = application))
+                sourceManager.registerSource(com.example.source.impl.PixivSource(application))
                 // 书阁（po18 系成人小说）：始终注册，不跟随成人源开关
                 sourceManager.registerSource(com.example.source.impl.XbookcnSource(application))
                 // 爱丽丝书屋（alicesw）：多线路自动切换，同样始终注册

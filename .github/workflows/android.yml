@@ -1,0 +1,56 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "promo/**"
+      - "docs/**"
+      - "models/**"
+      - "releases/**"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "README_EN.md"
+  pull_request:
+    paths-ignore:
+      - "promo/**"
+      - "docs/**"
+      - "models/**"
+      - "releases/**"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "README_EN.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace

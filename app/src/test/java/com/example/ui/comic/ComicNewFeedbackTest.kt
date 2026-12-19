@@ -459,7 +459,9 @@ class ComicNewFeedbackTest {
         controller.twoPage = true
         controller.reversed = true
         controller.flatUnits = buildCurlFlatUnits(controller.layout!!)
-        val unit = controller.composeUnit(0, 200, 300)!!
+        val p0Index = controller.flatUnits.indexOfFirst { it?.ref?.id == "p0" }
+        assertTrue("首张奇数页应落在原生右页槽位", p0Index >= 0)
+        val unit = controller.composeUnit(p0Index, 200, 300)!!
         assertEquals(unit.getPixel(2, 2), unit.getPixel(100, 150))
         assertTrue(controller.pendingRetexture)
     }

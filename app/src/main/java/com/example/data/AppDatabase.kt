@@ -793,7 +793,7 @@ abstract class AppDatabase : RoomDatabase() {
                         override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                             // PRAGMA 是查询语句，Android SQLite 不允许走 execSQL。
                             db.query("PRAGMA journal_size_limit=4194304").use { it.moveToFirst() }
-                            com.example.transfer.ImportJournal.recover(context.applicationContext, db)
+                            recoverImportJournalOnOpen(context.applicationContext, db)
                         }
                     })
                     .build()
@@ -877,5 +877,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
             android.util.Log.i("AniListBundled", "parsed $parsed bundled title rows")
         }
+    }
+}
+
+/** Room.onOpen 里执行互传导入恢复；损坏的 journal 不能阻断数据库打开。 */
+internal fun recoverImportJournalOnOpen(context: android.content.Context, db: androidx.sqlite.db.SupportSQLiteDatabase) {
+    try {
+        com.example.transfer.ImportJournal.recover(context, db)
+    } catch (e: Exception) {
+        android.util.Log.e("AppDatabase", "Import journal recovery failed; keeping journal for retry", e)
     }
 }

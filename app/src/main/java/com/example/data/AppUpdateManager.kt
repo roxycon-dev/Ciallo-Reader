@@ -100,6 +100,7 @@ internal class AppUpdateManager(
         if (transfer?.isActive == true) return
         val release = state.value.release ?: return
         val asset = release.apk ?: return
+        if (!asset.hasVerifiableSha256()) return
         if (source == AppUpdateSource.MIRROR && mirrorDownloadUrl(release.tag, asset) == null) return
         mutableState.update { it.copy(stage = AppUpdateStage.DOWNLOADING, downloaded = 0, total = asset.size,
             visible = true, message = null, autoInstall = false, source = source) }

@@ -369,9 +369,10 @@ class ComicPanelEntryTest {
             }
             compose.waitForIdle()
             frame("cover-ltr") { image ->
-                assertEquals(Color.WHITE, image.getPixel(90, 180))
+                // 第 1 页（奇数）在 LTR 双页模式下是右页（recto）：落在右侧阅读窗格
+                assertEquals(Color.BLACK, image.getPixel(90, 180))
                 assertEquals(Color.BLACK, image.getPixel(200, 180))
-                assertEquals(Color.BLACK, image.getPixel(280, 180))
+                assertEquals(Color.WHITE, image.getPixel(280, 180))
             }
             compose.runOnIdle {
                 current = other
@@ -379,6 +380,7 @@ class ComicPanelEntryTest {
             }
             compose.waitForIdle()
             frame("tail-rtl") { image ->
+                // 第 2 页（偶数）在 RTL 双页模式下是右页
                 assertEquals(Color.BLACK, image.getPixel(90, 180))
                 assertEquals(Color.BLACK, image.getPixel(200, 180))
                 assertEquals(Color.WHITE, image.getPixel(280, 180))
@@ -386,11 +388,14 @@ class ComicPanelEntryTest {
             compose.runOnIdle { fold = FoldPosture(FoldPose.Expanded) }
             compose.waitForIdle()
             frame("flat-tail") { image ->
+                // 无铰链时仍按奇偶落在右半屏，而不是居中
                 assertEquals(Color.BLACK, image.getPixel(90, 180))
-                assertEquals(Color.WHITE, image.getPixel(200, 180))
+                assertEquals(Color.BLACK, image.getPixel(200, 180))
                 assertEquals(Color.WHITE, image.getPixel(280, 180))
             }
-            assertNull(zoom.contentCenter)
+            val center = zoom.contentCenter
+            assertNotNull("双页单页落位需要给出右半屏中心", center)
+            assertTrue("落位中心应在右半屏: $center", center!!.x > 260f)
         } finally { loader.shutdown() }
     }
 

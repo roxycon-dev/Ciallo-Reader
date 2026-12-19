@@ -32,6 +32,8 @@ fun SearchBook.withComicDetail(detail: SearchBook): SearchBook = copy(
     description = detail.description?.takeIf { it.isNotBlank() } ?: description,
     language = detail.language?.takeIf { it.isNotBlank() } ?: language,
     comicId = detail.comicId?.takeIf { it.isNotBlank() } ?: comicId,
+    authorId = detail.authorId?.takeIf { it.isNotBlank() } ?: authorId,
+    authorFollowed = detail.authorFollowed ?: authorFollowed,
     comicInfo = when {
         detail.comicInfo == null -> comicInfo
         comicInfo == null -> detail.comicInfo

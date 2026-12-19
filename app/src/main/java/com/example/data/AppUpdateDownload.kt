@@ -152,7 +152,8 @@ internal class UpdateApkVerifier(private val context: Context) {
         val asset = release.apk ?: error("此版本没有可用安装包")
         require(officialUpdateAsset(release.tag, asset.name, asset.url)) { tr("安装包地址不属于此版本的官方发布") }
         require(asset.size == null || file.length() == asset.size) { tr("安装包大小校验失败") }
-        if (asset.sha256 != null) require(updateFileSha256(file) == asset.sha256) { tr("安装包完整性校验失败，请重新下载") }
+        require(asset.hasVerifiableSha256()) { tr("官方发布未提供可校验的安装包摘要，已禁用应用内安装，请使用浏览器下载") }
+        require(updateFileSha256(file) == asset.sha256) { tr("安装包完整性校验失败，请重新下载") }
         val pm = context.packageManager
         // Android 9/10 collect archive certificates only when GET_SIGNATURES is
         // present. Request both flags, then prefer SigningInfo on API 28+.

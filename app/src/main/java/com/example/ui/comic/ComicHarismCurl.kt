@@ -1610,8 +1610,10 @@ internal fun curlStaticPlacements(
     if (twoPage) {
         val rtl = config.direction == ComicDirection.RTL
         if (slots.size == 1) {
-            // 单槽 spread（封面/封底/末页）：curlPageRects 的"实际页"落点随 RTL 换边
-            return listOf(CurlPagePlacement(0, RectF(if (rtl) rects.second else rects.first)))
+            // 单槽 spread（封面/封底/末页/未拆宽页）：按奇偶与方向落位——
+            // LTR 奇数页在右、偶数页在左；RTL 奇数页在左、偶数页在右。
+            val rightSide = singleSlotOnRight(slots[0].rawIndex, rtl)
+            return listOf(CurlPagePlacement(0, RectF(if (rightSide) rects.second else rects.first)))
         }
         return listOf(
             CurlPagePlacement(if (rtl) 1 else 0, RectF(rects.first)),
@@ -1705,7 +1707,13 @@ internal fun buildCurlFlatUnits(layout: ComicLayout): List<ComicSlot?> {
     layout.spreads.forEach { s ->
         when {
             s.slots.isEmpty() -> { out += null; out += null }
-            s.slots.size == 1 -> { out += s.slots[0]; out += null }
+            s.slots.size == 1 -> {
+                val slot = s.slots[0]
+                // 奇数页放第二槽（原生 PAGE_RIGHT：LTR 在右 / RTL 镜像后在左），
+                // 偶数页放第一槽；与双页跨页的奇偶落位一致。
+                if (singleSlotOnRight(slot.rawIndex, rtl = false)) { out += null; out += slot }
+                else { out += slot; out += null }
+            }
             else -> { out += s.slots[0]; out += s.slots[1] }
         }
     }

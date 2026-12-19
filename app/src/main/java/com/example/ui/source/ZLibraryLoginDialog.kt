@@ -71,6 +71,10 @@ fun ZLibraryLoginDialog(
     onSuccess: () -> Unit,
     onRegister: (suspend () -> Unit)? = null,
 ) {
+    if (source.id == "pixiv") {
+        PixivLoginDialog(source = source, onDismiss = onDismiss, onSuccess = onSuccess)
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val registrationUrl by rememberAsyncState<String?>(null, source) {

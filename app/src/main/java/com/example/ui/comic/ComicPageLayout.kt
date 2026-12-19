@@ -51,6 +51,15 @@ data class ComicSpread(
     val firstRawIndex: Int get() = slots.first().rawIndex
 }
 
+/**
+ * 单页 spread 的物理落位遵循书籍奇偶规则（[rawIndex] 为 0 基）：
+ * 奇数页在 LTR 下是右页（recto）、RTL 下是左页（recto）；偶数页相反。
+ */
+internal fun singleSlotOnRight(rawIndex: Int, rtl: Boolean): Boolean {
+    val oddPage = (rawIndex and 1) == 0
+    return oddPage != rtl
+}
+
 data class ComicLayout(
     val spreads: List<ComicSpread>,
     /** 原始页 → 首个所在 spread 索引 */

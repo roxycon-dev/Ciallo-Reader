@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.13 更新说明（314）](docs/release-1.9.13-2026-12-19.md)：新增 Pixiv 原生书源（画师/作品 ID、推荐与榜单、关注画师更新、热门标签），修正双页单页落位，加固登录与更新校验。
+
 [1.9.11.1 热修说明（306）](docs/release-1.9.11.1-2026-12-19.md)：修复书源仓库「校验未通过」，优化国内同步线路。
 
 [1.9.11 更新说明（305）](docs/release-1.9.11-2026-12-19.md)：统一 v6 外置书源仓库、修复爱丽丝书屋下载、新增小说章节字数与 MOBI/KF8 流式导入修复。
@@ -182,6 +184,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 | 内置书源 | 在应用中可以做什么 |
 | --- | --- |
+| **Pixiv** | 插画与漫画搜索、热门标签与作品标签点按搜索、插画/漫画推荐与日/周/月/原创/新人等榜单、关注画师更新；支持官方网页登录与 Token 粘贴，按原图清晰度在线阅读与下载。 |
 | **MangaDex 漫画** | 多语言标题与别名搜索、原站题材、章节语言、在线阅读和章节下载。 |
 | **19漫画** | 中文作品搜索、连载更新、作品详情、目录、在线阅读与下载。 |
 | **嬉皮漫画** | 搜索、更新、分类和章节下载。保留源站的章节名、特典与小数话数。 |
@@ -221,7 +224,7 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 使用 Kotlin、Jetpack Compose、Material 3、Room 和 WorkManager。需要 JDK 17+、Android SDK 35、Build Tools 36.1.0、NDK 29.0.14206865 和 CMake 3.22.1。运行 `./gradlew :app:assembleDebug` 构建调试版。Windows 使用 `gradlew.bat :app:assembleDebug`。正式构建见 [发布签名](docs/app-signing.md)。
 
-欢迎报告问题和补充复现步骤。感谢所有参与反馈的读者、贡献者，以及分享阅读界面与交互参考的 Wenku8 Flutter 作者和贡献者。[GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [贡献者](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter)
+欢迎报告问题和补充复现步骤。感谢所有参与反馈的读者、贡献者，以及分享阅读界面与交互参考的 Wenku8 Flutter 作者和贡献者；Pixiv 书源的登录流程与发现、关注、标签设计参考了 [pixez-flutter](https://github.com/Notsfsssf/pixez-flutter)，感谢其作者与贡献者。[GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [贡献者](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter) · [pixez-flutter](https://github.com/Notsfsssf/pixez-flutter)
 
 原创源代码采用 MIT。第三方内容和组件依各自许可使用。漫画翻译示意图取自 David Revoy 的《Pepper&Carrot》第 1 话第 2 页。[MIT 许可](LICENSE) · [第三方许可](docs/vendor-licenses/README.md) · [漫画原作](https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 

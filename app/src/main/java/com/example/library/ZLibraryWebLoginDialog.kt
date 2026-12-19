@@ -69,11 +69,17 @@ fun ZLibraryWebLoginDialog(
     val done = remember { booleanArrayOf(false) }
 
     val injectJs = remember(email, password) { buildInjectJs(email, password) }
+    val knownNodes = remember(domain) { ZLibraryNodeManager.getScrapedNodes(context.applicationContext) }
 
     val client = remember(domain) {
         object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val wv = view ?: return
+                val host = (url ?: wv.url)?.let { runCatching { URI(it).host }.getOrNull() }
+                if (!isTrustedZLibraryLoginHost(host, domain, knownNodes)) {
+                    status = tr("页面已加载，可以上下滑动操作；登录成功后窗口会自动关闭")
+                    return
+                }
                 wv.evaluateJavascript(INSPECT_JS) { raw ->
                     val flags = raw?.trim('"').orEmpty()
                     val challenge = flags.startsWith("1")
@@ -259,3 +265,17 @@ private const val GATE_CLICK_JS = """
 
 private const val MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+/** 只对官方节点域（含子域）自动注入账号密码和代点验证，避免跳转到第三方页面时泄露凭据。 */
+internal fun isTrustedZLibraryLoginHost(
+    host: String?,
+    selectedDomain: String,
+    knownNodes: Collection<String> = ZLibraryNodeManager.INITIAL_SCRAPED_NODES,
+): Boolean {
+    val target = host?.trim()?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return false
+    val allowed = buildList {
+        selectedDomain.trim().lowercase().trimEnd('.').takeIf { it.isNotEmpty() }?.let(::add)
+        knownNodes.forEach { add(it.trim().lowercase().trimEnd('.')) }
+    }
+    return allowed.any { it.isNotEmpty() && (target == it || target.endsWith(".$it")) }
+}

@@ -7,7 +7,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -36,7 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 class AppUpdateDialogTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val release = UpdateRelease("v1.2.4", "$UPDATE_REPOSITORY/releases/tag/v1.2.4", "更新说明",
-        UpdateApkAsset("Ciallo-Reader-v1.2.4.apk", "$UPDATE_REPOSITORY/releases/download/v1.2.4/Ciallo-Reader-v1.2.4.apk", 20 * 1024 * 1024))
+        UpdateApkAsset("Ciallo-Reader-v1.2.4.apk", "$UPDATE_REPOSITORY/releases/download/v1.2.4/Ciallo-Reader-v1.2.4.apk", 20 * 1024 * 1024, sha256 = "a".repeat(64)))
     private var action: String? = null
     private var visible by mutableStateOf(true)
     private var dialogGeneration by mutableIntStateOf(0)
@@ -69,7 +68,6 @@ class AppUpdateDialogTest {
         compose.onNodeWithText("Ciallo Reader 1.2.4").assertExists()
         compose.onNodeWithText("更新说明").assertExists()
         assertEquals(null, action)
-        compose.onNodeWithText("国内镜像下载（gh-proxy.com）").assertIsNotEnabled()
         clickAndAwait("GitHub 下载并安装", "download")
     }
 
@@ -78,6 +76,15 @@ class AppUpdateDialogTest {
         show(AppUpdateStage.AVAILABLE, release.copy(apk = apk.copy(sha256 = "a".repeat(64))))
         assertEquals(null, action)
         clickAndAwait("国内镜像下载（gh-proxy.com）", "mirror")
+    }
+
+    @Test fun releaseWithoutOfficialChecksumOffersOnlyBrowserDownload() {
+        val apk = requireNotNull(release.apk)
+        show(AppUpdateStage.AVAILABLE, release.copy(apk = apk.copy(sha256 = null)))
+        compose.onNodeWithText("GitHub 下载并安装").assertDoesNotExist()
+        compose.onNodeWithText("国内镜像下载（gh-proxy.com）").assertDoesNotExist()
+        compose.onNodeWithText("官方发布未提供可验证的 SHA-256，应用内下载已禁用。请使用浏览器下载。").assertExists()
+        clickAndAwait("浏览器下载", "browser")
     }
 
     @Test fun downloadingShowsProgressAndCanBeCancelled() {

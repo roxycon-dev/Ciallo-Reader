@@ -48,22 +48,24 @@ internal fun DevelopmentWholeSourcePreviewSection() {
         snapshot = withContext(Dispatchers.IO) { runCatching { sync.current() }.getOrNull() }
     }
 
-    GlassKitCard(modifier = Modifier.fillMaxWidth().testTag("development_whole_source_preview")) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(tr("整套书源 · 开发预览"), style = MaterialTheme.typography.titleMedium)
-            Text(tr("只从固定的 GitHub 提交读取资料并校验。不会替换现有书源，也不执行下载的代码。"),
-                style = MaterialTheme.typography.bodySmall)
-            snapshot?.let {
-                Text(tr("本地已保存") + " ${it.ids.size} / 38 · " + it.commit.take(8),
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassKitCard(modifier = Modifier.fillMaxWidth().testTag("development_whole_source_preview")) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(tr("整套书源 · 开发预览"), style = MaterialTheme.typography.titleMedium)
+                Text(tr("只从固定的 GitHub 提交读取资料并校验。不会替换现有书源，也不执行下载的代码。"),
                     style = MaterialTheme.typography.bodySmall)
-            }
-            status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            Button(onClick = { confirm = true }, enabled = !busy) {
-                Text(if (busy) tr("正在校验并保存…") else tr("读取整套 38 源"))
+                snapshot?.let {
+                    Text(tr("本地已保存") + " ${it.ids.size} / 38 · " + it.commit.take(8),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                Button(onClick = { confirm = true }, enabled = !busy) {
+                    Text(if (busy) tr("正在校验并保存…") else tr("读取整套 38 源"))
+                }
             }
         }
+        DevelopmentV3SourceRulesSection()
     }
-    DevelopmentV3SourceRulesSection()
     if (confirm) {
         AlertDialog(
             onDismissRequest = { confirm = false },

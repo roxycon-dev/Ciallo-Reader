@@ -326,6 +326,7 @@ object ComicDownloadManager {
         val manager=SourceManager(SharedPreferencesSourceStorage(context))
         manager.initialize()
         manager.registerSource(com.example.source.impl.MangaDexSource(context=context))
+        manager.registerSource(com.example.source.impl.PixivSource(context=context))
         com.example.source.js.JsSourceRepo.loadCached(context,includeAdult=true).forEach { manager.registerSource(it) }
         return ComicDownloadSourceResolution.from((manager.getSource(id) as? ComicSource)?.also { sources[id]=it })
     }

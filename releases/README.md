@@ -1,5 +1,9 @@
 # releases
 
+**1.9.13 / 314** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.9.13) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.9.13/Ciallo-Reader-v1.9.13.apk) · [SHA-256](SHA256SUMS-v1.9.13.txt) · [发布说明](../docs/release-1.9.13-2026-12-19.md)
+
+新增 Pixiv 原生书源（画师/作品 ID、推荐榜单、关注画师更新与热门标签）、双页单页落位修正与登录/更新安全加固。
+
 **1.7.1 / 287** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.7.1) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.7.1/Ciallo-Reader-v1.7.1.apk) · [SHA-256](SHA256SUMS-v1.7.1.txt) · [发布说明](../docs/release-1.7.1-2026-12-12.md)
 
 小说与漫画共用目录操作，支持单章下载、长按多选、保留可读章节和补下缺章。

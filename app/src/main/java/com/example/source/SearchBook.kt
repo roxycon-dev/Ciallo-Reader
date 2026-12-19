@@ -20,5 +20,9 @@ data class SearchBook(
     /** eapi 书对象里的短 hash，用于多格式查询，仅 eapi 兜底搜索时填充。 */
     val eapiHash: String? = null,
     val novelInfo: NovelInfo? = null,
-    val comicInfo: ComicInfo? = null
+    val comicInfo: ComicInfo? = null,
+    /** Source-scoped author id when the source exposes a followable artist (e.g. Pixiv user id). */
+    val authorId: String? = null,
+    /** Last known follow state for [authorId]; null when the source did not report it. */
+    val authorFollowed: Boolean? = null
 )

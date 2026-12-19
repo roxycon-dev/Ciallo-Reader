@@ -53,6 +53,8 @@ import com.example.source.BookSource
 import com.example.source.SourceResult
 import com.example.source.isNovelSource
 import com.example.source.isComicSource
+import com.example.source.impl.isPixivArtistBook
+import com.example.ui.PixivArtistResultCard
 import com.example.ui.components.CollapsingTabScreenHeader
 import com.example.ui.components.GlassCard
 import com.example.ui.components.scrollTiltSource
@@ -593,6 +595,17 @@ fun LibraryScreen(
                                     modifier = Modifier.wenkuReveal(order),
                                     supportsDownload = bookSource.capabilities.supportDownload,
                                 )
+                            } else if (isPixivArtistBook(book)) {
+                                PixivArtistResultCard(
+                                    book = dockCovers.search(book),
+                                    imageLoader = imageLoader,
+                                    modifier = Modifier.wenkuReveal(order),
+                                    onClickSearch = { keyword ->
+                                        focusManager.clearFocus()
+                                        searchQuery = keyword
+                                        performSearch(keyword)
+                                    },
+                                )
                             } else {
                                 StaggeredComicCard(
                                     book = dockCovers.search(book),
@@ -704,6 +717,17 @@ fun LibraryScreen(
                                     onClick = { novelDetailBook = book },
                                     modifier = Modifier.wenkuReveal(index),
                                     supportsDownload = currentSource?.capabilities?.supportDownload != false)
+                            } else if (isPixivArtistBook(book)) {
+                                PixivArtistResultCard(
+                                    book = dockCovers.search(book),
+                                    imageLoader = imageLoader,
+                                    modifier = Modifier.wenkuReveal(index),
+                                    onClickSearch = { keyword ->
+                                        focusManager.clearFocus()
+                                        searchQuery = keyword
+                                        performSearch(keyword)
+                                    },
+                                )
                             } else LibraryBookCard(
                                 book = dockCovers.search(book),
                                 downloadState = st,

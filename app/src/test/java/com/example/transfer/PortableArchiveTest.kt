@@ -609,6 +609,14 @@ class PortableArchiveTest {
         assertEquals(setOf("同名","书架|@FILES@"), attachedNames(false))
     }
 
+    @Test fun corruptImportJournalDoesNotPreventDatabaseOpening() {
+        val dir = File(context.filesDir, "transfer_journal").apply { mkdirs() }
+        val marker = File(dir, "pending.json").apply { writeText("{corrupt") }
+        com.example.data.recoverImportJournalOnOpen(context, db.openHelper.writableDatabase)
+        assertTrue(marker.isFile)
+        assertTrue(db.openHelper.writableDatabase.isOpen)
+    }
+
     private suspend fun assertFails(action:suspend()->Unit) {
         var failed=false;try{action()}catch(_:Exception){failed=true};assertTrue("Expected validation failure",failed)
     }

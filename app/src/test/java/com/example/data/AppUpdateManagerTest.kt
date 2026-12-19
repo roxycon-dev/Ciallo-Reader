@@ -25,7 +25,7 @@ import java.io.File
 class AppUpdateManagerTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private val nextVersion get() = com.example.BuildConfig.VERSION_CODE.toLong() + 1
-    private val asset = UpdateApkAsset("Ciallo-Reader-v1.2.4.apk", "$UPDATE_REPOSITORY/releases/download/v1.2.4/Ciallo-Reader-v1.2.4.apk")
+    private val asset = UpdateApkAsset("Ciallo-Reader-v1.2.4.apk", "$UPDATE_REPOSITORY/releases/download/v1.2.4/Ciallo-Reader-v1.2.4.apk", sha256 = "a".repeat(64))
     private val release = UpdateRelease("v1.2.4", "$UPDATE_REPOSITORY/releases/tag/v1.2.4", apk = asset)
     private fun downloader() = AppUpdateDownload(context, OkHttpClient.Builder().addInterceptor {
         Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
@@ -110,6 +110,19 @@ class AppUpdateManagerTest {
             assertNull(manager.state.value.release)
             assertFalse(store.apkFile.exists())
             assertFalse(partial.exists())
+        } finally { scope.cancel() }
+    }
+
+    @Test fun missingOfficialChecksumNeverStartsInAppDownload() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        AppUpdateStore(context).clear()
+        try {
+            val manager = AppUpdateManager(context, scope, downloader()) { _, _ -> nextVersion }
+            manager.offer(release.copy(apk = asset.copy(sha256 = null))).join()
+            manager.startDownload()
+            assertEquals(AppUpdateStage.AVAILABLE, manager.state.value.stage)
+            assertFalse(manager.state.value.transferring)
+            assertFalse(manager.apkFile.exists())
         } finally { scope.cancel() }
     }
 

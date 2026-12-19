@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.9.13 release notes (314)](docs/release-1.9.13-2026-12-19.md) · Adds the built-in Pixiv source (artist/work IDs, picks, rankings, followed-artist updates, trending tags), fixes single-page placement in double-page mode, and hardens sign-in and update checks.
+
 [1.9.11.1 hotfix notes (306)](docs/release-1.9.11.1-2026-12-19.md) · Fixes source repository verification failures and improves mainland China mirrors.
 
 [1.9.11 release notes (305)](docs/release-1.9.11-2026-12-19.md) · Unified v6 external source repository, AliceSw download fix, chapter word count, and MOBI/KF8 streaming import fixes.
@@ -178,6 +180,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 | Built-in source | What the app supports |
 | --- | --- |
+| **Pixiv** | Search illustrations and manga, browse trending tags and tap tags to search, picks and daily/weekly/monthly/original/rookie rankings, and see updates from followed artists; supports official web sign-in or token paste, and original-resolution online reading and downloads. |
 | **MangaDex** | Search multilingual titles and aliases. Browse genres and chapter languages, read online, or download chapters. |
 | **19 Manga (19漫画)** | Chinese title search, updates, series details, chapter lists, online reading, and downloads. |
 | **Xipi Manga (嬉皮漫画)** | Search, updates, categories, and chapter downloads with original titles, extras, and fractional chapter numbers. |
@@ -217,7 +220,7 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 Built with Kotlin, Jetpack Compose, Material 3, Room, and WorkManager. Use JDK 17+, Android SDK 35, Build Tools 36.1.0, NDK 29.0.14206865, and CMake 3.22.1. Run `./gradlew :app:assembleDebug` or `gradlew.bat :app:assembleDebug` on Windows. [Release signing](docs/app-signing.md)
 
-Thanks to the readers and contributors who reported issues, and to the Wenku8 Flutter contributors for sharing reader UI and interaction references. [GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [Contributors](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter)
+Thanks to the readers and contributors who reported issues, and to the Wenku8 Flutter contributors for sharing reader UI and interaction references. The Pixiv source's sign-in flow and discovery, follow, and tag design were informed by [pixez-flutter](https://github.com/Notsfsssf/pixez-flutter); thanks to its authors and contributors. [GitHub Issues](https://github.com/roxycon-dev/Ciallo-Reader/issues) · [Contributors](https://github.com/roxycon-dev/Ciallo-Reader/graphs/contributors) · [Wenku8 Flutter](https://github.com/mikufoxxx/Wenku8_Flutter) · [pixez-flutter](https://github.com/Notsfsssf/pixez-flutter)
 
 Original project code is MIT licensed. Third-party components and content follow their respective terms. The translation screenshots show page 2 from episode 1 of David Revoy’s *Pepper&Carrot*. [MIT license](LICENSE) · [Third-party licenses](docs/vendor-licenses/README.md) · [Original comic](https://www.peppercarrot.com/en/webcomic/ep01_Potion-of-Flight.html) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 

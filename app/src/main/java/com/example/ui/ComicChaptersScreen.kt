@@ -1480,6 +1480,7 @@ private fun ComicHeroHeader(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkSecondary,
                         )
+                        if (!textMode) PixivAuthorFollowRow(book)
                         Surface(shape = RoundedCornerShape(50), color = colors.raised) {
                             Text(
                                 text = if (textMode) tr("小说") else tr("漫画"),
