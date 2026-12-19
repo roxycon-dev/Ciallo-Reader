@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.13.1 更新说明（315）](docs/release-1.9.13.1-2026-12-20.md)：番茄书源改为可热更新 JS 书源，正文走签名通道无乱码、支持整本下载；Pixiv 免代理直连；修复书源列表末尾开关与拷贝轻小说插图 EPUB。
+
 [1.9.13 更新说明（314）](docs/release-1.9.13-2026-12-19.md)：新增 Pixiv 原生书源（画师/作品 ID、推荐与榜单、关注画师更新、热门标签），修正双页单页落位，加固登录与更新校验。
 
 [1.9.11.1 热修说明（306）](docs/release-1.9.11.1-2026-12-19.md)：修复书源仓库「校验未通过」，优化国内同步线路。
