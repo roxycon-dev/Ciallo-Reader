@@ -45,12 +45,30 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
+        id: sdk
         uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        shell: bash
+        run: |
+          # Capture active test-worker stacks if a test stalls. Do not mask the test exit status.
+          (
+            sleep 1500 &
+            timer=$!
+            trap 'kill "$timer" 2>/dev/null || true; exit 0' TERM
+            wait "$timer"
+            jcmd -l | awk '/GradleWorkerMain/ { print $1 }' | while read -r pid; do
+              timeout 20s jcmd "$pid" Thread.print || true
+            done
+          ) &
+          watchdog=$!
+          trap 'kill "$watchdog" 2>/dev/null || true' EXIT
+          timeout --kill-after=30s 35m ./gradlew :app:testDebugUnitTest \
+            -PciUnitTestDiagnostics=true --no-daemon --max-workers=2 --stacktrace
 
       - name: Build debug APK
+        # Reports build status independently; a failed test step still makes the job fail.
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
