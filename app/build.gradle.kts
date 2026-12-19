@@ -225,6 +225,10 @@ android {
           // Give the test worker headroom for large MOBI fixtures and Robolectric.
           // org.gradle.jvmargs controls only the build daemon, not this worker.
           it.maxHeapSize = "1536m"
+          // Keep all CI sandboxes on one JVM TLS provider. The existing TLS fixtures use
+          // ConscryptMode.OFF; switching the process provider after OkHttp caches its
+          // platform can pair that platform with the wrong trust manager.
+          it.systemProperty("robolectric.conscryptMode", "OFF")
           it.testLogging {
             events("started", "failed")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
