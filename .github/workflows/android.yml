@@ -54,15 +54,20 @@ jobs:
         shell: bash
         run: |
           # Capture active test-worker stacks if a test stalls. Do not mask the test exit status.
-          (
-            sleep 1500 &
-            timer=$!
-            trap 'kill "$timer" 2>/dev/null || true; exit 0' TERM
-            wait "$timer"
-            jcmd -l | awk '/GradleWorkerMain/ { print $1 }' | while read -r pid; do
-              timeout 20s jcmd "$pid" Thread.print || true
-            done
-          ) &
+          python3 - <<'PY' &
+          import subprocess
+          import time
+
+          time.sleep(1500)
+          workers = subprocess.run(["jcmd", "-l"], capture_output=True, text=True, timeout=20)
+          for process in workers.stdout.splitlines():
+              pid = process.split(maxsplit=1)[0] if process else ""
+              if pid.isdecimal() and "GradleWorkerMain" in process:
+                  try:
+                      subprocess.run(["jcmd", pid, "Thread.print"], check=False, timeout=20)
+                  except subprocess.TimeoutExpired:
+                      print(f"Thread dump timed out for worker {pid}", flush=True)
+          PY
           watchdog=$!
           trap 'kill "$watchdog" 2>/dev/null || true' EXIT
           timeout --kill-after=30s 35m ./gradlew :app:testDebugUnitTest \
