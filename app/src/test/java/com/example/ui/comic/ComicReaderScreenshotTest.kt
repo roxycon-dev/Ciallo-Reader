@@ -11,8 +11,8 @@ import android.graphics.Color
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
@@ -32,7 +32,7 @@ import java.io.File
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "zh-rCN-w411dp-h891dp-night")
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-night")
 class ComicReaderScreenshotTest {
 
     @get:Rule
@@ -193,8 +193,11 @@ class ComicReaderScreenshotTest {
                     bookKey = "dock_fixture", initialPage = 0, onExit = {})
             }
         }
-        val tree = composeRule.onRoot(useUnmergedTree = true).printToString()
-        composeRule.onNodeWithContentDescription("目录").assertExists(tree)
+        // Reader settings load on Dispatchers.IO; Compose idle can precede the first reader frame.
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithContentDescription("目录").fetchSemanticsNodes().size == 1
+        }
+        composeRule.onNodeWithContentDescription("目录").assertExists()
         composeRule.onNodeWithContentDescription("阅读模式 · 阅读方向").performClick()
         composeRule.onNodeWithText("双页").performClick()
         composeRule.onNodeWithText("右 → 左").performClick()
