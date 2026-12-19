@@ -201,7 +201,12 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
                 is DownloadState.Downloading -> downloadStatusLabel(state)
                 is DownloadState.Pending -> tr("正在准备整本下载")
                 is DownloadState.Paused -> tr("整本下载已暂停")
-                is DownloadState.Error -> if (downloaded) tr("可读离线版本 · 更新下载失败") else tr("下载失败 · 点开重试")
+                is DownloadState.Error -> when {
+                    !supportsDownload && downloaded -> tr("已在书架 · 离线阅读")
+                    !supportsDownload -> tr("查看详情 · 在线目录")
+                    downloaded -> tr("可读离线版本 · 更新下载失败")
+                    else -> tr("下载失败 · 点开重试")
+                }
                 else -> when {
                     downloaded -> tr("已在书架 · 离线阅读")
                     supportsDownload -> tr("查看详情 · 整本下载")
@@ -412,6 +417,10 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (catalogOnly && onOpenCatalog != null) {
+                            if (book.sourceId == "fanqie") {
+                                Text(tr("番茄当前仅支持在原站阅读，暂不支持下载"),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             WenkuTextButton(tr("查看在线目录"), { forward(onOpenCatalog) }, Modifier.fillMaxWidth(),
                                 selected = true, enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
                         } else {
@@ -467,7 +476,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                             WenkuTextButton(tr("查看在线目录"), { forward(onOpenCatalog) }, Modifier.fillMaxWidth(),
                                 enabled = !loading, wenkuSymbol = WenkuSymbol.Book)
                         }
-                        if (hasLocal && state !is DownloadState.Success) {
+                        if (hasLocal && (catalogOnly || state !is DownloadState.Success)) {
                             WenkuTextButton(tr("阅读已下载版本"), read, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Book)
                         }
                         }

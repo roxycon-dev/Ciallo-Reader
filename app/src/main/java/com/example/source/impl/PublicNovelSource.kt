@@ -63,7 +63,10 @@ class PublicNovelSource(
         if (site == PublicNovelSite.QUANBEN && url.toHttpUrlOrNull()?.let(ManagedPublicTransfer::isRoute) == true)
             emptyMap() else mapOf("Referer" to baseUrl.toString())
     override val supportsInlineArtwork = true
-    override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = true)
+    private fun nativeDownloadAvailable(): Boolean = site != PublicNovelSite.FANQIE || nativeRules() == null
+    override val capabilities: SourceCapabilities
+        get() = SourceCapabilities(supportEbook = true, supportOnlineText = true,
+            supportDownload = nativeDownloadAvailable())
     internal val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
@@ -582,7 +585,7 @@ class PublicNovelSource(
         } }
     }
     internal fun requireNativeDownloadAvailable() {
-        if (site == PublicNovelSite.FANQIE && nativeRules() != null) {
+        if (!nativeDownloadAvailable()) {
             throw SourceException.ParseError(tr("番茄当前仅支持在原站阅读，暂不支持下载"))
         }
     }

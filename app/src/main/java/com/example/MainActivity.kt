@@ -1781,7 +1781,9 @@ class MainActivity : ComponentActivity() {
                                 onOpenExternalChapter = if (comicIsTextMode) ({ chapter ->
                                     openNovelChapterOnSite(chapter, chapterBrowser, comicContext)
                                 }) else null,
-                                chapterDownloads = !comicIsTextMode || novelDownloads != null,
+                                chapterDownloads = !comicIsTextMode || (novelDownloads != null &&
+                                    favoriteSourceNames.firstOrNull { it.id == comicSourceId }
+                                        ?.capabilities?.supportDownload != false),
                                 downloadStatus = novelDownloads?.state?.takeUnless { it == DownloadState.Idle }
                                     ?.let { com.example.library.downloadStatusLabel(it) },
                                 onOpenDownloads = { navController.openPaperPage("downloads") },
