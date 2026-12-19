@@ -2,12 +2,16 @@ package com.example.source.sync
 
 import com.example.discover.DiscoverCatalog
 import com.example.discover.DiscoverEntry
+import com.example.discover.DiscoverEngine
 import com.example.discover.DiscoverPage
 import com.example.discover.DiscoverQuery
+import com.example.discover.SerialStatus
+import com.example.discover.serialStatus
 import com.example.source.ComicChapter
 import com.example.source.ComicSource
 import com.example.source.DownloadInfo
 import com.example.source.LoginCredential
+import com.example.source.NovelInfo
 import com.example.source.SearchBook
 import com.example.source.SourceCapabilities
 import com.example.source.SourceException
@@ -76,7 +80,8 @@ internal class ManagedPublicAdapterSource(
         val url = feed.url(spec.origin, query.page)
             ?: return@attempt DiscoverPage(supported = false, catalog = publicDiscoverCatalog)
         val page = listing(url, true)
-        val all = books(page, url, feed.entries ?: searchEntries).distinctBy { it.id }
+        val all = books(page, url, feed.entries ?: searchEntries, includeDiscoverMetadata = true).distinctBy { it.id }
+        val observedAt = System.currentTimeMillis()
         val localSize = feed.pagination?.localPageSize
         val start = if (localSize != null) (query.page - 1) * localSize else query.offset.coerceIn(0, 800)
         val list = if (localSize != null) all.drop(start).take(localSize) else all
@@ -91,7 +96,9 @@ internal class ManagedPublicAdapterSource(
         } == true
         DiscoverPage(
             entries = list.mapIndexed { index, book ->
-                DiscoverEntry(book = book, nativeOrder = start + index + 1, origin = name, native = true)
+                DiscoverEntry(book = book, updatedAt = DiscoverEngine.parseUpdateDate(book.novelInfo?.updatedAt, observedAt),
+                    rank = (start + index + 1).takeIf { feed.kind == "ranking" },
+                    nativeOrder = start + index + 1, origin = feed.label, native = true)
             },
             hasMore = more,
             catalog = publicDiscoverCatalog,
@@ -99,15 +106,22 @@ internal class ManagedPublicAdapterSource(
         )
     }
 
-    private fun books(page: Document, url: HttpUrl, rule: ManagedPublicDiscovery.EntryRules): List<SearchBook> =
+    private fun books(page: Document, url: HttpUrl, rule: ManagedPublicDiscovery.EntryRules,
+        includeDiscoverMetadata: Boolean = false): List<SearchBook> =
         page.select(rule.rows).asSequence().take(100).mapNotNull { row ->
             if (row.inPassiveArea()) return@mapNotNull null
             val detailUrl = link(url, row, rule.link) ?: return@mapNotNull null
             val title = row.value(rule.title, 200) ?: return@mapNotNull null
             val bookId = spec.savedBookId(detailUrl) ?: return@mapNotNull null
+            val novel = if (!includeDiscoverMetadata) null else when (id) {
+                "biquge_co" -> row.value(".li_bottom em.blue", 32)?.let { NovelInfo(updatedAt = it) }
+                "sudugu" -> NovelInfo(updatedAt = row.value("ul li:first-child i", 32),
+                    status = row.value("p > span", 16)?.takeIf { serialStatus(it) != SerialStatus.UNKNOWN })
+                else -> null
+            }
             SearchBook(id = bookId, sourceId = id, title = title, author = row.value(rule.author, 200).orEmpty(),
                 cover = rule.cover?.let { image(url, row, it) }, format = format,
-                comicId = bookId.takeIf { kind == "comic" })
+                comicId = bookId.takeIf { kind == "comic" }, novelInfo = novel)
         }.toList()
 
     override suspend fun getDetail(bookId: String): SourceResult<SearchBook> = attempt {

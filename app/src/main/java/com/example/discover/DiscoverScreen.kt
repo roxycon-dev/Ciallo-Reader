@@ -221,7 +221,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         lifecycle.awaitPaneSelection()
         if (model.consumeRefreshRequest(refreshRequest)) { grid.scrollToItem(0); model.refresh() }
     }
-    LaunchedEffect(sources, enabled, sourceCatalog, sourceId, dimension, range, nativeFeed, nativeCategory, selected, effectiveStatus) {
+    LaunchedEffect(sources, enabled, sourceCatalog, sourceId, dimension, range, nativeFeed, nativeCategory, selected) {
         lifecycle.awaitPaneSelection()
         if (sourceId != "aggregate" && sources.isNotEmpty() && !disabled && sources.none { it.id == sourceId }) {
             sourceId = "aggregate"
@@ -318,7 +318,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             chooseComic(tab, option)
         } else if (index == 0) {
             light()
-            nativeFeed = store.string("native_feed_$sourceId", "native")
+            nativeFeed = if (sourceId == "aggregate") "native" else store.string("native_feed_$sourceId", "native")
             nativeCategory = null
         } else availableDimensions.getOrNull(index - 1)?.let { switch(it) }
     }
@@ -326,9 +326,9 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val feeds = if (nativeFeed != null && sourceId != "aggregate") currentCatalogs.flatMap { it.feeds }.distinctBy { it.id } else emptyList()
                         val ranges = if (!native && availableRanges.size > 1) availableRanges else emptyList()
-                        val statusKnown = currentCatalogs.any { c -> c.statuses.isNotEmpty() || c.categories.any { serialStatus(it.label).isActiveOrComplete } } ||
-                            state.entries.any { e -> activeSources.any { it.id == e.book.sourceId } && serialStatus(e.book.discoverStatus).isActiveOrComplete }
-                        val unknownStatus = state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN }
+                        val showStatuses = sourceId == "aggregate" || statusFilter != SerialStatus.ALL ||
+                            currentCatalogs.any { c -> c.statuses.isNotEmpty() || c.categories.any { serialStatus(it.label).isActiveOrComplete } } ||
+                            state.entries.any { serialStatus(it.book.discoverStatus) != SerialStatus.UNKNOWN }
                         Box(Modifier.wenkuTabTitle(2, strength = .55f)) {
                         DiscoverFilters(
                             tabs = comicMenu?.tabs?.mapIndexed { i, tab -> tab.label to (i == comicMenu.index) }
@@ -351,13 +351,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     feeds.getOrNull(index)?.let { nativeFeed = it.id; nativeCategory = null; statusFilter = SerialStatus.ALL }
                                 } else ranges.getOrNull(index)?.let { range = it; statusFilter = SerialStatus.ALL }
                             },
-                            statuses = if (statusKnown && statusScope.showStatusChoices) buildList {
-                                add(SerialStatus.ALL)
-                                add(SerialStatus.ONGOING)
-                                add(SerialStatus.COMPLETED)
-                                if (state.entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.HIATUS }) add(SerialStatus.HIATUS)
-                                if (unknownStatus) add(SerialStatus.UNKNOWN)
-                            } else emptyList(),
+                            statuses = if (showStatuses) discoverStatusChoices(statusScope, statusFilter, state.entries) else emptyList(),
                             sidebar = sidebar, status = effectiveStatus, statusHint = statusScope.hint, onStatus = { light(); statusFilter = it })
                         }
         }
@@ -493,8 +487,9 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             val comics = partition == DiscoverPartition.COMIC
                             val login = comics && (notice == "该源需要登录：请在书源管理中登录" ||
                                 state.errors[sourceId] == tr("该源需要登录：请在书源管理中登录"))
-                            val noPicks = comics && sourceId == "aggregate" && nativeFeed == "native" &&
+                            val noPicks = sourceId == "aggregate" && nativeFeed == "native" &&
                                 activeSources.isNotEmpty() && activeSources.all { state.notices[it.id] == tr("该站未提供独立推荐") }
+                            val dateWindow = !native && dimension == DiscoverDimension.UPDATES && range != "最新"
                             val alternative = if (currentCatalogs.any { it.ranges(DiscoverDimension.UPDATES).isNotEmpty() })
                                 DiscoverDimension.UPDATES else DiscoverDimension.RANKING
                             val filtered = selected.isNotEmpty() || statusFilter != SerialStatus.ALL
@@ -507,6 +502,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     login -> tr("登录")
                                     canSearch -> tr("已加载作品暂无匹配")
                                     filtered -> tr("换个分类，遇见新故事")
+                                    dateWindow -> tr("所选时段暂无可确认的更新")
                                     else -> tr("这个书源暂时没有数据")
                                 },
                                 when {
@@ -516,6 +512,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     canSearch -> tr("还有更多原站内容，可以继续查找")
                                     filtered -> tr("试试其他分类，或清除筛选继续浏览")
                                     noPicks -> tr("该站未提供独立推荐")
+                                    dateWindow -> tr("仅显示源站有明确时间的更新")
                                     comics && !notice.isNullOrBlank() -> tr(notice)
                                     else -> tr("下拉刷新，或换个书源继续发现")
                                 },
@@ -525,8 +522,9 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     manage -> tr("管理书源")
                                     canSearch -> tr("继续查找")
                                     filtered -> tr("清除筛选")
-                                    !comics -> tr("原站推荐")
                                     noPicks -> alternative.label
+                                    dateWindow -> tr("最新")
+                                    !comics -> tr("原站推荐")
                                     nativeFeed == "native" -> tr("选择书源")
                                     else -> tr("默认")
                                 },
@@ -538,6 +536,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                         canSearch -> model.more()
                                         filtered -> { store.put("categories", emptySet()); statusFilter = SerialStatus.ALL }
                                         noPicks -> switch(alternative)
+                                        dateWindow -> { range = "最新"; statusFilter = SerialStatus.ALL }
                                         comics && nativeFeed == "native" -> showSources = true
                                         else -> { nativeFeed = "native"; nativeCategory = null }
                                     }

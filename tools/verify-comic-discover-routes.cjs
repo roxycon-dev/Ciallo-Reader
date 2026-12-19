@@ -272,6 +272,30 @@ async function randomIsNotCurated() {
     grouped.explore[0].load = ()=>({'隨機漫畫':[book('shuffle')],'隨機推薦':[book('pick')]});
     assert.deepEqual((await request(grouped,{feedId:'recommend'})).entries.map(e=>e.id),['pick']);
 }
+async function aggregateRecommendationsKeepIndependentPages() {
+    const source = home('vomic', () => ({
+        '首页推荐': [book('from-home'), book('duplicate')],
+        '最新更新': [book('update')],
+        '人气榜': [book('chart')]
+    }));
+    source.explore.push(
+        {title:'编辑推荐', type:'multiPageComicList', load:page => ({
+            comics:page === 1 ? [book('duplicate'), book('editorial')] : [book('editorial-' + page)],
+            maxPage:3
+        })},
+        {title:'每周精选', type:'multiPageComicList', loadNext:cursor => ({
+            comics:[book(cursor || 'weekly')], next:cursor ? null : 'weekly-2'
+        })}
+    );
+    const first = await request(source, {feedId:'recommend'});
+    assert.deepEqual(first.entries.map(row => row.id), ['duplicate','editorial','from-home','weekly']);
+    const second = await request(source, {feedId:'recommend',page:2,cursor:first.nextCursor});
+    assert.deepEqual(second.entries.map(row => row.id), ['editorial-2','weekly-2']);
+    assert.notEqual(first.nextCursor, second.nextCursor);
+    const third = await request(source, {feedId:'recommend',page:3,cursor:second.nextCursor});
+    assert.deepEqual(third.entries.map(row => row.id), ['editorial-3']);
+    assert.equal(third.hasMore, false);
+}
 async function localCatalogues() {
     // Keep the old new/finished identifiers vacant. Only the real editor-picked
     // slot can supply recommended works, independently of the two charts.
@@ -388,6 +412,7 @@ async function auditDeclarations(rootDir) {
     await sourceRanks();
     await groupedHomes();
     await randomIsNotCurated();
+    await aggregateRecommendationsKeepIndependentPages();
     await localCatalogues();
     assert.equal(keys.size,22);
     if (process.argv[2]) await auditDeclarations(process.argv[2]);

@@ -199,5 +199,17 @@ object DiscoverEngine {
         }
         return null
     }
+    private val relativeUpdate = Regex("(\\d{1,2})(分钟|小[时時]|天)前")
+    fun parseUpdateDate(value: String?, observedAt: Long): Long? {
+        parseDate(value)?.let { return it }
+        if (value == "刚刚" || value == "剛剛") return observedAt
+        val match = relativeUpdate.matchEntire(value.orEmpty()) ?: return null
+        val unit = when (match.groupValues[2]) {
+            "分钟" -> 60_000L
+            "小时", "小時" -> 3_600_000L
+            else -> 86_400_000L
+        }
+        return observedAt - match.groupValues[1].toLong() * unit
+    }
     fun compact(value: Long?): String = com.example.i18n.compactCount(value)
 }

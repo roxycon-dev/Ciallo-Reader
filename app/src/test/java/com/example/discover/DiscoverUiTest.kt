@@ -404,6 +404,16 @@ class DiscoverUiTest {
         compose.onNodeWithTag("discover_status_filters").assertDoesNotExist()
         compose.onNodeWithText("星海冒险 1").assertExists()
     }
+    @Test fun aggregateRecommendationStatusChoicesStayClickableAfterAnEmptySelection() {
+        mount(DiscoverLayout.LIST, fontScale = 1.3f, scopedStatusFixture = true)
+        fun chip(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("discover_status_filters")))
+        val before = fixtures.sumOf { it.discoverCalls }
+        chip("连载").performScrollTo().performClick().assertIsSelected()
+        chip("未标注").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("星海冒险 1").assertExists()
+        chip("完结").performScrollTo().performClick().assertIsSelected()
+        assertEquals(before, fixtures.sumOf { it.discoverCalls })
+    }
     @Test fun completedRankingCannotShowBooksUnderTheOngoingStatus() {
         mount(DiscoverLayout.LIST, dimension = DiscoverDimension.RANKING, scopedStatusFixture = true)
         compose.onAllNodes(hasText("完结") and !hasAnyAncestor(hasTestTag("discover_status_filters"))).onFirst().performClick()

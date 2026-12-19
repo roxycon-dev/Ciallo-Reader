@@ -115,23 +115,23 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                             DiscoverMotionRail(DiscoverRail.Sort, sorts.map { it.first }, sorts.indexOfFirst { it.second },
                                 onSelect = onSort)
                         }
-                        if (statuses.isNotEmpty()) {
-                            Box(Modifier.testTag("discover_status_filters").drawBehind {
-                                val h = 32.dp.toPx().coerceAtMost(size.height)
-                                drawRoundRect(colors.surfaceVariant.copy(alpha = .35f),
-                                    topLeft = Offset(0f, (size.height - h) / 2), size = Size(size.width, h), cornerRadius = CornerRadius(h / 2))
-                            }.padding(horizontal = 2.dp)) {
-                                DiscoverMotionRail(
-                                    DiscoverRail.Status,
-                                    statuses.map { if (it == SerialStatus.UNKNOWN) tr("未标注") else it.label },
-                                    statuses.indexOf(status),
-                                ) { onStatus(statuses[it]) }
-                            }
-                        }
                     }
                     if (!stacked) {
                         categoryButton(Modifier)
                         refreshButton()
+                    }
+                }
+                if (statuses.isNotEmpty()) {
+                    Box(Modifier.testTag("discover_status_filters").horizontalScroll(rememberScrollState()).drawBehind {
+                        val h = 32.dp.toPx().coerceAtMost(size.height)
+                        drawRoundRect(colors.surfaceVariant.copy(alpha = .35f),
+                            topLeft = Offset(0f, (size.height - h) / 2), size = Size(size.width, h), cornerRadius = CornerRadius(h / 2))
+                    }.padding(horizontal = 2.dp)) {
+                        DiscoverMotionRail(
+                            DiscoverRail.Status,
+                            statuses.map { if (it == SerialStatus.UNKNOWN) tr("未标注") else it.label },
+                            statuses.indexOf(status),
+                        ) { onStatus(statuses[it]) }
                     }
                 }
             }

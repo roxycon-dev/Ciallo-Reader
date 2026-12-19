@@ -37,6 +37,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private val cursors = mutableMapOf<String, String?>()
     private val cursorHistory = mutableMapOf<String, MutableSet<String>>()
     private val noProgress = mutableMapOf<String, Int>()
+    private val windowOffsets = mutableMapOf<String, Int>()
     private val catalogs = mutableMapOf<String, DiscoverCatalog>()
     private var selectedSource = "aggregate"
     private var cacheKey = ""
@@ -50,7 +51,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         return true
     }
     private data class Session(val state: DiscoverState, val pages: Map<String, Int>, val cursors: Map<String, String?>,
-        val history: Map<String, Set<String>>, val progress: Map<String, Int>)
+        val history: Map<String, Set<String>>, val progress: Map<String, Int>, val windowOffsets: Map<String, Int>)
     private val sessions = LinkedHashMap<String, Session>(16, .75f, true)
     private val refreshTimes = mutableMapOf<String, Long>()
     private class Provider(val source: BookSource, val token: String?) {
@@ -130,7 +131,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                                 comicInfo = detail.comicInfo?.copy(
                                     status = detail.comicInfo.status?.takeIf { serialStatus(it) != SerialStatus.UNKNOWN } ?: row.book.comicInfo?.status,
                                     tags = (row.book.comicInfo?.tags.orEmpty() + detail.comicInfo.tags).distinct()) ?: row.book.comicInfo),
-                            updatedAt = DiscoverEngine.parseDate(detail.comicInfo?.updatedAt) ?: row.updatedAt)
+                            updatedAt = row.updatedAt ?: DiscoverEngine.parseDate(detail.comicInfo?.updatedAt))
                         else row
                     }) }
                 }
@@ -199,7 +200,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private fun rememberSession() {
         if (cacheKey.isBlank()) return
         sessions[cacheKey] = Session(_state.value.copy(loading = false), pages.toMap(), cursors.toMap(),
-            cursorHistory.mapValues { it.value.toSet() }, noProgress.toMap())
+            cursorHistory.mapValues { it.value.toSet() }, noProgress.toMap(), windowOffsets.toMap())
         while (sessions.size > 32 || (sessions.size > 1 && sessions.values.sumOf { it.state.entries.size } > 8000))
             sessions.remove(sessions.keys.first { it != cacheKey })
     }
@@ -254,10 +255,11 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         cacheKey = nextKey
         val schema = if (partition == DiscoverPartition.COMIC) "v7" else "v5"
         diskCacheKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:${com.example.BuildConfig.VERSION_CODE}:$status:$window:$schema"
-        pages.clear(); cursors.clear(); cursorHistory.clear(); noProgress.clear()
+        pages.clear(); cursors.clear(); cursorHistory.clear(); noProgress.clear(); windowOffsets.clear()
         val session = sessions[nextKey]
         if (!force && session != null) {
             pages.putAll(session.pages); cursors.putAll(session.cursors); noProgress.putAll(session.progress)
+            windowOffsets.putAll(session.windowOffsets)
             cursorHistory.putAll(session.history.mapValues { it.value.toMutableSet() })
             _state.value = session.state.copy(catalogs = catalogs.toMap())
             val missing = sources.filter { it.id !in pages && it.id !in session.state.errors }
@@ -312,13 +314,16 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         val key = cacheKey
         val requested = query
         val owners = activeOwners
+        val now = System.currentTimeMillis()
+        val windowStart = if (requested.dimension == DiscoverDimension.UPDATES && requested.feedId == null &&
+            requested.categoryId == null) DiscoverEngine.rangeStart(requested.range, now) else null
         _state.update { it.copy(loading = true) }
         val completed = Channel<Triple<String, Int, SourceResult<DiscoverPage>>>(Channel.UNLIMITED)
         targets.forEach { source -> launch {
             val page = (pages[source.id] ?: 0) + 1
             val provider = owners.getValue(source.id)
             val result = try {
-                val picks = partition == DiscoverPartition.COMIC && selectedSource == "aggregate" &&
+                val picks = selectedSource == "aggregate" &&
                     requested.feedId == "native" && requested.categoryId == null
                 // A named chart or recommendation stays the selected list. Standard genre
                 // chips filter that list locally instead of swapping in a category page.
@@ -336,26 +341,36 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 val catalog = catalogs[source.id]
                 val routes = if (!keepList && requested.categoryId == null)
                     catalog?.routes(requested.standardCategories).orEmpty() else emptyList()
-                val repoNative = discoveryProvider(source) is ManagedPublicAdapterSource && requested.feedId == "native" &&
+                val adapter = discoveryProvider(source)
+                val repoNative = adapter is ManagedPublicAdapterSource && requested.feedId == "native" &&
                     requested.categoryId == null
                 val repoPicks = picks && repoNative
-                val repoFeed = if (repoNative)
-                    catalog?.feeds?.firstOrNull { !repoPicks || it.kind == "recommend" } else null
+                val recommended = catalog?.feeds?.firstOrNull { it.kind == "recommend" }
                 val feed = when {
-                    repoFeed != null -> repoFeed.id
                     picks && source is JsComicSource -> "recommend"
+                    picks && recommended != null -> recommended.id
+                    repoNative && !repoPicks -> catalog?.feeds?.firstOrNull()?.id ?: requested.feedId
                     else -> requested.feedId
                 }
-                if (repoPicks && repoFeed == null)
-                    SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("源站未提供原生推荐")))
+                // Most sites have one latest list. The aggregate date controls can
+                // use that list when the source provides trustworthy update times.
+                val requestRange = if (windowStart != null && catalog?.declared == true &&
+                    (selectedSource == "aggregate" || catalog.dated) &&
+                    requested.range !in catalog.capabilities["updates"].orEmpty()) "最新" else requested.range
+                if (repoPicks && recommended == null)
+                    SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("该站未提供独立推荐")))
                 else if (picks && catalog?.declared == true && catalog.feeds.isNotEmpty() &&
                     catalog.feeds.none { it.kind == "recommend" || it.kind == null })
                     SourceResult.Success(DiscoverPage(supported = false, catalog = catalog, notice = tr("该站未提供独立推荐")))
-                else if (requested.feedId == null && requested.categoryId == null && catalog?.supports(requested.dimension, requested.range) == false &&
+                else if (requested.feedId == null && requested.categoryId == null && catalog?.supports(requested.dimension, requestRange) == false &&
                     (catalog.explicit || (catalog.feeds.isEmpty() && catalog.categories.isEmpty() && catalog.capabilities.isNotEmpty())))
                     SourceResult.Success(DiscoverPage(supported = false, catalog = catalog))
-                else slots.withPermit { withTimeout(50_000) { discoveryProvider(source).discover(requested.copy(page = page, feedId = feed, cursor = cursors[source.id], categoryIds = routes,
-                    offset = if (append) _state.value.entries.count { it.book.sourceId == source.id } else 0)) } }
+                else slots.withPermit { withTimeout(50_000) {
+                    val offset = if (windowStart != null) windowOffsets[source.id] ?: 0
+                        else if (append) _state.value.entries.count { it.book.sourceId == source.id } else 0
+                    adapter.discover(requested.copy(range = requestRange, page = page, feedId = feed, cursor = cursors[source.id],
+                        categoryIds = routes, offset = offset))
+                } }
             }
                 catch (_: TimeoutCancellationException) { SourceResult.Error(SourceException.NetworkError(tr("连接较慢，请稍后重试"))) }
                 catch (e: CancellationException) { throw e }
@@ -372,24 +387,30 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         var rows = cachedRows
         repeat(targets.size) {
             val (id, page, result) = completed.receive()
+            val receivedAt = System.currentTimeMillis()
             ensureActive()
             if (key != cacheKey || owners.values.any { !isCurrent(it) }) return@coroutineScope
             when (result) {
                 is SourceResult.Success -> {
                     pages[id] = page
                     val data = result.data
+                    if (windowStart != null) windowOffsets[id] = (windowOffsets[id] ?: 0) + data.entries.size
+                    val entries = if (windowStart == null) data.entries
+                        else data.entries.filter { it.updatedAt?.let { date -> date in windowStart..receivedAt } == true }
+                    val missingDates = windowStart != null && data.entries.isNotEmpty() && data.entries.none { it.updatedAt != null }
                     val oldIds = rows.filter { it.book.sourceId == id }.map { it.book.id }.toSet()
-                    val fresh = data.entries.any { it.book.id !in oldIds }
+                    val fresh = entries.any { it.book.id !in oldIds }
                     noProgress[id] = if (fresh || !append) 0 else (noProgress[id] ?: 0) + 1
                     if (!append) rows = rows.filterNot { it.book.sourceId == id }
-                    rows = ((if (data.supported) data.entries else emptyList()) + rows).distinctBy { it.book.sourceId to it.book.id }
+                    rows = ((if (data.supported) entries else emptyList()) + rows).distinctBy { it.book.sourceId to it.book.id }
                         .sortedWith(compareBy<DiscoverEntry> { it.book.sourceId }.thenBy { it.nativeOrder ?: Int.MAX_VALUE })
                     data.catalog?.let { next -> catalogs[id] = next.withDirectory(catalogs[id]) }
                     errors.remove(id)
                     websiteActions.remove(id)
                     if (!data.supported) notices[id] = data.notice ?: com.example.i18n.tr("该站未提供当前榜单或时间范围")
                     else if (!data.notice.isNullOrBlank()) notices[id] = data.notice
-                    else if (data.entries.isEmpty() && !data.hasMore) notices[id] = com.example.i18n.tr("该站当前条件没有作品")
+                    else if (missingDates && oldIds.isEmpty()) notices[id] = tr("该站本页未提供可确认的更新时间")
+                    else if (entries.isEmpty() && oldIds.isEmpty() && (!data.hasMore || windowStart != null)) notices[id] = tr("该站当前条件没有作品")
                     else notices.remove(id)
                     val repeatedCursor = data.nextCursor?.let { !cursorHistory.getOrPut(id) { mutableSetOf() }.add(it) } == true
                     cursors[id] = data.nextCursor
@@ -408,7 +429,10 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             rows = rows.map { row -> enriched[row.book.sourceId to row.book.id]?.takeIf { row.book.sourceId != id && it.updatedAt != null } ?: row }
             _state.value = DiscoverState(rows, true, more.toSet(), errors.toMap(), notices.toMap(),
                 errors.isNotEmpty(), catalogs.toMap(), websiteActions.toMap())
-            if (result is SourceResult.Success && result.data.supported) sources.firstOrNull { it.id == id }?.let { enrich(it, result.data.entries, key, generation) }
+            if (result is SourceResult.Success && result.data.supported) sources.firstOrNull { it.id == id }?.let { source ->
+                val candidates = result.data.entries.filter { windowStart == null || it.updatedAt?.let { date -> date in windowStart..receivedAt } == true }
+                enrich(source, candidates, key, generation)
+            }
         }
         completed.close()
         _state.update { it.copy(loading = false) }
@@ -428,6 +452,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         .put("cursors", JSONObject(cursors.filterValues { it != null })).put("more", JSONArray(_state.value.more.toList()))
         .put("history", JSONObject().apply { cursorHistory.forEach { (id, values) -> put(id, JSONArray(values.toList())) } })
         .put("progress", JSONObject(noProgress.toMap()))
+        .put("windowOffsets", JSONObject(windowOffsets.toMap()))
         .put("catalogs", JSONObject().apply { catalogs.forEach { (id, catalog) -> put(id, JSONObject()
             .put("feeds", JSONArray(catalog.feeds.map { JSONObject().put("id", it.id).put("label", it.label)
                 .put("kind", it.kind).put("range", it.range).put("legacyId", it.legacyId) }))
@@ -458,6 +483,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             activeOwners[source.id]?.let { catalogOwners[source.id] = it }
             pages[source.id] = savedPages.getInt(source.id)
             noProgress[source.id] = json.optJSONObject("progress")?.optInt(source.id) ?: 0
+            json.optJSONObject("windowOffsets")?.takeIf { it.has(source.id) }?.let { windowOffsets[source.id] = it.getInt(source.id) }
             json.optJSONObject("history")?.optJSONArray(source.id)?.let { a -> cursorHistory[source.id] = (0 until a.length()).map { a.getString(it) }.toMutableSet() }
             cursors[source.id] = json.optJSONObject("cursors")?.optString(source.id)?.takeIf { it.isNotBlank() }
         }

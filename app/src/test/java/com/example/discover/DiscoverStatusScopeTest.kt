@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiscoverStatusScopeTest {
+    @Test fun statusChoicesStayAvailableWhenTheSourceHasNoMetadataOrIsReloading() {
+        val expected = listOf(SerialStatus.ALL, SerialStatus.ONGOING, SerialStatus.COMPLETED, SerialStatus.UNKNOWN)
+        assertEquals(expected, discoverStatusChoices(DiscoverStatusScope(), SerialStatus.UNKNOWN, emptyList()))
+        assertTrue(SerialStatus.HIATUS in discoverStatusChoices(DiscoverStatusScope(), SerialStatus.HIATUS, emptyList()))
+    }
     @Test fun completedRankingOverridesEveryConflictingSelection() {
         val scope = discoverStatusScope(DiscoverDimension.RANKING, "完结", null, null)
         listOf("全部", "连载", "停更", "状态未知").forEach { assertEquals("完结", scope.effectiveStatus(SerialStatus.entries.single { entry -> entry.key == it }).key) }

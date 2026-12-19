@@ -300,6 +300,45 @@ function __cialloDiscoverPart(parent, part, src) {
     const id = 'part:' + parent.id.split(':')[1] + ':' + __cialloDiscoverHash(label);
     return {id, label, type:'part', kind:__cialloDiscoverKind(label)};
 }
+async function __cialloDiscoverRecommendations(src, q, catalog) {
+    const feeds = catalog.feeds.filter(f => (f.kind === 'recommend' && f.type !== 'part') ||
+        (!f.kind && /multiPart|mixed/i.test(f.type)));
+    const cursors = q.cursor ? JSON.parse(q.cursor).feeds || {} : {};
+    const eligible = feeds.filter(f => q.page === 1 || Object.prototype.hasOwnProperty.call(cursors, f.id));
+    const results = await Promise.allSettled(eligible.map(async feed => ({
+        feed, result: await __cialloDiscover(src, {...q, feedId:feed.id, cursor:cursors[feed.id] ?? null})
+    })));
+    const next = {};
+    const rows = new Map();
+    let failure;
+    let offset = Number(q.offset || 0);
+    for (const item of results) {
+        if (item.status === 'rejected') {
+            failure ??= item.reason;
+            continue;
+        }
+        const {feed, result} = item.value;
+        const grouped = /multiPart|mixed/i.test(feed.type);
+        for (const section of result.catalog?.feeds || []) {
+            if (section.type === 'part' && !catalog.feeds.some(existing => existing.id === section.id)) catalog.feeds.push(section);
+        }
+        for (const entry of result.entries || []) {
+            const kind = __cialloDiscoverKind(entry.origin);
+            const curated = kind === 'recommend' ||
+                (!kind && (feed.kind === 'recommend' || grouped && src.key === 'jm'));
+            if (curated && !rows.has(String(entry.id))) rows.set(String(entry.id), {...entry, nativeOrder:++offset});
+        }
+        // Continuing a mixed homepage can switch from its picks to an unrelated list.
+        if (result.hasMore && (!grouped || (feed.type !== 'mixed' && feed.kind === 'recommend')))
+            next[feed.id] = result.nextCursor ?? null;
+    }
+    __cialloDiscoverFinalize(src, catalog);
+    const hasMore = Object.keys(next).length > 0;
+    if (!rows.size && !hasMore && failure != null) throw failure;
+    return { entries:[...rows.values()], catalog, native:true, supported:rows.size > 0 || hasMore,
+        hasMore, nextCursor:hasMore ? JSON.stringify({page:q.page, feeds:next}) : null,
+        notice:rows.size || hasMore ? null : '该站未提供独立推荐' };
+}
 async function __cialloDiscover(src, q) {
     // Genre filters are local to a named list. Never replace an explicit leaderboard
     // with a category's default (usually latest) and keep its leaderboard heading.
@@ -322,13 +361,13 @@ async function __cialloDiscover(src, q) {
     const unavailable = notice => ({supported:false, entries:[], hasMore:false, catalog, notice});
     if (q.catalogOnly) return q.resolveDynamic ? await __cialloDiscoverDynamicCategories(src, catalog) : catalog;
     if (src.key === 'picacg' && !src.isLogged) return unavailable('该源需要登录：请在书源管理中登录');
+    if (q.feedId === 'recommend') return __cialloDiscoverRecommendations(src, q, catalog);
     if (catalog.explicit && !q.feedId && !q.categoryId) {
         const result = await src.discover.load.call(src, q);
         return { ...result, catalog };
     }
     const native = !!q.feedId || !!q.categoryId;
     const desired = String(q.dimension || '').toLowerCase();
-    const recommendationsOnly = q.feedId === 'recommend';
     const partKey = /^part:(\d+):[0-9a-f]+$/.exec(q.feedId || '');
     let result, label, paged, kind, feed, appliedStatus = null, categoryTags = [];
     // Prefer a server status route only on a free category query, never over a named list.
@@ -340,10 +379,6 @@ async function __cialloDiscover(src, q) {
     if (!q.categoryId) {
         if (partKey) {
             feed = catalog.feeds.find(f => f.id === 'explore:' + partKey[1]);
-        } else if (recommendationsOnly) {
-            feed = catalog.feeds.find(f => f.kind === 'recommend' && f.type !== 'categoryFeed') ||
-                catalog.feeds.find(f => !f.kind && /multiPart|mixed/i.test(f.type)) ||
-                catalog.feeds.find(f => f.kind === 'recommend');
         } else if (q.feedId === 'native') {
             feed = catalog.feeds.find(f => f.kind !== 'personal');
             if (!feed && catalog.dynamicCategories) await __cialloDiscoverDynamicCategories(src, catalog);
@@ -359,8 +394,7 @@ async function __cialloDiscover(src, q) {
             feed = matching ||
                 catalog.feeds.find(f => (!f.kind || f.kind === 'recommend') && /multiPart|mixed/i.test(f.type));
         }
-        if (!feed) return unavailable(recommendationsOnly ? '该站未提供独立推荐' :
-            q.feedId ? '原站栏目已变化，请重新选择' : '该站未提供当前榜单或时间范围');
+        if (!feed) return unavailable(q.feedId ? '原站栏目已变化，请重新选择' : '该站未提供当前榜单或时间范围');
         if (feed.kind === 'personal' && !src.isLogged) return unavailable('该源需要登录：请在书源管理中登录');
         if (feed.route) q = {...q, categoryId:feed.route.categoryId};
     }
@@ -445,10 +479,6 @@ async function __cialloDiscover(src, q) {
             if (!parts.length) return unavailable('原站栏目已变化，请重新选择');
             label = parts[0].title;
             kind = parts[0].section.kind;
-        } else if (recommendationsOnly) {
-            const picks = parts.filter(p => p.section.kind === 'recommend');
-            parts = picks.length ? picks : parts.filter(p => !p.section.kind &&
-                (feed.kind === 'recommend' || src.key === 'jm'));
         } else if (!native) {
             const selected = __cialloDiscoverSelect(parts.map(p => p.section), q);
             if (selected) {
@@ -462,9 +492,7 @@ async function __cialloDiscover(src, q) {
         }
         if (mixedUploads && (partKey || !native) && !parts.some(p => p.title === 'New Uploads'))
             page = {hasMore:false, nextCursor:null};
-        if (!parts.length && (!native || recommendationsOnly)) {
-            return unavailable(recommendationsOnly ? '该站未提供独立推荐' : '该站未提供当前榜单或时间范围');
-        }
+        if (!parts.length && !native) return unavailable('该站未提供当前榜单或时间范围');
     }
     if (__cialloDiscoverCompletedLabel(label)) appliedStatus = '完结';
     let offset = Number(q.offset || 0);

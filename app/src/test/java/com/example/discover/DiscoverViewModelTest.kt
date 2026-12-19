@@ -41,7 +41,9 @@ class DiscoverViewModelTest {
         val restoredManager = SourceManager()
         restoredManager.registerSource(object : DiscoverUiTest.FixtureSource("guard") {
             override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
-                requested.complete(query); ready.await(); return page(id, "fresh")
+                requested.complete(query); ready.await()
+                val book = SearchBook("fresh", id, "fresh", "")
+                return SourceResult.Success(DiscoverPage(listOf(DiscoverEntry(book, updatedAt = System.currentTimeMillis()))))
             }
         })
         val restored = DiscoverViewModel(restoredManager, store).also(models::add)
@@ -491,6 +493,37 @@ class DiscoverViewModelTest {
         assertEquals(0, calls); assertTrue(model.state.value.errors.isEmpty()); assertTrue(model.state.value.notices.isNotEmpty())
         model.configure("source", DiscoverDimension.UPDATES, "最新")
         assertEquals(1, calls)
+    }
+
+    @Test fun aggregateDateRangesUseLatestAndCountUnfilteredRowsWhenPaging() = runTest(dispatcher) {
+        val manager = SourceManager()
+        val calls = mutableListOf<DiscoverQuery>()
+        val now = System.currentTimeMillis()
+        manager.registerSource(object : DiscoverUiTest.FixtureSource("latest") {
+            override suspend fun discoverCatalog(resolveDynamic: Boolean) = SourceResult.Success(
+                DiscoverCatalog(explicit = true, declared = true, capabilities = mapOf("updates" to listOf("最新"))))
+
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                calls += query
+                val rows = if (query.page == 1) listOf(
+                    DiscoverEntry(SearchBook("now", id, "now", ""), updatedAt = now),
+                    DiscoverEntry(SearchBook("old", id, "old", ""), updatedAt = now - 8 * 86_400_000L),
+                    DiscoverEntry(SearchBook("undated", id, "undated", ""))
+                ) else listOf(DiscoverEntry(SearchBook("next", id, "next", ""), updatedAt = now))
+                return SourceResult.Success(DiscoverPage(rows, hasMore = query.page == 1, nextCursor = "latest-next".takeIf { query.page == 1 }))
+            }
+        })
+        val model = model(manager)
+        for (range in listOf("今日", "近 3 天", "本周")) {
+            calls.clear()
+            model.configure("aggregate", DiscoverDimension.UPDATES, range)
+            assertEquals("最新", calls.single().range)
+            assertEquals(listOf("now"), model.state.value.entries.map { it.book.id })
+            model.more()
+            assertEquals(3, calls.last().offset)
+            assertEquals("latest-next", calls.last().cursor)
+            assertEquals(setOf("now", "next"), model.state.value.entries.map { it.book.id }.toSet())
+        }
     }
     @Test fun standardCategoriesResolveToNativeSourceRoutes() = runTest(dispatcher) {
         var seen: DiscoverQuery? = null

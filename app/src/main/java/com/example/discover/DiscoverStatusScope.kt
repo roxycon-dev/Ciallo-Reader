@@ -40,6 +40,18 @@ internal enum class SerialStatus(val key: String) {
     val isActiveOrComplete get() = this == ONGOING || this == COMPLETED
 }
 
+internal fun discoverStatusChoices(scope: DiscoverStatusScope, selection: SerialStatus, entries: List<DiscoverEntry>): List<SerialStatus> {
+    if (!scope.showStatusChoices) return emptyList()
+    return buildList {
+        add(SerialStatus.ALL)
+        add(SerialStatus.ONGOING)
+        add(SerialStatus.COMPLETED)
+        if (selection == SerialStatus.HIATUS || entries.any { serialStatus(it.book.discoverStatus) == SerialStatus.HIATUS })
+            add(SerialStatus.HIATUS)
+        add(SerialStatus.UNKNOWN)
+    }
+}
+
 internal fun serialStatus(status: String?): SerialStatus = when (status?.trim()?.lowercase(java.util.Locale.ROOT)) {
     "ongoing", "publishing", "serial", "连载", "連載", "连载中", "連載中", "1" -> SerialStatus.ONGOING
     "completed", "complete", "finished", "ended", "完结", "完結", "已完结", "已完結", "2" -> SerialStatus.COMPLETED
