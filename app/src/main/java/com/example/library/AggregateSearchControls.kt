@@ -441,7 +441,9 @@ internal fun aggregateErrorLabel(error: String?): String = when {
 @Composable
 internal fun AggregateSourceError(
     error: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
 ) {
     val timedOut = aggregateTimedOut(error)
     val message = aggregateErrorLabel(error)
@@ -452,22 +454,26 @@ internal fun AggregateSourceError(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         )
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            com.example.ui.components.AnimatedStateIcon(
-                imageVector = if (timedOut) Icons.Default.Info else Icons.Default.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = message,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                com.example.ui.components.AnimatedStateIcon(
+                    imageVector = if (timedOut) Icons.Default.Info else Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = message,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (actionLabel != null) TextButton(onClick = onAction, modifier = Modifier.align(Alignment.End)) {
+                Text(actionLabel)
+            }
         }
     }
 }

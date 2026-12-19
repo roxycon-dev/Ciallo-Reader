@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -92,6 +93,7 @@ internal fun AggregateResultsPane(
     searchRevision: Int = 0,
 ) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+    val context = LocalContext.current
     val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
     val columns = aggregateTabletColumns(maxWidth, novels, tablet, LocalDensity.current.fontScale)
     val previewCount = aggregatePreviewCount(columns)
@@ -278,7 +280,11 @@ internal fun AggregateResultsPane(
                         } else {
                             item(key = "agg_group_error_$id", span = StaggeredGridItemSpan.FullLine) {
                                 WenkuReflowItem("agg_group_error_$id", order = groupIndex) {
-                                    AggregateSourceError(group.error)
+                                    val website = (group.failure as? com.example.source.SourceException.NetworkError)?.websiteAction
+                                    val error = group.error ?: if (id == "sudugu") tr("速读谷没有匹配结果，可试试完整书名。") else null
+                                    AggregateSourceError(error, actionLabel = website?.label, onAction = {
+                                        if (website != null) com.example.ui.source.openSourceWebsiteAction(context, website)
+                                    })
                                 }
                             }
                         }

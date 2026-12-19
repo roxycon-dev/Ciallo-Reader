@@ -323,8 +323,17 @@ internal class WebNovelSource internal constructor(
         val base = if (op.strictClient == null) doc.baseUri().toHttpUrl() else searchUrl
         bookId(base.toString(), op.origin, op.origin)?.let { return listOf(detail(it, doc, rules)) }
         val cards = doc.select(rules?.get("searchCards") ?: site.searchCards).asSequence()
-        return (if (rules == null) cards else cards.filter(::managedNovelVisible).take(500))
+        val results = (if (rules == null) cards else cards.filter(::managedNovelVisible).take(500))
             .mapNotNull { card -> parseSearchCard(card, base, op) }.distinctBy { it.id }.toList()
+        if (site == WebNovelSite.SUDUGU && op.strictClient != null && isSuduguOriginalSearch(searchUrl) && results.isEmpty()) {
+            val heading = doc.selectFirst("#fengtui h2")
+            if (heading == null || !managedNovelVisible(heading) ||
+                !heading.text().let { it.contains(query, ignoreCase = true) && it.contains("有关的小说") } ||
+                doc.selectFirst("#fengtui h3 a[href]") != null) {
+                throw SourceException.ParseError(tr("速读谷未返回可识别的搜索结果"))
+            }
+        }
+        return results
     }
 
     private fun parseSearchCard(card: Element, base: HttpUrl, op: Operation): SearchBook? {

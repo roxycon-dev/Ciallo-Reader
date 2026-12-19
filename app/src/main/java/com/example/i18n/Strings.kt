@@ -939,6 +939,12 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "跳转到源组" to "Jump to source group",
     "回到搜索顶部" to "Back to search top",
     "无结果" to "No results",
+    "速读谷没有匹配结果，可试试完整书名。" to "Sudugu found no matches. Try the full book title.",
+    "速读谷未返回可识别的搜索结果" to "Sudugu did not return a recognized search results page",
+    "爱下电子书拒绝了应用的搜索请求（HTTP 403）。可在浏览器打开原站查看。" to "Ixdzs refused the app's search request (HTTP 403). Open the site in your browser to check.",
+    "请在书源管理中确认要使用的 Z-Library 节点。" to "Select your Z-Library node in source settings.",
+    "Z-Library 当前节点拒绝了公开搜索。请在浏览器查看站点提示，或在书源管理中检查已选节点。" to
+        "The selected Z-Library node refused public search. Check the site's message in your browser or review your selected node in source settings.",
     "当前位置" to "Current",
     "超时" to "Timed out",
     "链接超时" to "Link timed out",

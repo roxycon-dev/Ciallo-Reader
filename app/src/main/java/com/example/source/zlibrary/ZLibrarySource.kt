@@ -30,7 +30,7 @@ class ZLibrarySource(
     httpClient: ZLibraryHttpClient? = null,
     sessionManager: ZLibrarySessionManager? = null,
     managedMetadataClient: okhttp3.OkHttpClient? = null,
-    managedSelectedNode: () -> String = { ZLibraryNodeConfig.domain },
+    managedSelectedNode: () -> String = { ZLibraryNodeManager.getPinnedNode(context) ?: ZLibraryNodeConfig.domain },
 ) : BookSource {
 
     // Constructing the source for public metadata must not open the saved account or session.
@@ -60,7 +60,9 @@ class ZLibrarySource(
     val domainResolver by lazy { ZLibraryDomainResolver(context, credentialStorage) }
     private val downloadBooks = java.util.concurrent.ConcurrentHashMap<String, SearchBook>()
     private val bookOrigins = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val managedMetadata by lazy { ZLibraryManagedMetadata(managedSelectedNode, managedMetadataClient) }
+    private val managedMetadata by lazy {
+        ZLibraryManagedMetadata(managedSelectedNode, managedMetadataClient) { ZLibraryNodeManager.getPinnedNode(context) }
+    }
     private fun metadataProfile() = com.example.source.sync.ManagedSourceCatalogRegistry.currentNativeNovel(id)
 
     private fun rememberSearch(books: List<SearchBook>, domain: String): SourceResult<List<SearchBook>> {

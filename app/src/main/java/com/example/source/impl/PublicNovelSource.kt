@@ -154,16 +154,28 @@ class PublicNovelSource(
         val doc = html(url, rules, keepSfNative)
         if (site == PublicNovelSite.IHUABEN && keepSfNative) requireManagedNovelOpenPage(doc)
         if (site == PublicNovelSite.SFACG) {
-            return@result doc.select(rules?.get("searchCards") ?: "a[href*='book.sfacg.com/Novel/']").mapNotNull { card ->
-                val a = if (rules?.get("searchTitle") != null) card.managedNode(rules, "searchTitle") ?: return@mapNotNull null else card
-                if (rules != null && (!managedNovelVisible(card) || !managedNovelVisible(a))) return@mapNotNull null
+            requireManagedNovelOpenPage(doc)
+            // The original ASP.NET search lists public results inside its postback form.
+            // Only normal results in the original site's known table get this exception.
+            val originalSearch = url.host == "s.sfacg.com" && url.encodedPath == "/" &&
+                url.queryParameter("S") == "1" && url.queryParameter("Key") != null
+            val results = doc.selectFirst("form#form1[method=post] table.comic_cover.space10px").takeIf { originalSearch }
+            val form = results?.closest("form")
+            val scope = results ?: doc
+            return@result scope.select(rules?.get("searchCards") ?: "a[href*='book.sfacg.com/Novel/']").mapNotNull { card ->
+                val selector = rules?.get("searchTitle")
+                val a = if (selector != null) card.selectFirst(selector) ?: return@mapNotNull null else card
+                if (!managedNovelVisible(card, form) || !managedNovelVisible(a, form)) return@mapNotNull null
+                if (form != null && a.closest("table") !== results) return@mapNotNull null
                 val book = url.resolve(a.attr("href")) ?: return@mapNotNull null
                 if (!book.isHttps || book.host != "book.sfacg.com" || book.port != 443 ||
                     book.username.isNotEmpty() || book.password.isNotEmpty()) return@mapNotNull null
                 val resource = Regex("^/Novel/([0-9]+)/?$").matchEntire(book.encodedPath)?.groupValues?.get(1) ?: return@mapNotNull null
                 if (a.text().isBlank()) return@mapNotNull null
-                SearchBook(resource, id, a.text(), card.managedValue(rules, "searchAuthor").orEmpty(),
-                    format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = card.managedValue(rules, "searchSynopsis"),
+                fun field(name: String): String? = rules?.get(name)?.let(card::selectFirst)
+                    ?.takeIf { managedNovelVisible(it, form) }?.text()
+                SearchBook(resource, id, a.text(), field("searchAuthor").orEmpty(),
+                    format = "epub", language = "中文", novelInfo = NovelInfo(synopsis = field("searchSynopsis"),
                         translation = "中文原创", notice = "只支持整本公开作品；目录含 VIP 或锁定章节时会拒绝整本下载。"))
             }.distinctBy { it.id }
         }

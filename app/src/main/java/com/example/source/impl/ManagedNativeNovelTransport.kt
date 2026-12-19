@@ -183,8 +183,11 @@ internal fun requireManagedNovelOpenPage(doc: Document) {
     require(doc.selectFirst(ACCESS_GATE) == null) { "The source requires verification or authorization" }
 }
 
-internal fun managedNovelVisible(element: Element): Boolean =
-    element.closest("template, form, [hidden], [aria-hidden=true], [data-gated=true], .hidden, " +
+internal fun managedNovelVisible(element: Element): Boolean = managedNovelVisible(element, null)
+
+internal fun managedNovelVisible(element: Element, publicResultForm: Element?): Boolean =
+    (element.closest("form")?.let { it === publicResultForm } ?: true) &&
+    element.closest("template, [hidden], [aria-hidden=true], [data-gated=true], .hidden, " +
         ".is-hidden, .visually-hidden, .sr-only, .recommend, .recommendations, .related, .promo, .advertisement") == null &&
         (sequenceOf(element) + element.parents().asSequence()).none {
             val style = it.attr("style").lowercase().filterNot(Char::isWhitespace)

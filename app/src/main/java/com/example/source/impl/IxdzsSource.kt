@@ -162,7 +162,13 @@ class IxdzsSource(
         val rules = rules()
         val url = baseUrl.newBuilder().addPathSegment("bsearch").useNativePath(rules, "searchPath")
             .addQueryParameter(rules?.get("searchParam") ?: "q", keyword.trim()).build()
-        val doc = publicPage(url, rules)
+        val doc = try {
+            publicPage(url, rules)
+        } catch (e: SourceException.NetworkError) {
+            if (e.errorMsg != "Native novel HTTP 403" || !isOfficialIxdzsSearch(url)) throw e
+            throw SourceException.NetworkError(tr("爱下电子书拒绝了应用的搜索请求（HTTP 403）。可在浏览器打开原站查看。"),
+                websiteAction = SourceWebsiteAction(url.toString(), tr("在浏览器打开原站")))
+        }
         doc.select(rules?.get("searchCards") ?: ".l-info").mapNotNull { info ->
             val link = info.selectFirst(rules?.get("searchTitle") ?: "h3.bname a[href]") ?: return@mapNotNull null
             if (rules != null && (!managedNovelVisible(info) || !managedNovelVisible(link))) return@mapNotNull null
@@ -331,3 +337,8 @@ class IxdzsSource(
         private const val CN_COOKIE = "__cn_v=ix26_k7m9p3w8"
     }
 }
+
+internal fun isOfficialIxdzsSearch(url: HttpUrl): Boolean =
+    url.isHttps && url.host == "ixdzs8.com" && url.port == 443 && url.username.isEmpty() &&
+        url.password.isEmpty() && url.fragment == null && url.encodedPath == "/bsearch" &&
+        url.queryParameterNames == setOf("q") && url.queryParameterValues("q").singleOrNull()?.isNotBlank() == true

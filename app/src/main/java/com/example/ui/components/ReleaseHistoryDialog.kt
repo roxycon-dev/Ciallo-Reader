@@ -29,6 +29,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.9.11.5", "12-19", "修复 SF 轻小说和 Z-Library 搜索，改进速读谷和爱下电子书的结果提示"),
     ReleaseSummary("1.9.11.4", "12-19", "修复聚合发现的状态筛选和日期窗口，补齐原站推荐与榜单"),
     ReleaseSummary("1.7.8.1", "12-17", "修复发现布局、跨段选词和逐页书签，优化批注与阅读设置"),
     ReleaseSummary("1.7.8", "12-17", "升级小说排版、纸张护眼和 3D 精装书架"),
