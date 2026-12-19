@@ -6,6 +6,7 @@ import com.example.source.*
 import com.example.source.sync.ManagedNativeNovel
 import com.example.source.sync.ManagedSourceCatalogRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.Normalizer
 import java.util.Locale
@@ -15,16 +16,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import org.jsoup.Jsoup
 
-/** Anonymous public catalogues; chapter text is supplied by the named third-party API. */
+/** Anonymous public catalogues; chapter text is fetched through Fanqie's signed Android reader channel. */
 internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpClient? = null) {
     private val managedHttp by lazy { ManagedNativeNovelTransport(setOf("novel.snssdk.com", "fanqienovel.com"), testClient) }
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel("fanqie")
-    private val notice = "搜索与目录来自番茄公开接口，书荒殿补充检索；正文由张老师API提供。接口可能缺章或停止服务，更新与覆盖以实际返回为准。"
+    private val notice = "搜索、目录与正文来自番茄公开接口。接口可能调整或限制部分内容，更新与覆盖以实际返回为准。"
     private companion object {
         /** Illustrations inside chapter bodies are relative paths; resolve them here. */
         const val BASE_URL = "https://fanqienovel.com/"
+        const val CONTENT_URL = "https://novel.snssdk.com/api/novel/book/reader/content/v1"
+        const val CONTENT_UA = "com.ss.android.article.news/13400 (Linux; U; Android 10; zh_CN; tb8788p1_64_bsp; " +
+            "Build/QQ3A.200805.001; Cronet/TTNetVersion:fc4cebd3 2024-12-10 QuicVersion:d9628e3d 2024-10-11)"
     }
     private fun id(value: String) = value.also { require(it.matches(Regex("[0-9]{18,20}"))) { tr("番茄小说标识无效") } }
     private suspend fun json(url: HttpUrl): JSONObject = guestNovelIoRetry {
@@ -45,8 +50,6 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
             }
         }
     }
-    private fun api(action: String, parameter: String, value: String) = "https://biek.top/api/fq.php".toHttpUrl()
-        .newBuilder().addQueryParameter("action", action).addQueryParameter(parameter, value).build()
     private fun array(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
     private fun text(data: JSONObject, vararg names: String): String = names.firstNotNullOfOrNull {
         when (val value = data.opt(it)) {
@@ -136,23 +139,68 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
 
     private fun normalizedTitle(value: String) =
         Normalizer.normalize(value, Normalizer.Form.NFKC).filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
+
+    private suspend fun officialHtml(url: HttpUrl, active: ManagedNativeNovel?): String =
+        if (active != null) {
+            managedHttp.html(url).outerHtml()
+        } else guestNovelIoRetry {
+            val request = Request.Builder().url(url).header("Accept", "text/html")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                .header("Referer", BASE_URL).build()
+            http.newCall(request).executeCancellable().use { response ->
+                require(response.request.url.host == url.host && response.request.url.scheme == "https") { tr("番茄接口跳转地址异常") }
+                if (!response.isSuccessful) throw SourceException.NetworkError("番茄详情页返回 HTTP ${response.code}")
+                response.readNovelHtml(6 * 1024 * 1024)
+            }
+        }
+
+    private fun pageState(html: String): JSONObject? {
+        val marker = "window.__INITIAL_STATE__="
+        val markerIndex = html.indexOf(marker)
+        if (markerIndex < 0) return null
+        return runCatching {
+            val value = JSONTokener(html.substring(markerIndex + marker.length)).nextValue()
+            (value as? JSONObject)?.optJSONObject("page")
+        }.getOrNull()
+    }
+
+    private fun officialDetail(bookId: String, page: JSONObject): SearchBook? {
+        val title = page.optString("bookName").trim()
+        if (title.isBlank() || title.contains("***")) return null
+        val author = page.optString("author").trim()
+        val intro = page.optString("abstract").trim()
+        val cover = text(page, "thumbUrl", "thumbUri")
+        val category = runCatching {
+            val raw = page.optString("categoryV2")
+            if (raw.isNotBlank()) JSONArray(raw).optJSONObject(0)?.optString("Name")?.trim()?.takeIf { it.isNotEmpty() } else null
+        }.getOrNull() ?: text(page, "category").takeIf { it.isNotBlank() }
+        val status = when (text(page, "creationStatus")) {
+            "0" -> tr("已完结"); "1" -> tr("连载中"); else -> tr("状态未知")
+        }
+        return SearchBook(bookId, "fanqie", title, author, cover = cover.takeIf { it.isNotBlank() },
+            format = "epub", language = "中文", description = intro,
+            novelInfo = NovelInfo(synopsis = intro, status = status, category = category,
+                translation = "中文网文", notice = notice))
+    }
+
     suspend fun detail(bookId: String): SearchBook {
         id(bookId)
         val active = rules()
+        val pageUrl = BASE_URL.toHttpUrl().newBuilder().addPathSegment("page").addPathSegment(bookId).build()
+        val html = runCatching { officialHtml(pageUrl, active) }.getOrNull()
+        val official = html?.let { pageState(it) }?.let { officialDetail(bookId, it) }
+        val toc = chapters(bookId, active)
+        if (official != null) {
+            return official.copy(novelInfo = official.novelInfo?.copy(
+                chapterCount = toc.size, latestChapter = toc.lastOrNull()?.title))
+        }
         if (active != null) {
-            val url = BASE_URL.toHttpUrl().newBuilder().addPathSegments("page/$bookId").build()
-            val doc = managedHttp.html(url)
-            val title = (doc.managedValue(active, "detailTitle")
-                ?: doc.selectFirst("h1")?.text()).orEmpty()
-            require(title.isNotBlank() && !title.contains("***") && title.none { it.code in 0xe000..0xf8ff }) {
-                "Official Fanqie page did not return a plain-text book title"
-            }
-            val author = doc.managedValue(active, "detailAuthor").orEmpty()
-            val synopsis = doc.managedValue(active, "detailSynopsis")
-            val toc = chapters(bookId, active)
-            return SearchBook(bookId, "fanqie", title, author, format = "epub", language = "中文", description = synopsis,
-                novelInfo = NovelInfo(synopsis = synopsis, chapterCount = toc.size, latestChapter = toc.last().title,
-                    translation = "中文网文", notice = "书目与目录来自番茄公开页面；正文请在原站按权限阅读。"))
+            // A synced native profile must stay on the first-party page; never fall through to a third-party index.
+            val title = html?.let { Jsoup.parse(it).selectFirst("h1")?.text()?.trim() }.orEmpty()
+            require(title.isNotBlank()) { tr("番茄未返回可用书名，作品可能已下架") }
+            return SearchBook(bookId, "fanqie", title, "", format = "epub", language = "中文",
+                novelInfo = NovelInfo(chapterCount = toc.size, latestChapter = toc.lastOrNull()?.title,
+                    translation = "中文网文", notice = notice))
         }
         // 书荒殿详情通常 <1s 且带分类/状态；张老师详情偶发挂起（2026-12 实测数次 40s+），作为兜底。
         val fromIndex = try {
@@ -167,9 +215,12 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
             array(data).firstOrNull { it.optString("book_id") == bookId }?.let { book(it) }
                 ?: error(tr("番茄详情接口未返回该作品"))
         }
-        val toc = chapters(bookId, active)
-        return result.copy(novelInfo = result.novelInfo?.copy(chapterCount = toc.size, latestChapter = toc.last().title))
+        return result.copy(novelInfo = result.novelInfo?.copy(chapterCount = toc.size, latestChapter = toc.lastOrNull()?.title))
     }
+
+    private fun api(action: String, parameter: String, value: String) = "https://biek.top/api/fq.php".toHttpUrl()
+        .newBuilder().addQueryParameter("action", action).addQueryParameter(parameter, value).build()
+
     suspend fun chapters(bookId: String): List<ComicChapter> = chapters(bookId, rules())
     private suspend fun chapters(bookId: String, active: ManagedNativeNovel?): List<ComicChapter> {
         val rules = active?.forOperation("catalog", "chapterTitle")
@@ -190,7 +241,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         require(expected.size in 1..30_000 && expected.distinct().size == expected.size && rows.map { it.optString("itemId") } == expected) { tr("番茄目录为空、重复或不完整") }
         return rows.mapIndexed { i, item ->
             // isChapterLock marks the web reader's app-only preview, including free chapters.
-            // The public text gateway is independent of that web presentation flag.
+            // The signed Android reader channel is independent of that web presentation flag.
             require(item.has("needPay") && item.optInt("needPay", -1) == 0 &&
                 !item.optBoolean("isPaidPublication") && !item.optBoolean("isPaidStory")) {
                 "此书含付费章节，不能免登录完整下载"
@@ -201,34 +252,84 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
                 volume = item.optString("volume_name"), order = i.toFloat())
         }
     }
+
+    /**
+     * Fetch plain chapter HTML through Fanqie's signed Android reader channel
+     * (`/api/novel/book/reader/content/v1`, DH key exchange). The endpoint returns the whole
+     * chapter for free chapters that the web reader only exposes as a short preview, and its
+     * text is plain UTF-8 (no web-reader font substitution).
+     */
+    private suspend fun contentHtml(itemId: String): String {
+        val query = "aid=${FanqieContentProtocol.AID_NEWS}&app_name=novelapp&channel=0&device_platform=android" +
+            "&device_type=25053RT47C&item_id=$itemId&os_version=10&support_image=1&version_code=66.9"
+        return guestNovelIoRetry {
+            val generated = FanqieContentProtocol.generateY()
+            val ts = System.currentTimeMillis() / 1000
+            val request = Request.Builder().url("$CONTENT_URL?$query")
+                .header("User-Agent", CONTENT_UA)
+                .header("Accept", "application/json")
+                .header("y", generated.header)
+                .header("x-ss-req-ticket", (ts * 1000).toString())
+                .header("x-khronos", ts.toString())
+                .header("x-ladon", FanqieContentProtocol.ladonEncrypt(ts, FanqieContentProtocol.LC_ID, FanqieContentProtocol.AID_NEWS))
+                .header("x-argus", FanqieContentProtocol.argusSign(query, ts, FanqieContentProtocol.AID_NEWS,
+                    FanqieContentProtocol.LC_ID, "", ""))
+                .build()
+            http.newCall(request).executeCancellable().use { response ->
+                require(response.request.url.host == "novel.snssdk.com" && response.request.url.scheme == "https") {
+                    tr("番茄接口跳转地址异常")
+                }
+                if (!response.isSuccessful) throw SourceException.NetworkError("番茄正文接口返回 HTTP ${response.code}")
+                val body = response.readSourceText(4 * 1024 * 1024)
+                if (body.isBlank()) throw SourceException.NetworkError(tr("番茄正文接口暂时返回空响应"))
+                val payload = SourceResponse.jsonObject(body)
+                val code = payload.optInt("code", -1)
+                if (code !in setOf(0, 200)) {
+                    throw SourceException.NetworkError(tr("番茄正文接口暂时不可用"), java.io.IOException("code=$code"))
+                }
+                val data = payload.optJSONObject("data") ?: throw SourceException.NetworkError(tr("番茄正文接口暂时无法提供此内容，请稍后重试或换源"))
+                val headerContent = response.header("c").orEmpty()
+                val encrypted = if (headerContent.isNotEmpty() && headerContent != "1") headerContent
+                    else data.optString("content")
+                val serverY = response.header("y").orEmpty()
+                if (serverY.isEmpty() || encrypted.isEmpty()) {
+                    throw SourceException.NetworkError(tr("番茄正文接口暂时无法提供此内容，请稍后重试或换源"))
+                }
+                val plain = try {
+                    FanqieContentProtocol.decryptDh(serverY, encrypted, generated.privateKey)
+                } catch (e: IllegalArgumentException) {
+                    throw SourceException.ParseError(tr("番茄正文解密失败，未保存不完整正文"))
+                } catch (e: IllegalStateException) {
+                    throw SourceException.NetworkError(e.message ?: tr("番茄正文接口暂时不可用"), e)
+                }
+                String(plain, Charsets.UTF_8)
+            }
+        }
+    }
+
+    private suspend fun remoteParts(itemId: String): List<NovelPart> {
+        var last: Exception? = null
+        for (attempt in 0 until 2) {
+            try {
+                return parseHtmlBody(contentHtml(itemId))
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                last = e
+                if (attempt == 0) delay(350)
+            }
+        }
+        throw last ?: SourceException.NetworkError(tr("番茄正文接口暂时不可用"))
+    }
+
     suspend fun parts(chapterUrl: String): List<NovelPart> {
         val url = chapterUrl.toHttpUrl()
         require(url.scheme == "https" && url.host == "fanqienovel.com" && url.username.isEmpty() && url.password.isEmpty() &&
             Regex("^/reader/[0-9]{18,20}$").matches(url.encodedPath) && url.port == 443 &&
             url.query == null && url.fragment == null) { "番茄章节地址无效" }
-        if (rules() != null) {
-            throw SourceException.ParseError(tr("番茄当前未提供可验证的公开正文；请在番茄原站阅读"))
-        }
-        val data = json(api("content", "item_id", id(url.pathSegments.last())))
-        return parseParts(data)
+        return remoteParts(id(url.pathSegments.last()))
     }
 
-    /**
-     * Tolerant chapter-body parsing for the third-party gateway.
-     *
-     * The gateway answers in several shapes and the previous version rejected every body that
-     * merely contained an `<img>` (a legal illustration) or an inline `<span>`, which is what
-     * "番茄返回了不支持的正文格式" reported in issue #11. Now:
-     *  - legitimate HTML is parsed (paragraphs, `<br>` line breaks, inline spans, illustrations);
-     *  - illustrations become [NovelPart.Image] so the EPUB keeps them instead of dropping the
-     *    chapter;
-     *  - only genuinely unsupported or non-public content (font-obfuscated `<canvas>`/glyph
-     *    private-use characters, script/iframe payloads, login/purchase stubs, broken encoding)
-     *    aborts the chapter;
-     *  - an abnormal API answer (missing `content`, error text, HTML error page, empty payload)
-     *    raises a network/parse error that the download retry policy understands, instead of
-     *    being misreported as a format problem.
-     */
+    /** Legacy JSON gateway body parser, retained for fixtures and saved compatibility. */
     internal fun parseParts(data: JSONObject): List<NovelPart> {
         val nested = data.optJSONObject("data")
         val code = data.optInt("code", nested?.optInt("code", 0) ?: 0)
@@ -250,6 +351,15 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
             }?.takeIf { it.isNotBlank() && !it.contains("失败") } ?: tr("番茄正文接口暂时无法提供此内容，请稍后重试或换源")
             throw SourceException.NetworkError(message)
         }
+        return parseHtmlBody(html)
+    }
+
+    /**
+     * Parse chapter HTML (either the signed reader channel or the legacy JSON gateway) into
+     * validated text and illustration parts. Web-reader font-obfuscated bodies are rejected
+     * instead of shipping garbled text.
+     */
+    internal fun parseHtmlBody(html: String): List<NovelPart> {
         // Some gateway builds HTML-escape the body once more (`&lt;p&gt;正文&lt;/p&gt;`). Detect it
         // instead of shipping a chapter whose text is literal markup.
         val decoded = SourceBodyNormalizer.decodeBodyEntities(html)
@@ -259,6 +369,8 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         // A base URI is required: every illustration is resolved against it, and a bare
         // parseBodyFragment() would make absUrl() return "" for otherwise valid URLs.
         val doc = Jsoup.parseBodyFragment(withoutPlaceholders, BASE_URL)
+        // The signed reader channel wraps the body in header/title and footer chrome.
+        doc.select("header, footer").remove()
         // Presentation-only nodes never carry chapter text; canvas/svg/video/audio are font
         // obfuscation or media this reader cannot render offline, so they stay explicit failures.
         doc.select("script, style, noscript, ins, iframe, canvas, svg, video, audio").remove()
@@ -290,7 +402,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         if (parts.isEmpty()) {
             // A body that survives cleanup with nothing usable is usually an interstitial page.
             val text = doc.text()
-            throw com.example.source.SourceException.ParseError(
+            throw SourceException.ParseError(
                 if (looksLikeGate(text)) tr("番茄章节暂时需要登录或购买，未保存不完整正文")
                 else tr("番茄章节为空、缺失或未完整公开，未保存不完整正文"))
         }

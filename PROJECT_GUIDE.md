@@ -6116,3 +6116,32 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 ### 验证边界
 - WorkDropMotionTest 用隔离 Room、API 35 Robolectric 和 Compose 暂停时钟，按 16ms 步进采样 Home 触控路径。验证布局几何与写入结果，不代表真机帧率或上架构建。
+
+## 122. 番茄正文全链路与 Pixiv 边缘 DNS（2026-12-20）
+
+### 已落地
+- 重构番茄原生网关：在线正文改走番茄 Android 客户端签名阅读通道 `novel.snssdk.com/api/novel/book/reader/content/v1`（DH 密钥交换 + AES-CBC + gzip），请求携带 `y`、`x-khronos`、`x-ladon`、`x-argus`、`x-ss-req-ticket` 签名头；不再依赖响应不稳定的第三方 `biek.top` 正文网关。正文接口返回纯 UTF-8 全文，网页端 `isChapterLock` 的免费章节也能完整在线阅读与下载，不再有字体混淆乱码。
+- 番茄详情改为解析官方详情页 `window.__INITIAL_STATE__.page`（书名、作者、简介、封面、分类、状态、章节数），并保留旧索引兜底仅供未启用托管规则的旧路径使用；托管规则启用时仍只访问番茄官方域名。
+- 取消托管番茄源的下载屏蔽：`PublicNovelSource` 能力恒为可在线阅读与下载，`GuestNovelEpub` 不再调用旧限制；章节解析保留付费章节拒绝与正文完整性校验。
+- 书源仓库 `v6/sources/fanqie/meta.json` 版本升至 `2.1.0` 并重建 manifest（rev 14）；App 端新增 `FanqieContentProtocol.kt` 纯 JVM 协议实现（SM3、Simon、protobuf、x-argus、x-ladon、DH）。
+- Pixiv 免代理直连：新增 `PixivDns.kt`，在 `NetworkDns.lookup` 中对 `app-api.pixiv.net`、`oauth.secure.pixiv.net`、`accounts.pixiv.net`、`i.pximg.net`、`s.pximg.net`、`www.pixiv.net`、`pixiv.net` 固定返回已验证承载 Pixiv 有效证书的 Cloudflare 边缘地址（104.18.10.118 / 104.18.11.118 / 104.18.42.239 / 172.64.145.1），保留 SNI 与证书校验，不改代理配置；参考 PixEz 的 `PixezNetworkSettings` 思路，未照搬其 compat 模式关闭证书校验的做法。
+
+### 新增 / 变更文件索引
+
+| 文件 | 行数 | 作用 |
+| --- | --- | --- |
+| `app/src/main/java/com/example/source/impl/FanqieContentProtocol.kt` | 474 | 番茄阅读通道签名与 DH 加密信封（纯 JVM） |
+| `app/src/main/java/com/example/source/impl/FanqieGateway.kt` | 422 | 搜索/官方详情页/目录/签名正文/下载能力 |
+| `app/src/main/java/com/example/source/network/PixivDns.kt` | 41 | Pixiv 主机 Cloudflare 边缘地址解析 |
+| `app/src/main/java/com/example/source/network/NetworkDns.kt` | 78 | 接入 Pixiv 固定解析 |
+| `app/src/main/java/com/example/source/impl/PublicNovelSource.kt` | 663 | 放开番茄下载能力并移除旧屏蔽 |
+| `app/src/main/java/com/example/download/GuestNovelEpub.kt` | 27 | 移除旧限制调用 |
+| `app/src/test/java/com/example/source/impl/FanqieContentProtocolTest.kt` | 59 | SM3、x-argus、x-ladon、DH 向量测试 |
+| `app/src/test/java/com/example/source/impl/FanqieGatewayTest.kt` | 370 | 官方页详情、签名正文、gzip、托管路径与 EPUB 回归 |
+| `app/src/test/java/com/example/source/impl/FanqieDownloadCapabilityTest.kt` | 43 | 托管番茄下载能力回归 |
+| `app/src/test/java/com/example/source/network/PixivDnsTest.kt` | 37 | Pixiv DNS 覆盖回归 |
+
+### 验证
+- 定向 JVM / Robolectric：`FanqieContentProtocolTest`(5)、`FanqieGatewayTest`(14)、`FanqieDownloadCapabilityTest`(1)、`PixivDnsTest`(3)、`PixivSourceTest`(7)、`PixivNetworkFailureTest`(4)、`GuestNovelIllustrationTransportTest`(5)、`SettingsServicesW6UiTest` 定向 3 项全部通过。
+- 实网：`FanqieGateway` 直连已完成搜索→详情→1496 章目录→第 1/11/101/1496 章正文解密，0 个私用区字形；书源仓库 19 项 unittest、`build_v6 --check`、`runtime_v5 --check` 通过。拷贝轻小说候选规则实测搜索→详情→分卷→卷 TXT（GBK）成功。
+- 未做：未在真机/模拟器做安装包联合测试；Pixiv 登录 WebView 仍走系统 DNS（可先粘贴 refresh_token 登录）；本轮未改版本号、未发版。
