@@ -212,6 +212,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                                     ?: Uri.parse(task.downloadUrl).pathSegments.lastOrNull()?.let(Uri::decode)
                                     ?: error(tr("小说下载标识无效"))
                                 val illustrations = GuestNovelIllustrationTransport(publicClient)
+                                val copyMangaVolumes =
+                                    unifiedJsNovel.id == com.example.source.impl.CopyMangaNovelSource.SOURCE_ID
                                 ChapterEpub.write(
                                     unifiedJsNovel,
                                     bookId,
@@ -220,7 +222,11 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                                     plan,
                                     progress,
                                     fetch = { chapter -> unifiedJsNovel.getChapterContent(chapter).downloadValue().asNovelParts() },
-                                    illustration = illustrations::read,
+                                    largeVolumes = copyMangaVolumes,
+                                    illustration = { chapterId, image ->
+                                        if (copyMangaVolumes) illustrations.readWithoutReferer(image)
+                                        else illustrations.read(chapterId, image)
+                                    },
                                 )
                             }
                             autoChapters -> {

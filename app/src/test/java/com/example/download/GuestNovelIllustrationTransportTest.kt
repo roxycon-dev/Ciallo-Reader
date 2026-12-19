@@ -65,6 +65,37 @@ class GuestNovelIllustrationTransportTest {
         assertEquals(1, legacyCalls)
     }
 
+    @Test fun copyNovelArtworkHasNoInventedRefererAndDoesNotUseProtectedRoute() = runBlocking {
+        val protectedClient = OkHttpClient.Builder().addInterceptor { error("Unexpected protected route") }.build()
+        var calls = 0
+        val legacy = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val request = chain.request()
+            assertEquals(endpoint, request.url.toString())
+            assertNull(request.header("Referer"))
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Authorization"))
+            reply(request, bytes.toResponseBody("image/png".toMediaType()))
+        }.build()
+        val transport = GuestNovelIllustrationTransport(legacy, protectedClient)
+        assertArrayEquals(bytes, transport.readWithoutReferer(endpoint))
+        val insecure = runCatching { transport.readWithoutReferer(endpoint.replace("https:", "http:")) }
+        assertTrue(insecure.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(1, calls)
+    }
+
+    @Test fun copyNovelArtworkRejectsRedirectStatusAndNonImageResponse() = runBlocking {
+        for ((status, mime) in listOf(302 to "image/png", 200 to "text/html")) {
+            val legacy = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().request(chain.request()).code(status).message("fixture")
+                    .protocol(Protocol.HTTP_1_1).addHeader("Location", "https://unused.example.org/")
+                    .body(bytes.toResponseBody(mime.toMediaType())).build()
+            }.build()
+            val result = runCatching { GuestNovelIllustrationTransport(legacy).readWithoutReferer(endpoint) }
+            assertTrue(result.isFailure)
+        }
+    }
+
     @Test fun protectedArtworkRetainsEpubBudgetAndRejectsWrongMime() = runBlocking {
         for ((type, length) in listOf("image/png" to (17L * 1024 * 1024), "text/html" to 0L)) {
             val client = OkHttpClient.Builder().addInterceptor { chain ->

@@ -20,17 +20,34 @@ internal class GuestNovelIllustrationTransport(
     private val legacy: OkHttpClient,
     private val protectedClient: OkHttpClient = routeOnlyClient,
 ) {
-    suspend fun read(chapterId: String, imageUrl: String): ByteArray {
+    private val noRefererClient by lazy { legacy.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .authenticator(Authenticator.NONE)
+        .proxyAuthenticator(Authenticator.NONE)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .build() }
+
+    /** A repository chapter key is not a website address. Do not send it in a header. */
+    suspend fun readWithoutReferer(imageUrl: String): ByteArray = read(null, imageUrl)
+
+    suspend fun read(chapterId: String?, imageUrl: String): ByteArray {
         val image = imageUrl.toHttpUrl()
         require(image.username.isEmpty() && image.password.isEmpty()) { tr("插图地址异常") }
         val routed = ManagedPublicTransfer.isRoute(image)
+        val noReferer = chapterId == null && !routed
+        if (noReferer) require(image.isHttps && image.port == 443) { tr("插图地址异常") }
         val request = Request.Builder().url(image).get().apply {
-            if (!routed) header("Referer", chapterId).header("User-Agent", "Mozilla/5.0")
+            if (!routed) {
+                if (chapterId != null) header("Referer", chapterId)
+                header("User-Agent", "Mozilla/5.0")
+            }
         }.build()
-        return (if (routed) protectedClient else legacy).newCall(request).executeCancellable().use { response ->
+        val client = if (routed) protectedClient else if (noReferer) noRefererClient else legacy
+        return client.newCall(request).executeCancellable().use { response ->
             if (!response.isSuccessful) throw SourceException.NetworkError("插图下载失败（HTTP " + response.code + "）")
             val body = response.body ?: error("插图为空")
-            if (routed) {
+            if (routed || noReferer) {
                 val type = body.contentType()?.let { it.type + "/" + it.subtype }
                 require(type in imageMimes) { "Expected a protected raster image" }
                 require(body.contentLength() <= MAX_BYTES) { "Guest novel illustration exceeds the 16 MiB budget" }
