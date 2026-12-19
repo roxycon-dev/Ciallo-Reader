@@ -1,0 +1,27 @@
+name: Android Compose diagnostic
+on:
+  push:
+    branches: [diagnostic/tablet-settings-linux]
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+      - name: Compile the existing unit tests once
+        run: bash gradlew :app:compileDebugUnitTestKotlin -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
+      - name: Verify the full comic reader screenshot class
+        run: >-
+          timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
+          --tests '*ComicReaderScreenshotTest'
+          -PciUnitTestDiagnostics=true --no-daemon --max-workers=2

@@ -221,6 +221,19 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        if (project.providers.gradleProperty("ciUnitTestDiagnostics").orNull == "true") {
+          // Give the test worker headroom for large MOBI fixtures and Robolectric.
+          // org.gradle.jvmargs controls only the build daemon, not this worker.
+          it.maxHeapSize = "1536m"
+          // Keep all CI sandboxes on one JVM TLS provider. The existing TLS fixtures use
+          // ConscryptMode.OFF; switching the process provider after OkHttp caches its
+          // platform can pair that platform with the wrong trust manager.
+          it.systemProperty("robolectric.conscryptMode", "OFF")
+          it.testLogging {
+            events("started", "failed")
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          }
+        }
         // JBR 21.0.10 的 C2 在编译 SQLiteStatement.executeInsert 时会 EXCEPTION_ACCESS_VIOLATION，
         // 整个测试 JVM 被杀掉（表现为"只跑了 183 个用例"而不是 600 个）。
         // 只把这个方法排除出 C2 编译，比整体降到 C1 更划算：Compose 测试不会因为解释执行变慢而超时。
