@@ -60,6 +60,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -133,6 +134,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -1049,6 +1051,8 @@ private fun SourceLine(modifier: Modifier = Modifier) {
     )
 }
 
+internal fun sourceRowTag(id: String): String = "source-row-$id"
+
 /**
  * 一组书源的主体玻璃卡：**头部 + 行列表**。
  *
@@ -1086,10 +1090,8 @@ internal fun SourceGroupCard(
 
     // 列表大卡：只有这一层玻璃（blur + lens）。卡内的行、标签、按钮一律不得再做玻璃，
     // 否则边缘会出现第二圈轮廓（玻璃套玻璃）。
-    GlassKitCard(
-        shape = GlassCardShape,
-        modifier = modifier.fillMaxWidth()
-    ) {
+    val detachedSurface = group.sources.size > COMIC_GROUP_PREVIEW_COUNT
+    val content: @Composable ColumnScope.() -> Unit = {
         SourceGroupHeader(
             title = group.title,
             enabledCount = enabledCount,
@@ -1110,7 +1112,7 @@ internal fun SourceGroupCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (animate) Modifier.animateContentSize(tween(AppMotion.TRANSITION_MS)) else Modifier)
+                    .then(if (animate && !detachedSurface) Modifier.animateContentSize(tween(AppMotion.TRANSITION_MS)) else Modifier)
             ) {
                 // Keep the separator inside the folding body, never under a closed header.
                 if (group.sources.isNotEmpty()) SourceLine()
@@ -1156,6 +1158,17 @@ internal fun SourceGroupCard(
                 }
             }
         }
+    }
+
+    if (detachedSurface) {
+        // The full list can be taller than a device's composited layer. Keep
+        // its pointer targets outside the clipping/blur layer of the card.
+        Box(modifier.fillMaxWidth()) {
+            GlassKitCard(shape = GlassCardShape, modifier = Modifier.matchParentSize()) {}
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    } else {
+        GlassKitCard(shape = GlassCardShape, modifier = modifier.fillMaxWidth(), content = content)
     }
 }
 
@@ -1346,6 +1359,7 @@ private fun SourceRow(
     )
     Row(
         modifier = modifier
+            .testTag(sourceRowTag(source.id))
             .fillMaxWidth()
             // 文档硬性：只用 minHeight，**禁止固定 height** ——
             // 固定高度 + 上下内边距会把 ID 那一行压出可视区（此前的"ID 被裁掉半截"）。

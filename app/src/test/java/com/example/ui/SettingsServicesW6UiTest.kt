@@ -8,7 +8,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -49,6 +52,7 @@ import com.example.ui.components.RenderQuality
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.source.SourceGroup
 import com.example.ui.source.SourceGroupCard
+import com.example.ui.source.sourceRowTag
 import com.example.ui.source.SourceGroupKind
 import com.example.ui.theme.MyApplicationTheme
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -444,8 +448,69 @@ class SettingsServicesW6UiTest {
         compose.onNodeWithText(source.name).assertIsDisplayed()
     }
 
-    private class SampleSource(override val id: String, override val name: String) : BookSource {
-        override val capabilities = SourceCapabilities(supportOnlineText = true)
+    @Test fun expandedComicTailReceivesStandardSwitchTapsAfterReordering() =
+        assertComicTailSwitchTaps(RenderQuality.MID)
+
+    @Test fun expandedComicTailReceivesAnimatedSwitchTapsAfterReordering() =
+        assertComicTailSwitchTaps(RenderQuality.HIGH)
+
+    private fun assertComicTailSwitchTaps(quality: RenderQuality) {
+        val sources = (0 until 24).map { SampleSource("comic-$it", "Comic source $it", comic = true) }
+        var order by mutableStateOf(sources)
+        var enabled by mutableStateOf(sources.associate { it.id to true })
+        var lastToggled: String? = null
+        screen(quality = quality) {
+            // Match the production scroll container and glass clipping on a tall,
+            // fully expanded panel. The original fixture only called semantics
+            // actions, bypassing actual coordinate hit testing.
+            com.example.ui.glasskit.GlassKitHost(topGradientHeight = 0.dp) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(1),
+                    modifier = Modifier.fillMaxSize().testTag("source_list"),
+                ) {
+                    item {
+                        SourceGroupCard(
+                            SourceGroup("Comic sources", SourceGroupKind.COMIC, order),
+                            expanded = true, showAll = true,
+                            onToggleExpand = {}, onToggleShowAll = {},
+                            activeSourceId = null, enabledStates = enabled,
+                            onToggleEnable = { source, next ->
+                                lastToggled = source.id
+                                enabled = enabled + (source.id to next)
+                            },
+                            onOpenLogin = {}, onOpenNodeManager = {}, onDelete = {},
+                        )
+                    }
+                    item { androidx.compose.material3.Text("End of source list") }
+                }
+            }
+        }
+        fun toggle(id: String, expected: Boolean) {
+            compose.onNodeWithTag("source_list").performScrollToIndex(1)
+            val target = compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag(sourceRowTag(id))),
+                useUnmergedTree = true)
+            target.assertIsDisplayed().performTouchInput { click(center) }
+            compose.runOnIdle {
+                assertEquals(id, lastToggled)
+                assertEquals(expected, enabled[id])
+            }
+        }
+        val originalTail = sources.takeLast(3)
+        originalTail.forEach {
+            toggle(it.id, false)
+            toggle(it.id, true)
+        }
+        compose.runOnIdle { order = order.takeLast(3) + order.dropLast(3) }
+        val newTail = order.takeLast(3)
+        newTail.forEach { toggle(it.id, false) }
+        compose.runOnIdle {
+            originalTail.forEach { assertEquals(true, enabled[it.id]) }
+            newTail.forEach { assertEquals(false, enabled[it.id]) }
+        }
+    }
+
+    private class SampleSource(override val id: String, override val name: String, comic: Boolean = false) : BookSource {
+        override val capabilities = SourceCapabilities(supportOnlineText = !comic, supportComic = comic)
         override suspend fun search(keyword: String): Nothing = error("No data access")
         override suspend fun getDetail(bookId: String): Nothing = error("No data access")
         override suspend fun getDownloadInfo(bookId: String): Nothing = error("No data access")
