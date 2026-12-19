@@ -1,6 +1,7 @@
 package com.example.ui.comic
 
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.isDialog
@@ -37,6 +38,7 @@ import java.io.File
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-night")
 class ComicReaderScreenshotTest {
 
+    @OptIn(ExperimentalTestApi::class)
     @get:Rule
     // Queue frame application for the test clock instead of resuming inline on a reader IO worker.
     val composeRule = createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
