@@ -20,8 +20,8 @@ jobs:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
       - name: Compile the existing unit tests once
         run: ./gradlew :app:compileDebugUnitTestKotlin -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
-      - name: Verify the original screenshot assertion after the real reader mounts
+      - name: Verify the full comic reader screenshot class
         run: >-
           timeout --kill-after=10s 4m ./gradlew :app:testDebugUnitTest
-          --tests '*ComicReaderScreenshotTest.bottomDockOpensModeAndSettingsWithoutDuplicateControls'
+          --tests '*ComicReaderScreenshotTest'
           -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
