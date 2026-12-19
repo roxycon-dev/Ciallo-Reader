@@ -220,7 +220,14 @@ internal object PixivApi {
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
-            throw SourceException.NetworkError(tr("Pixiv 连接失败，请检查网络或代理设置"), e)
+            val message = when (classifyPixivNetworkFailure(e)) {
+                PixivNetworkFailure.DNS -> tr("无法解析 Pixiv 域名，请检查当前网络")
+                PixivNetworkFailure.TLS -> tr("Pixiv 安全连接校验失败，请检查网络和系统日期")
+                PixivNetworkFailure.TIMEOUT -> tr("连接 Pixiv 超时，请稍后重试")
+                PixivNetworkFailure.UNREACHABLE -> tr("当前网络无法连接 Pixiv，请确认原站能否打开")
+                PixivNetworkFailure.OTHER -> tr("Pixiv 连接失败，请检查当前网络")
+            }
+            throw SourceException.NetworkError(message, e)
         }
         if (oauthProblem(code, body)) {
             if (allowRetry) {
