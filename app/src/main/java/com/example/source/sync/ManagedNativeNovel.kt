@@ -255,6 +255,9 @@ internal class ManagedNativeNovel private constructor(
                 val to = fields["discoverRoute${i}ToPath"]
                 require((from == null) == (to == null)) { "Incomplete managed discovery route" }
                 if (from != null && to != null) {
+                    require(id != "xbookcn" || from.trimEnd('/') != "/novels") {
+                        "Xbookcn uses its fixed site discovery feed"
+                    }
                     require(origins.add(from)) { "Duplicate managed discovery route" }
                     replacements += to
                 }

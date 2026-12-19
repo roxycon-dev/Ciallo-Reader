@@ -68,6 +68,9 @@ class ManagedNativeNovelDiscoveryTest {
             ManagedNativeNovel.decode("xbookcn", mapOf("discoverRoute1FromPath" to "/novels", "discoverRoute1ToPath" to "/else"))
         }
         assertThrows(IllegalArgumentException::class.java) {
+            ManagedNativeNovel.decode("xbookcn", mapOf("discoverRoute1FromPath" to "/novels/", "discoverRoute1ToPath" to "/else"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
             ManagedNativeNovel.decode("sfacg", mapOf("discoverRoute1FromPath" to "/rank/without-target"))
         }
         assertThrows(IllegalArgumentException::class.java) {

@@ -125,7 +125,8 @@ class XbookcnSource(
             Regex("^/book/([0-9a-f]{6,16})(?:-[^/?#]+)?/?$").matchEntire(url.encodedPath)?.groupValues?.get(1)
         }, fetchManaged = { url, json ->
             require(!json) { "Unexpected Xbookcn discovery response" }
-            managedPage(url)
+            // Configured routes must not receive the user's verified browser session.
+            managedHttp.html(url)
         })
     }
     override suspend fun discoverCatalog(resolveDynamic: Boolean) = result {
