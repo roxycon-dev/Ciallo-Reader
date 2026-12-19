@@ -63,7 +63,8 @@ class PublicNovelSource(
         if (site == PublicNovelSite.QUANBEN && url.toHttpUrlOrNull()?.let(ManagedPublicTransfer::isRoute) == true)
             emptyMap() else mapOf("Referer" to baseUrl.toString())
     override val supportsInlineArtwork = true
-    override val capabilities = SourceCapabilities(supportEbook = true, supportOnlineText = true)
+    override val capabilities: SourceCapabilities
+        get() = SourceCapabilities(supportEbook = true, supportOnlineText = true, supportDownload = true)
     internal val http = client ?: JsSourceProxy.failoverClient(context.applicationContext,
         SharedHttpTransport.builder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
@@ -581,14 +582,8 @@ class PublicNovelSource(
             is NovelPart.Image -> "[插图] ${it.url}"
         } }
     }
-    internal fun requireNativeDownloadAvailable() {
-        if (site == PublicNovelSite.FANQIE && nativeRules() != null) {
-            throw SourceException.ParseError(tr("番茄当前仅支持在原站阅读，暂不支持下载"))
-        }
-    }
     override suspend fun getDownloadInfo(bookId: String) = result {
         validId(bookId)
-        requireNativeDownloadAvailable()
         DownloadInfo(bookUrl(bookId).newBuilder().fragment("ciallo-public-epub-v1").build().toString(), "$bookId.epub", "epub")
     }
     override suspend fun getChapterImages(chapterId: String): SourceResult<List<String>> = SourceResult.Error(SourceException.ParseError(tr("请使用小说阅读器")))

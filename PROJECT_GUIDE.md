@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-17 · 1.7.9.2 / 301。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> **校准基准** 2026-12-20 · 1.9.13.1 / 315。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6116,3 +6116,48 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 ### 验证边界
 - WorkDropMotionTest 用隔离 Room、API 35 Robolectric 和 Compose 暂停时钟，按 16ms 步进采样 Home 触控路径。验证布局几何与写入结果，不代表真机帧率或上架构建。
+
+## 122. 番茄正文全链路与 Pixiv 边缘 DNS（2026-12-20）
+
+### 已落地
+- 重构番茄原生网关：在线正文改走番茄 Android 客户端签名阅读通道 `novel.snssdk.com/api/novel/book/reader/content/v1`（DH 密钥交换 + AES-CBC + gzip），请求携带 `y`、`x-khronos`、`x-ladon`、`x-argus`、`x-ss-req-ticket` 签名头；不再依赖响应不稳定的第三方 `biek.top` 正文网关。正文接口返回纯 UTF-8 全文，网页端 `isChapterLock` 的免费章节也能完整在线阅读与下载，不再有字体混淆乱码。
+- 番茄详情改为解析官方详情页 `window.__INITIAL_STATE__.page`（书名、作者、简介、封面、分类、状态、章节数），并保留旧索引兜底仅供未启用托管规则的旧路径使用；托管规则启用时仍只访问番茄官方域名。
+- 取消托管番茄源的下载屏蔽：`PublicNovelSource` 能力恒为可在线阅读与下载，`GuestNovelEpub` 不再调用旧限制；章节解析保留付费章节拒绝与正文完整性校验。
+- 书源仓库 `v6/sources/fanqie/meta.json` 版本升至 `2.1.0` 并重建 manifest（rev 14）；App 端新增 `FanqieContentProtocol.kt` 纯 JVM 协议实现（SM3、Simon、protobuf、x-argus、x-ladon、DH）。
+- Pixiv 免代理直连：新增 `PixivDns.kt`，在 `NetworkDns.lookup` 中对 `app-api.pixiv.net`、`oauth.secure.pixiv.net`、`accounts.pixiv.net`、`i.pximg.net`、`s.pximg.net`、`www.pixiv.net`、`pixiv.net` 固定返回已验证承载 Pixiv 有效证书的 Cloudflare 边缘地址（104.18.10.118 / 104.18.11.118 / 104.18.42.239 / 172.64.145.1），保留 SNI 与证书校验，不改代理配置；参考 PixEz 的 `PixezNetworkSettings` 思路，未照搬其 compat 模式关闭证书校验的做法。
+
+### 新增 / 变更文件索引
+
+| 文件 | 行数 | 作用 |
+| --- | --- | --- |
+| `app/src/main/java/com/example/source/impl/FanqieContentProtocol.kt` | 474 | 番茄阅读通道签名与 DH 加密信封（纯 JVM） |
+| `app/src/main/java/com/example/source/impl/FanqieGateway.kt` | 422 | 搜索/官方详情页/目录/签名正文/下载能力 |
+| `app/src/main/java/com/example/source/network/PixivDns.kt` | 41 | Pixiv 主机 Cloudflare 边缘地址解析 |
+| `app/src/main/java/com/example/source/network/NetworkDns.kt` | 78 | 接入 Pixiv 固定解析 |
+| `app/src/main/java/com/example/source/impl/PublicNovelSource.kt` | 663 | 放开番茄下载能力并移除旧屏蔽 |
+| `app/src/main/java/com/example/download/GuestNovelEpub.kt` | 27 | 移除旧限制调用 |
+| `app/src/test/java/com/example/source/impl/FanqieContentProtocolTest.kt` | 59 | SM3、x-argus、x-ladon、DH 向量测试 |
+| `app/src/test/java/com/example/source/impl/FanqieGatewayTest.kt` | 370 | 官方页详情、签名正文、gzip、托管路径与 EPUB 回归 |
+| `app/src/test/java/com/example/source/impl/FanqieDownloadCapabilityTest.kt` | 43 | 托管番茄下载能力回归 |
+| `app/src/test/java/com/example/source/network/PixivDnsTest.kt` | 37 | Pixiv DNS 覆盖回归 |
+
+### 验证
+- 定向 JVM / Robolectric：`FanqieContentProtocolTest`(5)、`FanqieGatewayTest`(14)、`FanqieDownloadCapabilityTest`(1)、`PixivDnsTest`(3)、`PixivSourceTest`(7)、`PixivNetworkFailureTest`(4)、`GuestNovelIllustrationTransportTest`(5)、`SettingsServicesW6UiTest` 定向 3 项全部通过。
+- 实网：`FanqieGateway` 直连已完成搜索→详情→1496 章目录→第 1/11/101/1496 章正文解密，0 个私用区字形；书源仓库 19 项 unittest、`build_v6 --check`、`runtime_v5 --check` 通过。拷贝轻小说候选规则实测搜索→详情→分卷→卷 TXT（GBK）成功。
+- 未做：未在真机/模拟器做安装包联合测试；Pixiv 登录 WebView 仍走系统 DNS（可先粘贴 refresh_token 登录）；本轮未改版本号、未发版。
+
+## 123. 番茄书源热更新化与 1.9.13.1（2026-12-20）
+
+### 已落地
+- 番茄改为官方 v6 JS 书源：`v6/sources/fanqie/meta.json` 切换为 `runtime: js`、版本 `3.0.0`；`script.js` 在 QuickJS 内完成搜索、官方详情页解析、目录拉取、签名正文请求（x-argus / x-ladon / x-khronos / x-y DH 密钥交换）与 AES-CBC/gzip 解密，返回 {text, blocks}。书源仓库 `v6/manifest.json` rev 16，以后番茄接口变动只需更新书源仓库即可热更新。
+- App 的 `UnifiedSourceRepoRegistry` 优先于内置 `PublicNovelSource`，同步 v6 仓库后 `fanqie` 自动切换为 JS 实现；未同步或离线首次启动时仍由内置原生 `FanqieGateway` + `FanqieContentProtocol` 兜底。其他原生公共小说源（全本、话本、SF）未改动。
+- 书源仓库新增 `tests/fanqie_fixture.mjs` 覆盖搜索过滤、详情/目录、支付章拒绝、DH 加密正文（`data.content` / 响应头 `c` / gzip 三种形态）、乱码与门控拒绝、失败重试与非法 ID。
+- 应用版本升至 `1.9.13.1`（versionCode 315），同步 README / README_EN / CHANGELOG / 发布说明。
+
+### 验证
+- `build_v6.py --check`、`runtime_v5.py --check`、书源仓库 19 项 unittest、`fanqie_fixture.mjs` 全部通过；Node 实网跑通搜索→详情→1496 章目录→第 1/11/101/1496 章正文（0 个私用区字形）。
+- App 定向单元测试（番茄、Pixiv、插图传输、开关触点）通过；`:app:assembleRelease` 使用固定发布签名构建并校验证书。
+
+### 踩到的坑
+- 番茄 App 签名接口只对 GET query 签名，`argus` 的 body hash 要用 16 字节零点 SM3 的前 6 字节；DH 素数常量是十进制，不能按十六进制解析。
+- 旧 APK 的 `effectiveSource` 已优先统一仓库源，因此 v6 清单把 fanqie 改为 JS 后旧 1.9.11+ 也能直接拿到新实现；内置原生实现保留为未同步兜底。

@@ -10,6 +10,7 @@ import com.example.source.sync.ManagedSourceCatalogRegistry
 import com.example.source.sync.ManagedSourceEntry
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -20,7 +21,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.math.BigInteger
+import java.util.Base64
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipFile
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -32,46 +39,189 @@ class FanqieGatewayTest {
         is SourceResult.Success -> result.data
         is SourceResult.Error -> throw result.exception
     }
+    private val dhPrime = BigInteger(
+        "2410312426921032588552076022197566074856950548502459942654116941958108831682612228890093858261341614673227141477904012196503648957050582631942730706805009223062734745341073406696246014589361659774041027169249453200378729434170325843778659198143763193776859869524088940195577346119843545301547043747207749969763750084308926339295559968882457872412993810129130294592999947926365264059284647209730384947211681434464714438488520940127459844288859336526896320919633919",
+    )
+
+    private fun unpad(data: ByteArray): ByteArray {
+        val pad = data.last().toInt() and 0xFF
+        return data.copyOfRange(0, data.size - pad)
+    }
+
+    private fun signedDhResponse(request: okhttp3.Request, html: String, gzipped: Boolean = false): Response {
+        val y = request.header("y") ?: error("Missing DH y header")
+        assertNotNull(request.header("x-argus"))
+        assertNotNull(request.header("x-ladon"))
+        assertNotNull(request.header("x-khronos"))
+        assertNotNull(request.header("x-ss-req-ticket"))
+        val rawY = Base64.getDecoder().decode(y)
+        val decrypt = Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(Base64.getDecoder().decode("rCXGfd2POMGzeiNIgo4iLg=="), "AES"),
+                IvParameterSpec(rawY.copyOfRange(0, 16)))
+        }
+        val clientPub = BigInteger(1, unpad(decrypt.doFinal(rawY.copyOfRange(16, rawY.size))))
+        val serverPriv = BigInteger(1, ByteArray(32) { (it + 7).toByte() })
+        val serverPub = BigInteger.ONE.shiftLeft(1).modPow(serverPriv, dhPrime)
+        val shared = clientPub.modPow(serverPriv, dhPrime)
+        val sharedBytes = shared.toByteArray().let { if (it.size > 32 && it[0] == 0.toByte()) it.copyOfRange(1, it.size) else it }
+        val key = sharedBytes.copyOfRange(0, 32)
+        val plain = if (gzipped) {
+            val buffer = java.io.ByteArrayOutputStream()
+            GZIPOutputStream(buffer).use { it.write(html.toByteArray(Charsets.UTF_8)) }
+            buffer.toByteArray()
+        } else html.toByteArray(Charsets.UTF_8)
+        val pad = 16 - plain.size % 16
+        val padded = plain + ByteArray(pad) { pad.toByte() }
+        val iv = ByteArray(16) { (0x30 + it).toByte() }
+        val encrypted = Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        }.doFinal(padded)
+        val c = Base64.getEncoder().encodeToString(iv + encrypted)
+        val serverYB64 = Base64.getEncoder().encodeToString(serverPub.toByteArray().dropWhile { it == 0.toByte() }.toByteArray())
+        return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .header("y", serverYB64).header("c", c).body("""{"code":0,"data":{}}""".toResponseBody()).build()
+    }
+
     @Test fun searchDetailTextAndWholeBookExportUseProductionAdapterWithoutCookies() = runBlocking {
+        val registry = ManagedSourceCatalogRegistry
+        val previous = registry.current()
+        registry.install(ManagedSourceCatalog(emptyList()))
+        val pageHtml = """<html><head><script>window.__INITIAL_STATE__={"page":{"bookName":"一本新书","author":"作者","abstract":"简介文字","creationStatus":"0","categoryV2":"[{\"Name\":\"悬疑脑洞\"}]","thumbUrl":"https://p6-novel.byteimg.com/cover.jpg"}};</script></head><body></body></html>"""
+        val chapterHtml = """<header><div class="tt-title">第一章</div></header><article><p idx="0">中文<span>内联</span>正文。</p><p idx="1">第二段😀。</p></article><footer></footer>"""
         var contentAttempts = 0
+        var contentGzipped = false
         val client = OkHttpClient.Builder().addInterceptor { chain ->
-            assertNull(chain.request().header("Cookie"))
-            val url = chain.request().url
-            val body = when {
-                url.host == "novel.snssdk.com" -> """{"code":0,"data":{"ret_data":[{"book_id":"$bookId","genre":"0","title":"一本新书","author":"作者"}]}}"""
-                url.host == "www.shuhuangdian.com" -> """{"code":200,"data":{"books":[{"id":"qd123","bookId":"123","site":"起点","bookTitle":"其他平台"}]}}"""
-                url.encodedPath.contains("directory") -> """{"data":$directory}"""
-                url.queryParameter("action") == "detail" -> """{"code":0,"data":{"book_infos":[{"book_id":"$bookId","book_name":"一本新书","author":"作者"}]}}"""
-                else -> if (++contentAttempts == 1) """{"code":-1,"message":"获取内容失败"}"""
-                    else """{"code":0,"content":"<p>中文<span>内联</span>正文。</p><p>第二段😀。</p>"}"""
+            val request = chain.request()
+            assertNull(request.header("Cookie"))
+            val url = request.url
+            val response = when {
+                url.host == "novel.snssdk.com" && url.encodedPath.startsWith("/api/novel/channel/homepage/search") ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":{"ret_data":[{"book_id":"$bookId","genre":"0","title":"一本新书","author":"作者"}]}}""".toResponseBody()).build()
+                url.host == "fanqienovel.com" && url.encodedPath == "/page/$bookId" ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(pageHtml.toResponseBody("text/html; charset=utf-8".toMediaType())).build()
+                url.encodedPath.contains("directory") ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"data":$directory}""".toResponseBody()).build()
+                url.host == "novel.snssdk.com" && url.encodedPath == "/api/novel/book/reader/content/v1" -> {
+                    contentAttempts++
+                    val body = if (contentAttempts == 1) """{"code":500,"message":"busy"}""" else ""
+                    if (contentAttempts == 1) Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(body.toResponseBody()).build()
+                    else signedDhResponse(request, chapterHtml, contentGzipped)
+                }
+                else -> throw AssertionError("Unexpected request: ${url}")
             }
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body(body.toResponseBody()).build()
+            assertEquals(0, request.header("Cookie")?.length ?: 0)
+            response
         }.build()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val source = PublicNovelSource(context, PublicNovelSite.FANQIE, client = client)
-        assertTrue(source.isNovelSource)
-        assertFalse(source.isComicSource)
-        assertTrue(source.capabilities.supportOnlineText)
-        assertEquals(listOf(bookId), value(source.search("一本新书")).map { it.id })
-        val book = value(source.getDetail(bookId))
-        assertEquals(1, book.novelInfo?.chapterCount)
-        val toc = value(source.getChapters(bookId))
-        assertEquals("中文内联正文。\n\n第二段😀。", value(source.getChapterText(toc.single().id)))
-        assertEquals(2, contentAttempts)
-        assertEquals("https://fanqienovel.com/page/$bookId", source.getShareUrl(bookId))
-        val output = File.createTempFile("fanqie-fixture", ".epub", context.cacheDir)
         try {
-            GuestNovelEpub.write(source, value(source.getDownloadInfo(bookId)).url, output) { _, _ -> }
-            ZipFile(output).use { zip ->
-                assertNotNull(zip.getEntry("OEBPS/content.opf"))
-                val entry = zip.entries().asSequence().first { it.name.endsWith(".xhtml") && it.name.contains("chapter") }
-                val html = zip.getInputStream(entry).bufferedReader().readText()
-                assertTrue(html.contains("中文内联正文。"))
-                assertTrue(html.contains("第二段😀。"))
-            }
-        } finally { output.delete(); com.example.download.GuestNovelCheckpoint.clear(output) }
+            assertTrue(source.isNovelSource)
+            assertFalse(source.isComicSource)
+            assertTrue(source.capabilities.supportOnlineText)
+            assertTrue(source.capabilities.supportDownload)
+            assertEquals(listOf(bookId), value(source.search("一本新书")).map { it.id })
+            val book = value(source.getDetail(bookId))
+            assertEquals("一本新书", book.title)
+            assertEquals("作者", book.author)
+            assertEquals("简介文字", book.description)
+            assertEquals("悬疑脑洞", book.novelInfo?.category)
+            assertEquals(1, book.novelInfo?.chapterCount)
+            val toc = value(source.getChapters(bookId))
+            assertEquals("中文内联正文。\n\n第二段😀。", value(source.getChapterText(toc[0].id)))
+            // The first attempt returned a busy envelope, so a second signed request was required.
+            assertEquals(2, contentAttempts)
+            assertEquals("https://fanqienovel.com/page/$bookId", source.getShareUrl(bookId))
+            val output = File.createTempFile("fanqie-fixture", ".epub", context.cacheDir)
+            try {
+                GuestNovelEpub.write(source, value(source.getDownloadInfo(bookId)).url, output) { _, _ -> }
+                ZipFile(output).use { zip ->
+                    assertNotNull(zip.getEntry("OEBPS/content.opf"))
+                    val entry = zip.entries().asSequence().first { it.name.endsWith(".xhtml") && it.name.contains("chapter") }
+                    val html = zip.getInputStream(entry).bufferedReader().readText()
+                    assertTrue(html.contains("中文内联正文。"))
+                    assertTrue(html.contains("第二段😀。"))
+                }
+            } finally { output.delete(); com.example.download.GuestNovelCheckpoint.clear(output) }
+        } finally {
+            registry.install(previous ?: ManagedSourceCatalog(emptyList()))
+        }
     }
+
+    @Test fun signedReaderGzipEnvelopeIsDecodedWithoutGarbledText() = runBlocking {
+        val registry = ManagedSourceCatalogRegistry
+        val previous = registry.current()
+        registry.install(ManagedSourceCatalog(emptyList()))
+        val chapterHtml = """<header><div class="tt-title">第一章</div></header><article><p idx="0">齐夏看着众人，缓缓开口：“这不是一场普通的游戏。”</p><p idx="1">第二段正文，包含标点与「引号」。</p></article><footer></footer>"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            signedDhResponse(request, chapterHtml, gzipped = true)
+        }.build()
+        val source = PublicNovelSource(ApplicationProvider.getApplicationContext(), PublicNovelSite.FANQIE, client = client)
+        try {
+            val text = value(source.getChapterText("https://fanqienovel.com/reader/$chapterId"))
+            assertEquals("齐夏看着众人，缓缓开口：“这不是一场普通的游戏。”\n\n第二段正文，包含标点与「引号」。", text)
+            assertTrue(text.none { it in '\uE000'..'\uF8FF' })
+        } finally {
+            registry.install(previous ?: ManagedSourceCatalog(emptyList()))
+        }
+    }
+
+    @Test fun managedProfileKeepsOfficialPageDetailAndSignedReaderContent() = runBlocking {
+        val registry = ManagedSourceCatalogRegistry
+        val previous = registry.current()
+        val profile = ManagedNativeNovel.decode("fanqie", mapOf(
+            "searchPath" to "/api/novel/channel/homepage/search/search/v1/",
+            "searchListKey" to "ret_data",
+            "titleKey" to "title",
+            "detailTitle" to "h1",
+            "catalogPath" to "/api/reader/directory/detail",
+            "catalogListKey" to "chapterListWithVolume",
+            "chapterTitleKey" to "title",
+        ))
+        registry.install(ManagedSourceCatalog(listOf(ManagedSourceEntry("fanqie", "novel", "番茄小说", null, null, nativeNovel = profile))))
+        val pageHtml = """<html><head><script>window.__INITIAL_STATE__={"page":{"bookName":"一本新书","author":"作者","abstract":"简介文字","creationStatus":"0","categoryV2":"[{\"Name\":\"悬疑脑洞\"}]"}};</script></head><body><h1>一本新书</h1></body></html>"""
+        val chapterHtml = """<header><div class="tt-title">第一章</div></header><article><p idx="0">托管路径正文。</p></article><footer></footer>"""
+        val urls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            urls += url.host + url.encodedPath
+            when {
+                url.host == "novel.snssdk.com" && url.encodedPath.endsWith("/search/v1/") ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":{"ret_data":[{"book_id":"$bookId","genre":"0","title":"一本新书","author":"作者"}]}}""".toResponseBody("application/json".toMediaType())).build()
+                url.host == "fanqienovel.com" && url.encodedPath == "/page/$bookId" ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(pageHtml.toResponseBody("text/html; charset=utf-8".toMediaType())).build()
+                url.host == "fanqienovel.com" && url.encodedPath == "/api/reader/directory/detail" ->
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"data":$directory}""".toResponseBody("application/json".toMediaType())).build()
+                url.host == "novel.snssdk.com" && url.encodedPath == "/api/novel/book/reader/content/v1" ->
+                    signedDhResponse(request, chapterHtml)
+                else -> throw AssertionError("Unexpected request: ${url}")
+            }
+        }.build()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val source = PublicNovelSource(context, PublicNovelSite.FANQIE, client = client)
+        try {
+            assertEquals(listOf(bookId), value(source.search("一本新书")).map { it.id })
+            val book = value(source.getDetail(bookId))
+            assertEquals("一本新书", book.title)
+            assertEquals("作者", book.author)
+            assertEquals("悬疑脑洞", book.novelInfo?.category)
+            assertEquals(1, book.novelInfo?.chapterCount)
+            val toc = value(source.getChapters(bookId))
+            assertEquals("托管路径正文。", value(source.getChapterText(toc.single().id)))
+            assertTrue(urls.none { it.contains("biek.top") || it.contains("shuhuangdian") })
+        } finally {
+            registry.install(previous ?: ManagedSourceCatalog(emptyList()))
+        }
+    }
+
     @Test fun exactOfficialHitDoesNotWaitForSecondaryIndexEvenWhenServerMissesItsExactFlag() = runBlocking {
         val visited = mutableListOf<String>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -104,29 +254,18 @@ class FanqieGatewayTest {
         assertEquals(listOf("novel.snssdk.com", "www.shuhuangdian.com"), visited)
     }
 
-    @Test fun managedFanqieBlocksNewAndQueuedDownloadsBeforeAnyRequest() = runBlocking {
+    @Test fun managedFanqieAllowsWholeBookDownloadInfo() = runBlocking {
         val registry = ManagedSourceCatalogRegistry
         val previous = registry.current()
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("Download must not request the network") }.build()
+        val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("getDownloadInfo must not request the network") }.build()
         val source = PublicNovelSource(context, PublicNovelSite.FANQIE, client = client)
-        val output = File(context.cacheDir, "unwritten-fanqie-${java.util.UUID.randomUUID()}.epub")
         val profile = ManagedNativeNovel.decode("fanqie", mapOf("titleKey" to "title"))
         try {
             registry.install(ManagedSourceCatalog(listOf(ManagedSourceEntry(
                 "fanqie", "novel", "Fixture", null, null, nativeNovel = profile,
             ))))
-            val blocked = source.getDownloadInfo(bookId) as SourceResult.Error
-            assertTrue(blocked.exception is SourceException.ParseError)
-            val beforeWriting = runCatching {
-                GuestNovelEpub.write(source, "https://fanqienovel.com/page/$bookId#ciallo-public-epub-v1", output) { _, _ ->
-                    fail("Blocked downloads must not report write progress")
-                }
-            }.exceptionOrNull()
-            assertEquals(blocked.exception.message, beforeWriting?.message)
-            assertFalse(output.exists())
-
-            registry.install(ManagedSourceCatalog(emptyList()))
+            assertTrue(source.capabilities.supportDownload)
             assertTrue(source.getDownloadInfo(bookId) is SourceResult.Success)
         } finally {
             registry.install(previous ?: ManagedSourceCatalog(emptyList()))

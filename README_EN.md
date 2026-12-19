@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.9.13.1 release notes (315)](docs/release-1.9.13.1-2026-12-20.md) · Moves the Fanqie source to a hot-updatable JS source with signed-reader full text and whole-book EPUB download, adds proxy-free Pixiv access, and fixes source-switch taps and Copy novel artwork EPUB headers.
+
 [1.9.13 release notes (314)](docs/release-1.9.13-2026-12-19.md) · Adds the built-in Pixiv source (artist/work IDs, picks, rankings, followed-artist updates, trending tags), fixes single-page placement in double-page mode, and hardens sign-in and update checks.
 
 [1.9.11.1 hotfix notes (306)](docs/release-1.9.11.1-2026-12-19.md) · Fixes source repository verification failures and improves mainland China mirrors.

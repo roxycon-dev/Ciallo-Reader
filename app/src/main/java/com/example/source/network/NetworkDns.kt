@@ -24,6 +24,7 @@ internal object NetworkDns {
     fun dns(settings: NetworkSettings): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val host = hostname.trim().trimEnd('.').lowercase()
+            PixivDns.addressesFor(host)?.let { return it }
             cache[host]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.addresses }
             val system = runCatching { Dns.SYSTEM.lookup(host) }.getOrDefault(emptyList())
             val resolved = if (settings.dohEnabled && settings.preferIpv4 && !isLocal(host)) {
