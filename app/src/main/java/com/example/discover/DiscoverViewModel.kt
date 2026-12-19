@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.source.*
 import com.example.source.js.JsComicSource
+import com.example.source.impl.WebNovelSource
 import com.example.source.sync.ManagedSourceCatalogRegistry
 import com.example.source.sync.ManagedPublicAdapterSource
 import kotlinx.coroutines.*
@@ -59,7 +60,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         (source as? JsComicSource)?.repoManaged == true || manager.isCustomSource(source.id)
 
     private fun discoveryProvider(source: BookSource): BookSource =
-        if (usesOwnDiscovery(source)) source
+        if (usesOwnDiscovery(source) || source is WebNovelSource && source.hasNativeDiscovery) source
         else ManagedSourceCatalogRegistry.current()?.discoveryFor(source.id) ?: source
 
     private fun catalogToken(source: BookSource) =

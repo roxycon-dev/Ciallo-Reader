@@ -2,6 +2,9 @@ package com.example.source.impl
 
 import android.content.Context
 import com.example.i18n.tr
+import com.example.discover.DiscoverCatalog
+import com.example.discover.DiscoverQuery
+import com.example.source.SourceResult
 import com.example.source.ComicChapter
 import com.example.source.ComicSource
 import com.example.source.DownloadInfo
@@ -163,7 +166,38 @@ internal class WebNovelSource internal constructor(
         supportDownload = true,
     ),
 ), UpdatableNovelSource {
+    internal val hasNativeDiscovery: Boolean get() = site == WebNovelSite.DINGDIAN888
+
     private val nativeTestClient = managedClientForTest ?: client
+    private val dingdianDiscovery by lazy {
+        val mobile = ManagedNativeNovelTransport(setOf(DingdianDiscovery.mobile.host), nativeTestClient)
+        DingdianDiscovery(id) { mobile.html(it) }
+    }
+
+    private fun repositoryDirectory() = ManagedSourceCatalogRegistry.current()?.discoveryFor(id)
+
+    override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<DiscoverCatalog> {
+        if (!hasNativeDiscovery) return super<PublisherNovelSource>.discoverCatalog(resolveDynamic)
+        val directory = repositoryDirectory()?.discoverCatalog(resolveDynamic)
+        val catalog = (directory as? SourceResult.Success)?.data ?: DiscoverCatalog()
+        return SourceResult.Success(dingdianDiscovery.catalog(catalog))
+    }
+
+    override suspend fun discover(query: DiscoverQuery) = when {
+        !hasNativeDiscovery -> super<PublisherNovelSource>.discover(query)
+        !dingdianDiscovery.handles(query) -> when (val response = repositoryDirectory()?.discover(query)
+            ?: super<PublisherNovelSource>.discover(query)) {
+            is SourceResult.Success -> SourceResult.Success(response.data.copy(
+                catalog = dingdianDiscovery.catalog(response.data.catalog ?: DiscoverCatalog()),
+            ))
+            is SourceResult.Error -> response
+        }
+        else -> result {
+            val catalog = (discoverCatalog() as SourceResult.Success).data
+            dingdianDiscovery.discover(query, catalog)
+        }
+    }
+
     private val nativeHttp by lazy { ManagedNativeNovelTransport(setOf(site.host), nativeTestClient) }
     private var relocatedTransport: Pair<String, ManagedNativeNovelTransport>? = null
     private val managedHttp by lazy { ManagedPublicHtmlClient(site, home, managedClientForTest) }
