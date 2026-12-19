@@ -74,6 +74,42 @@ class ManagedPublicSearchRecoveryTest {
         }
     }
 
+    @Test fun ixdzsManagedSearchAndChaptersUseReaderUserAgentWithoutCookies() = runBlocking {
+        val seenAgents = mutableListOf<String>()
+        val http = stub { req ->
+            val ua = req.header("User-Agent").orEmpty()
+            seenAgents += ua
+            assertNull(req.header("Cookie"))
+            if (ua.contains("Chrome", ignoreCase = true) || ua.contains("Mozilla", ignoreCase = true)) {
+                return@stub reply(req, "<h1>Forbidden</h1>", 403)
+            }
+            when (req.url.encodedPath) {
+                "/bsearch" -> reply(req, """
+                    <div class="l-info"><h3 class="bname"><a href="/read/495265/">Sample Book</a></h3></div>
+                """.trimIndent())
+                "/novel/clist/" -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body("""{"rs":200,"data":[{"ctype":"0","ordernum":"1","title":"Chapter 1"}]}"""
+                        .toResponseBody("application/json; charset=utf-8".toMediaType())).build()
+                else -> reply(req, "not found", 404)
+            }
+        }
+        val fields = mapOf(
+            "searchParam" to "q",
+            "searchCards" to ".l-info",
+            "searchTitle" to "h3.bname a[href]",
+            "catalogListKey" to "data",
+            "chapterTitleKey" to "title",
+        )
+        withCatalog("ixdzs8", fields) {
+            val source = IxdzsSource(context, client = http)
+            val books = (source.search("sample") as SourceResult.Success).data
+            assertEquals(listOf("495265"), books.map { it.id })
+            val chapters = source.chapters("495265")
+            assertEquals(listOf("495265/p1"), chapters.map { it.id })
+            assertEquals(listOf("EASYREADER/1.6 (+Android Reader)", "EASYREADER/1.6 (+Android Reader)"), seenAgents)
+        }
+    }
+
     @Test fun zLibraryUsesTheSelectedNodeAndNeverRetriesAVerificationResponseOnAnotherHost() = runBlocking {
         val calls = mutableListOf<Request>()
         val http = stub { req ->

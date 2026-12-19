@@ -47,7 +47,7 @@ class IxdzsSource(
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
     // Repository profiles use only the ordinary anonymous public site. They cannot use the
     // preexisting legacy credential/challenge compatibility transport, even on error.
-    private val managedHttp by lazy { ManagedNativeNovelTransport(setOf(baseUrl.host), client) }
+    private val managedHttp by lazy { ManagedNativeNovelTransport(setOf(baseUrl.host), client, userAgent = USER_AGENT) }
     private suspend fun publicPage(url: HttpUrl, rules: ManagedNativeNovel?) =
         if (rules == null) page(url) else managedHttp.html(url)
     private val cache = LruCache<CacheKey, Detail>(16)
@@ -125,7 +125,7 @@ class IxdzsSource(
     }
 
     private suspend fun detail(bookId: String, fresh: Boolean = false): Detail = mutex.withLock {
-        val rules = rules()
+        val rules = rules()?.forOperation("detail")
         val key = CacheKey(bookId, rules)
         cache[key]?.takeIf { !fresh && SystemClock.elapsedRealtime() - it.at < 60_000 } ?: run {
             val doc = publicPage(bookUrl(bookId), rules)
@@ -159,7 +159,7 @@ class IxdzsSource(
     }
     override suspend fun search(keyword: String) = result {
         if (keyword.isBlank()) return@result emptyList<SearchBook>()
-        val rules = rules()
+        val rules = rules()?.forOperation("search")
         val url = baseUrl.newBuilder().addPathSegment("bsearch").useNativePath(rules, "searchPath")
             .addQueryParameter(rules?.get("searchParam") ?: "q", keyword.trim()).build()
         val doc = try {
@@ -215,7 +215,7 @@ class IxdzsSource(
     override suspend fun getChapters(bookId: String): SourceResult<List<ComicChapter>> = result { chapters(bookId) }
 
     internal suspend fun chapters(bookId: String): List<ComicChapter> {
-        val rules = rules()
+        val rules = rules()?.forOperation("catalog", "chapter")
         bookUrl(bookId)
         val clistUrl = baseUrl.newBuilder().addPathSegments("novel/clist/").build()
         // This preexisting read-only POST has a fixed App-owned path and exact form shape.
@@ -277,7 +277,7 @@ class IxdzsSource(
             .addPathSegment(bookId)
             .addPathSegment("p$orderNum.html")
             .build()
-        val rules = rules()
+        val rules = rules()?.forOperation("reader")
         val doc = publicPage(chapterUrl, rules)
         val root = (if (rules?.get("reader") != null) doc.managedNode(rules, "reader")
             else doc.selectFirst(".page-content section, article section, section") ?: doc.selectFirst("article"))

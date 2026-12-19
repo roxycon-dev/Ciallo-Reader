@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit
 internal class ManagedNativeNovelTransport(
     private val hosts: Set<String>,
     testClient: OkHttpClient? = null,
+    private val userAgent: String = DEFAULT_USER_AGENT,
 ) {
     private val client = (testClient?.newBuilder() ?: OkHttpClient.Builder())
         .followRedirects(false).followSslRedirects(false)
@@ -66,7 +67,7 @@ internal class ManagedNativeNovelTransport(
             url.password.isEmpty() && url.fragment == null && url.encodedPath.length <= 384 &&
             (url.encodedQuery?.length ?: 0) <= 2048) { "Unexpected native novel URL" }
         val request = Request.Builder().url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36")
+            .header("User-Agent", userAgent)
             .header("Accept", if (expectJson) "application/json" else "text/html,application/xhtml+xml")
             .apply { if (form != null) post(form) }.build()
         client.newCall(request).executeCancellable().use { response ->
@@ -218,3 +219,6 @@ internal fun Element.managedNode(profile: ManagedNativeNovel?, key: String): Ele
 
 internal fun HttpUrl.Builder.useNativePath(profile: ManagedNativeNovel?, key: String): HttpUrl.Builder =
     apply { profile?.get(key)?.let(::encodedPath) }
+
+private const val DEFAULT_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/119.0.0.0 Mobile Safari/537.36"
