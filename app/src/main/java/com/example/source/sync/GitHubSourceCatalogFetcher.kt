@@ -16,13 +16,15 @@ fun interface SourceCatalogFetcher {
 /** Fixed public first-party publication channel. No app cookies, reusable headers, or auth. */
 class GitHubSourceCatalogFetcher internal constructor(
     private val client: Call.Factory,
-    private val url: String = CATALOG_URL,
+    private val urls: List<String>,
 ) : SourceCatalogFetcher {
-    constructor() : this(CATALOG_URL)
+    internal constructor(client: Call.Factory, url: String = CATALOG_URL) : this(client, listOf(url))
 
-    internal constructor(runtime: Boolean) : this(if (runtime) RUNTIME_CATALOG_URL else CATALOG_URL)
+    constructor() : this(listOf(CATALOG_URL))
 
-    private constructor(url: String) : this(OkHttpClient.Builder()
+    internal constructor(runtime: Boolean) : this(if (runtime) RUNTIME_CATALOG_MIRROR_URLS else listOf(CATALOG_URL))
+
+    private constructor(urls: List<String>) : this(OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
         .authenticator(Authenticator.NONE)
         .proxyAuthenticator(Authenticator.NONE)
@@ -32,34 +34,50 @@ class GitHubSourceCatalogFetcher internal constructor(
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
-        .build(), url)
+        .build(), urls)
 
     override fun fetch(): ByteArray {
-        val request = Request.Builder().url(url)
-            .header("Accept", "application/json, text/plain")
-            .header("Cache-Control", "no-cache")
-            .get().build()
-        try {
-            return client.newCall(request).execute().use { response ->
-                if (response.code != 200) {
-                    throw SourceCatalogRejected(SourceCatalogRejectReason.HTTP_STATUS, response.code)
+        var lastError: SourceCatalogRejected? = null
+        for (url in urls) {
+            val request = Request.Builder().url(url)
+                .header("Accept", "application/json, text/plain")
+                .header("Cache-Control", "no-cache")
+                .get().build()
+            try {
+                return client.newCall(request).execute().use { response ->
+                    if (response.code != 200) {
+                        throw SourceCatalogRejected(SourceCatalogRejectReason.HTTP_STATUS, response.code)
+                    }
+                    val body = response.body ?: reject(SourceCatalogRejectReason.NETWORK)
+                    if (body.contentLength() > SourceCatalogLimits.PAYLOAD) {
+                        reject(SourceCatalogRejectReason.TOO_LARGE)
+                    }
+                    body.byteStream().use { it.readCatalogBounded(SourceCatalogLimits.PAYLOAD) }
                 }
-                val body = response.body ?: reject(SourceCatalogRejectReason.NETWORK)
-                if (body.contentLength() > SourceCatalogLimits.PAYLOAD) {
-                    reject(SourceCatalogRejectReason.TOO_LARGE)
-                }
-                body.byteStream().use { it.readCatalogBounded(SourceCatalogLimits.PAYLOAD) }
+            } catch (e: SourceCatalogRejected) {
+                if (e.reason == SourceCatalogRejectReason.TOO_LARGE) throw e
+                lastError = e
+            } catch (error: IOException) {
+                lastError = SourceCatalogRejected(SourceCatalogRejectReason.NETWORK, cause = error)
             }
-        } catch (e: SourceCatalogRejected) {
-            throw e
-        } catch (error: IOException) {
-            throw SourceCatalogRejected(SourceCatalogRejectReason.NETWORK, cause = error)
         }
+        throw lastError ?: SourceCatalogRejected(SourceCatalogRejectReason.NETWORK)
     }
 
     companion object {
         internal const val RUNTIME_CATALOG_URL =
             "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/main/runtime-v5/catalog.json"
+        internal val RUNTIME_CATALOG_MIRROR_URLS = listOf(
+            RUNTIME_CATALOG_URL,
+            "https://roxycon-dev.github.io/Ciallo-Reader-Sources/runtime-v5/catalog.json",
+            "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/runtime-v5/catalog.json",
+            "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/runtime-v5/catalog.json",
+            "https://jsd.onmicrosoft.cn/gh/roxycon-dev/Ciallo-Reader-Sources@main/runtime-v5/catalog.json",
+            "https://testingcf.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/runtime-v5/catalog.json",
+            "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/runtime-v5/catalog.json",
+            "https://gcore.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/runtime-v5/catalog.json",
+            "https://cdn.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/runtime-v5/catalog.json",
+        )
         const val CATALOG_URL =
             "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/channel/public/catalog.json"
     }

@@ -301,6 +301,127 @@ fun CustomMinutesDialog(
     )
 }
 
+/** 自定义免打扰更新天数弹窗：+/- 步进器，数字弹簧切换（1..365 天）。 */
+@Composable
+fun CustomUpdateMuteDaysDialog(
+    current: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by rememberSaveable(current) { mutableIntStateOf(current.coerceIn(1, 365)) }
+    var text by rememberSaveable(current) { mutableStateOf(value.toString()) }
+    fun step(delta: Int) {
+        value = (value + delta).coerceIn(1, 365)
+        text = value.toString()
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    val still = !rememberWenkuAccessibility().decorativeMotion
+
+    AcrylicDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("自定义免打扰天数"), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input ->
+                        val digits = input.filter { it.isDigit() }.take(3)
+                        text = digits
+                        digits.toIntOrNull()?.let { value = it.coerceIn(1, 365) }
+                    },
+                    label = { Text(tr("输入天数")) },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("mute_days_input"),
+                    shape = PaperCrystal.Small,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = primary,
+                        unfocusedBorderColor = primary.copy(alpha = 0.35f),
+                        focusedLabelColor = primary
+                    )
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppActionButton(
+                        text = "",
+                        onClick = { step(-1) },
+                        modifier = Modifier.testTag("mute_days_minus").semantics {
+                            contentDescription = tr("减少1天")
+                        },
+                        variant = AppButtonVariant.Secondary,
+                        buttonSize = AppButtonSize.Small,
+                        icon = Icons.Filled.Remove
+                    )
+                    AnimatedContent(
+                        targetState = value,
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center,
+                        transitionSpec = {
+                            if (still) androidx.compose.animation.EnterTransition.None.togetherWith(
+                                androidx.compose.animation.ExitTransition.None
+                            ) else (scaleIn(initialScale = .7f) + fadeIn()).togetherWith(
+                                scaleOut(targetScale = .7f) + fadeOut()
+                            )
+                        },
+                        label = "muteDaysValue"
+                    ) { v ->
+                        val label = if (com.example.i18n.LocalStrings.current.isEnglish) {
+                            if (v == 1) "1 day" else "$v days"
+                        } else "$v 天"
+                        Text(
+                            text = label,
+                            fontSize = if (LocalDensity.current.fontScale > 1.2f) 17.sp else 20.sp,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "'tnum', 'lnum'"),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            fontWeight = FontWeight.Bold,
+                            color = primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(primary.copy(alpha = 0.08f))
+                                .padding(horizontal = 5.dp, vertical = 8.dp)
+                        )
+                    }
+                    AppActionButton(
+                        text = "",
+                        onClick = { step(1) },
+                        modifier = Modifier.testTag("mute_days_plus").semantics {
+                            contentDescription = tr("增加1天")
+                        },
+                        variant = AppButtonVariant.Secondary,
+                        buttonSize = AppButtonSize.Small,
+                        icon = Icons.Filled.Add
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val confirmed = value
+            AppActionButton(
+                text = tr("确定"),
+                modifier = Modifier.testTag("mute_days_confirm"),
+                onClick = { onConfirm(confirmed) },
+                variant = AppButtonVariant.Primary,
+                buttonSize = AppButtonSize.Small
+            )
+        },
+        dismissButton = {
+            val closeOverlay = com.example.ui.components.LocalOverlayClose.current
+            PullOutTextButton(onClick = { closeOverlay { } }) {
+                Text(tr("取消"))
+            }
+        }
+    )
+}
+
 /**
  * 迷你试翻预览页（40×54dp）：用每种翻页效果自己的缓动曲线，
  * 把一张"纸"从起始帧翻到结束帧。未选中的行静止在起始帧。

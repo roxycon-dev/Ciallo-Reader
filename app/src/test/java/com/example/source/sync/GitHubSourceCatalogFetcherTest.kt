@@ -59,6 +59,37 @@ class GitHubSourceCatalogFetcherTest {
         assertEquals(99L, buffer.size)
     }
 
+    @Test fun fallsBackAcrossMirrorsAndStopsImmediatelyOnTooLarge() {
+        val bytes = """{"revision":6}""".toByteArray()
+        val urls = listOf(
+            "https://primary.example/runtime-v5/catalog.json",
+            "https://mirror1.example/runtime-v5/catalog.json",
+            "https://mirror2.example/runtime-v5/catalog.json",
+        )
+        val factory = StubCallFactory { req ->
+            when (req.url.toString()) {
+                urls[0] -> throw UnknownHostException("blocked")
+                urls[1] -> response(req, 404)
+                else -> response(req, 200, bytes.toResponseBody())
+            }
+        }
+        assertArrayEquals(bytes, GitHubSourceCatalogFetcher(factory, urls).fetch())
+        assertEquals(urls, factory.calls.map { it.url.toString() })
+
+        val oversized = StubCallFactory { req ->
+            val big = Buffer().write(ByteArray(SourceCatalogLimits.PAYLOAD + 10))
+            val body = object : ResponseBody() {
+                override fun contentType() = null
+                override fun contentLength() = -1L
+                override fun source() = big
+            }
+            response(req, 200, body)
+        }
+        val failure = failed { GitHubSourceCatalogFetcher(oversized, urls).fetch() }
+        assertEquals(SourceCatalogRejectReason.TOO_LARGE, failure.reason)
+        assertEquals(1, oversized.calls.size)
+    }
+
     private fun response(request: Request, code: Int, body: ResponseBody = ByteArray(0).toResponseBody()) =
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture").body(body).build()
 

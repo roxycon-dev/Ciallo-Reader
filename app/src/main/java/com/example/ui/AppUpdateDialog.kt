@@ -24,8 +24,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -149,6 +151,11 @@ internal fun AppUpdateDialogHost() {
         } },
         onReleasePage = { state.release?.let { openBrowser(it.releaseUrl) } },
         onDownloadMirror = { manager.startDownload(AppUpdateSource.MIRROR) },
+        onIgnoreVersion = {
+            prefs.ignoredUpdateVersion = state.release?.tag
+            manager.hide()
+            AppToast.makeText(context, tr("已忽略此版本，有更新版本时再提醒"), Toast.LENGTH_SHORT).show()
+        },
     )
 }
 
@@ -165,6 +172,7 @@ internal fun AppUpdateDialog(
     onBrowser: () -> Unit,
     onReleasePage: () -> Unit,
     onDownloadMirror: () -> Unit = {},
+    onIgnoreVersion: () -> Unit = {},
 ) {
     val release = state.release ?: return
     // The mirror is offered only when the official release published a SHA-256
@@ -264,13 +272,45 @@ internal fun AppUpdateDialog(
                         WenkuTextButton(tr("打开发布页"), onReleasePage, full, selected = true, wenkuSymbol = WenkuSymbol.External)
                     }
                 }
-                WenkuTextButton(
-                    if (state.transferring) tr("取消下载") else tr("稍后"),
-                    onClick = if (state.transferring) onCancel else ({ close {} }),
-                    modifier = full.padding(bottom = 6.dp),
-                    enabled = !exporting,
-                    wenkuSymbol = if (state.transferring) WenkuSymbol.Close else null,
-                )
+                if (state.transferring) {
+                    WenkuTextButton(
+                        tr("取消下载"),
+                        onClick = onCancel,
+                        modifier = full.padding(bottom = 6.dp),
+                        enabled = !exporting,
+                        wenkuSymbol = WenkuSymbol.Close,
+                    )
+                } else {
+                    BoxWithConstraints(full.padding(bottom = 6.dp)) {
+                        val labelWidth = with(LocalDensity.current) { 110.sp.toDp() }
+                        val actions: @Composable (Modifier) -> Unit = { buttonModifier ->
+                            WenkuTextButton(
+                                tr("忽略此版本"),
+                                onClick = { close { onIgnoreVersion() } },
+                                modifier = buttonModifier.testTag("update_ignore_version"),
+                                enabled = !exporting,
+                                compact = true,
+                                wenkuSymbol = WenkuSymbol.Muted,
+                            )
+                            WenkuTextButton(
+                                tr("稍后"),
+                                onClick = { close {} },
+                                modifier = buttonModifier,
+                                enabled = !exporting,
+                                compact = true,
+                            )
+                        }
+                        if (maxWidth >= (labelWidth + 46.dp) * 2 + 8.dp) {
+                            Row(full, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                actions(Modifier.weight(1f))
+                            }
+                        } else {
+                            Column(full, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                actions(full)
+                            }
+                        }
+                    }
+                }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 if (maxWidth >= 700.dp) {

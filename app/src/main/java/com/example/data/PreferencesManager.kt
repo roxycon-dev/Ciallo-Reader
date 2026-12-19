@@ -450,4 +450,20 @@ class PreferencesManager(context: Context) {
     var jsSourceHealthChecked: Boolean
         get() = prefs.getBoolean("js_source_health_checked_v3", false)
         set(value) = prefs.edit().putBoolean("js_source_health_checked_v3", value).apply()
+
+    var ignoredUpdateVersion: String?
+        get() = prefs.getString("update_ignored_version_tag", null)?.trim()?.takeIf { it.isNotEmpty() }
+        set(value) {
+            val cleaned = value?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleaned == null) prefs.edit().remove("update_ignored_version_tag").apply()
+            else prefs.edit().putString("update_ignored_version_tag", cleaned).apply()
+        }
+
+    var updateMuteUntilMs: Long
+        get() = prefs.getLong("update_mute_until_ms", 0L)
+        set(value) = prefs.edit().putLong("update_mute_until_ms", value.coerceAtLeast(0L)).apply()
+
+    var updateMuteDays: Int
+        get() = prefs.getInt("update_mute_days", 0)
+        set(value) = prefs.edit().putInt("update_mute_days", value.coerceIn(0, 365)).apply()
 }

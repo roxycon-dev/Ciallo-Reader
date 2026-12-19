@@ -11,11 +11,19 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -62,6 +71,8 @@ import com.example.ui.components.LocalPreBlurredGlass
 import com.example.ui.components.AppSwitch
 import com.example.ui.components.PageTurnSelectorRow
 import com.example.ui.components.CustomMinutesDialog
+import com.example.ui.components.CustomUpdateMuteDaysDialog
+import com.example.data.UpdateReminderPolicy
 import com.example.ui.components.AppIconButton
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
@@ -144,6 +155,16 @@ fun SettingsTabScreen(
     val appUpdateState by appUpdate.state.collectAsStateWithLifecycle()
     var restReminderMinutes by remember { mutableStateOf(prefs.restReminderMinutes) }
     var showCustomMinutes by remember { mutableStateOf(false) }
+    var updateMuteUntilMs by remember { mutableLongStateOf(prefs.updateMuteUntilMs) }
+    var updateMuteDays by remember { mutableIntStateOf(prefs.updateMuteDays) }
+    var ignoredUpdateVersion by remember { mutableStateOf(prefs.ignoredUpdateVersion) }
+    var updateReminderExpanded by remember { mutableStateOf(false) }
+    var showCustomMuteDays by remember { mutableStateOf(false) }
+    LaunchedEffect(appUpdateState.visible) {
+        ignoredUpdateVersion = prefs.ignoredUpdateVersion
+        updateMuteUntilMs = prefs.updateMuteUntilMs
+        updateMuteDays = prefs.updateMuteDays
+    }
     var autoNightMode by remember(autoNightModeVal) { mutableStateOf(autoNightModeVal) }
     var blueLightFilter by remember(blueLightFilterVal) { mutableStateOf(blueLightFilterVal) }
     var blueLightAlpha by remember(blueLightAlphaVal) { mutableStateOf(blueLightAlphaVal) }
@@ -1105,6 +1126,165 @@ fun SettingsTabScreen(
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                Spacer(Modifier.height(6.dp))
+                                val remainingMuteDays = remember(updateMuteUntilMs) {
+                                    UpdateReminderPolicy.remainingMuteDays(updateMuteUntilMs)
+                                }
+                                val motionEnabled = com.example.ui.wenku.rememberWenkuAccessibility().decorativeMotion
+                                val arrowRotation by animateFloatAsState(
+                                    targetValue = if (updateReminderExpanded) 180f else 0f,
+                                    animationSpec = if (motionEnabled) spring(stiffness = Spring.StiffnessMediumLow) else tween(0),
+                                    label = "updateReminderArrow"
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(PaperCrystal.Small)
+                                        .clickable(role = Role.Button) { updateReminderExpanded = !updateReminderExpanded }
+                                        .heightIn(min = 48.dp)
+                                        .padding(vertical = 8.dp, horizontal = 2.dp)
+                                        .testTag("update_reminder_toggle"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    WenkuIcon(
+                                        if (remainingMuteDays > 0 || ignoredUpdateVersion != null) WenkuSymbol.Muted else WenkuSymbol.Timer,
+                                        size = 20.dp,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        entrance = false
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(str.t("更新提醒"), fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                        val summaryText = when {
+                                            remainingMuteDays > 0 -> if (str.isEnglish) {
+                                                if (remainingMuteDays == 1) "Muted · 1 day left" else "Muted · $remainingMuteDays days left"
+                                            } else "暂停自动提醒 · 剩余 $remainingMuteDays 天"
+                                            !ignoredUpdateVersion.isNullOrBlank() -> if (str.isEnglish) {
+                                                "Ignored $ignoredUpdateVersion"
+                                            } else "已忽略 $ignoredUpdateVersion"
+                                            else -> str.t("自动检查并提示新版本")
+                                        }
+                                        AnimatedContent(
+                                            targetState = summaryText,
+                                            transitionSpec = {
+                                                if (!motionEnabled) {
+                                                    androidx.compose.animation.EnterTransition.None.togetherWith(
+                                                        androidx.compose.animation.ExitTransition.None
+                                                    )
+                                                } else {
+                                                    fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                                                }
+                                            },
+                                            label = "updateReminderSummary"
+                                        ) { text ->
+                                            Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    WenkuIcon(
+                                        WenkuSymbol.Down,
+                                        size = 18.dp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        entrance = false,
+                                        modifier = Modifier.rotate(arrowRotation)
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = updateReminderExpanded,
+                                    enter = if (motionEnabled) {
+                                        expandVertically(
+                                            spring(dampingRatio = 0.85f, stiffness = 360f),
+                                            expandFrom = Alignment.Top
+                                        ) + fadeIn(tween(180))
+                                    } else androidx.compose.animation.EnterTransition.None,
+                                    exit = if (motionEnabled) {
+                                        shrinkVertically(
+                                            spring(dampingRatio = 0.9f, stiffness = 420f),
+                                            shrinkTowards = Alignment.Top
+                                        ) + fadeOut(tween(140))
+                                    } else androidx.compose.animation.ExitTransition.None,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        val presets = listOf(0, 3, 7, 15, 30)
+                                        SegmentedPillSelector(
+                                            options = listOf(
+                                                0 to str.t("正常"),
+                                                3 to str.t("3天"),
+                                                7 to str.t("7天"),
+                                                15 to str.t("15天"),
+                                                30 to str.t("30天"),
+                                            ),
+                                            selected = when {
+                                                remainingMuteDays == 0 -> 0
+                                                updateMuteDays in presets -> updateMuteDays
+                                                else -> -1
+                                            },
+                                            onSelect = { days ->
+                                                val until = UpdateReminderPolicy.muteUntilForDays(days)
+                                                prefs.updateMuteUntilMs = until
+                                                prefs.updateMuteDays = days
+                                                updateMuteUntilMs = until
+                                                updateMuteDays = days
+                                            }
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            val customLabel = if (remainingMuteDays > 0) {
+                                                val dateStr = remember(updateMuteUntilMs) {
+                                                    java.text.SimpleDateFormat("MM/dd", java.util.Locale.getDefault())
+                                                        .format(java.util.Date(updateMuteUntilMs))
+                                                }
+                                                if (str.isEnglish) {
+                                                    "Muted until $dateStr ($remainingMuteDays d left)"
+                                                } else "免打扰至 $dateStr（剩 $remainingMuteDays 天）"
+                                            } else str.t("自定义免打扰天数")
+                                            Text(
+                                                text = customLabel,
+                                                fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            AppActionButton(
+                                                text = tr("自定义"),
+                                                onClick = { showCustomMuteDays = true },
+                                                modifier = Modifier.testTag("update_mute_days_open"),
+                                                variant = AppButtonVariant.Secondary,
+                                                buttonSize = AppButtonSize.Small
+                                            )
+                                        }
+                                        SettingsReveal(ignoredUpdateVersion) { ignored ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = if (str.isEnglish) "Ignored version $ignored" else "已忽略版本 $ignored",
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                )
+                                                AppActionButton(
+                                                    text = tr("恢复提醒"),
+                                                    onClick = {
+                                                        ignoredUpdateVersion = null
+                                                        prefs.ignoredUpdateVersion = null
+                                                    },
+                                                    modifier = Modifier.testTag("update_restore_ignored"),
+                                                    variant = AppButtonVariant.Secondary,
+                                                    buttonSize = AppButtonSize.Small
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                 Spacer(Modifier.height(12.dp))
                                 com.example.ui.components.StartupDiagnosticsExportButton(Modifier.fillMaxWidth())
                                 Spacer(Modifier.height(12.dp))
@@ -1217,6 +1397,21 @@ fun SettingsTabScreen(
                 showCustomMinutes = false
             },
             onDismiss = { showCustomMinutes = false }
+        )
+    }
+
+    if (showCustomMuteDays) {
+        CustomUpdateMuteDaysDialog(
+            current = if (updateMuteDays in 1..365) updateMuteDays else 7,
+            onConfirm = { days ->
+                val until = UpdateReminderPolicy.muteUntilForDays(days)
+                prefs.updateMuteUntilMs = until
+                prefs.updateMuteDays = days
+                updateMuteUntilMs = until
+                updateMuteDays = days
+                showCustomMuteDays = false
+            },
+            onDismiss = { showCustomMuteDays = false }
         )
     }
 

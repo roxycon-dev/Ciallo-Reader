@@ -73,6 +73,25 @@ internal object UpdateCheckCoordination {
     }
 }
 
+internal object UpdateReminderPolicy {
+    const val DAY_MS = 86_400_000L
+
+    fun muteUntilForDays(days: Int, nowMs: Long = System.currentTimeMillis()): Long =
+        if (days <= 0) 0L else nowMs + days.coerceIn(1, 365) * DAY_MS
+
+    fun remainingMuteDays(muteUntilMs: Long, nowMs: Long = System.currentTimeMillis()): Int =
+        if (muteUntilMs <= nowMs) 0
+        else kotlin.math.ceil((muteUntilMs - nowMs).toDouble() / DAY_MS).toInt().coerceAtLeast(1)
+
+    fun shouldSuppressAutoOffer(
+        releaseTag: String,
+        ignoredTag: String?,
+        muteUntilMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = muteUntilMs > nowMs ||
+        (!ignoredTag.isNullOrBlank() && ignoredTag.trim().equals(releaseTag.trim(), ignoreCase = true))
+}
+
 /**
  * Kazumi-like startup behaviour: after onboarding, once per process, wait a
  * little and silently ask GitHub for the latest stable release. Only a genuinely
@@ -93,11 +112,22 @@ internal object AppUpdateAutoCheck {
         scope.launch {
             val current = manager.state.value
             if (current.visible || current.transferring || current.hasPackage) return@launch
+            val prefs = PreferencesManager(app)
+            if (prefs.updateMuteUntilMs > System.currentTimeMillis()) return@launch
             // A manual check that just finished already offered any release.
             if (UpdateCheckCoordination.completedRecently()) return@launch
             try {
                 val result = GithubUpdateChecker(app).check(versionName)
-                result.release?.let { manager.offerAuto(it) }
+                result.release?.let { release ->
+                    if (!UpdateReminderPolicy.shouldSuppressAutoOffer(
+                            releaseTag = release.tag,
+                            ignoredTag = prefs.ignoredUpdateVersion,
+                            muteUntilMs = prefs.updateMuteUntilMs,
+                        )
+                    ) {
+                        manager.offerAuto(release)
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -46,7 +46,8 @@ class AppUpdateDialogTest {
             AppUpdateDialog(AppUpdateState(offeredRelease, stage, visible = true, downloaded = 10 * 1024 * 1024, total = 20 * 1024 * 1024),
                 onDismiss = { visible = false; action = "dismiss" }, onDownload = { action = "download" }, onCancel = { action = "cancel" },
                 onInstall = { action = "install" }, onPermission = { action = "permission" }, onExport = { action = "export" },
-                onBrowser = { action = "browser" }, onReleasePage = { action = "release" }, onDownloadMirror = { action = "mirror" })
+                onBrowser = { action = "browser" }, onReleasePage = { action = "release" }, onDownloadMirror = { action = "mirror" },
+                onIgnoreVersion = { visible = false; action = "ignore" })
             }
         } }
     }
@@ -107,6 +108,12 @@ class AppUpdateDialogTest {
     @Test fun readyPackageCanBeInstalledWithoutRedownloading() {
         show(AppUpdateStage.READY)
         clickAndAwait("安装", "install")
+    }
+
+    @Test fun ignoringVersionInvokesCallbackAndClosesDialog() {
+        show(AppUpdateStage.AVAILABLE)
+        clickAndAwait("忽略此版本", "ignore")
+        compose.onNodeWithText("Ciallo Reader 1.2.4").assertDoesNotExist()
     }
 
     private fun snapshot(name: String) {
