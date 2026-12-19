@@ -2,6 +2,9 @@ name: Android Compose diagnostic
 on:
   push:
     branches: [diagnostic/tablet-settings-linux]
+concurrency:
+  group: tablet-validate-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -26,12 +29,20 @@ jobs:
           timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
           --tests '*ComicReaderScreenshotTest.tabletLandscapeHasRailAndStableSettings'
           -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
+      - name: Verify the phone regression in a fresh test worker
+        if: always() && steps.compile.outcome == 'success'
+        run: >-
+          timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
+          --tests '*ComicReaderScreenshotTest.phoneSettingsAreReadableAndOutsideTapDoesNotDismiss'
+          -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
       - name: Verify the full comic reader screenshot class
         if: always() && steps.compile.outcome == 'success'
         run: |
           (
-            sleep 120
-            jcmd -l
+            sleep 120 &
+            sleeper=$!
+            trap 'kill "$sleeper" 2>/dev/null || true; exit 0' TERM
+            wait "$sleeper"
             for pid in $(jcmd -l | awk '/GradleWorkerMain/{print $1}'); do
               jcmd "$pid" Thread.print -l || true
             done
