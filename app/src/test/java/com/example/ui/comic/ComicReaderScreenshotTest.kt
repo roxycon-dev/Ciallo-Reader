@@ -138,7 +138,9 @@ class ComicReaderScreenshotTest {
         composeRule.onRoot().captureRoboImage("reader_settings_panel.png")
     }
 
-    private fun settingsShot(name: String, fontScale: Float = 1f) {
+    private fun settingsShot(
+        name: String, fontScale: Float = 1f, dismissesOnOutsideTap: Boolean = false,
+    ) {
         val context = composeRule.activity
         val refs = pages(context, 6)
         composeRule.setContent {
@@ -154,6 +156,12 @@ class ComicReaderScreenshotTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
         composeRule.onRoot().performTouchInput { click(Offset(3f, 3f)) }
+        if (dismissesOnOutsideTap) {
+            // Tablet landscape uses a dismissible side rail, unlike the compact settings sheet.
+            composeRule.onNodeWithContentDescription("关闭阅读设置").assertDoesNotExist()
+            awaitReaderControl("阅读设置")
+            composeRule.onNodeWithContentDescription("阅读设置").performClick()
+        }
         composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
         composeRule.onRoot().captureRoboImage("${name}_turn.png")
         composeRule.onNodeWithText("图像").assertIsDisplayed().performClick()
@@ -174,7 +182,7 @@ class ComicReaderScreenshotTest {
     fun phoneSettingsAreReadableAndOutsideTapDoesNotDismiss() = settingsShot("reader125_phone")
 
     @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-160dpi")
-    fun tabletLandscapeHasRailAndStableSettings() = settingsShot("reader125_tablet")
+    fun tabletLandscapeHasRailAndStableSettings() = settingsShot("reader125_tablet", dismissesOnOutsideTap = true)
 
     @Test @Config(qualifiers = "zh-rCN-w780dp-h360dp-160dpi")
     fun shortLandscapeKeepsContentAndCloseButtonVisible() = settingsShot("reader125_landscape")
