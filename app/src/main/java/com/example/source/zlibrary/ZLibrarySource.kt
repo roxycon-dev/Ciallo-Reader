@@ -300,7 +300,9 @@ class ZLibrarySource(
     }
 
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> {
-        metadataProfile()?.let { profile -> return managedMetadata.search(keyword, profile) }
+        if (!isLoggedIn()) {
+            metadataProfile()?.let { profile -> return managedMetadata.search(keyword, profile) }
+        }
         return try {
             val domain = domainResolver.resolveDomain()
             sessionManager.ensureSessionInitialized(domain)
@@ -504,9 +506,12 @@ class ZLibrarySource(
         }
     }
 
-    override suspend fun getDetail(bookId: String): SourceResult<SearchBook> =
-        metadataProfile()?.let { managedMetadata.detail(bookId, it) }
-            ?: getDetailAtDomain(bookId, bookOrigins[bookId] ?: domainResolver.resolveDomain())
+    override suspend fun getDetail(bookId: String): SourceResult<SearchBook> {
+        if (!isLoggedIn()) {
+            metadataProfile()?.let { return managedMetadata.detail(bookId, it) }
+        }
+        return getDetailAtDomain(bookId, bookOrigins[bookId] ?: domainResolver.resolveDomain())
+    }
 
     private suspend fun getDetailAtDomain(bookId: String, domain: String): SourceResult<SearchBook> {
         return try {

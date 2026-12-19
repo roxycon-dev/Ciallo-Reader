@@ -106,7 +106,7 @@ internal class ZLibraryManagedMetadata(
 
     private companion object {
         val publicSearchAccessErrors = setOf("Native novel HTTP 401", "Native novel HTTP 403",
-            "Native novel HTTP 517", "Native novel HTTP 429")
+            "Native novel HTTP 503", "Native novel HTTP 513", "Native novel HTTP 517", "Native novel HTTP 429")
         // Preserve the existing numeric ID + book hash identity, optionally followed by a slug.
         val bookPath = Regex("^/book/[1-9][0-9]{0,17}/[a-fA-F0-9]{2,64}(?:/(?:[A-Za-z0-9_.~-]|%[89A-Fa-f][0-9A-Fa-f]){1,180})?/?$")
     }

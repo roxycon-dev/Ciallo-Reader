@@ -104,6 +104,18 @@ class ManagedPublicSearchRecoveryTest {
         assertEquals(2, calls.size)
     }
 
+    @Test fun zLibraryPublicSearchReturnsWebsiteActionFor503And513() = runBlocking {
+        for (code in listOf(503, 513)) {
+            val http = stub { req -> reply(req, "<html>Checking your browser</html>", code) }
+            val metadata = ZLibraryManagedMetadata({ "z-lib.sk" }, http)
+            val rules = ManagedNativeNovel.decode("zlibrary", mapOf("detailTitle" to "h1.book-title"))
+            val result = metadata.search("love", rules) as SourceResult.Error
+            val error = result.exception as SourceException.NetworkError
+            assertEquals("HTTP $code should provide official browser action",
+                "https://z-lib.sk/s/love", error.websiteAction?.officialHttpsUrl)
+        }
+    }
+
     private suspend fun withCatalog(sourceId: String, fields: Map<String, String>, block: suspend () -> Unit) {
         val previous = ManagedSourceCatalogRegistry.current()
         val rule = ManagedNativeNovel.decode(sourceId, fields)

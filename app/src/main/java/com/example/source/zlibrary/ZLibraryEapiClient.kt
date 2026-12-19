@@ -56,7 +56,7 @@ class ZLibraryEapiClient(
                 fields.forEach { (k, v) -> add(k, v) }
             }.build()
             httpClient.postForm(url, formBody, referer = referer).use { response ->
-                if (!response.isSuccessful) return@use null
+                if (!response.isSuccessful && response.code != 400) return@use null
                 SourceResponse.jsonObject(response.readSourceText())
             }
         } catch (e: Exception) {
@@ -66,22 +66,13 @@ class ZLibraryEapiClient(
         }
     }
 
-    /** eapi 登录：成功会把 remix cookie 写入 cookieJar 并持久化。
-     *  2026-09-04 修复：eapi 协议要求密码做三段 MD5 变换 md5(email:pass:md5(pass))——
-     *  旧实现传明文密码，服务器返回 "Authorization failed"（实测 z-lib.is）。
-     *  注意：MD5 是 zlib 服务端协议既定算法（模拟其 Web 前端混淆），非本项目自选。 */
-    private fun md5Hex(s: String): String =
-        java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-
+    /** eapi 登录：直接提交明文密码，成功会把 remix cookie 写入 cookieJar 并持久化。 */
     suspend fun login(email: String, password: String, domain: String): JSONObject? {
-        val md5Pass = md5Hex(password)
-        val transformed = md5Hex("$email:$password:$md5Pass")
         val json = postJson(
             "https://$domain/eapi/user/login",
             mapOf(
                 "email" to email,
-                "password" to transformed,
+                "password" to password,
                 "site_mode" to "books",
                 "action" to "login"
             ),
@@ -90,14 +81,21 @@ class ZLibraryEapiClient(
         val ok = json.optInt("success", 0) == 1
         if (ok) {
             val user = json.optJSONObject("user")
-            val uid = user?.optString("id", null)
-            val ukey = user?.optString("remix_userkey", null)
+            val uid = user?.optString("id")?.takeIf { it.isNotBlank() }
+            val ukey = user?.optString("remix_userkey")?.takeIf { it.isNotBlank() }
+            val cookiePairs = listOfNotNull(
+                uid?.let { "remix_userid=$it" },
+                ukey?.let { "remix_userkey=$it" }
+            ).joinToString("; ").takeIf { it.isNotBlank() }
+            if (cookiePairs != null) {
+                httpClient.cookieJar.syncFromRawCookieString(cookiePairs, domain)
+            }
             // cookieJar.saveFromResponse 已把 remix cookie 持久化；这里再补写 domain
             credentialStorage.saveCredentials(
                 userId = uid ?: credentialStorage.getUserId(),
                 userKey = ukey ?: credentialStorage.getUserKey(),
                 domain = domain,
-                cookies = credentialStorage.getCookies()
+                cookies = credentialStorage.getCookies() ?: cookiePairs
             )
         }
         return json
