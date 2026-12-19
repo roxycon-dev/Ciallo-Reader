@@ -10,6 +10,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -19,12 +20,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -38,10 +41,19 @@ import java.io.File
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-night")
 class ComicReaderScreenshotTest {
 
+    private lateinit var composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
     @OptIn(ExperimentalTestApi::class)
     @get:Rule
-    // Queue frame application for the test clock instead of resuming inline on a reader IO worker.
-    val composeRule = createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+    val readerFixture = TestRule { base, description ->
+        composeRule = if (description.methodName == "tabletLandscapeHasRailAndStableSettings") {
+            // Queue tablet frames instead of applying them inline from a reader IO worker.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        composeRule.apply(base, description)
+    }
 
     private fun syntheticPage(context: Context, index: Int, width: Int = 720, height: Int = 1020): File {
         val dir = File(context.cacheDir, "comic_shots").apply { mkdirs() }

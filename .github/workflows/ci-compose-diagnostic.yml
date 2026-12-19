@@ -28,7 +28,14 @@ jobs:
           -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
       - name: Verify the full comic reader screenshot class
         if: always() && steps.compile.outcome == 'success'
-        run: >-
-          timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
-          --tests '*ComicReaderScreenshotTest'
-          -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
+        run: |
+          (
+            sleep 120
+            jcmd -l
+            for pid in $(jcmd -l | awk '/GradleWorkerMain/{print $1}'); do
+              jcmd "$pid" Thread.print -l || true
+            done
+          ) &
+          watchdog=$!
+          trap 'kill "$watchdog" 2>/dev/null || true' EXIT
+          timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest --tests '*ComicReaderScreenshotTest' -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
