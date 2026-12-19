@@ -377,7 +377,7 @@ fun ComicReaderChrome(
         viewportPageKey = displayedPanel,
         scrimAlpha = if (displayedPanel == ComicPanel.CROP) 0f else com.example.ui.wenku.WenkuTokens.Scrim.alpha,
         // Tapping the exposed page is a preview, not a request to discard this panel.
-        dismissOnScrimTap = landscape || displayedPanel != ComicPanel.SETTINGS
+        dismissOnScrimTap = displayedPanel != ComicPanel.SETTINGS
     ) {
         // Only the panel boundary samples the comic. Its controls tint the panel already underneath them.
         CompositionLocalProvider(LocalReadingGlass provides ReadingGlassStyle(ink = TextPrimary)) {
