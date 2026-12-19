@@ -20,6 +20,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,7 +38,8 @@ import java.io.File
 class ComicReaderScreenshotTest {
 
     @get:Rule
-    val composeRule = createAndroidComposeRule<ComicReaderTestActivity>()
+    // Queue frame application for the test clock instead of resuming inline on a reader IO worker.
+    val composeRule = createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
 
     private fun syntheticPage(context: Context, index: Int, width: Int = 720, height: Int = 1020): File {
         val dir = File(context.cacheDir, "comic_shots").apply { mkdirs() }

@@ -19,8 +19,15 @@ jobs:
         with:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
       - name: Compile the existing unit tests once
+        id: compile
         run: bash gradlew :app:compileDebugUnitTestKotlin -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
+      - name: Verify the tablet regression in a fresh test worker
+        run: >-
+          timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
+          --tests '*ComicReaderScreenshotTest.tabletLandscapeHasRailAndStableSettings'
+          -PciUnitTestDiagnostics=true --no-daemon --max-workers=2
       - name: Verify the full comic reader screenshot class
+        if: always() && steps.compile.outcome == 'success'
         run: >-
           timeout --kill-after=10s 4m bash gradlew :app:testDebugUnitTest
           --tests '*ComicReaderScreenshotTest'
