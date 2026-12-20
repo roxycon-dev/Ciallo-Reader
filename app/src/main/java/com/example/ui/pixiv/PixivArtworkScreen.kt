@@ -44,17 +44,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.LibraryAddCheck
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PersonOff
-import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
@@ -149,6 +150,9 @@ internal data class PixivArtworkActions(
     val openOriginal: (suspend (url: String) -> InputStream)? = ::openAuthorizedPixivOriginal,
 )
 
+internal fun pixivRelatedCoverUrl(work: PixivWork): String? =
+    safePixivMediaUrl(work.book.cover ?: work.imagePages.firstOrNull()?.previewUrl)
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun PixivArtworkScreen(
@@ -159,7 +163,7 @@ internal fun PixivArtworkScreen(
     onOpenArtwork: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenReader: ((SearchBook, Int) -> Unit)? = null,
-    onDownload: ((SearchBook) -> Unit)? = null,
+    onDownload: (suspend (SearchBook) -> Boolean)? = null,
     onOpenSourceManagement: (() -> Unit)? = null,
     onOpenTag: ((String) -> Unit)? = null,
     onOpenCover: ((SearchBook, Int) -> Unit)? = null,
@@ -183,7 +187,7 @@ private fun PixivArtworkSession(
     onOpenArtwork: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenReader: ((SearchBook, Int) -> Unit)?,
-    onDownload: ((SearchBook) -> Unit)?,
+    onDownload: (suspend (SearchBook) -> Boolean)?,
     onOpenSourceManagement: (() -> Unit)?,
     onOpenTag: ((String) -> Unit)?,
     onOpenCover: ((SearchBook, Int) -> Unit)?,
@@ -199,6 +203,8 @@ private fun PixivArtworkSession(
     var result by remember(artworkId, source) { mutableStateOf<SourceResult<PixivWork>?>(null) }
     var status by remember(artworkId) { mutableStateOf<String?>(null) }
     var saving by remember(artworkId) { mutableStateOf(false) }
+    var shelfDownloading by remember(artworkId) { mutableStateOf(false) }
+    var shelfQueued by remember(artworkId) { mutableStateOf(false) }
     var thumbnail by remember(artworkId) { mutableStateOf<Bitmap?>(null) }
     val rawTone = rememberCoverAtmosphere("pixiv-artwork:$artworkId", thumbnail, MaterialTheme.colorScheme.surface)
     val tone by animateColorAsState(rawTone, tween(420), label = "artworkTone")
@@ -277,7 +283,33 @@ private fun PixivArtworkSession(
                 onOpenArtwork = onOpenArtwork,
                 onOpenArtist = onOpenArtist,
                 onOpenReader = onOpenReader,
-                onDownload = onDownload,
+                onDownload = if (onDownload != null) {
+                    { book ->
+                        if (!shelfDownloading) scope.launch {
+                            shelfDownloading = true
+                            status = tr("正在加入书架下载…")
+                            try {
+                                val ok = try {
+                                    onDownload(book)
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (ok) {
+                                    shelfQueued = true
+                                    status = tr("已加入书架下载")
+                                } else {
+                                    status = tr("Pixiv 作品无法下载")
+                                }
+                            } finally {
+                                shelfDownloading = false
+                            }
+                        }
+                    }
+                } else null,
+                shelfDownloading = shelfDownloading,
+                shelfQueued = shelfQueued,
                 onOpenTag = onOpenTag,
                 onOpenCover = onOpenCover,
                 onWebsite = { site() },
@@ -346,7 +378,7 @@ private fun PixivArtworkSession(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (show != null) 88.dp else 28.dp, start = 20.dp, end = 20.dp),
+                .padding(bottom = if (show != null) 104.dp else 28.dp, start = 20.dp, end = 20.dp),
         )
     }
 }
@@ -361,6 +393,8 @@ private fun PixivArtworkContent(
     onOpenArtist: (String) -> Unit,
     onOpenReader: ((SearchBook, Int) -> Unit)?,
     onDownload: ((SearchBook) -> Unit)?,
+    shelfDownloading: Boolean,
+    shelfQueued: Boolean,
     onOpenTag: ((String) -> Unit)?,
     onOpenCover: ((SearchBook, Int) -> Unit)?,
     onWebsite: () -> Unit,
@@ -804,7 +838,7 @@ private fun PixivArtworkContent(
                             ) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.72f, 1.35f))) {
                                     PixivGalleryImage(
-                                        safePixivMediaUrl(card.imagePages.firstOrNull()?.previewUrl),
+                                        pixivRelatedCoverUrl(card),
                                         card.book.title,
                                         Modifier.fillMaxSize(),
                                     )
@@ -899,50 +933,85 @@ private fun PixivArtworkContent(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             shape = PaperCrystal.Pill,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PixivHeartBurstButton(
-                    bookmarked = bookmarked == true,
-                    contentDescription = tr(if (bookmarked == true) "已收藏至 Pixiv" else "Pixiv 收藏"),
-                    containerSize = 40.dp,
-                    iconSize = 20.dp,
-                    touchTargetSize = 48.dp,
-                    darkBackdrop = false,
-                    onClick = { quickToggleBookmark(forceAdd = false) },
-                    onLongClick = { sheet = "bookmark" },
-                )
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    PixivHeartBurstButton(
+                        bookmarked = bookmarked == true,
+                        contentDescription = tr(if (bookmarked == true) "已收藏至 Pixiv" else "Pixiv 收藏"),
+                        containerSize = 30.dp,
+                        iconSize = 20.dp,
+                        touchTargetSize = 32.dp,
+                        darkBackdrop = false,
+                        onClick = { quickToggleBookmark(forceAdd = false) },
+                        onLongClick = { sheet = "bookmark" },
+                    )
+                    Text(
+                        text = tr(if (bookmarked == true) "已收藏" else "收藏"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                        color = if (bookmarked == true) PixivHeartRose else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 if (onSavePages != null && pages.isNotEmpty() && pages.all { safePixivMediaUrl(it.originalUrl) != null } && pages.size <= 100) {
                     DockIconButton(
-                        icon = Icons.Outlined.SaveAlt,
-                        label = tr("保存原图到相册"),
+                        icon = Icons.Outlined.AddPhotoAlternate,
+                        shortLabel = tr("存相册"),
+                        contentDescription = tr("保存原图到相册"),
                         loading = saving,
                         enabled = !saving,
-                        onClick = { onSavePages(pages.indices.toList()) },
+                        onClick = {
+                            haptics.perform(HapticKind.LIGHT)
+                            onSavePages(pages.indices.toList())
+                        },
                     )
                 }
                 if (onOpenReader != null && pages.isNotEmpty()) {
                     DockIconButton(
                         icon = Icons.Outlined.Fullscreen,
-                        label = tr("全屏阅读"),
-                        onClick = { onOpenReader(work.book, 0) },
+                        shortLabel = tr("全屏"),
+                        contentDescription = tr("全屏阅读"),
+                        onClick = {
+                            haptics.perform(HapticKind.LIGHT)
+                            onOpenReader(work.book, 0)
+                        },
                     )
                 }
                 DockIconButton(
                     icon = Icons.Outlined.ChatBubbleOutline,
-                    label = tr("评论"),
-                    onClick = { sheet = "comments" },
+                    shortLabel = tr("评论"),
+                    contentDescription = tr("评论"),
+                    onClick = {
+                        haptics.perform(HapticKind.LIGHT)
+                        sheet = "comments"
+                    },
                 )
                 if (onDownload != null && pages.isNotEmpty()) {
                     DockIconButton(
-                        icon = Icons.Outlined.Download,
-                        label = tr("下载到书架"),
-                        onClick = { onDownload(work.book) },
+                        icon = if (shelfQueued) Icons.Outlined.LibraryAddCheck else Icons.Outlined.LibraryAdd,
+                        shortLabel = tr(if (shelfQueued) "已入书架" else "下书架"),
+                        contentDescription = tr("下载到书架"),
+                        active = shelfQueued,
+                        loading = shelfDownloading,
+                        enabled = !shelfDownloading,
+                        onClick = {
+                            haptics.perform(HapticKind.LIGHT)
+                            onDownload(work.book)
+                        },
                     )
                 }
             }
@@ -977,7 +1046,7 @@ private fun PixivArtworkContent(
                             PixivSheetActionRow(Icons.Outlined.Image, tr("设为书封"), onClick = { sheet = ""; onOpenCover(work.book, selectedPage) })
                         }
                         if (onSavePages != null && pages.getOrNull(selectedPage)?.originalUrl != null) {
-                            PixivSheetActionRow(Icons.Outlined.SaveAlt, tr("保存原图到相册"), enabled = !saving, onClick = { sheet = ""; onSavePages(listOf(selectedPage)) })
+                            PixivSheetActionRow(Icons.Outlined.AddPhotoAlternate, tr("保存原图到相册"), enabled = !saving, onClick = { sheet = ""; onSavePages(listOf(selectedPage)) })
                         }
                         PixivSheetActionRow(Icons.Outlined.OpenInBrowser, tr("在 Pixiv 打开"), onClick = { sheet = ""; onWebsite() })
                     }
@@ -1051,31 +1120,50 @@ private fun PixivArtworkContent(
 @Composable
 private fun DockIconButton(
     icon: ImageVector,
-    label: String,
+    shortLabel: String,
+    contentDescription: String,
+    active: Boolean = false,
     enabled: Boolean = true,
     loading: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
-    Box(
+    val tint = when {
+        !enabled && !loading -> colors.onSurface.copy(alpha = 0.4f)
+        active -> colors.primary
+        else -> colors.onSurface
+    }
+    Column(
         Modifier
-            .size(48.dp)
-            .pixivSpringPress(interaction, enabled = enabled, pressedScale = 0.88f)
-            .clip(CircleShape)
-            .clickable(interaction, null, enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .widthIn(min = 52.dp)
+            .heightIn(min = 48.dp)
+            .pixivSpringPress(interaction, enabled = enabled, pressedScale = 0.90f)
+            .clip(PaperCrystal.Pill)
+            .clickable(interaction, null, enabled = enabled, role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (loading) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.4f),
-                modifier = Modifier.size(22.dp),
-            )
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp, color = colors.primary)
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+            color = if (active) colors.primary else if (enabled || loading) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.4f),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

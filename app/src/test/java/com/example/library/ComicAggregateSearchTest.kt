@@ -387,4 +387,22 @@ class ComicAggregateSearchTest {
         assertEquals(3, groups.getValue("other").books.size)
     }
 
+    @Test fun aggregateSearchFiltersOutPixivArtistCardsAndKeepsArtworks() = runTest {
+        var final: LibraryUiState.AggregateGroup? = null
+        val pixiv = FakeSource("pixiv") {
+            SourceResult.Success(
+                listOf(
+                    SearchBook("pixiv-user:12345", "pixiv", "Artist Name", "Artist Name"),
+                    SearchBook("999001", "pixiv", "Artwork One", "Artist Name"),
+                    SearchBook("pixiv-user:67890", "", "Unnormalized Artist", "Other"),
+                    SearchBook("999002", "pixiv", "Artwork Two", "Other"),
+                )
+            )
+        }
+        runner().search(listOf(pixiv), "雨", { listOf(it) }) { final = it }
+        assertEquals(listOf("999001", "999002"), final!!.books.map { it.id })
+        assertTrue(final!!.books.all { it.sourceId == "pixiv" })
+        assertFalse(final!!.loading)
+    }
+
 }

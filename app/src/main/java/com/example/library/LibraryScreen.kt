@@ -656,17 +656,6 @@ fun LibraryScreen(
                                     modifier = Modifier.wenkuReveal(order),
                                     supportsDownload = bookSource.capabilities.supportDownload,
                                 )
-                            } else if (isPixivArtistBook(book)) {
-                                PixivArtistResultCard(
-                                    book = dockCovers.search(book),
-                                    imageLoader = imageLoader,
-                                    modifier = Modifier.wenkuReveal(order),
-                                    onClickSearch = { keyword ->
-                                        focusManager.clearFocus()
-                                        searchQuery = keyword
-                                        performSearch(keyword)
-                                    },
-                                )
                             } else {
                                 StaggeredComicCard(
                                     book = dockCovers.search(book),

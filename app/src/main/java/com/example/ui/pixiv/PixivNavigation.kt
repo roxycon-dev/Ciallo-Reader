@@ -1,6 +1,5 @@
 package com.example.ui.pixiv
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,7 +8,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -26,11 +24,9 @@ import com.example.library.workRoute
 import com.example.source.SearchBook
 import com.example.source.SourceResult
 import com.example.source.impl.PixivSource
-import com.example.ui.components.AppToast
 import com.example.ui.components.dismissPaperPage
 import com.example.ui.components.openPaperPage
 import com.example.ui.components.paperComposable
-import kotlinx.coroutines.launch
 
 private const val PIXIV_ID = "pixiv"
 private val pixivRouteId = Regex("[1-9][0-9]{0,19}")
@@ -72,8 +68,6 @@ internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: Librar
         if (id == null || source == null) {
             PixivUnavailable(id != null && !ready, onBack, manage)
         } else {
-            val ctx = LocalContext.current
-            val scope = rememberCoroutineScope()
             val actions = androidx.compose.runtime.remember(source, showAdultContent) {
                 PixivArtworkActions(
                     loadRelated = { targetId, cursor ->
@@ -121,14 +115,20 @@ internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: Librar
                     }
                 },
                 onDownload = { book ->
-                    if (book.sourceId == PIXIV_ID && book.id == id) scope.launch {
+                    if (book.sourceId != PIXIV_ID || book.id != id) {
+                        false
+                    } else {
                         val result = source.getChapters(book.id)
                         val chapter = when (result) {
                             is SourceResult.Success -> result.data.firstOrNull { it.id == id && !it.external }
                             else -> null
                         }
-                        if (chapter != null) model.downloadComicChapter(book, chapter)
-                        else AppToast.makeText(ctx, tr("Pixiv 作品无法下载"), Toast.LENGTH_SHORT).show()
+                        if (chapter != null) {
+                            model.downloadComicChapter(book, chapter)
+                            true
+                        } else {
+                            false
+                        }
                     }
                 },
                 onOpenSourceManagement = manage,

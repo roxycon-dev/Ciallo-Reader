@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.14.2 · 2026-12-20（319）
+
+- **聚合搜索移除突兀 Pixiv 画师卡片**：`ComicAggregateSearch` 在聚合搜索（及单源重试）中过滤 `isPixivArtistBook` 伪条目，并移除 `AggregateResultsPane` 双列网格中的画师卡片分支，使聚合结果计数与实际作品数一致；单源 Pixiv 搜索仍保留顶部全宽画师卡片。
+- **Pixiv 详情页底栏重构与书架下载反馈**：底部悬浮操作栏改用区分度更高的图标与紧凑短标签（`收藏`/`已收藏`、`存相册`、`全屏`、`评论`、`下书架`/`已入书架`），并将详情页图片操作菜单同步为 `AddPhotoAlternate`；点击「下书架」新增触感反馈、加载态与悬浮状态提示（`正在加入书架下载…` → `已加入书架下载` / `Pixiv 作品无法下载`），同时上调悬浮提示底边距避免遮挡底栏。
+- **修复 Pixiv 详情页相关作品缺少封面**：`relatedArtworks()` 返回的 `PixivWork` 默认不含 `imagePages`，新增 `pixivRelatedCoverUrl(work)` 优先读取 `book.cover` 并回退 `imagePages.firstOrNull()?.previewUrl`，解决相关作品只显示 `Pixiv` 占位文字的问题。
+
 ## 1.9.14.1 · 2026-12-20（318）
 
 - **坏源直连移植与 `js_comick` 修复**：在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）新增 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`）、`mxs`、`comick`、`hcomic`、`nineteen`（排除超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`，复用经过严格 TLS 1.3 + SNI 校验的 4 个 Cloudflare 边缘 IP；`DirectCronetTransport` 透传 POST `Content-Type`、保留跳转 `finalUrl` 并收紧单槽超时至 12s；`JsMessageHandler` 跳过无边缘映射的通用 Cronet 通道并放宽直连 `callTimeout` 至 24s；`js_comick` 1.3.2 补齐 `X-Requested-With: XMLHttpRequest` 并兼容 `< 3` 字符短关键词查询。

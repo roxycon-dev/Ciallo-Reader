@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.14.1 / 318。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章。
+> **校准基准** 2026-12-20 · 1.9.14.2 / 319。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6284,4 +6284,16 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 书源仓库：`build_v6.py --check`（rev 19）、`runtime_v5.py --check`、20/20 unittest、`copymanga_novel_fixture.mjs`（21 scenarios）、`fanqie_fixture.mjs` 全部通过。
 - App 端：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*`、`ManagedComickSourceTest` 共 206 项通过（0 失败，1 跳过；`DiscoverW6SurfaceTest` 单独复跑通过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过；合计 **217 项通过，0 失败**。
 - `bilimanga`（`89.208.246.213`，非 Cloudflare `nginx` 403）仍受源站防爬/登录校验限制，无法通过 CF 边缘直连解决。已升至 `1.9.14.1 / 318`，Release APK `36058889` 字节，SHA-256 `ad0a1f8cde697bf5236e794681d5f8468bcbd48f17a3893e7fe63419a3e44b6e`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
+
+## 128. Pixiv 聚合搜索、底栏交互与相关作品封面修复（2026-12-20，1.9.14.2 / 319）
+
+### 已落地
+- **聚合搜索移除 Pixiv 画师卡片**：`ComicAggregateSearch.kt` 在 `accept(result)` 归一化 `sourceId` 后过滤 `isPixivArtistBook`，确保聚合搜索与单源重试结果和rail 计数均不含画师伪条目；`LibraryScreen.kt` 移除 `AggregateResultsPane` 网格内的画师卡片分支，保留单源 Pixiv 搜索顶部全宽画师卡片。
+- **相关作品封面修复**：`PixivSource.relatedArtworks()` 使用 `rememberWork(..., includeMedia = false)` 导致 `imagePages` 为空而 `book.cover` 有效；`PixivArtworkScreen.kt` 新增 `pixivRelatedCoverUrl(work)` 优先取 `book.cover` 并回退 `imagePages.firstOrNull()?.previewUrl`。
+- **底栏双下载区分与书架下载反馈**：`PixivArtworkScreen.kt` 重构 `DockIconButton` 为图标 + `10sp` 短标签（`收藏`/`已收藏`、`存相册` `AddPhotoAlternate`、`全屏`、`评论`、`下书架`/`已入书架` `LibraryAdd`/`LibraryAddCheck`），并同步 `"page"` 底部菜单图标；`onDownload` 改为 `suspend (SearchBook) -> Boolean`（`PixivNavigation.kt` 移除本地重复 `AppToast` 交由页面状态条统一呈现），点击「下书架」触发轻触感、加载圈与悬浮提示（底边距上调至 `104.dp` 防遮挡）。
+- **单元测试**：`ComicAggregateSearchTest.kt` 新增 `aggregateSearchFiltersOutPixivArtistCardsAndKeepsArtworks`，`PixivUiSmokeTest.kt` 新增 `relatedCoverPrefersBookCoverWhenImagePagesAreEmpty`。
+
+### 验证与发布
+- 定向单测：`Pixiv*`、`com.example.library.*` 共 36 套件 / **179 项通过，0 失败，0 错误，0 跳过**。
+- Release 构建：`:app:assembleRelease` 通过，APK `36060789` 字节，SHA-256 `8691e73756acd9641d99f1cccbea2315a71771ef8e35bb4d04542baaf5a71a83`，`apksigner` 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
 

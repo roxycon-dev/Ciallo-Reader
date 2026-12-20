@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import com.example.source.SearchBook
 import com.example.ui.pixiv.PixivMasonryFeed
 import com.example.ui.pixiv.pixivMasonryAspectRatio
+import com.example.ui.pixiv.pixivRelatedCoverUrl
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -50,5 +51,29 @@ class PixivUiSmokeTest {
         compose.onNodeWithText("Non Pixiv fixture").assertDoesNotExist()
         compose.onNodeWithText("Pixiv fixture").performClick()
         compose.runOnIdle { assertEquals(ours, selected) }
+    }
+
+    @Test fun relatedCoverPrefersBookCoverWhenImagePagesAreEmpty() {
+        val coverUrl = "https://i.pximg.net/c/600x1200_90/img-master/img/2026/01/01/00/00/00/123456_p0_master1200.jpg"
+        val fallbackUrl = "https://i.pximg.net/c/600x1200_90/img-master/img/2026/01/01/00/00/00/654321_p0_master1200.jpg"
+        val fromBookCover = PixivWork(
+            book = SearchBook("123456", "pixiv", "Related", "Artist", cover = coverUrl),
+            width = 1000, height = 1400, pageCount = 1, type = "illust",
+            bookmarks = 10, views = 100, bookmarked = false, isAi = false, restricted = false,
+            tags = emptyList(), imagePages = emptyList(),
+        )
+        assertEquals(coverUrl, pixivRelatedCoverUrl(fromBookCover))
+
+        val fromImagePages = fromBookCover.copy(
+            book = fromBookCover.book.copy(cover = null),
+            imagePages = listOf(PixivImagePage(previewUrl = fallbackUrl, originalUrl = null)),
+        )
+        assertEquals(fallbackUrl, pixivRelatedCoverUrl(fromImagePages))
+
+        val untrusted = fromBookCover.copy(
+            book = fromBookCover.book.copy(cover = "https://evil.example/a.jpg"),
+            imagePages = emptyList(),
+        )
+        assertEquals(null, pixivRelatedCoverUrl(untrusted))
     }
 }
