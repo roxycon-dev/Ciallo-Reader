@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -69,6 +70,18 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.favorite.*
 import com.example.source.*
+import com.example.source.impl.PIXIV_SOURCE_ID
+import com.example.source.impl.PixivSource
+import com.example.source.impl.PixivStateStore
+import com.example.source.impl.PixivTrendingTag
+import com.example.source.impl.PixivWork
+import com.example.source.impl.pixivArtistUserId
+import com.example.source.impl.pixivMuteStore
+import com.example.ui.pixiv.PixivBookmarkSheet
+import com.example.ui.pixiv.PixivMasonryFeed
+import com.example.ui.pixiv.PixivRankingBar
+import com.example.ui.pixiv.PixivTrendingTagsGrid
+import com.example.ui.pixiv.pixivRankingMode
 import com.example.ui.components.*
 import com.example.ui.mascot.MascotSpriteSheet
 import com.example.ui.feedback.LocalHapticsEnabled
@@ -82,6 +95,7 @@ import com.example.ui.wenku.wenkuPlaneSwipe
 import com.example.ui.wenku.wenkuReveal
 import com.example.ui.wenku.wenkuTabTitle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -89,7 +103,8 @@ import kotlin.math.abs
 @Composable
 fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favoriteKeys: Set<String>,
     onFollow: (SearchBook, Boolean) -> Unit, onOpen: (SearchBook) -> Unit,
-    onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String> = emptySet(), refreshRequest: Int = 0, downloadEntry: @Composable () -> Unit = {}) {
+    onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String> = emptySet(), refreshRequest: Int = 0, downloadEntry: @Composable () -> Unit = {},
+    onOpenPixivArtwork: ((String) -> Unit)? = null, onOpenPixivArtist: ((String) -> Unit)? = null) {
     var partition by rememberSaveable { mutableStateOf(DiscoverPartition.COMIC) }
     val holder = rememberSaveableStateHolder()
     val partitionDrag = rememberWenkuPlaneDrag(DiscoverPartition.entries)
@@ -103,7 +118,7 @@ fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favori
         holder.SaveableStateProvider(displayed.name) {
             DiscoverPartitionContent(manager, favorites, favoriteKeys, onFollow, onOpen, onLatest,
                 onSourceManagement, readingTitles, refreshRequest, displayed, { partition = it }, downloadEntry,
-                partition, partitionDrag, partitionPhase)
+                partition, partitionDrag, partitionPhase, onOpenPixivArtwork, onOpenPixivArtist)
         }
     }
 }
@@ -114,7 +129,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     onFollow: (SearchBook, Boolean) -> Unit, onOpen: (SearchBook) -> Unit,
     onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String>, refreshRequest: Int,
     partition: DiscoverPartition, onPartition: (DiscoverPartition) -> Unit, downloadEntry: @Composable () -> Unit,
-    selectedPartition: DiscoverPartition, partitionDrag: WenkuPlaneDrag<DiscoverPartition>, partitionPhase: State<Float>) {
+    selectedPartition: DiscoverPartition, partitionDrag: WenkuPlaneDrag<DiscoverPartition>, partitionPhase: State<Float>,
+    onOpenPixivArtwork: ((String) -> Unit)?, onOpenPixivArtist: ((String) -> Unit)?) {
     val (store, revision) = rememberDiscoverStore(partition)
     val model: DiscoverViewModel = viewModel(key = "discover_${partition.name}", factory = remember(manager, store) {
         object : ViewModelProvider.Factory {
@@ -151,6 +167,75 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var statusFilter by rememberSaveable(sourceId) { mutableStateOf(SerialStatus.ALL) }
     var nativeFeed by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("feed_$sourceId", "native").ifBlank { null }) }
     var nativeCategory by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("category_$sourceId", "").ifBlank { null }) }
+    val pixivOnly = partition == DiscoverPartition.COMIC && sourceId == PIXIV_SOURCE_ID
+    val pixivSource = if (pixivOnly && enabled[sourceId] != false) sources.firstOrNull { it.id == sourceId } as? PixivSource else null
+    val pixivSession = if (pixivOnly) PixivStateStore.sessions.collectAsStateWithLifecycle().value else null
+    val pixivGeneration = pixivSession?.generation
+    val pixivMode = if (pixivSource != null && nativeCategory == null) pixivRankingMode(nativeFeed) else null
+    var pixivRankDate by rememberSaveable(sourceId) { mutableStateOf<String?>(null) }
+    val pixivQueryDate = pixivRankDate.takeIf { pixivMode != null }
+    var pixivHistory by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableStateOf<List<PixivWork>>(emptyList()) }
+    var pixivHistoryCursor by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableStateOf<String?>(null) }
+    var pixivHistoryError by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableStateOf<String?>(null) }
+    var pixivHistoryLoading by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableStateOf(pixivQueryDate != null) }
+    var pixivRefresh by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableIntStateOf(0) }
+    var pixivPageRequest by remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate) { mutableIntStateOf(0) }
+    val pixivSeenCursors = remember(pixivSource, pixivGeneration, pixivMode, pixivQueryDate, pixivRefresh) { mutableSetOf<String>() }
+    val pixivDisplayLoading = if (pixivQueryDate == null) state.loading else pixivHistoryLoading
+    var pixivTags by remember(pixivSource, pixivGeneration) { mutableStateOf<List<PixivTrendingTag>>(emptyList()) }
+    val pixivCanShowTags = pixivSource != null && nativeCategory == null &&
+        (nativeFeed == null || nativeFeed == "native" || nativeFeed?.startsWith("px:recommend:") == true)
+    LaunchedEffect(pixivSource, pixivGeneration, pixivCanShowTags, pixivRefresh, coverResumeCount, state.errors[sourceId]) {
+        if (pixivSource == null || !pixivCanShowTags || state.errors[sourceId] != null) return@LaunchedEffect
+        lifecycle.awaitPaneSelection()
+        pixivTags = pixivSource.trendingTags().getOrNull().orEmpty()
+    }
+    LaunchedEffect(pixivSource, pixivGeneration, pixivMode, pixivQueryDate, pixivRefresh) {
+        val source = pixivSource ?: return@LaunchedEffect
+        val mode = pixivMode ?: return@LaunchedEffect
+        val date = pixivQueryDate ?: return@LaunchedEffect
+        lifecycle.awaitPaneSelection()
+        pixivHistoryLoading = true
+        pixivHistoryError = null
+        pixivHistoryCursor = null
+        try {
+            when (val result = source.ranking(mode, date)) {
+                is SourceResult.Success -> {
+                    pixivHistory = result.data.items.distinctBy { it.book.id }
+                    pixivHistoryCursor = result.data.nextCursor
+                }
+                is SourceResult.Error -> pixivHistoryError = result.exception.message ?: tr("Pixiv 榜单加载失败")
+            }
+        } finally {
+            pixivHistoryLoading = false
+        }
+    }
+    LaunchedEffect(pixivSource, pixivGeneration, pixivMode, pixivQueryDate, pixivPageRequest, pixivRefresh) {
+        if (pixivPageRequest <= 0 || pixivHistoryLoading) return@LaunchedEffect
+        val source = pixivSource ?: return@LaunchedEffect
+        val mode = pixivMode ?: return@LaunchedEffect
+        val date = pixivQueryDate ?: return@LaunchedEffect
+        val cursor = pixivHistoryCursor?.takeIf { pixivSeenCursors.add(it) } ?: return@LaunchedEffect
+        lifecycle.awaitPaneSelection()
+        pixivHistoryLoading = true
+        pixivHistoryError = null
+        try {
+            when (val result = source.ranking(mode, date, cursor)) {
+                is SourceResult.Success -> {
+                    val before = pixivHistory.size
+                    pixivHistory = (pixivHistory + result.data.items).distinctBy { it.book.id }
+                    pixivHistoryCursor = result.data.nextCursor?.takeUnless(pixivSeenCursors::contains)
+                        ?.takeIf { pixivHistory.size > before }
+                }
+                is SourceResult.Error -> {
+                    pixivSeenCursors.remove(cursor)
+                    pixivHistoryError = result.exception.message ?: tr("Pixiv 榜单加载失败")
+                }
+            }
+        } finally {
+            pixivHistoryLoading = false
+        }
+    }
     var noticesExpanded by remember { mutableStateOf(false) }
     val flights = LocalCatalogFlights.current
     var choiceAnchor by remember { mutableStateOf<CatalogAnchor?>(null) }
@@ -165,32 +250,46 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var screenOffset by remember { mutableStateOf(Offset.Zero) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val viewportKey = "$sourceId:${dimension.name}:$range:$nativeFeed:$nativeCategory:${selected.sorted()}:$statusFilter"
+    val viewportKey = "$sourceId:${dimension.name}:$range:$nativeFeed:$nativeCategory:${selected.sorted()}:$statusFilter" +
+        if (pixivOnly) ":pixivSession=$pixivGeneration:pixivDate=$pixivQueryDate" else ""
+    var pixivFreshLegacyRows by remember(sourceId, dimension, range, nativeFeed, nativeCategory,
+        selected, pixivQueryDate, pixivGeneration, pixivRefresh, pixivSource) { mutableStateOf(false) }
     // A podium compresses 3 works into 1 grid entry. Never let LazyGrid reconcile the
     // outgoing first-visible key against a differently shaped incoming dimension.
     val grid = key(viewportKey) {
         val saved = model.viewport(viewportKey)
         rememberLazyGridState(saved?.first ?: 0, saved?.second ?: 0)
     }
-    var pendingPosition by remember(grid) { mutableStateOf(model.viewport(viewportKey)) }
-    DisposableEffect(grid, viewportKey) {
+    val pixivGrid = key(viewportKey) {
+        val saved = model.viewport(viewportKey)
+        rememberLazyStaggeredGridState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    var pendingPosition by remember(grid, pixivOnly) { mutableStateOf(model.viewport(viewportKey)) }
+    DisposableEffect(grid, viewportKey, pixivOnly) {
         onDispose {
-            if (pendingPosition == null && grid.layoutInfo.totalItemsCount != 0) {
-                model.saveViewport(viewportKey, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+            if (pendingPosition == null) {
+                if (pixivOnly && pixivGrid.layoutInfo.totalItemsCount != 0) {
+                    model.saveViewport(viewportKey, pixivGrid.firstVisibleItemIndex, pixivGrid.firstVisibleItemScrollOffset)
+                } else if (!pixivOnly && grid.layoutInfo.totalItemsCount != 0) {
+                    model.saveViewport(viewportKey, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+                }
             }
         }
     }
-    LaunchedEffect(grid, state.loading) {
+    LaunchedEffect(grid, pixivOnly, pixivDisplayLoading) {
         val saved = pendingPosition ?: return@LaunchedEffect
-        if (state.loading) return@LaunchedEffect
-        // An empty loading grid can clamp the initial index. Let the selected
-        // session and its measured headers replace the outgoing rows first.
+        if (pixivDisplayLoading) return@LaunchedEffect
+        // Let the selected session and its measured headers replace the outgoing rows.
         withFrameNanos { }
-        if (state.loading || model.state.value.loading) return@LaunchedEffect
-        grid.scrollToItem(saved.first.coerceAtMost((grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)), saved.second)
+        if (pixivDisplayLoading || (pixivQueryDate == null && model.state.value.loading)) return@LaunchedEffect
+        if (pixivOnly) {
+            pixivGrid.scrollToItem(saved.first.coerceAtMost((pixivGrid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)), saved.second)
+        } else {
+            grid.scrollToItem(saved.first.coerceAtMost((grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)), saved.second)
+        }
         pendingPosition = null
     }
-    if (paneState.isAtLeast(Lifecycle.State.STARTED) && discoverEffectsEnabled()) grid.scrollTiltSource()
+    if (!pixivOnly && paneState.isAtLeast(Lifecycle.State.STARTED) && discoverEffectsEnabled()) grid.scrollTiltSource()
     // library_reflow.dart: content re-ordering keeps each card position-anchored (420ms).
     val discoverReflow = com.example.ui.wenku.rememberWenkuReflowState()
     val reduce = rememberWenkuAccessibility().reduceMotion
@@ -215,31 +314,96 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     (if (w.variants.any { it.book.title in readingTitles }) 1 else 0)
             } else merged
     }
+    val galleryMute = if (pixivOnly) remember(context) { pixivMuteStore(context) } else null
+    val muteState = galleryMute?.state?.collectAsStateWithLifecycle()?.value
+    val pixivWorkMetadata = if (pixivQueryDate == null) emptyMap() else pixivHistory.associateBy { it.book.id }
+    fun pixivMetadata(book: SearchBook): PixivWork? =
+        if (pixivQueryDate == null) pixivSource?.workMetadata(book.id) else pixivWorkMetadata[book.id]
+    val pixivBooks = if (!pixivOnly) emptyList() else
+        (if (pixivQueryDate != null) pixivHistory.map { it.book }
+            else if (pixivFreshLegacyRows) rows.map { it.book }
+            else emptyList()).filter { book ->
+            book.sourceId == PIXIV_SOURCE_ID &&
+                pixivMetadata(book)?.restricted == false && muteState?.matches(book) != true &&
+                favoriteKey(book.sourceId, book.id) !in blocked
+        }
+    val pixivRanks = if (pixivOnly && pixivQueryDate == null) rows.mapNotNull { work ->
+        work.variants.firstNotNullOfOrNull { it.rank }?.let { work.book.id to it }
+    }.toMap() else emptyMap()
+    fun refreshVisibleFeed() {
+        if (pixivOnly) {
+            pixivPageRequest = 0
+            pixivRefresh++
+        } else model.refresh()
+    }
+    fun openPixiv(book: SearchBook, anchor: CatalogAnchor?) {
+        if (book.sourceId != PIXIV_SOURCE_ID) { onOpen(book); return }
+        if (anchor != null) flights?.launch(book.sourceId, book.id, anchor)
+        val artistId = pixivArtistUserId(book)
+        when {
+            artistId != null && onOpenPixivArtist != null -> onOpenPixivArtist(artistId)
+            artistId == null && onOpenPixivArtwork != null &&
+                book.id.length in 1..20 && book.id.all { it in '0'..'9' } -> onOpenPixivArtwork(book.id)
+            else -> onOpen(book)
+        }
+    }
     // A cold Dock/partition preview may be composed while still CREATED. Do not send
     // source requests, save preferences or consume a refresh until it is committed.
     LaunchedEffect(refreshRequest) {
         lifecycle.awaitPaneSelection()
-        if (model.consumeRefreshRequest(refreshRequest)) { grid.scrollToItem(0); model.refresh() }
+        if (model.consumeRefreshRequest(refreshRequest)) {
+            if (pixivOnly) pixivGrid.scrollToItem(0) else grid.scrollToItem(0)
+            refreshVisibleFeed()
+        }
     }
-    LaunchedEffect(sources, enabled, sourceCatalog, sourceId, dimension, range, nativeFeed, nativeCategory, selected) {
+    LaunchedEffect(sources, enabled, sourceCatalog, sourceId, dimension, range, nativeFeed, nativeCategory, selected,
+        pixivQueryDate, pixivGeneration, pixivRefresh) {
         lifecycle.awaitPaneSelection()
         if (sourceId != "aggregate" && sources.isNotEmpty() && !disabled && sources.none { it.id == sourceId }) {
             sourceId = "aggregate"
             return@LaunchedEffect
         }
-        model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected)
+        if (pixivQueryDate == null) {
+            // Discover's generic disk and in-memory snapshots are source-keyed, not account-keyed.
+            // Do not show a cached follow feed or load its cursor after a Pixiv session transition.
+            pixivFreshLegacyRows = false
+            model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected, force = pixivOnly)
+        }
         store.put("last_source", sourceId); store.put("last_dimension", dimension.name)
         store.put("range_${dimension.name}", range)
         store.put("feed_$sourceId", nativeFeed.orEmpty()); store.put("category_$sourceId", nativeCategory.orEmpty())
         if (nativeFeed != null) store.put("native_feed_$sourceId", nativeFeed!!)
+        if (pixivOnly && pixivQueryDate == null && model.state.value.loading) {
+            val completed = model.state.first { !it.loading }
+            pixivFreshLegacyRows = !completed.cached && sourceId !in completed.errors &&
+                PixivStateStore.snapshot().generation == pixivGeneration
+        }
     }
-    val nearEnd by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex > 0 && (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 4 } }
-    LaunchedEffect(nearEnd, state.loading, state.more) {
-        if (nearEnd && !state.loading && state.more.isNotEmpty()) { lifecycle.awaitPaneSelection(); model.more() }
+    val nearEnd by remember(grid, pixivGrid, pixivOnly) {
+        derivedStateOf {
+            if (pixivOnly) pixivGrid.firstVisibleItemIndex > 0 &&
+                (pixivGrid.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0) >= pixivGrid.layoutInfo.totalItemsCount - 4
+            else grid.firstVisibleItemIndex > 0 &&
+                (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(nearEnd, state.loading, state.more, pixivQueryDate, pixivFreshLegacyRows) {
+        if (pixivQueryDate == null && (!pixivOnly || pixivFreshLegacyRows) &&
+            nearEnd && !state.loading && state.more.isNotEmpty()) {
+            lifecycle.awaitPaneSelection(); model.more()
+        }
+    }
+    LaunchedEffect(nearEnd, pixivQueryDate, pixivGeneration) {
+        if (pixivQueryDate != null && nearEnd && pixivHistoryCursor != null &&
+            !pixivHistoryLoading && pixivHistoryError == null) {
+            lifecycle.awaitPaneSelection()
+            pixivPageRequest++
+        }
     }
     var filterScanCount by remember(viewportKey, statusFilter) { mutableIntStateOf(0) }
     LaunchedEffect(rows.size, state.loading, state.more, viewportKey, statusFilter) {
-        if (!state.loading && rows.size < 4 && state.more.isNotEmpty() && filterScanCount < 3 &&
+        if (pixivQueryDate == null && (!pixivOnly || pixivFreshLegacyRows) &&
+            !state.loading && rows.size < 4 && state.more.isNotEmpty() && filterScanCount < 3 &&
             (selected.isNotEmpty() || effectiveStatus != SerialStatus.ALL || (nativeFeed == null && dimension == DiscoverDimension.UPDATES && range != "最新"))) {
             lifecycle.awaitPaneSelection()
             filterScanCount++; model.more()
@@ -338,7 +502,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             source = if (sourceId == "aggregate") com.example.i18n.AppLocale.t("聚合书源") else sources.firstOrNull { it.id == sourceId }?.name ?: com.example.i18n.AppLocale.t("选择书源"),
                             onSource = { showSources = true }, selected = selected, onCategory = { expanded = true },
                             onRemove = { store.put("categories", selected - it) }, onClear = { store.put("categories", emptySet()) },
-                            refreshing = state.loading, onRefresh = { light(); model.refresh() },
+                            refreshing = pixivDisplayLoading, onRefresh = { light(); refreshVisibleFeed() },
                             sorts = comicMenu?.active?.choices?.mapIndexed { i, option ->
                                 tr(option.label) to (i == comicMenu.choiceIndex)
                             } ?: if (feeds.isNotEmpty()) feeds.map { tr(it.label) to (nativeFeed == it.id ||
@@ -361,10 +525,11 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     // Partition, downloads and settings are primary actions. Stop at the compact
     // boundary before CollapsingTabScreenHeader begins fading or clipping them.
     val compactLimit = .4f
-    val headerFraction = remember(grid, headerDistance) {
+    val headerFraction = remember(grid, pixivGrid, pixivOnly, headerDistance) {
         {
-            if (grid.firstVisibleItemIndex > 0) compactLimit
-            else (grid.firstVisibleItemScrollOffset / headerDistance).coerceIn(0f, compactLimit)
+            val index = if (pixivOnly) pixivGrid.firstVisibleItemIndex else grid.firstVisibleItemIndex
+            val offset = if (pixivOnly) pixivGrid.firstVisibleItemScrollOffset else grid.firstVisibleItemScrollOffset
+            if (index > 0) compactLimit else (offset / headerDistance).coerceIn(0f, compactLimit)
         }
     }
     val partitionPicker: @Composable () -> Unit = {
@@ -383,7 +548,13 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         val tabletControls = com.example.ui.adaptive.rememberWindowPosture().isTablet
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = 1280.dp).fillMaxSize()) {
             CollapsingTabScreenHeader(fractionSource = headerFraction, modifier = Modifier.statusBarsPadding(), title = com.example.i18n.AppLocale.t("发现"), subtitle = "DISCOVER",
-                onTitleClick = { scope.launch { if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0) } },
+                onTitleClick = {
+                    scope.launch {
+                        if (pixivOnly) {
+                            if (reduce) pixivGrid.scrollToItem(0) else pixivGrid.animateScrollToItem(0)
+                        } else if (reduce) grid.scrollToItem(0) else grid.animateScrollToItem(0)
+                    }
+                },
                 titleColor = glassTitleColor(), trailing = {
                     DiscoverHeaderActions {
                         if (!tabletControls) partitionPicker()
@@ -427,9 +598,105 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     split || (windowWidth >= 600 && !compactHeight) -> GridCells.Adaptive(156.dp)
                     else -> GridCells.Fixed(2)
                 }
-            PullToRefreshBox(isRefreshing = state.loading && state.entries.isNotEmpty(), onRefresh = { light(); model.refresh() }, modifier = Modifier.fillMaxSize(),
-                ) {
-                WenkuLoadedContentSequence(
+            PullToRefreshBox(
+                isRefreshing = pixivDisplayLoading && (if (pixivOnly) pixivBooks.isNotEmpty() else state.entries.isNotEmpty()),
+                onRefresh = { light(); refreshVisibleFeed() }, modifier = Modifier.fillMaxSize(),
+            ) {
+                if (pixivOnly) {
+                    val uriHandler = LocalUriHandler.current
+                    val bookmarks by PixivStateStore.bookmarks.collectAsStateWithLifecycle()
+                    var bookmarkTarget by remember(sourceId, nativeFeed, nativeCategory, pixivQueryDate, pixivGeneration) { mutableStateOf<String?>(null) }
+                    val openHomepage = {
+                        runCatching { uriHandler.openUri("https://www.pixiv.net/") }.onFailure {
+                            AppToast.makeText(context, tr("无法打开浏览器"), android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        Unit
+                    }
+                    val error = if (pixivQueryDate != null) pixivHistoryError else state.errors[sourceId]
+                    val loading = pixivDisplayLoading
+                    val more = if (pixivQueryDate != null) pixivHistoryCursor != null
+                        else pixivFreshLegacyRows && state.more.isNotEmpty()
+                    PixivMasonryFeed(
+                        books = pixivBooks, onOpen = { openPixiv(it, null) },
+                        onOpenAnchored = ::openPixiv, metadata = ::pixivMetadata, ranks = pixivRanks,
+                        state = pixivGrid,
+                        bookmarks = bookmarks,
+                        onBookmark = pixivSource?.let { src ->
+                            { book, next ->
+                                val id = book.id.takeIf { it.length in 1..20 && it.all { ch -> ch in '0'..'9' } }
+                                if (id != null) scope.launch {
+                                    val res = if (next) src.setBookmark(id, false) else src.removeBookmark(id)
+                                    if (res is SourceResult.Error) {
+                                        AppToast.makeText(context, res.exception.message ?: tr("收藏操作失败"), android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        onBookmarkOptions = { book ->
+                            bookmarkTarget = book.id.takeIf { it.length in 1..20 && it.all { ch -> ch in '0'..'9' } }
+                        },
+                        modifier = Modifier.fillMaxSize().testTag("discover_content")
+                            .wenkuPlaneSwipe(dimensionDrag, currentDimension, enabled = menuWork == null,
+                                onCommit = ::selectDimension).paperOverscroll(allowStart = false),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LocalAppBottomInset.current + 16.dp),
+                        header = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!split && !tabletControls) browseControls(false)
+                                if (pixivMode != null) PixivRankingBar(pixivQueryDate, { pixivRankDate = it })
+                                if (pixivCanShowTags && pixivTags.isNotEmpty()) PixivTrendingTagsGrid(pixivTags, onTag = { tag ->
+                                    store.put("categories", emptySet())
+                                    nativeFeed = null
+                                    nativeCategory = "px:tag:" + java.net.URLEncoder.encode(tag.name, "UTF-8")
+                                    statusFilter = SerialStatus.ALL
+                                })
+                                if (pixivCanShowTags) {
+                                    WenkuTextButton(tr("在 Pixiv 查看收藏和关注"), openHomepage, compact = true)
+                                }
+                                if (pixivBooks.isNotEmpty()) WenkuSectionHeader("02", "PIXIV / GALLERY", tr("浏览结果"))
+                            }
+                        },
+                        footer = {
+                            if (loading || error != null || pixivBooks.isEmpty() || more) {
+                                PixivDiscoverFooter(
+                                    loading = loading, error = error,
+                                    empty = pixivBooks.isEmpty(), more = more,
+                                    notice = when {
+                                        disabled -> tr("该漫画的书源已停用")
+                                        pixivQueryDate == null -> state.notices[sourceId]
+                                        else -> null
+                                    },
+                                    onManage = onSourceManagement,
+                                    onRetry = {
+                                        if (pixivQueryDate == null) refreshVisibleFeed()
+                                        else if (pixivHistory.isNotEmpty() && pixivHistoryCursor != null) pixivPageRequest++
+                                        else refreshVisibleFeed()
+                                    },
+                                    onMore = {
+                                        if (pixivQueryDate == null) model.more() else pixivPageRequest++
+                                    },
+                                )
+                            }
+                        },
+                    )
+                    bookmarkTarget?.let { id ->
+                        val isMarked = bookmarks[id] == true
+                        PixivBookmarkSheet(
+                            initial = null, onDismiss = { bookmarkTarget = null },
+                            onSave = pixivSource?.let { src ->
+                                { edit -> src.setBookmark(id, edit.privateBookmark, edit.tags) is SourceResult.Success }
+                            },
+                            onRemove = if (isMarked && pixivSource != null) {
+                                { pixivSource.removeBookmark(id) is SourceResult.Success }
+                            } else null,
+                            onOpenWebsite = {
+                                bookmarkTarget = null
+                                runCatching { uriHandler.openUri("https://www.pixiv.net/artworks/$id") }.onFailure {
+                                    AppToast.makeText(context, tr("无法打开浏览器"), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                    }
+                } else WenkuLoadedContentSequence(
                     contentKey = viewportKey,
                     loading = state.loading && rows.isEmpty(),
                     modifier = Modifier.fillMaxSize()

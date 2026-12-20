@@ -164,6 +164,88 @@ internal object PixivParser {
         )
     }
 
+    /** Typed metadata for the new UI; does not change the legacy SearchBook wire contract. */
+    fun work(illust: JSONObject, existingBook: SearchBook? = null, includeMedia: Boolean = true): PixivWork? {
+        val baseBook = existingBook ?: searchBook(illust) ?: return null
+        val type = illust.pixivText("type").orEmpty()
+        // Unknown age flags fail closed; explicit R-18/R-18G flags stay flagged for caller policy.
+        val xRestrict = illust.pixivNonNegativeInt("x_restrict")
+        val ageUnknown = xRestrict == null
+        val restricted = xRestrict != 0
+        val cover = safePixivMediaUrl(baseBook.cover).takeUnless { ageUnknown }
+        val imagePages = if (ageUnknown || !includeMedia) emptyList() else typedImagePages(illust, type)
+        val rawTags = illust.optJSONArray("tags")
+        val tags = (0 until (rawTags?.length() ?: 0)).mapNotNull { i ->
+            val item = rawTags?.optJSONObject(i) ?: return@mapNotNull null
+            val name = item.pixivText("name") ?: return@mapNotNull null
+            PixivTag(name, item.pixivText("translated_name")?.takeIf { it != name })
+        }.distinctBy(PixivTag::name)
+        return PixivWork(
+            book = baseBook.copy(cover = cover, authorFollowed = null),
+            width = illust.pixivNonNegativeInt("width")?.takeIf { it > 0 },
+            height = illust.pixivNonNegativeInt("height")?.takeIf { it > 0 },
+            pageCount = illust.pixivNonNegativeInt("page_count")?.takeIf { it > 0 }
+                ?: (illust.optJSONArray("meta_pages")?.length() ?: imagePages.size).coerceAtLeast(1),
+            type = type,
+            bookmarks = illust.pixivNonNegativeInt("total_bookmarks"),
+            views = illust.pixivNonNegativeInt("total_view"),
+            bookmarked = illust.pixivBoolean("is_bookmarked").takeUnless { ageUnknown },
+            isAi = illust.pixivNonNegativeInt("illust_ai_type") == 2,
+            restricted = restricted,
+            tags = tags,
+            imagePages = imagePages,
+        )
+    }
+
+    private fun previewImage(images: JSONObject?): String? =
+        listOf("large", "medium", "square_medium").firstNotNullOfOrNull { key ->
+            safePixivMediaUrl(images?.pixivText(key))
+        }
+
+    private fun typedImagePages(illust: JSONObject, type: String): List<PixivImagePage> {
+        val images = illust.optJSONObject("image_urls")
+        if (type == "ugoira") {
+            // No established archive transport on this source: keep the legitimate still preview.
+            return listOfNotNull(previewImage(images)?.let { PixivImagePage(it, null) })
+        }
+        val pages = illust.optJSONArray("meta_pages")
+        if (pages != null && pages.length() > 0) {
+            // Preserve the service's page positions, including the absence of a deliverable URL.
+            return (0 until pages.length().coerceAtMost(500)).map { index ->
+                val page = pages.optJSONObject(index)?.optJSONObject("image_urls")
+                PixivImagePage(previewImage(page), safePixivMediaUrl(page?.pixivText("original")))
+            }
+        }
+        val preview = previewImage(images)
+        val original = safePixivMediaUrl(illust.optJSONObject("meta_single_page")?.pixivText("original_image_url"))
+            ?: safePixivMediaUrl(images?.pixivText("original"))
+        return if (preview != null || original != null) listOf(PixivImagePage(preview, original)) else emptyList()
+    }
+
+    fun artistProfile(root: JSONObject): PixivArtistProfile? {
+        val user = root.optJSONObject("user") ?: return null
+        val id = user.pixivText("id")?.takeIf { PIXIV_ID_RE.matches(it) } ?: return null
+        val profile = root.optJSONObject("profile")
+        return PixivArtistProfile(
+            id = id,
+            name = user.pixivText("name") ?: "${tr("画师")} $id",
+            avatar = safePixivMediaUrl(userAvatar(user)),
+            comment = plainCaption(user.pixivText("comment")),
+            following = user.pixivBoolean("is_followed") ?: root.pixivBoolean("is_followed"),
+            totalIllusts = profile?.pixivNonNegativeInt("total_illusts"),
+            totalManga = profile?.pixivNonNegativeInt("total_manga"),
+            totalFollowers = profile?.pixivNonNegativeInt("total_followers"),
+        )
+    }
+
+    fun trendingTag(item: JSONObject): PixivTrendingTag? {
+        val name = item.pixivText("tag") ?: return null
+        val art = item.optJSONObject("illust")
+        val cover = art?.takeIf { it.pixivNonNegativeInt("x_restrict") == 0 }
+            ?.let { previewImage(it.optJSONObject("image_urls")) }
+        return PixivTrendingTag(name, item.pixivText("translated_name")?.takeIf { it != name }, cover)
+    }
+
     fun artistCard(user: JSONObject, followed: Boolean?): SearchBook? {
         val uid = user.optString("id").trim().takeIf { PIXIV_ID_RE.matches(it) } ?: return null
         val name = user.optString("name").trim().ifBlank { "Pixiv ${tr("画师")} $uid" }
@@ -258,7 +340,10 @@ internal object PixivApi {
         json
     }
 
-    private suspend fun postForm(path: String, fields: Map<String, String>): JSONObject? = withContext(Dispatchers.IO) {
+    private suspend fun postForm(path: String, fields: Map<String, String>): JSONObject? =
+        postFormPairs(path, fields.entries.map { it.key to it.value })
+
+    internal suspend fun postFormPairs(path: String, fields: List<Pair<String, String>>): JSONObject? = withContext(Dispatchers.IO) {
         val url = PixivAuth.API_BASE + path
         val form = FormBody.Builder().apply { fields.forEach { (key, value) -> add(key, value) } }
         val body = executeOnce({ token ->
@@ -278,13 +363,56 @@ internal object PixivApi {
             val path = if (follow) "/v1/user/follow/add" else "/v1/user/follow/delete"
             val fields = if (follow) mapOf("user_id" to uid, "restrict" to restrict) else mapOf("user_id" to uid)
             postForm(path, fields)
-            SourceResult.Success(true)
+            SourceResult.Success(follow)
         } catch (e: CancellationException) {
             throw e
         } catch (e: SourceException) {
             SourceResult.Error(e)
         } catch (e: Exception) {
             SourceResult.Error(SourceException.Unknown(e.message ?: tr("关注操作失败"), e))
+        }
+    }
+
+    suspend fun setBookmark(
+        illustId: String,
+        privateBookmark: Boolean = false,
+        tags: List<String> = emptyList(),
+    ): SourceResult<Boolean> {
+        val id = illustId.trim().takeIf { PIXIV_ID_RE.matches(it) }
+            ?: return SourceResult.Error(SourceException.ParseError(tr("Pixiv 作品编号无效")))
+        if (!PixivAuth.isLoggedIn()) return SourceResult.Error(SourceException.LoginRequired)
+        return try {
+            val fields = mutableListOf(
+                "illust_id" to id,
+                "restrict" to if (privateBookmark) "private" else "public",
+            )
+            tags.map(String::trim).filter(String::isNotEmpty).distinct().take(10).forEach { tag ->
+                fields += "tags[]" to tag.take(60)
+            }
+            postFormPairs("/v2/illust/bookmark/add", fields)
+            SourceResult.Success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException) {
+            SourceResult.Error(e)
+        } catch (e: Exception) {
+            SourceResult.Error(SourceException.Unknown(e.message ?: tr("收藏操作失败"), e))
+        }
+    }
+
+    suspend fun removeBookmark(illustId: String): SourceResult<Boolean> {
+        val id = illustId.trim().takeIf { PIXIV_ID_RE.matches(it) }
+            ?: return SourceResult.Error(SourceException.ParseError(tr("Pixiv 作品编号无效")))
+        if (!PixivAuth.isLoggedIn()) return SourceResult.Error(SourceException.LoginRequired)
+        return try {
+            postForm("/v1/illust/bookmark/delete", mapOf("illust_id" to id))
+            SourceResult.Success(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException) {
+            SourceResult.Error(e)
+        } catch (e: Exception) {
+            SourceResult.Error(SourceException.Unknown(e.message ?: tr("取消收藏失败"), e))
         }
     }
 }
@@ -308,6 +436,44 @@ class PixivSource(context: Context? = null) : ComicSource {
     private val illustCache = object : LinkedHashMap<String, JSONObject>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?): Boolean = size > 24
     }
+
+    private val workCache = object : LinkedHashMap<String, PixivWork>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PixivWork>?): Boolean = size > 512
+    }
+    private var workCacheSession: PixivStateStore.Session? = null
+
+    private fun syncWorkCache(session: PixivStateStore.Session) {
+        if (workCacheSession != session) {
+            workCache.clear()
+            workCacheSession = session
+        }
+    }
+
+    internal fun workMetadata(illustId: String): PixivWork? = synchronized(workCache) {
+        val session = PixivStateStore.snapshot()
+        syncWorkCache(session)
+        if (!PixivAuth.isLoggedIn()) null else workCache[illustId]
+    }
+
+    private fun rememberWork(
+        illust: JSONObject,
+        session: PixivStateStore.Session,
+        existingBook: SearchBook? = null,
+        includeMedia: Boolean = false,
+    ): PixivWork? {
+        val parsed = PixivParser.work(illust, existingBook, includeMedia) ?: return null
+        val work = if (session.ownerId != null) parsed else parsed.copy(bookmarked = null)
+        synchronized(workCache) {
+            if (PixivStateStore.snapshot() != session || !PixivAuth.isLoggedIn()) return null
+            syncWorkCache(session)
+            workCache[work.book.id] = work
+        }
+        PixivStateStore.rememberBookmark(session, work.book.id, work.bookmarked)
+        return work
+    }
+
+    private fun legacyBook(illust: JSONObject, session: PixivStateStore.Session): SearchBook? =
+        PixivParser.searchBook(illust)?.also { rememberWork(illust, session, it) }
 
     private fun cleanId(raw: String): String =
         raw.trim().takeIf { PIXIV_ID_RE.matches(it) } ?: throw SourceException.ParseError(tr("Pixiv 作品编号无效"))
@@ -333,6 +499,7 @@ class PixivSource(context: Context? = null) : ComicSource {
     override suspend fun search(keyword: String): SourceResult<List<SearchBook>> = withContext(Dispatchers.IO) {
         try {
             if (!PixivAuth.isLoggedIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
+            val session = PixivStateStore.snapshot()
             val query = keyword.trim()
             if (query.isEmpty()) return@withContext SourceResult.Success(emptyList())
             val books = LinkedHashMap<String, SearchBook>()
@@ -345,7 +512,7 @@ class PixivSource(context: Context? = null) : ComicSource {
                     user?.let { PixivParser.artistCard(it, followed) }?.let { books[it.id] = it }
                 }
                 optionalJson("/v1/illust/detail?filter=for_android&illust_id=$query")
-                    ?.optJSONObject("illust")?.let { PixivParser.searchBook(it) }
+                    ?.optJSONObject("illust")?.let { legacyBook(it, session) }
                     ?.let { books.putIfAbsent(it.id, it) }
             }
             val exactTag = query.startsWith("#")
@@ -370,7 +537,7 @@ class PixivSource(context: Context? = null) : ComicSource {
                                     val works = optionalJson("/v1/user/illusts?filter=for_android&user_id=$uid&type=$type")
                                         ?.optJSONArray("illusts") ?: continue
                                     for (workIndex in 0 until works.length()) {
-                                        val book = works.optJSONObject(workIndex)?.let(PixivParser::searchBook) ?: continue
+                                        val book = works.optJSONObject(workIndex)?.let { legacyBook(it, session) } ?: continue
                                         books.putIfAbsent(book.id, book)
                                     }
                                 }
@@ -386,7 +553,7 @@ class PixivSource(context: Context? = null) : ComicSource {
                 val illusts = json.optJSONArray("illusts")
                 if (illusts != null) {
                     for (index in 0 until illusts.length()) {
-                        val book = illusts.optJSONObject(index)?.let(PixivParser::searchBook) ?: continue
+                        val book = illusts.optJSONObject(index)?.let { legacyBook(it, session) } ?: continue
                         books.putIfAbsent(book.id, book)
                     }
                 }
@@ -530,6 +697,8 @@ class PixivSource(context: Context? = null) : ComicSource {
         DiscoverFeed("px:recommend:illust", "插画推荐", "recommend"),
         DiscoverFeed("px:recommend:manga", "漫画推荐", "recommend"),
         DiscoverFeed("px:follow", "关注画师更新", "updates", "最新"),
+        DiscoverFeed("px:bookmarks:public", "我的收藏（公开）", "recommend"),
+        DiscoverFeed("px:bookmarks:private", "我的收藏（私密）", "recommend"),
     ) + rankingFeeds
 
     override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<DiscoverCatalog> = withContext(Dispatchers.IO) {
@@ -572,13 +741,14 @@ class PixivSource(context: Context? = null) : ComicSource {
         } else if (firstUrl.startsWith("https://")) {
             PixivApi.safeNextUrl(firstUrl) ?: return SourceResult.Success(DiscoverPage(supported = false, notice = tr("Pixiv 分页地址无效")))
         } else PixivAuth.API_BASE + firstUrl
+        val session = PixivStateStore.snapshot()
         val json = PixivApi.getJson(url)
         val array = json.optJSONArray("illusts")
         val entries = ArrayList<DiscoverEntry>()
         if (array != null) {
             for (index in 0 until array.length()) {
                 val illust = array.optJSONObject(index) ?: continue
-                val book = PixivParser.searchBook(illust) ?: continue
+                val book = legacyBook(illust, session) ?: continue
                 val order = query.offset + entries.size + 1
                 entries.add(DiscoverEntry(
                     book = book,
@@ -624,6 +794,23 @@ class PixivSource(context: Context? = null) : ComicSource {
                 "px:follow" -> illustFeedPage(
                     "/v2/illust/follow?filter=for_android&restrict=all", query, tr("关注画师更新"), ranked = false,
                 )
+                "px:bookmarks:public", "px:bookmarks:private" -> {
+                    val uid = PixivAuth.userId.takeIf { PIXIV_ID_RE.matches(it) }
+                        ?: runCatching {
+                            val me = PixivApi.getJson("/v1/user")
+                            (me.optJSONObject("user") ?: me).pixivText("id")?.takeIf { PIXIV_ID_RE.matches(it) }
+                        }.getOrNull()
+                    if (uid == null) {
+                        SourceResult.Success(DiscoverPage(supported = true, notice = tr("请重新登录 Pixiv 以加载我的收藏")))
+                    } else {
+                        val restrict = if (query.feedId == "px:bookmarks:private") "private" else "public"
+                        val label = if (restrict == "private") tr("我的收藏（私密）") else tr("我的收藏（公开）")
+                        illustFeedPage(
+                            "/v1/user/bookmarks/illust?filter=for_android&user_id=$uid&restrict=$restrict",
+                            query, label, ranked = false,
+                        )
+                    }
+                }
                 "px:rank:day" -> illustFeedPage("/v1/illust/ranking?filter=for_android&mode=day", query, tr("日榜"), ranked = true)
                 "px:rank:week" -> illustFeedPage("/v1/illust/ranking?filter=for_android&mode=week", query, tr("周榜"), ranked = true)
                 "px:rank:month" -> illustFeedPage("/v1/illust/ranking?filter=for_android&mode=month", query, tr("月榜"), ranked = true)
@@ -647,6 +834,224 @@ class PixivSource(context: Context? = null) : ComicSource {
         }
     }
 
-    suspend fun followArtist(userId: String, follow: Boolean, restrict: String = "public"): SourceResult<Boolean> =
-        PixivApi.setFollow(userId, follow, restrict)
+    private suspend fun <T> galleryResult(block: suspend (PixivStateStore.Session) -> T): SourceResult<T> {
+        if (!PixivAuth.isLoggedIn()) return SourceResult.Error(SourceException.LoginRequired)
+        val session = PixivStateStore.snapshot()
+        return try {
+            val data = block(session)
+            if (PixivStateStore.snapshot() != session || !PixivAuth.isLoggedIn()) {
+                SourceResult.Error(SourceException.LoginRequired)
+            } else SourceResult.Success(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException) {
+            SourceResult.Error(e)
+        } catch (e: IOException) {
+            SourceResult.Error(SourceException.NetworkError(tr("Pixiv 连接失败"), e))
+        } catch (e: Exception) {
+            SourceResult.Error(SourceException.Unknown(tr("Pixiv 返回数据格式异常"), e))
+        }
+    }
+
+    internal suspend fun artwork(illustId: String, allowRestricted: Boolean = true): SourceResult<PixivWork> = galleryResult { session ->
+        val id = cleanId(illustId)
+        // The legacy LRU can hold a previous session's raw bookmark flags; do not read it here.
+        val raw = PixivApi.getJson("/v1/illust/detail?filter=for_android&illust_id=$id").optJSONObject("illust")
+            ?: throw SourceException.ParseError(tr("Pixiv 未返回作品信息"))
+        val xRestrict = raw.pixivNonNegativeInt("x_restrict")
+        if (raw.pixivText("id") != id || xRestrict == null || (!allowRestricted && xRestrict != 0)) {
+            throw SourceException.BookNotFound
+        }
+        rememberWork(raw, session, includeMedia = true) ?: throw SourceException.ParseError(tr("Pixiv 作品数据不完整"))
+    }
+
+    internal suspend fun artistProfile(userId: String): SourceResult<PixivArtistProfile> = galleryResult { session ->
+        val id = cleanId(userId)
+        val root = PixivApi.getJson("/v1/user/detail?filter=for_android&user_id=$id")
+        val profile = PixivParser.artistProfile(root)?.takeIf { it.id == id }
+            ?: throw SourceException.ParseError(tr("Pixiv 返回数据格式异常"))
+        PixivStateStore.rememberFollow(session, id, profile.following)
+        if (session.ownerId == null) profile.copy(following = null) else profile
+    }
+
+    internal suspend fun artistWorks(
+        userId: String,
+        manga: Boolean = false,
+        cursor: String? = null,
+        allowRestricted: Boolean = true,
+    ): SourceResult<PixivPage<PixivWork>> = galleryResult { session ->
+        val id = cleanId(userId)
+        val type = if (manga) "manga" else "illust"
+        val path = "/v1/user/illusts"
+        val scope = mapOf("user_id" to id, "type" to type)
+        val url = cursor?.let { scopedCursor(it, path, scope) ?: throw invalidCursor() }
+            ?: "$path?filter=for_android&user_id=$id&type=$type"
+        typedWorkPage(url, path, scope, session, artistId = id, allowRestricted = allowRestricted)
+    }
+
+    internal suspend fun artistBookmarks(
+        userId: String,
+        cursor: String? = null,
+        allowRestricted: Boolean = true,
+    ): SourceResult<PixivPage<PixivWork>> = galleryResult { session ->
+        val id = cleanId(userId)
+        val path = "/v1/user/bookmarks/illust"
+        val url = cursor?.let { PixivApi.safeNextUrl(it) ?: throw invalidCursor() }
+            ?: "$path?filter=for_android&user_id=$id&restrict=public"
+        typedWorkPage(url, path, mapOf("user_id" to id, "restrict" to "public"), session, allowRestricted = allowRestricted, strictCursor = false)
+    }
+
+    internal suspend fun relatedArtists(
+        userId: String,
+        cursor: String? = null,
+    ): SourceResult<PixivPage<PixivArtistProfile>> = galleryResult { session ->
+        val id = cleanId(userId)
+        val url = cursor?.let { PixivApi.safeNextUrl(it) ?: throw invalidCursor() }
+            ?: "/v1/user/related?filter=for_android&seed_user_id=$id"
+        val root = PixivApi.getJson(url)
+        val array = root.optJSONArray("user_previews")
+        val profiles = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+            val preview = array?.optJSONObject(i) ?: return@mapNotNull null
+            val profile = PixivParser.artistProfile(preview) ?: return@mapNotNull null
+            PixivStateStore.rememberFollow(session, profile.id, profile.following)
+            if (session.ownerId == null) profile.copy(following = null) else profile
+        }.distinctBy { it.id }
+        val next = PixivApi.safeNextUrl(root.pixivText("next_url"))?.takeUnless { it == url }
+        PixivPage(profiles, next)
+    }
+
+    internal suspend fun relatedArtworks(
+        illustId: String,
+        cursor: String? = null,
+        allowRestricted: Boolean = true,
+    ): SourceResult<PixivPage<PixivWork>> = galleryResult { session ->
+        val id = cleanId(illustId)
+        val path = "/v2/illust/related"
+        val url = cursor?.let { PixivApi.safeNextUrl(it) ?: throw invalidCursor() }
+            ?: "$path?filter=for_android&illust_id=$id"
+        typedWorkPage(url, path, mapOf("illust_id" to id), session, allowRestricted = allowRestricted, strictCursor = false)
+    }
+
+    internal suspend fun comments(illustId: String): SourceResult<List<String>> = galleryResult {
+        val id = cleanId(illustId)
+        val root = PixivApi.getJson("/v3/illust/comments?illust_id=$id")
+        val array = root.optJSONArray("comments")
+        (0 until (array?.length() ?: 0)).mapNotNull { i ->
+            val item = array?.optJSONObject(i) ?: return@mapNotNull null
+            val text = item.pixivText("comment") ?: return@mapNotNull null
+            val user = item.optJSONObject("user")?.pixivText("name") ?: tr("匿名")
+            "$user：$text"
+        }.take(50)
+    }
+
+    internal suspend fun ugoiraMetadata(illustId: String): SourceResult<Pair<String, List<Pair<String, Int>>>?> = galleryResult {
+        val id = cleanId(illustId)
+        val root = PixivApi.getJson("/v1/ugoira/metadata?illust_id=$id")
+        val meta = root.optJSONObject("ugoira_metadata") ?: return@galleryResult null
+        val zipUrl = safePixivMediaUrl(meta.optJSONObject("zip_urls")?.pixivText("medium")) ?: return@galleryResult null
+        val framesArray = meta.optJSONArray("frames") ?: return@galleryResult null
+        val frames = (0 until framesArray.length()).mapNotNull { i ->
+            val f = framesArray.optJSONObject(i) ?: return@mapNotNull null
+            val file = f.pixivText("file") ?: return@mapNotNull null
+            val delay = f.pixivNonNegativeInt("delay")?.coerceIn(10, 60_000) ?: return@mapNotNull null
+            file to delay
+        }
+        if (frames.isEmpty()) null else zipUrl to frames
+    }
+
+    internal suspend fun setBookmark(
+        illustId: String,
+        privateBookmark: Boolean = false,
+        tags: List<String> = emptyList(),
+    ): SourceResult<Boolean> {
+        val session = PixivStateStore.snapshot()
+        val result = PixivApi.setBookmark(illustId, privateBookmark, tags)
+        if (result is SourceResult.Success) PixivStateStore.rememberBookmark(session, illustId.trim(), true)
+        return result
+    }
+
+    internal suspend fun removeBookmark(illustId: String): SourceResult<Boolean> {
+        val session = PixivStateStore.snapshot()
+        val result = PixivApi.removeBookmark(illustId)
+        if (result is SourceResult.Success) PixivStateStore.rememberBookmark(session, illustId.trim(), false)
+        return result
+    }
+
+    internal suspend fun ranking(
+        mode: String,
+        date: String? = null,
+        cursor: String? = null,
+        allowRestricted: Boolean = true,
+    ): SourceResult<PixivPage<PixivWork>> = galleryResult { session ->
+        val allowedModes = setOf("day", "week", "month", "week_original", "week_rookie", "day_male", "day_female")
+        if (mode !in allowedModes) throw invalidCursor()
+        if (date != null && !isValidPixivRankingDate(date)) throw invalidCursor()
+        val path = "/v1/illust/ranking"
+        val scope = mapOf("mode" to mode, "date" to date)
+        val url = cursor?.let { scopedCursor(it, path, scope) ?: throw invalidCursor() }
+            ?: "$path?filter=for_android&mode=$mode" + (date?.let { "&date=$it" } ?: "")
+        typedWorkPage(url, path, scope, session, allowRestricted = allowRestricted)
+    }
+
+    internal suspend fun trendingTags(): SourceResult<List<PixivTrendingTag>> = galleryResult {
+        val array = PixivApi.getJson("/v1/trending-tags/illust?filter=for_android")
+            .optJSONArray("trend_tags")
+        (0 until (array?.length() ?: 0)).mapNotNull {
+            array?.optJSONObject(it)?.let(PixivParser::trendingTag)
+        }.distinctBy(PixivTrendingTag::name)
+    }
+
+    private suspend fun typedWorkPage(
+        url: String,
+        path: String,
+        scope: Map<String, String?>,
+        session: PixivStateStore.Session,
+        artistId: String? = null,
+        allowRestricted: Boolean = true,
+        strictCursor: Boolean = true,
+    ): PixivPage<PixivWork> {
+        val root = PixivApi.getJson(url)
+        val array = root.optJSONArray("illusts")
+        val works = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+            val item = array?.optJSONObject(i) ?: return@mapNotNull null
+            val xRestrict = item.pixivNonNegativeInt("x_restrict")
+            if (xRestrict == null || (!allowRestricted && xRestrict != 0) ||
+                (artistId != null && item.optJSONObject("user")?.pixivText("id") != artistId)
+            ) return@mapNotNull null
+            rememberWork(item, session)
+        }.distinctBy { it.book.id }
+        val next = if (strictCursor) {
+            scopedCursor(root.pixivText("next_url"), path, scope)?.takeUnless { it == url }
+        } else {
+            PixivApi.safeNextUrl(root.pixivText("next_url"))?.takeUnless { it == url }
+        }
+        return PixivPage(works, next)
+    }
+
+    private fun invalidCursor() = SourceException.ParseError(tr("Pixiv 分页地址无效"))
+
+    private fun scopedCursor(raw: String?, path: String, scope: Map<String, String?>): String? {
+        val url = PixivApi.safeNextUrl(raw)?.toHttpUrlOrNull() ?: return null
+        if (url.encodedPath != path || url.fragment != null) return null
+        if (!url.queryParameterNames.all { it == "filter" || it == "offset" || it in scope }) return null
+        val offset = url.queryParameterValues("offset").singleOrNull()?.toIntOrNull() ?: return null
+        if (offset <= 0) return null
+        val filter = url.queryParameterValues("filter")
+        if (filter.isNotEmpty() && filter != listOf("for_android")) return null
+        if (scope.any { (key, expected) ->
+            val values = url.queryParameterValues(key)
+            if (expected == null) values.isNotEmpty() else values != listOf(expected)
+        }) return null
+        return url.toString()
+    }
+
+    suspend fun followArtist(userId: String, follow: Boolean, restrict: String = "public"): SourceResult<Boolean> {
+        if (restrict != "public" && restrict != "private") {
+            return SourceResult.Error(SourceException.ParseError(tr("Pixiv 返回数据格式异常")))
+        }
+        val session = PixivStateStore.snapshot()
+        val result = PixivApi.setFollow(userId, follow, restrict)
+        if (result is SourceResult.Success) PixivStateStore.rememberFollow(session, userId.trim(), follow)
+        return result
+    }
 }

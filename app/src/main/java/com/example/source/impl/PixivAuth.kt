@@ -76,6 +76,7 @@ internal object PixivAuth {
             userId = runCatching { store?.read(KEY_USER_ID) }.getOrNull().orEmpty()
             userName = runCatching { store?.read(KEY_USER_NAME) }.getOrNull().orEmpty()
             userAvatar = runCatching { store?.read(KEY_USER_AVATAR) }.getOrNull().orEmpty()
+            PixivStateStore.setSession(userId.takeIf { isLoggedIn() })
             initialized = true
         }
     }
@@ -88,6 +89,7 @@ internal object PixivAuth {
         userId = ""
         userName = ""
         userAvatar = ""
+        PixivStateStore.setSession(null, invalidate = true)
         val store = secrets
         if (store != null) {
             listOf(KEY_REFRESH, KEY_ACCESS, KEY_USER_ID, KEY_USER_NAME, KEY_USER_AVATAR).forEach { key ->
@@ -242,6 +244,8 @@ internal object PixivAuth {
         if (uid.isNotBlank()) userId = uid
         if (name.isNotBlank()) userName = name
         if (avatar.isNotBlank()) userAvatar = avatar
+        // Do not carry another account's gallery indicators when identity is not established.
+        PixivStateStore.setSession(uid.takeIf { it.isNotBlank() }, invalidate = uid.isBlank())
         val store = secrets ?: return
         runCatching {
             store.write(KEY_ACCESS, access)

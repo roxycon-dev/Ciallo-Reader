@@ -129,7 +129,9 @@ class PixivSourceTest {
         assertTrue(catalog.dynamicCategories)
         val follow = catalog.feeds.first { it.id == "px:follow" }
         assertEquals("updates", follow.kind)
-        assertEquals(2, catalog.feeds.count { it.kind == "recommend" })
+        assertEquals(4, catalog.feeds.count { it.kind == "recommend" })
+        assertTrue(catalog.feeds.any { it.id == "px:bookmarks:public" })
+        assertTrue(catalog.feeds.any { it.id == "px:bookmarks:private" })
         assertTrue(catalog.feeds.any { it.kind == "ranking" && it.id == "px:rank:day" })
         val menu = comicDiscoverMenu(catalog, DiscoverDimension.UPDATES, "最新", null, null)!!
         val updatesTab = menu.tabs.first { it.dimension == DiscoverDimension.UPDATES }

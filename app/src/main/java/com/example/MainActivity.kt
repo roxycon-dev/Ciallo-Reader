@@ -101,6 +101,9 @@ import com.example.library.libraryViewModelForSession
 import com.example.library.openDetailSearch
 import com.example.source.ComicChapter
 import com.example.source.DetailLink
+import com.example.ui.pixiv.openPixivArtwork
+import com.example.ui.pixiv.openPixivArtist
+import com.example.ui.pixiv.pixivDestinations
 
 private fun openNovelChapterOnSite(chapter: ComicChapter, browser: UriHandler, context: Context) {
     val url = DetailLink.valid(chapter.externalUrl)
@@ -920,9 +923,13 @@ class MainActivity : ComponentActivity() {
                                                         viewModel.toggleFavorite(book, next)
                                                     },
                                                     onOpenComic = { book ->
-                                                        libraryViewModel.openComic(book)
-                                                        navController.navigate(libraryViewModel.workRoute())
+                                                        if (!navController.openPixivArtwork(book)) {
+                                                            libraryViewModel.openComic(book)
+                                                            navController.navigate(libraryViewModel.workRoute())
+                                                        }
                                                     },
+                                                    onOpenPixivArtwork = { navController.openPixivArtwork(it) },
+                                                    onOpenPixivArtist = { navController.openPixivArtist(it) },
                                                     onOpenLocalNovel = { book -> viewModel.commitAllPendingBookDeletions(); viewModel.selectBook(book); navController.navigate("reader/${book.id}") },
                                                     extraBottomPadding = LocalAppBottomInset.current
                                                 )
@@ -944,11 +951,14 @@ class MainActivity : ComponentActivity() {
                                                     val provider = libraryViewModel.sourceManager.availableSources.value
                                                         .firstOrNull { it.id == book.sourceId } ?: return@open
                                                     discoverReadJob?.cancel()
+                                                    if (navController.openPixivArtwork(book)) return@open
                                                     if (provider.discoverUsesNovelDetails) discoveredNovel = book
                                                     else { libraryViewModel.openComic(book); navController.openPaperPage(libraryViewModel.workRoute()) }
                                                 },
                                                 onLatest = {},
                                                 onSourceManagement = { navController.openPaperPage("source_management") },
+                                                onOpenPixivArtwork = { navController.openPixivArtwork(it) },
+                                                onOpenPixivArtist = { navController.openPixivArtist(it) },
                                             )
                                             }
                                             2 -> HomeScreen(
@@ -1605,9 +1615,13 @@ class MainActivity : ComponentActivity() {
                                     favoriteKeys = favoriteKeys,
                                     onToggleFavorite = { book, next -> viewModel.toggleFavorite(book, next) },
                                     onOpenComic = { book ->
-                                        searchViewModel.openComic(book)
-                                        navController.navigate(searchViewModel.workRoute(session = sessionId))
+                                        if (!navController.openPixivArtwork(book)) {
+                                            searchViewModel.openComic(book)
+                                            navController.navigate(searchViewModel.workRoute(session = sessionId))
+                                        }
                                     },
+                                    onOpenPixivArtwork = { navController.openPixivArtwork(it) },
+                                    onOpenPixivArtist = { navController.openPixivArtist(it) },
                                     onOpenLocalNovel = { book -> viewModel.selectBook(book); navController.navigate("reader/${book.id}") },
                                     extraBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
                                     onBack = { navController.dismissPaperPage() },
@@ -2105,6 +2119,7 @@ class MainActivity : ComponentActivity() {
                             )
                         } }
 
+                        pixivDestinations(navController, sharedLibraryViewModel)
                         coverGalleryDestination(navController)
 
                         paperComposable("downloads", navController, revealContent = true) {

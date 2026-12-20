@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased（未升版本）
+## 1.9.14 · 2026-12-20（317）
 
+- **Pixiv 专属看图体验升级与验收修复**：发现和单源搜索的 Pixiv 结果以作品宽高比自适应瀑布流展示，点击直达专属纸晶作品页与画师页；补全关注/取消关注（修正取消关注返回值）、公开/私密与多标签收藏弹窗、画师收藏与相关画师分页、相关作品、评论及 Ugoira 动图元数据/流式归档接口；遵循纯净模式 `splashPureMode` 展示 `R-18` 角标，元数据缺失 `x_restrict` 时仍 fail-closed。为 `PixivOriginalTransport` 接回 `DirectRouteInterceptor` 并补齐完整图片请求头（`Referer` + `User-Agent`），避免大陆免代理环境下保存原图失败；补齐顶栏状态栏内边距与更新历史条目。非 Pixiv 路由与书库默认源保持不变。
 - **通用直连路由层与热更新路由表**：把原先仅服务 Pixiv 的固定边缘 DNS 与 Cronet QUIC/HTTP3 拦截器泛化为 `DirectRouteRegistry` + `DirectCronetTransport` + `DirectRouteInterceptor`，支持精确域名与 `*.domain` 最长后缀通配匹配、`replace`/`fallback` 双模式、共享 Cronet 引擎池与边缘 IP 粘性选择，以及失败自动回退 OkHttp。证书校验与 SNI 验证强制开启（禁止 `verifyCertificates=false` 与私网/回环/CGNAT IP）；显式代理（`HTTP`/`SOCKS5`）及已配置系统代理的 `SYSTEM` 模式自动跳过直连增强，无系统代理的默认 `SYSTEM` 与 `DIRECT` 模式正常启用。
 - **书源仓库 `v6/direct-routes.json` 热更新同步**：接入 `UnifiedSourceRepoFetcher` / `Store` / `Models` / `Registry` / `Runtime`，随 `v6/manifest.json`（rev18）一起做 SHA-256、体积、结构与版本单调校验、原子落盘及损坏回滚；内置默认路由表保留已验证的 `pixiv` 与 `cdndm5` 配置，不会静默退化为空。
 - **逐源直连审计说明**：完成候选源 DNS / 自身边缘证书 / `Alt-Svc: h3` / 无 HTTP 代理 E2E 审计；由于当前宿主处于 `singbox_tun`（JP 大阪出口）环境，生产 `v6/direct-routes.json` 暂仅写入已在大陆免 VPN 真机验证的 `pixiv` 与 `cdndm5`，其余候选源列为待大陆免 VPN 真机确认后再热更新下发。

@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.13.2 / 316（未升版本）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章。
+> **校准基准** 2026-12-20 · 1.9.14 / 317。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -1824,6 +1824,37 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/shelf` | `CategorySheetParts.kt` | 182 | 分类弹窗样式、行内编辑和减少动效轨道。 |
 | `app/src/test/java/com/example/ui/shelf` | `WorkDropMotionTest.kt` | 273 | Home 与 Room 手动排序触控：逐帧检查让位、快速松手与回弹。 |
 | `app/src/test/java/com/example/ui/shelf` | `CategoryRemovalEntryTest.kt` | 185 | 书架与收藏实际工作台：局部移出、全局删除隔离和取消。 |
+
+### 4.42 Pixiv 专属看图体验
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example` | `MainActivity.kt` | 2220 | 仅 Pixiv 作品和画师点击进入专属路由；其他来源保留原入口 |
+| `app/src/main/java/com/example/discover` | `DiscoverCards.kt` | 484 | Pixiv 发现卡分页操作及独立浏览入口 |
+| `app/src/main/java/com/example/discover` | `DiscoverScreen.kt` | 950 | Pixiv 发现瀑布流、历史榜单日期与原站跳转 |
+| `app/src/main/java/com/example/i18n` | `Strings.kt` | 3763 | 新增 Pixiv 的中英文说明 |
+| `app/src/main/java/com/example/library` | `LibraryNavigation.kt` | 159 | 作品标签进入独立的 Pixiv 单源搜索会话 |
+| `app/src/main/java/com/example/library` | `LibraryScreen.kt` | 1039 | Pixiv 单源瀑布流、收藏弹窗、HTTPS 链接直达与本地筛选 |
+| `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1558 | 独立会话接受 Pixiv 标签且不记为主页默认源 |
+| `app/src/main/java/com/example/source/impl` | `PixivAuth.kt` | 389 | 只增加账号会话变化时的界面状态清理，认证协议不变 |
+| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 77 | 作品、画师与分页类型，现有媒体地址的严格验证 |
+| `app/src/main/java/com/example/source/impl` | `PixivMuteStore.kt` | 101 | 按作品、画师和标签保存本地屏蔽规则 |
+| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1057 | 复用已有接口接入作品、画师、分页、榜单、标签、收藏、相关作品/画师、评论与动图元数据 |
+| `app/src/main/java/com/example/source/impl` | `PixivStateStore.kt` | 55 | 账号代际隔离与有界收藏、关注显示状态 |
+| `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 266 | 保留旧卡片回调并支持跳转画师主页 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 443 | 画师简介、关注选项、插画、漫画、收藏与相关画师四分页 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 629 | 高清作品、画师行、R-18 角标、收藏、相关作品、评论、动图、存图与原站回退 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 108 | 收藏状态及公开/私密与标签选择视图 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivImageSaver.kt` | 200 | 原图与 Ugoira 归档严格 HTTPS 流式保存，接入 `DirectRouteInterceptor` 与完整请求头 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 255 | 自适应画幅的瀑布流、`ContentScale.Crop`、`R-18`/玻璃角标与共享封面过渡 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 172 | Pixiv 专属纸晶页面、回栈、真实收藏/相关/评论/动图动作与现有阅读/下载连接 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 104 | 已知榜单的历史日期导航 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivSearchFilters.kt` | 328 | 已加载作品的本地筛选（含 `allowRestricted`）、排序和标签提示 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivTrendingTagsGrid.kt` | 79 | 热门标签封面网格；无封面时明确使用占位 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivUgoiraPlayer.kt` | 260 | 有界帧解码和播放组件 |
+| `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
 
 ## 5. 关键算法清单汇总
 
@@ -6221,4 +6252,19 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - App 端：定向测试共 138 项（批跑 127 通过 / 1 skipped；`SourceTlsVerificationTest` 因 `@ConscryptMode(OFF)` 同 JVM fork 冲突单独复跑 11/11 通过），无回归；未升版本（`versionCode=316` / `versionName=1.9.13.2`）。
 - 踩坑：旧 Gradle daemon 继承了 WorkBuddy `safe-bin` PATH 导致测试执行器退出码 5，改为 `--no-daemon` + 干净 `PATH` 后恢复正常；`DirectRouteTest` 因 `org.json.JSONObject` 需使用 Robolectric runner。
 
+## 126. Pixiv 专属看图体验升级与 1.9.14 发布（2026-12-20，1.9.14 / 317）
+
+### 已落地
+- 发现和书库的 Pixiv 结果以作品宽高比自适应瀑布流排布，作品与画师分别进专属纸晶页面；保持非 Pixiv 路由和书库默认源不变。
+- 验收修复并接通完整交互：
+  - `PixivSource.kt`：修正 `PixivApi.setFollow` 取消关注时误返回 `true` 的缺陷；新增 `postFormPairs`（支持重复 `tags[]`）、`setBookmark`/`removeBookmark`、`artistBookmarks`、`relatedArtists`、`relatedArtworks`、`comments`、`ugoiraMetadata` 及公开/私密收藏发现栏目（`px:bookmarks:public` / `px:bookmarks:private`）。缺失 `x_restrict` 时仍 fail-closed 隐藏；明确 `x_restrict in 1..2` 时按纯净模式（`!splashPureMode`）放行查看并显示 `R-18` 角标。
+  - `PixivImageSaver.kt`：为 `PixivOriginalTransport` 接回 `DirectRouteInterceptor` 并传入完整 `pixivImageHeaders`（`Referer` + `User-Agent`）；新增 `openAuthorizedPixivArchive`（32 MiB 上限）支持 Ugoira 归档流式读取。
+  - `PixivNavigation.kt` / `PixivArtworkScreen.kt` / `PixivArtistScreen.kt` / `PixivMasonryFeed.kt` / `DiscoverScreen.kt` / `LibraryScreen.kt`：接线真实收藏/相关/评论/动图动作、画师四分页（插画/漫画/收藏/相关画师）、顶栏 `.statusBarsPadding()`、`ContentScale.Crop` 与 `PixivBookmarkSheet`。
+  - `app/build.gradle.kts` 升至 `1.9.14 / 317`，`ReleaseHistoryDialog.kt` 补齐 `1.9.14` / `1.9.13.2` / `1.9.13.1` 历史条目；`PixivSourceTest.kt` 同步更新推荐栏目期望值。
+
+### 验证与踩坑
+- **测试根因修复**：`PixivUiSmokeTest > galleryShowsOnlyPixivAndCardClickReturnsTheExactWork` 在 Robolectric Legacy 图形模式下，`SquircleShape`（`Outline.Generic(Path)`）的裁剪命中会丢弃 `performClick()` 触摸事件（语义 `OnClick` 仍正常）；切换为与 `DownloadCenterButtonTest` / `AdultSourceDefaultsTest` 一致的 `@GraphicsMode(GraphicsMode.Mode.NATIVE)` + `@Config(sdk = [34])` 后 2/2 通过。
+- 定向单测：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*` 共 24 文件 / 200 项（0 失败 / 0 错误 / 1 跳过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过，合计 **211 项通过，0 失败**。
+- Release 构建：`:app:assembleRelease` 通过，APK `36023389` 字节，SHA-256 `25b3871ffd8c71203eaa0a99e2f375b7c3f076f7e631188a38012e77983a91e8`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
+- 验证边界：本机宿主未接真机实测大陆免 VPN 真实 Pixiv 账号链路；`v6/direct-routes.json` 仍仅包含已验证的 `pixiv` 与 `cdndm5`。项目总索引存在改动前旧条目缺失，本轮仅同步本轮修改文件的行数。
 
