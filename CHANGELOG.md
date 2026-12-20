@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased（未升版本）
+
+- **通用直连路由层与热更新路由表**：把原先仅服务 Pixiv 的固定边缘 DNS 与 Cronet QUIC/HTTP3 拦截器泛化为 `DirectRouteRegistry` + `DirectCronetTransport` + `DirectRouteInterceptor`，支持精确域名与 `*.domain` 最长后缀通配匹配、`replace`/`fallback` 双模式、共享 Cronet 引擎池与边缘 IP 粘性选择，以及失败自动回退 OkHttp。证书校验与 SNI 验证强制开启（禁止 `verifyCertificates=false` 与私网/回环/CGNAT IP）；显式代理（`HTTP`/`SOCKS5`）及已配置系统代理的 `SYSTEM` 模式自动跳过直连增强，无系统代理的默认 `SYSTEM` 与 `DIRECT` 模式正常启用。
+- **书源仓库 `v6/direct-routes.json` 热更新同步**：接入 `UnifiedSourceRepoFetcher` / `Store` / `Models` / `Registry` / `Runtime`，随 `v6/manifest.json`（rev18）一起做 SHA-256、体积、结构与版本单调校验、原子落盘及损坏回滚；内置默认路由表保留已验证的 `pixiv` 与 `cdndm5` 配置，不会静默退化为空。
+- **逐源直连审计说明**：完成候选源 DNS / 自身边缘证书 / `Alt-Svc: h3` / 无 HTTP 代理 E2E 审计；由于当前宿主处于 `singbox_tun`（JP 大阪出口）环境，生产 `v6/direct-routes.json` 暂仅写入已在大陆免 VPN 真机验证的 `pixiv` 与 `cdndm5`，其余候选源列为待大陆免 VPN 真机确认后再热更新下发。
+
 ## 1.9.13.2 · 2026-12-20（316）
 
 - **修复拷贝漫画轻小说有目录但无法在线阅读/下载**：QuickJS 桥接此前会把 `ArrayBuffer` 参数丢成空值，`Convert.decodeResponseText` 得到空正文，导致每卷都报「该卷没有可读取的正文」。现在所有 `Convert` 字节接口先把 `ArrayBuffer`/视图归一化为 `Int8Array` 再传入 Kotlin；书源脚本 2.1.3 同步做了兼容包裹，旧版 APK 同步 rev17 后也能正常阅读与下载。实机 QuickJS 复测 GBK 卷正文解码正常。

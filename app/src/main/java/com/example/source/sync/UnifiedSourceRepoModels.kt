@@ -2,6 +2,8 @@ package com.example.source.sync
 
 import com.example.source.BookSource
 import com.example.source.js.JsSourceKind
+import com.example.source.network.DirectRouteCodec
+import com.example.source.network.DirectRouteTable
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -29,12 +31,20 @@ internal data class UnifiedSourceEntry(
     val minEngine: Int,
 )
 
+internal data class UnifiedDirectRoutesRef(
+    val path: String,
+    val revision: Int,
+    val sha256: String,
+    val size: Int,
+)
+
 internal data class UnifiedSourceRepoManifest(
     val schema: String,
     val revision: Int,
     val minEngine: Int,
     val generatedAt: String?,
     val sources: List<UnifiedSourceEntry>,
+    val directRoutes: UnifiedDirectRoutesRef? = null,
 )
 
 internal data class UnifiedRepoSnapshot(
@@ -44,6 +54,7 @@ internal data class UnifiedRepoSnapshot(
     val removedIds: Set<String>,
     val wholeBookNovelIds: Set<String>,
     val totalEntries: Int,
+    val directRoutes: DirectRouteTable? = null,
 )
 
 internal object UnifiedSourceRepoCodec {
@@ -141,12 +152,25 @@ internal object UnifiedSourceRepoCodec {
                 minEngine = entryMinEngine,
             )
         }
+        val directRoutes = root.optJSONObject("directRoutes")?.let { routesObj ->
+            val path = routesObj.optString("path").trim()
+            val rev = routesObj.optInt("revision", -1)
+            val sha = routesObj.optString("sha256").trim().lowercase()
+            val size = routesObj.optInt("size", 0)
+            if (path.isEmpty() || path.startsWith("/") || path.contains("..") || path.contains('\\') ||
+                rev < 1 || !SHA256_HEX.matches(sha) || size !in 1..DirectRouteCodec.MAX_BYTES
+            ) {
+                throw SourceCatalogSyncException(SourceCatalogSyncFailure.InvalidCatalog)
+            }
+            UnifiedDirectRoutesRef(path = path, revision = rev, sha256 = sha, size = size)
+        }
         return UnifiedSourceRepoManifest(
             schema = schema,
             revision = revision,
             minEngine = minEngine,
             generatedAt = root.optString("generatedAt").ifBlank { null },
             sources = entries,
+            directRoutes = directRoutes,
         )
     }
 
@@ -166,5 +190,13 @@ internal object UnifiedSourceRepoCodec {
         if (sha256Hex(bytes) != expectedSha256) return false
         val text = bytes.toString(Charsets.UTF_8)
         return CLASS_DECL.containsMatchIn(text)
+    }
+
+    fun isValidDirectRoutes(bytes: ByteArray, ref: UnifiedDirectRoutesRef): DirectRouteTable? {
+        if (bytes.isEmpty() || bytes.size > DirectRouteCodec.MAX_BYTES) return null
+        if (ref.size > 0 && bytes.size != ref.size) return null
+        if (sha256Hex(bytes) != ref.sha256) return null
+        val table = runCatching { DirectRouteCodec.decode(bytes) }.getOrNull() ?: return null
+        return table.takeIf { it.revision == ref.revision }
     }
 }

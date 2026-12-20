@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.13.2 / 316。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> **校准基准** 2026-12-20 · 1.9.13.2 / 316（未升版本）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6177,4 +6177,48 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 验证
 - App 定向单元测试先跑 57 项通过；扩大到 `com.example.source.js.*` 后共 131 项（1 skipped），发现并修复上述 E-Hentai 路由误判后全部通过；模拟器真实 QuickJS 验证 `fanqie` 3.0.0 搜索/详情/正文、`copymanga_novel` 2.1.3 卷正文（GBK）、Cronet 对 Pixiv API/图片直连（含共享 OkHttp 拦截器）均成功；本地 UDP 监听确认 Cronet 会发出 QUIC Initial。
 - `:app:assembleRelease`（固定发布签名）构建通过；GitHub Release v1.9.13.2 发布。
+
+## 125. 通用直连路由层与热更新路由表（2026-12-20，未升版本）
+
+### 已落地
+- **通用直连路由表 `DirectRouteRegistry.kt`**：替代 `PixivDns` / `PixivCronet` 硬编码，支持精确域名与 `*.domain` 最长后缀通配匹配、`replace`/`fallback` 双模式；严格校验 JSON schema（`ciallo-direct-routes/v1`）、体积上限（256 KiB）、`revision >= 1`、安全 `id`、域名格式与公共 IP 字面量（纯数值解析，拒绝回环/私网/CGNAT/链路本地/未指定/组播/ULA/IPv4-mapped 私网地址），强制 `verifyCertificates == true`。内置默认表 `BUILT_IN`（rev 0）包含 `pixiv`（7 hosts + 4 Cloudflare edge IPs，`replace` + `quicEnabled=true`）与 `cdndm5`（`cdndm5.com`、`*.cdndm5.com` + `222.200.254.75`，`fallback` + `quicEnabled=false`）。支持版本单调的 `installRemote` 与缓存失效监听。
+- **通用 Cronet 直连传输 `DirectCronetTransport.kt`**：按边缘槽位（最多 4 槽）共享构建 `ExperimentalCronetEngine` 池，通过 `HostResolverRules` 把所有 `quicEnabled` 路由映射到各自边缘 IP，保留 SNI 与 TLS 证书校验；新增粘性边缘记忆（5 分钟 TTL）、跳转次数上限（10）、`SourceNetworkPolicy` SSRF 校验、非 HTTPS 携带凭据拒绝、跨路由敏感鉴权跳转回退 OkHttp、64 MiB 响应体上限与取消轮询。引擎池失效后延迟 30s 异步 `shutdown()`，避免中断在途请求。
+- **代理模式语义修正**：`DirectRouteInterceptor.shouldBypass()` 明确区分四种模式——`ProxyMode.HTTP` / `SOCKS5` 强制跳过，`ProxyMode.SYSTEM` 仅在检测到活跃系统代理时跳过，`ProxyMode.DIRECT` 与无系统代理的默认 `SYSTEM` 模式启用直连增强（避免在默认 `SYSTEM` 设置下误关 Pixiv 直连）。
+- **DNS 与桥接接线**：`NetworkDns.kt` 与 `SourceDns.kt` 统一读取 `DirectRouteRegistry`（显式代理跳过；`SourceDns` 顺带修复 `ByteArray ==` 去重 bug 为 `contentEquals`）；`PixivDns.kt` 与 `PixivCronet.kt` 保留为薄兼容外观；`SharedHttpTransport.builder()` 在同一拦截器槽位替换为 `DirectRouteInterceptor`（不改变其他拦截器顺序）；`ReaderApplication.kt` 改为初始化 `DirectCronetTransport`；`JsMessageHandler.kt` 新增 `prefersDirectRouteClient()` 让命中 `quicEnabled` 路由的 HTTPS 请求直走共享 OkHttp 拦截链，非目标 host 完全不变。
+- **书源仓库 `v6/direct-routes.json` 热更新同步**：
+  - 书源仓库（`D:/Ciallo-Feedback-Rules-20261219`）新增 `v6/direct-routes.json`（rev 1，LF，`sha256=6fc715466cffcc4fee585744f32f2360b4ae5328e7c835248e3b950a038e1cc8`，1015 字节），仅写入大陆免 VPN 已实测的 `pixiv` 与 `cdndm5`；`tools/build_v6.py` 新增完整结构/IP/TLS/版本单调校验并在 `v6/manifest.json`（`--bump` 至 rev 18）生成 `directRoutes` 引用。
+  - App 端 `UnifiedSourceRepoModels.kt` / `UnifiedSourceRepoFetcher.kt` / `UnifiedSourceRepoStore.kt` / `UnifiedSourceRepoRegistry.kt` / `UnifiedSourceRepoRuntime.kt` 同步拉取、缓存（`blobs/<sha256>.routes.json`）、SHA-256 校验、防降级、原子切换与损坏回滚，并在 `publish` 时原子激活 `DirectRouteRegistry`（缺失时 `resetToBuiltIn()`，绝不退化为空表）。
+
+### 新增 / 变更文件索引
+
+| 文件 | 行数 | 作用 |
+| --- | --- | --- |
+| `app/src/main/java/com/example/source/network/DirectRouteRegistry.kt` | 459 | 通用直连路由表模型、严格校验 Codec、内置表与原子热更新注册中心 |
+| `app/src/main/java/com/example/source/network/DirectCronetTransport.kt` | 460 | 共享 Cronet QUIC/H2 引擎池与 `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/source/network/GlobalNetworkPolicy.kt` | 77 | 新增 `activeSystemProxy()` 并在 `clearCaches()` 同步清理 `SourceDns` |
+| `app/src/main/java/com/example/source/network/PixivDns.kt` | 17 | 薄兼容外观，委托至 `DirectRouteRegistry` |
+| `app/src/main/java/com/example/source/network/NetworkDns.kt` | 93 | 接入通用 `REPLACE`/`FALLBACK` 路由与失效监听 |
+| `app/src/main/java/com/example/source/js/SourceDns.kt` | 71 | 移除重复硬编码，接入 `DirectRouteRegistry` 并修复 `contentEquals` 去重 |
+| `app/src/main/java/com/example/source/impl/PixivCronet.kt` | 32 | 薄兼容外观，委托至 `DirectCronetTransport` / `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/source/NetworkCalls.kt` | 100 | `SharedHttpTransport` 同槽位替换为 `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/ReaderApplication.kt` | 15 | 启动初始化切换为 `DirectCronetTransport.init(this)` |
+| `app/src/main/java/com/example/source/js/JsMessageHandler.kt` | 1073 | 命中 `quicEnabled` 路由时直走共享 OkHttp 拦截链，其余源行为不变 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoModels.kt` | 202 | 解析与校验 `directRoutes` 清单引用及路由表载荷 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoFetcher.kt` | 218 | 多镜像拉取与缓存复用 `direct-routes.json`，拒绝版本降级 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoStore.kt` | 184 | `*.routes.json` 原子落盘、GC 保留与损坏回滚 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRegistry.kt` | 85 | `UnifiedSourceMaterializer` 透传已校验路由表 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRuntime.kt` | 99 | `publish` 原子激活 `DirectRouteRegistry`，无远端表时回退内置表 |
+| `app/src/test/java/com/example/source/network/DirectRouteTest.kt` | 287 | 路由匹配、安全校验、代理跳过、fallback、DNS 去重与热更新回归 |
+| `app/src/test/java/com/example/source/sync/UnifiedSourceRepoTest.kt` | 531 | 新增 `directRoutes` 同步、缓存复用、热激活与损坏回滚测试 |
+
+### 阶段 C 逐源审计与网络基线（2026-12-20）
+- **网络基线**：当前宿主启用 `singbox_tun`（出口 `16.208.103.228`，日本大阪 `AS16509 Amazon.com, Inc.`），Windows 系统代理 `127.0.0.1:10808`；模拟器 `http_proxy` 为 `null`（镜像无 `curl`）。所有探测均关闭 HTTP 代理环境变量与 WinINET（`curl.exe --noproxy "*"`、Python `ProxyHandler({})`、`NODE_USE_ENV_PROXY=0`）。
+- **结论边界**：宿主探测只证明域名解析、自身边缘 IP 的 TLS 证书/SNI 校验、`Alt-Svc: h3` 通告与无 HTTP 代理 E2E 链路可用，**不能代替中国大陆真实无 VPN 网络验证**。因此生产 `v6/direct-routes.json` 仅保留已在大陆免 VPN 真机验证的 `pixiv` 与 `cdndm5`；其余 CF+H3 候选（`js_comick`、`js_copy_manga`、`js_hot_manga`、`js_jm`、`auto_novel`、`wenku8_library`、`xbookcn`）与 CF 非 H3 候选（`js_wnacg`、`js_hcomic`、`js_nhentai`）待大陆免 VPN 真机确认后再热更新加入。
+- `js_picacg`、`js_bilimanga`、`js_mycomic`、`js_vomic`、`js_ehentai`（AWS JP 出口 IP 被封）受登录/人机验证/IP 封禁限制；`zlibrary` 继续走独立 `ZLibraryDns` + `EndpointHealthChecker`；`mangadex` 与 `js_hitomi` 为非 CF 自有基础设施且通告 `h3`。
+
+### 验证与踩坑
+- 书源仓库：`python -B tools/build_v6.py --check` OK（既有 `js_ehentai` 版本 warning 未改动）、`runtime_v5.py --check` OK（rev 6 / 39 sources / 19691 bytes）、`unittest discover -s tests` 20/20 OK、`copymanga_novel_fixture.mjs`（21 scenarios）与 `fanqie_fixture.mjs` OK。
+- App 端：定向测试共 138 项（批跑 127 通过 / 1 skipped；`SourceTlsVerificationTest` 因 `@ConscryptMode(OFF)` 同 JVM fork 冲突单独复跑 11/11 通过），无回归；未升版本（`versionCode=316` / `versionName=1.9.13.2`）。
+- 踩坑：旧 Gradle daemon 继承了 WorkBuddy `safe-bin` PATH 导致测试执行器退出码 5，改为 `--no-daemon` + 干净 `PATH` 后恢复正常；`DirectRouteTest` 因 `org.json.JSONObject` 需使用 Robolectric runner。
+
 

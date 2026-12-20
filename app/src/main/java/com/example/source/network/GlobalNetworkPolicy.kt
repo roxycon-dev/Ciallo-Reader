@@ -64,8 +64,11 @@ object GlobalNetworkPolicy {
 
     fun isExplicitProxy(): Boolean = current.proxyMode == ProxyMode.HTTP || current.proxyMode == ProxyMode.SOCKS5
 
+    internal fun activeSystemProxy(): Proxy? = appContext?.let(::resolveSystemProxy)
+
     fun clearCaches() {
         NetworkDns.clearCaches()
+        com.example.source.js.SourceDns.clearCaches()
         ZLibraryDns.INSTANCE.clearCaches()
     }
 

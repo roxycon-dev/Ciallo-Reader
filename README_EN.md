@@ -20,6 +20,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 [1.9.13.2 release notes (316)](docs/release-1.9.13.2-2026-12-20.md) · Fixes Copy novel volumes showing a catalogue but failing to read or download, and moves direct Pixiv access to Cronet QUIC/HTTP3.
 
+> **Unreleased note (no version bump)**: Generalized Pixiv's direct transport into a shared direct-routing layer (`DirectRouteRegistry` / `DirectCronetTransport` / `DirectRouteInterceptor`) backed by a hot-updatable `v6/direct-routes.json` table (manifest rev18). TLS certificate and SNI verification remain strictly enforced, and explicit/active system proxies automatically bypass direct enhancement. See [CHANGELOG.md](CHANGELOG.md).
+
 [1.9.13.1 release notes (315)](docs/release-1.9.13.1-2026-12-20.md) · Moves the Fanqie source to a hot-updatable JS source with signed-reader full text and whole-book EPUB download, adds proxy-free Pixiv access, and fixes source-switch taps and Copy novel artwork EPUB headers.
 
 [1.9.13 release notes (314)](docs/release-1.9.13-2026-12-19.md) · Adds the built-in Pixiv source (artist/work IDs, picks, rankings, followed-artist updates, trending tags), fixes single-page placement in double-page mode, and hardens sign-in and update checks.

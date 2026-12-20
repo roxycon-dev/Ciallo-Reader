@@ -20,6 +20,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 [1.9.13.2 更新说明（316）](docs/release-1.9.13.2-2026-12-20.md)：修复拷贝轻小说有目录但正文为空、无法在线阅读与下载；Pixiv 直连改用 Cronet QUIC/HTTP3。
 
+> **开发分支说明（未升版本）**：已将 Pixiv 专用直连泛化为通用直连路由层（`DirectRouteRegistry` / `DirectCronetTransport` / `DirectRouteInterceptor`），并接入书源仓库 `v6/direct-routes.json`（manifest rev18）热更新同步；TLS 证书与 SNI 校验始终开启，显式代理与已配置系统代理时自动跳过直连增强。详见 [CHANGELOG.md](CHANGELOG.md)。
+
 [1.9.13.1 更新说明（315）](docs/release-1.9.13.1-2026-12-20.md)：番茄书源改为可热更新 JS 书源，正文走签名通道无乱码、支持整本下载；Pixiv 免代理直连；修复书源列表末尾开关与拷贝轻小说插图 EPUB。
 
 [1.9.13 更新说明（314）](docs/release-1.9.13-2026-12-19.md)：新增 Pixiv 原生书源（画师/作品 ID、推荐与榜单、关注画师更新、热门标签），修正双页单页落位，加固登录与更新校验。

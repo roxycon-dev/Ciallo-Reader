@@ -45,8 +45,8 @@ internal object SharedHttpTransport {
             .dispatcher(dispatcher)
     )
         .addInterceptor(com.example.source.sync.ManagedPublicTransfer.interceptor)
-        // Pixiv hosts prefer Cronet QUIC/HTTP3 (SNI hidden inside QUIC); all other hosts pass through.
-        .addInterceptor(com.example.source.impl.PixivCronetInterceptor)
+        // Route QUIC-enabled direct-route hosts through Cronet (SNI hidden inside QUIC); all other hosts pass through.
+        .addInterceptor(com.example.source.network.DirectRouteInterceptor)
         // Outermost application interceptor: turn low-level transport failures into
         // messages that tell the reader which network-toolbox switch to try.
         .addInterceptor { chain ->

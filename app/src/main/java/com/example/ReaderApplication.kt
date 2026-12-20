@@ -10,6 +10,6 @@ class ReaderApplication : Application() {
         super.onCreate()
         StartupDiagnostics.install(this)
         GlobalNetworkPolicy.initialize(this, NetworkSettingsStore.get(this))
-        com.example.source.impl.PixivCronet.init(this)
+        com.example.source.network.DirectCronetTransport.init(this)
     }
 }

@@ -69,6 +69,14 @@ class JsMessageHandler(
     /** 命中 JS 源代理路由的 URL 改走 OkHttp（代理在 client 的 ProxySelector 里；Cronet 不支持显式代理）。 */
     private fun useProxyRoute(url: String): Boolean = JsSourceProxy.matches(context, url)
 
+    private fun prefersDirectRouteClient(url: String): Boolean {
+        if (userImported) return false
+        val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val route = com.example.source.network.DirectRouteRegistry.match(parsed.host) ?: return false
+        return route.quicEnabled && !com.example.source.network.DirectRouteInterceptor.shouldBypass()
+    }
+
     // ---- 真实 Bitmap 图像桥：供 onImageLoad.modifyImage 等脚本做像素级重排 ----
     private val images = LinkedHashMap<Int, Bitmap>()
     private val imageKeyGen = AtomicInteger(1)
@@ -120,7 +128,7 @@ class JsMessageHandler(
 
     /** 用 Cronet（Chromium 网络栈）直接下载图片字节，用于 H@H 等 OkHttp 握手不兼容的图床。 */
     fun fetchImageBytes(url: String, headers: Map<String, String>, job: kotlinx.coroutines.Job? = null): ByteArray? {
-        if (userImported || useProxyRoute(url)) {
+        if (userImported || useProxyRoute(url) || prefersDirectRouteClient(url)) {
             return runCatching {
                 val builder = Request.Builder().url(url)
                 headers.forEach { (k, v) -> builder.header(k, v) }
@@ -494,7 +502,7 @@ class JsMessageHandler(
             }
 
             val proxied = useProxyRoute(url)
-            if (!userImported && !picacgLogin && !proxied && !AimanhuaTls.route(sourceKey, url) &&
+            if (!userImported && !picacgLogin && !proxied && !prefersDirectRouteClient(url) && !AimanhuaTls.route(sourceKey, url) &&
                 !(sourceKey == "jm" && httpMethod == "GET")) {
                 val res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes,
                     timeoutMs = if (sourceKey == "jm") 10_000 else if (httpMethod == "GET" && !bytes) 20_000 else 60_000)
