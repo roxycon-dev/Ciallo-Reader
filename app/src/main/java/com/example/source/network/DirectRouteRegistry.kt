@@ -334,23 +334,112 @@ internal object DirectRouteRegistry {
         "pixiv.net",
     )
 
+    private val VERIFIED_CF_EDGE_IPS = listOf(
+        "104.18.10.118",
+        "104.18.11.118",
+        "104.18.42.239",
+        "172.64.145.1",
+    )
+
+    private fun cfQuicRoute(id: String, hosts: List<String>): DirectRouteEntry = DirectRouteEntry(
+        id = id,
+        hosts = hosts,
+        edgeIps = VERIFIED_CF_EDGE_IPS,
+        quicHints = hosts,
+        mode = DirectRouteMode.REPLACE,
+        quicEnabled = true,
+        verifyCertificates = true,
+    )
+
     val BUILT_IN: DirectRouteTable = DirectRouteTable(
         schema = DirectRouteCodec.SCHEMA_V1,
         revision = 0,
         routes = listOf(
-            DirectRouteEntry(
-                id = "pixiv",
-                hosts = PIXIV_HOSTS,
-                edgeIps = listOf(
-                    "104.18.10.118",
-                    "104.18.11.118",
-                    "104.18.42.239",
-                    "172.64.145.1",
+            cfQuicRoute("pixiv", PIXIV_HOSTS),
+            cfQuicRoute(
+                "picacg",
+                listOf(
+                    "picaapi.picacomic.com",
+                    "manhuabika.com",
+                    "storage1.picacomic.com",
+                    "storage-b.picacomic.com",
+                    "s3.picacomic.com",
                 ),
-                quicHints = PIXIV_HOSTS,
-                mode = DirectRouteMode.REPLACE,
-                quicEnabled = true,
+            ),
+            cfQuicRoute(
+                "ehentai",
+                listOf(
+                    "e-hentai.org",
+                    "exhentai.org",
+                    "forums.e-hentai.org",
+                    "ehgt.org",
+                    "s.exhentai.org",
+                ),
+            ),
+            DirectRouteEntry(
+                id = "ehentai_api",
+                hosts = listOf("api.e-hentai.org"),
+                edgeIps = listOf("212.7.200.104", "212.7.202.51", "37.48.81.204"),
+                quicHints = emptyList(),
+                mode = DirectRouteMode.FALLBACK,
+                quicEnabled = false,
                 verifyCertificates = true,
+            ),
+            cfQuicRoute(
+                "nhentai",
+                listOf(
+                    "nhentai.net",
+                    "i3.nhentai.net",
+                    "t3.nhentai.net",
+                ),
+            ),
+            cfQuicRoute(
+                "mxs",
+                listOf(
+                    "www.mxshm.top",
+                    "www.jjmhw1.top",
+                    "www.jjmh.top",
+                    "www.jjmh.cc",
+                    "www.wzd1.cc",
+                    "www.wzdhm1.cc",
+                    "www.ikanwzd.cc",
+                    "www.jjmhw13.one",
+                ),
+            ),
+            cfQuicRoute(
+                "comick",
+                listOf(
+                    "comick.art",
+                    "cdn1.comicknew.pictures",
+                    "meo.comick.pictures",
+                ),
+            ),
+            cfQuicRoute(
+                "hcomic",
+                listOf(
+                    "h-comic.com",
+                    "h-comic.link",
+                    "api.h-comic.com",
+                ),
+            ),
+            cfQuicRoute(
+                "nineteen",
+                listOf(
+                    "www.19manhua.com",
+                    "19manhua.com",
+                    "p4p.18rouman.vip",
+                ),
+            ),
+            cfQuicRoute(
+                "mycomic",
+                listOf(
+                    "mycomic.com",
+                    "biccam.com",
+                ),
+            ),
+            cfQuicRoute(
+                "pufei",
+                listOf("www.pufeimanhua.com"),
             ),
             DirectRouteEntry(
                 id = "cdndm5",

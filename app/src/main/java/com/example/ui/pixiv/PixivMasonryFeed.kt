@@ -1,10 +1,6 @@
 package com.example.ui.pixiv
 
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,9 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -25,8 +24,10 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,13 +35,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -62,17 +63,13 @@ import com.example.source.impl.PIXIV_SOURCE_ID
 import com.example.source.impl.PixivWork
 import com.example.source.impl.pixivImageHeaders
 import com.example.source.impl.safePixivMediaUrl
+import com.example.ui.PixivArtistAvatar
 import com.example.ui.components.CatalogAnchor
 import com.example.ui.components.catalogOrigin
 import com.example.ui.components.pullOutClickable
-import com.example.ui.components.pullOutCombinedClickable
-import com.example.ui.feedback.HapticKind
-import com.example.ui.feedback.rememberAppHaptics
 import com.example.ui.theme.AppFonts
 import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.crystalRim
-import com.example.ui.wenku.rememberWenkuAccessibility
-import kotlinx.coroutines.launch
 
 internal fun pixivMasonryAspectRatio(width: Int?, height: Int?): Float =
     if (width == null || height == null || width <= 0 || height <= 0) 1f
@@ -87,7 +84,7 @@ internal fun PixivMasonryFeed(
     modifier: Modifier = Modifier,
     metadata: (SearchBook) -> PixivWork? = { null },
     state: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(14.dp),
     ranks: Map<String, Int> = emptyMap(),
     bookmarks: Map<String, Boolean> = emptyMap(),
     onBookmark: ((SearchBook, Boolean) -> Unit)? = null,
@@ -112,7 +109,7 @@ internal fun PixivMasonryFeed(
             modifier = Modifier.fillMaxSize().testTag("pixiv_masonry"),
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalItemSpacing = 10.dp,
+            verticalItemSpacing = 12.dp,
         ) {
             header?.let { content -> item(key = "pixiv_gallery_header", span = StaggeredGridItemSpan.FullLine) { content() } }
             items(entries, key = { "pixiv_item:" + it.id }) { book ->
@@ -132,7 +129,6 @@ internal fun PixivMasonryFeed(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PixivMasonryCard(
     book: SearchBook,
@@ -145,82 +141,167 @@ private fun PixivMasonryCard(
     cover: @Composable (Modifier) -> Unit,
 ) {
     val shape = PaperCrystal.Panel
-    Column(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
-        .crystalRim(shape).pullOutClickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button,
-            onClick = onOpen,
-        )) {
-        Box(Modifier.fillMaxWidth().aspectRatio(pixivMasonryAspectRatio(work?.width, work?.height))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f))) {
+    val interaction = remember { MutableInteractionSource() }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .pixivSpringPress(interaction, pressedScale = 0.968f)
+            .clip(shape)
+            .background(colors.surface.copy(alpha = 0.92f))
+            .crystalRim(shape, strength = 0.72f)
+            .pullOutClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onOpen,
+            ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(pixivMasonryAspectRatio(work?.width, work?.height))
+                .background(colors.surfaceVariant.copy(alpha = 0.50f)),
+        ) {
             cover(Modifier.fillMaxSize())
-            rank?.let {
-                PixivImagePill("#" + it, Modifier.align(Alignment.TopStart).padding(6.dp), rank = it)
+            // Soft bottom scrim so heart pill & overlays stay crisp over bright artwork.
+            if (onBookmark != null || onBookmarkOptions != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x5A16141B)))),
+                )
             }
-            Column(Modifier.align(Alignment.TopEnd).padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
+            rank?.let {
+                PixivImagePill("#$it", Modifier.align(Alignment.TopStart).padding(7.dp), rank = it)
+            }
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
                 work?.let { item ->
-                    if (item.type == "ugoira") PixivImagePill(tr("动图"))
-                    else if (item.pageCount > 1) PixivImagePill(item.pageCount.toString() + "P")
-                    if (item.isAi) PixivImagePill("AI")
-                    if (item.restricted) PixivImagePill("R-18")
+                    when {
+                        item.type == "ugoira" -> PixivImagePill(tr("动图"), icon = Icons.Rounded.PlayArrow)
+                        item.pageCount > 1 -> PixivImagePill("${item.pageCount}P", icon = Icons.Rounded.Collections)
+                    }
+                    if (item.isAi) PixivImagePill("AI", icon = Icons.Rounded.AutoAwesome)
+                    if (item.restricted) PixivImagePill("R-18", accent = Color(0xCC9E1E38))
                 }
             }
             if (onBookmark != null || onBookmarkOptions != null) {
-                val scale = remember { Animatable(1f) }
-                val scope = rememberCoroutineScope()
-                val reduce = rememberWenkuAccessibility().reduceMotion
-                val haptics = rememberAppHaptics()
                 val label = if (onBookmark == null) tr("在 Pixiv 管理收藏")
-                    else if (bookmarked) tr("取消收藏") else tr("收藏")
-                Box(
-                    Modifier.align(Alignment.BottomEnd).padding(4.dp).size(48.dp).clip(PaperCrystal.Pill)
-                        .pullOutCombinedClickable(
-                            onClickLabel = label, role = Role.Button,
-                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClick = {
-                                if (onBookmark != null) {
-                                    onBookmark(!bookmarked)
-                                    haptics.perform(HapticKind.LIGHT)
-                                    if (!reduce) scope.launch {
-                                        scale.animateTo(1.25f, tween(95))
-                                        scale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium))
-                                    }
-                                } else onBookmarkOptions?.invoke()
-                            }, onLongClick = onBookmarkOptions,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(Modifier.size(34.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-                        .clip(PaperCrystal.Pill).background(Color(0xC52B292B)).crystalRim(PaperCrystal.Pill),
-                        contentAlignment = Alignment.Center) {
-                        Icon(if (bookmarked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, label,
-                            tint = if (bookmarked) Color(0xFFFF91A4) else Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
+                else if (bookmarked) tr("取消收藏") else tr("收藏")
+                PixivHeartBurstButton(
+                    bookmarked = bookmarked,
+                    contentDescription = label,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp),
+                    containerSize = 34.dp,
+                    iconSize = 18.dp,
+                    touchTargetSize = 48.dp,
+                    darkBackdrop = true,
+                    onClick = {
+                        if (onBookmark != null) onBookmark(!bookmarked)
+                        else onBookmarkOptions?.invoke()
+                    },
+                    onLongClick = onBookmarkOptions,
+                )
             }
         }
-        Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(book.title, fontFamily = AppFonts.Serif, style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (book.author.isNotBlank() && book.author != book.title) {
-                Text(book.author, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                book.title,
+                fontFamily = AppFonts.Serif,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val showAuthor = book.author.isNotBlank() && book.author != book.title
+            val bookmarkCount = work?.bookmarks
+            if (showAuthor || bookmarkCount != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (showAuthor) {
+                        PixivArtistAvatar(book.author, work?.artistAvatar, Modifier.size(16.dp))
+                        Text(
+                            book.author,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (bookmarkCount != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = if (bookmarked) PixivHeartRose else colors.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                formatPixivCount(bookmarkCount),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun PixivImagePill(label: String, modifier: Modifier = Modifier, rank: Int? = null) {
-    val ink = when (rank) {
-        1 -> Color(0xFFFFD999)
-        2 -> Color(0xFFE7EDF6)
-        3 -> Color(0xFFF4BEA4)
-        else -> Color.White
+internal fun PixivImagePill(
+    label: String,
+    modifier: Modifier = Modifier,
+    rank: Int? = null,
+    icon: ImageVector? = null,
+    accent: Color? = null,
+) {
+    val (bg, ink) = when (rank) {
+        1 -> Color(0xDC3A2C12) to Color(0xFFFFE09E)
+        2 -> Color(0xDC242933) to Color(0xFFEDF2FA)
+        3 -> Color(0xDC3B241A) to Color(0xFFF7C6AD)
+        else -> (accent ?: Color(0xBA1E1C22)) to Color.White
     }
-    Text(label, modifier.clip(PaperCrystal.Pill).background(Color(0xC42A282C)).crystalRim(PaperCrystal.Pill)
-        .padding(horizontal = 7.dp, vertical = 3.dp),
-        color = ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    Row(
+        modifier = modifier
+            .clip(PaperCrystal.Pill)
+            .background(bg)
+            .crystalRim(PaperCrystal.Pill, strength = 0.55f)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(11.dp))
+        }
+        Text(
+            label,
+            color = ink,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
 }
 
 /** Only established Pixiv image URLs use the shared image loader; no additional transport. */
@@ -230,25 +311,35 @@ internal fun PixivGalleryThumbnail(book: SearchBook, modifier: Modifier, anchor:
 }
 
 @Composable
-internal fun PixivGalleryImage(url: String?, label: String, modifier: Modifier, anchor: CatalogAnchor? = null,
-    contentScale: ContentScale = ContentScale.Crop) {
+internal fun PixivGalleryImage(
+    url: String?,
+    label: String,
+    modifier: Modifier,
+    anchor: CatalogAnchor? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val request = remember(context, url) {
         safePixivMediaUrl(url)?.let { address ->
-            ImageRequest.Builder(context).data(address).apply {
+            ImageRequest.Builder(context).data(address).crossfade(240).apply {
                 pixivImageHeaders(address).forEach { (key, value) -> addHeader(key, value) }
             }.build()
         }
     }
     if (request != null && lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
-        AsyncImage(model = request, imageLoader = remember(context) { GenericCoverLoader.get(context) },
-            contentDescription = label, modifier = modifier, contentScale = contentScale,
+        AsyncImage(
+            model = request,
+            imageLoader = remember(context) { GenericCoverLoader.get(context) },
+            contentDescription = label,
+            modifier = modifier,
+            contentScale = contentScale,
             onSuccess = {
                 val bitmap = (it.result.drawable as? BitmapDrawable)?.bitmap?.takeUnless { image -> image.isRecycled }
                 anchor?.image = bitmap?.asImageBitmap()
-            })
+            },
+        )
     } else Box(modifier.semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Text("Pixiv", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

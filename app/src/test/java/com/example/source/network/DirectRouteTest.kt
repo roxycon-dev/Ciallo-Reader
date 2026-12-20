@@ -6,8 +6,10 @@ import okhttp3.Call
 import okhttp3.Connection
 import okhttp3.Dns
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
@@ -254,34 +256,104 @@ class DirectRouteTest {
         assertNull(DirectRouteRegistry.match("demo.example.org"))
     }
 
-    private fun fakeChain(url: String): Interceptor.Chain {
-        val req = Request.Builder().url(url).build()
-        return object : Interceptor.Chain {
-            override fun request(): Request = req
-            override fun proceed(request: Request): Response = Response.Builder()
-                .request(request)
-                .protocol(Protocol.HTTP_1_1)
-                .code(200)
-                .message("OK")
-                .body("okhttp-ok".toResponseBody())
-                .build()
-            override fun connection(): Connection? = null
-            override fun call(): Call = object : Call {
-                override fun request(): Request = req
-                override fun execute(): Response = error("unused")
-                override fun enqueue(responseCallback: okhttp3.Callback) = error("unused")
-                override fun cancel() = Unit
-                override fun isExecuted(): Boolean = false
-                override fun isCanceled(): Boolean = false
-                override fun timeout() = okio.Timeout.NONE
-                override fun clone(): Call = this
-            }
-            override fun connectTimeoutMillis(): Int = 5000
-            override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
-            override fun readTimeoutMillis(): Int = 5000
-            override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
-            override fun writeTimeoutMillis(): Int = 5000
-            override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+    @Test
+    fun builtInContainsVerifiedComicRoutesAndExcludesBrokenEdgeHosts() {
+        val expectedQuic = mapOf(
+            "picaapi.picacomic.com" to "picacg",
+            "manhuabika.com" to "picacg",
+            "s3.picacomic.com" to "picacg",
+            "e-hentai.org" to "ehentai",
+            "exhentai.org" to "ehentai",
+            "nhentai.net" to "nhentai",
+            "i3.nhentai.net" to "nhentai",
+            "t3.nhentai.net" to "nhentai",
+            "www.mxshm.top" to "mxs",
+            "www.jjmhw13.one" to "mxs",
+            "comick.art" to "comick",
+            "cdn1.comicknew.pictures" to "comick",
+            "h-comic.com" to "hcomic",
+            "api.h-comic.com" to "hcomic",
+            "www.19manhua.com" to "nineteen",
+            "p4p.18rouman.vip" to "nineteen",
+            "mycomic.com" to "mycomic",
+            "biccam.com" to "mycomic",
+            "www.pufeimanhua.com" to "pufei",
+        )
+        for ((host, id) in expectedQuic) {
+            val route = DirectRouteRegistry.match(host)
+            assertNotNull("Expected route for $host", route)
+            assertEquals(id, route!!.id)
+            assertEquals(DirectRouteMode.REPLACE, route.mode)
+            assertTrue(route.quicEnabled)
+            assertTrue(route.verifyCertificates)
         }
+        val ehApi = DirectRouteRegistry.match("api.e-hentai.org")
+        assertNotNull(ehApi)
+        assertEquals("ehentai_api", ehApi!!.id)
+        assertEquals(DirectRouteMode.FALLBACK, ehApi.mode)
+        assertFalse(ehApi.quicEnabled)
+
+        // Broken CF hosts must stay excluded.
+        assertNull(DirectRouteRegistry.match("i1.nhentai.net"))
+        assertNull(DirectRouteRegistry.match("t1.nhentai.net"))
+        assertNull(DirectRouteRegistry.match("p3p.18rouman.vip"))
     }
+
+    @Test
+    fun interceptorPreservesPostContentTypeAndRedirectFinalUrl() {
+        var capturedHeaders: List<Pair<String, String>> = emptyList()
+        val interceptor = DirectRouteInterceptor(
+            settingsProvider = { NetworkSettings(proxyMode = ProxyMode.DIRECT) },
+            systemProxyProvider = { null },
+            transportAvailable = { true },
+            executor = { _, _, _, headers, _, _ ->
+                capturedHeaders = headers
+                DirectCronetTransport.Result(
+                    status = 200,
+                    headers = listOf("Content-Type" to "application/json"),
+                    body = """{"ok":true}""".toByteArray(Charsets.UTF_8),
+                    protocol = "h3",
+                    finalUrl = "https://manhuabika.com/final",
+                )
+            },
+        )
+        val req = Request.Builder()
+            .url("https://picaapi.picacomic.com/auth/sign-in")
+            .post("""{}""".toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        val resp = interceptor.intercept(fakeChainWithRequest(req))
+        assertEquals(200, resp.code)
+        assertTrue(capturedHeaders.any { it.first.equals("Content-Type", true) && it.second.contains("application/json") })
+        assertEquals("https://manhuabika.com/final", resp.request.url.toString())
+    }
+
+    private fun fakeChainWithRequest(req: Request): Interceptor.Chain = object : Interceptor.Chain {
+        override fun request(): Request = req
+        override fun proceed(request: Request): Response = Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body("okhttp-ok".toResponseBody())
+            .build()
+        override fun connection(): Connection? = null
+        override fun call(): Call = object : Call {
+            override fun request(): Request = req
+            override fun execute(): Response = error("unused")
+            override fun enqueue(responseCallback: okhttp3.Callback) = error("unused")
+            override fun cancel() = Unit
+            override fun isExecuted(): Boolean = false
+            override fun isCanceled(): Boolean = false
+            override fun timeout() = okio.Timeout.NONE
+            override fun clone(): Call = this
+        }
+        override fun connectTimeoutMillis(): Int = 5000
+        override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+        override fun readTimeoutMillis(): Int = 5000
+        override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+        override fun writeTimeoutMillis(): Int = 5000
+        override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+    }
+
+    private fun fakeChain(url: String): Interceptor.Chain = fakeChainWithRequest(Request.Builder().url(url).build())
 }

@@ -21,6 +21,7 @@ internal data class PixivWork(
     val restricted: Boolean,
     val tags: List<PixivTag>,
     val imagePages: List<PixivImagePage>,
+    val artistAvatar: String? = null,
 ) {
     val artistId: String? get() = book.authorId
 }
@@ -36,6 +37,8 @@ internal data class PixivArtistProfile(
     val totalIllusts: Int?,
     val totalManga: Int?,
     val totalFollowers: Int?,
+    val bannerUrl: String? = null,
+    val previewCovers: List<String> = emptyList(),
 )
 
 internal data class PixivTrendingTag(val name: String, val translatedName: String?, val coverUrl: String?) {

@@ -1,6 +1,10 @@
 package com.example.ui.pixiv
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,13 +14,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,28 +52,68 @@ internal fun PixivTrendingTagsGrid(
     if (entries.isEmpty()) return
     var expanded by rememberSaveable { mutableStateOf(false) }
     val displayed = if (expanded) entries else entries.take(6)
-    Column(modifier.fillMaxWidth().testTag("pixiv_trending_tags"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        WenkuSectionHeader("01", "PIXIV / TAGS", tr("热门标签"), trailing = if (entries.size > 6) {
-            { WenkuTextButton(if (expanded) tr("收起") else tr("展开全部"), { expanded = !expanded }, compact = true) }
-        } else null)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+            .testTag("pixiv_trending_tags"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        WenkuSectionHeader(
+            "01",
+            "PIXIV / TAGS",
+            tr("热门标签"),
+            trailing = if (entries.size > 6) {
+                { WenkuTextButton(if (expanded) tr("收起") else tr("展开全部"), { expanded = !expanded }, compact = true) }
+            } else null,
+        )
         displayed.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { tag ->
                     val shape = PaperCrystal.Panel
+                    val interaction = remember { MutableInteractionSource() }
                     val secondary = tag.translatedName?.takeIf { it.isNotBlank() && it != tag.name }
-                    Box(Modifier.weight(1f).aspectRatio(1f).clip(shape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant).crystalRim(shape)
-                        .pullOutClickable(role = Role.Button, onClickLabel = tag.name) { onTag(tag) }) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .pixivSpringPress(interaction, pressedScale = 0.94f)
+                            .clip(shape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .crystalRim(shape, strength = 0.72f)
+                            .pullOutClickable(interaction, null, role = Role.Button, onClickLabel = tag.name) { onTag(tag) },
+                    ) {
                         if (!tag.coverUrl.isNullOrBlank()) {
                             PixivGalleryImage(tag.coverUrl, tag.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         }
-                        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEA211F2A))))
-                            .padding(start = 7.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
-                            Text(secondary ?: tag.name, color = Color.White, style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (secondary != null) Text(tag.name, color = Color(0xFFE4DFEB),
-                                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color(0x6616141C), Color(0xEE181620)),
+                                    ),
+                                )
+                                .padding(start = 8.dp, end = 7.dp, top = 16.dp, bottom = 7.dp),
+                        ) {
+                            Text(
+                                secondary ?: tag.name,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (secondary != null) {
+                                Text(
+                                    tag.name,
+                                    color = Color(0xFFDED9E8),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

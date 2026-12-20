@@ -194,6 +194,7 @@ internal object PixivParser {
             restricted = restricted,
             tags = tags,
             imagePages = imagePages,
+            artistAvatar = safePixivMediaUrl(illust.optJSONObject("user")?.let(::userAvatar)),
         )
     }
 
@@ -226,6 +227,19 @@ internal object PixivParser {
         val user = root.optJSONObject("user") ?: return null
         val id = user.pixivText("id")?.takeIf { PIXIV_ID_RE.matches(it) } ?: return null
         val profile = root.optJSONObject("profile")
+        val previewCovers = ArrayList<String>(3)
+        val previewIllusts = root.optJSONArray("illusts")
+        if (previewIllusts != null) {
+            for (i in 0 until previewIllusts.length()) {
+                if (previewCovers.size >= 3) break
+                val item = previewIllusts.optJSONObject(i) ?: continue
+                if (item.pixivNonNegativeInt("x_restrict") != 0) continue
+                val images = item.optJSONObject("image_urls")
+                val url = safePixivMediaUrl(images?.pixivText("square_medium"))
+                    ?: safePixivMediaUrl(images?.pixivText("medium"))
+                if (url != null) previewCovers += url
+            }
+        }
         return PixivArtistProfile(
             id = id,
             name = user.pixivText("name") ?: "${tr("画师")} $id",
@@ -235,6 +249,8 @@ internal object PixivParser {
             totalIllusts = profile?.pixivNonNegativeInt("total_illusts"),
             totalManga = profile?.pixivNonNegativeInt("total_manga"),
             totalFollowers = profile?.pixivNonNegativeInt("total_followers"),
+            bannerUrl = safePixivMediaUrl(profile?.pixivText("background_image_url")),
+            previewCovers = previewCovers,
         )
     }
 

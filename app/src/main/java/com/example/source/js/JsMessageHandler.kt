@@ -497,7 +497,7 @@ class JsMessageHandler(
 
             val publicReadBatch = sourceKey == "ikmmh" && httpMethod == "POST" &&
                 url.toHttpUrl().encodedPath == "/api/comic/read/pics"
-            if (httpMethod == "GET" && sourceKey in setOf("pufei", "bilimanga", "ikmmh", "wnacg", "nineteen", "aimanhua") || publicReadBatch) {
+            if ((httpMethod == "GET" && sourceKey in setOf("pufei", "bilimanga", "ikmmh", "wnacg", "nineteen", "aimanhua") && !prefersDirectRouteClient(url)) || publicReadBatch) {
                 return handleComicRead(url, effectiveHeaders, bytes, httpMethod, body)
             }
 
@@ -557,7 +557,7 @@ class JsMessageHandler(
                 else if (sourceKey == "jm" && httpMethod == "GET" && !bytes) client.newBuilder()
                 .connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).callTimeout(6, TimeUnit.SECONDS).build()
                 else if (sourceKey == "jm" || (httpMethod == "GET" && !bytes)) client.newBuilder().connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS).callTimeout(if (sourceKey == "jm") 12 else 18, TimeUnit.SECONDS).build() else client
+                .readTimeout(12, TimeUnit.SECONDS).callTimeout(if (sourceKey == "jm") 12 else if (prefersDirectRouteClient(url)) 24 else 18, TimeUnit.SECONDS).build() else client
             val result = transport.newCall(request).executeWithCancellation(requestJob).use {
                 if (picacgLogin && PicacgLoginTransport.isRedirectStatus(it.code)) {
                     return JSONObject().put("error", tr("登录接口返回跳转，未向跳转地址提交账号")).toString()

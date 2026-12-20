@@ -41,7 +41,7 @@ internal object DirectCronetTransport {
     private const val MAX_SLOTS = 4
     private const val MAX_REDIRECTS = 10
     private const val MAX_BODY_BYTES = 64L * 1024L * 1024L
-    private const val REQUEST_TIMEOUT_MS = 20_000L
+    private const val REQUEST_TIMEOUT_MS = 12_000L
     private const val STICKY_TTL_MS = 5 * 60_000L
     private const val SHUTDOWN_GRACE_SECONDS = 30L
 
@@ -59,6 +59,7 @@ internal object DirectCronetTransport {
         val headers: List<Pair<String, String>>,
         val body: ByteArray,
         val protocol: String,
+        val finalUrl: String = "",
     )
 
     @Volatile
@@ -322,7 +323,7 @@ internal object DirectCronetTransport {
             override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) {
                 val headersSnapshot = synchronized(responseHeaders) { responseHeaders.toList() }
                 val bytes = synchronized(output) { output.toByteArray() }
-                result.set(Result(info.httpStatusCode, headersSnapshot, bytes, negotiated))
+                result.set(Result(info.httpStatusCode, headersSnapshot, bytes, negotiated, info.url.orEmpty()))
                 latch.countDown()
             }
 
@@ -396,6 +397,12 @@ internal class DirectRouteInterceptor(
         if (route == null || !route.quicEnabled || !transportAvailable()) return chain.proceed(request)
         if (shouldBypass(settingsProvider(), systemProxyProvider())) return chain.proceed(request)
 
+        val requestHeaders = ArrayList<Pair<String, String>>(request.headers.size + 1)
+        request.headers.forEach { requestHeaders += it.first to it.second }
+        val bodyContentType = request.body?.contentType()
+        if (bodyContentType != null && requestHeaders.none { it.first.equals("Content-Type", true) }) {
+            requestHeaders += "Content-Type" to bodyContentType.toString()
+        }
         val bodyBytes = request.body?.let { body ->
             val buffer = okio.Buffer()
             body.writeTo(buffer)
@@ -406,7 +413,7 @@ internal class DirectRouteInterceptor(
                 route,
                 request.url.toString(),
                 request.method,
-                request.headers.map { it.first to it.second },
+                requestHeaders,
                 bodyBytes,
                 { chain.call().isCanceled() },
             )
@@ -422,9 +429,13 @@ internal class DirectRouteInterceptor(
                     else -> outHeaders.add(name, value)
                 }
             }
+            val finalRequest = result.finalUrl.toHttpUrlOrNull()
+                ?.takeIf { it.isHttps }
+                ?.let { request.newBuilder().url(it).build() }
+                ?: request
             val protocol = if (result.protocol.equals("http/1.1", true)) Protocol.HTTP_1_1 else Protocol.HTTP_2
             Response.Builder()
-                .request(request)
+                .request(finalRequest)
                 .protocol(protocol)
                 .code(result.status)
                 .message(result.protocol.ifBlank { "OK" })

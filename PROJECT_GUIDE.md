@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.14 / 317。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章。
+> **校准基准** 2026-12-20 · 1.9.14 / 317（含未发版改动，未升版本）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做见第 127 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -1837,21 +1837,22 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/library` | `LibraryScreen.kt` | 1039 | Pixiv 单源瀑布流、收藏弹窗、HTTPS 链接直达与本地筛选 |
 | `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1558 | 独立会话接受 Pixiv 标签且不记为主页默认源 |
 | `app/src/main/java/com/example/source/impl` | `PixivAuth.kt` | 389 | 只增加账号会话变化时的界面状态清理，认证协议不变 |
-| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 77 | 作品、画师与分页类型，现有媒体地址的严格验证 |
+| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 80 | 作品（含画师头像）、画师（含横幅与作品预览）与分页类型 |
 | `app/src/main/java/com/example/source/impl` | `PixivMuteStore.kt` | 101 | 按作品、画师和标签保存本地屏蔽规则 |
-| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1057 | 复用已有接口接入作品、画师、分页、榜单、标签、收藏、相关作品/画师、评论与动图元数据 |
+| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1073 | 复用已有接口接入作品、画师、分页、榜单、标签、收藏、相关作品/画师、评论、动图元数据、画师头像/横幅与预览图 |
 | `app/src/main/java/com/example/source/impl` | `PixivStateStore.kt` | 55 | 账号代际隔离与有界收藏、关注显示状态 |
-| `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 266 | 保留旧卡片回调并支持跳转画师主页 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 443 | 画师简介、关注选项、插画、漫画、收藏与相关画师四分页 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 629 | 高清作品、画师行、R-18 角标、收藏、相关作品、评论、动图、存图与原站回退 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 108 | 收藏状态及公开/私密与标签选择视图 |
+| `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 356 | 头像默认走 `GenericCoverLoader` 直连、弹簧动画关注胶囊与图标化关注方式弹窗 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 691 | 折叠横幅/头像、统计胶囊、固定分栏、真实收藏接入与相似画师 3 图预览条 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 1175 | 氛围画布、滚动感知毛玻璃顶栏、双击爱心绽放、悬浮底栏、画师行、可折叠简介、相关作品双列卡片与评论卡片 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 280 | 公开/私密分段切换、作品标签一键勾选与图标化取消收藏行 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivImageSaver.kt` | 200 | 原图与 Ugoira 归档严格 HTTPS 流式保存，接入 `DirectRouteInterceptor` 与完整请求头 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 255 | 自适应画幅的瀑布流、`ContentScale.Crop`、`R-18`/玻璃角标与共享封面过渡 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 346 | 自适应画幅瀑布流、底部渐变遮罩、弹簧按压、爱心绽放按钮与画师头像/收藏数脚注 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMotionPrimitives.kt` | 409 | 共享 Pixiv 弹簧按压、爱心绽放按钮/双击绽放、悬浮胶囊提示、图标化弹窗行与毛玻璃圆钮 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 172 | Pixiv 专属纸晶页面、回栈、真实收藏/相关/评论/动图动作与现有阅读/下载连接 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 104 | 已知榜单的历史日期导航 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivSearchFilters.kt` | 328 | 已加载作品的本地筛选（含 `allowRestricted`）、排序和标签提示 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivTrendingTagsGrid.kt` | 79 | 热门标签封面网格；无封面时明确使用占位 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivUgoiraPlayer.kt` | 260 | 有界帧解码和播放组件 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 193 | 毛玻璃胶囊日期切换器（`AnimatedContent` 日期过渡与「最新」胶囊） |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivSearchFilters.kt` | 459 | 紧凑 34dp 筛选胶囊（带计数）、图标化筛选面板与卡片式屏蔽管理弹窗 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivTrendingTagsGrid.kt` | 124 | 热门标签网格（`animateContentSize` 弹簧展开、按压回弹与多层渐变遮罩） |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivUgoiraPlayer.kt` | 370 | 自然画幅动图播放器、点击播放/暂停与悬浮毛玻璃进度控制胶囊 |
 | `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
@@ -6224,8 +6225,8 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 | 文件 | 行数 | 作用 |
 | --- | --- | --- |
-| `app/src/main/java/com/example/source/network/DirectRouteRegistry.kt` | 459 | 通用直连路由表模型、严格校验 Codec、内置表与原子热更新注册中心 |
-| `app/src/main/java/com/example/source/network/DirectCronetTransport.kt` | 460 | 共享 Cronet QUIC/H2 引擎池与 `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/source/network/DirectRouteRegistry.kt` | 548 | 通用直连路由表模型、严格校验 Codec、内置表（含 Pixiv 与已验证漫画源 CF 路由）与原子热更新注册中心 |
+| `app/src/main/java/com/example/source/network/DirectCronetTransport.kt` | 471 | 共享 Cronet QUIC/H2 引擎池与 `DirectRouteInterceptor`（POST `Content-Type` 透传、12s 超时与跳转 `finalUrl`） |
 | `app/src/main/java/com/example/source/network/GlobalNetworkPolicy.kt` | 77 | 新增 `activeSystemProxy()` 并在 `clearCaches()` 同步清理 `SourceDns` |
 | `app/src/main/java/com/example/source/network/PixivDns.kt` | 17 | 薄兼容外观，委托至 `DirectRouteRegistry` |
 | `app/src/main/java/com/example/source/network/NetworkDns.kt` | 93 | 接入通用 `REPLACE`/`FALLBACK` 路由与失效监听 |
@@ -6239,7 +6240,7 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 | `app/src/main/java/com/example/source/sync/UnifiedSourceRepoStore.kt` | 184 | `*.routes.json` 原子落盘、GC 保留与损坏回滚 |
 | `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRegistry.kt` | 85 | `UnifiedSourceMaterializer` 透传已校验路由表 |
 | `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRuntime.kt` | 99 | `publish` 原子激活 `DirectRouteRegistry`，无远端表时回退内置表 |
-| `app/src/test/java/com/example/source/network/DirectRouteTest.kt` | 287 | 路由匹配、安全校验、代理跳过、fallback、DNS 去重与热更新回归 |
+| `app/src/test/java/com/example/source/network/DirectRouteTest.kt` | 359 | 路由匹配（含新增漫画源与排除项）、安全校验、代理跳过、POST `Content-Type`/跳转 `finalUrl`、fallback、DNS 去重与热更新回归 |
 | `app/src/test/java/com/example/source/sync/UnifiedSourceRepoTest.kt` | 531 | 新增 `directRoutes` 同步、缓存复用、热激活与损坏回滚测试 |
 
 ### 阶段 C 逐源审计与网络基线（2026-12-20）
@@ -6267,4 +6268,20 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 定向单测：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*` 共 24 文件 / 200 项（0 失败 / 0 错误 / 1 跳过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过，合计 **211 项通过，0 失败**。
 - Release 构建：`:app:assembleRelease` 通过，APK `36023389` 字节，SHA-256 `25b3871ffd8c71203eaa0a99e2f375b7c3f076f7e631188a38012e77983a91e8`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
 - 验证边界：本机宿主未接真机实测大陆免 VPN 真实 Pixiv 账号链路；`v6/direct-routes.json` 仍仅包含已验证的 `pixiv` 与 `cdndm5`。项目总索引存在改动前旧条目缺失，本轮仅同步本轮修改文件的行数。
+
+## 127. 坏源直连移植、`js_comick` 修复与 Pixiv UI/UX/动效重做（2026-12-20，未升版本）
+
+### 已落地
+- **坏源直连移植（严格 TLS 1.3 + SNI 校验）**：实测 4 个 Pixiv 同款 Cloudflare 边缘 IP（`104.18.10.118`、`104.18.11.118`、`104.18.42.239`、`172.64.145.1`）对目标 CF 域均通过严格 CA + SNI 校验并返回有效 HTTP 响应。已在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）同步接入 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`，不含失败的 `i1`/`i2`/`i4`/`i5`）、`mxs`、`comick`、`hcomic`、`nineteen`（不含超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`。
+- **传输层修复**：`DirectCronetTransport.kt` 透传 POST `request.body.contentType()`、将单槽超时收紧至 12s、保留跳转 `finalUrl`；`JsMessageHandler.kt` 对命中 `prefersDirectRouteClient` 的源跳过无边缘映射的通用 Cronet 通道并放宽多槽 `callTimeout` 至 24s。
+- **`js_comick` 1.3.2 修复**：补齐 `X-Requested-With: XMLHttpRequest`（避免 Laravel 302 跳转至首页 HTML 报错「源站返回网页而非接口数据」），为 `< 3` 字符查询（如「雨」）改走浏览列表本地过滤，修复 `encodeURIComponent` 与 `maxPage` 计算；`venera_node_runner` 实测「雨」返回空数组不报错、「one」返回真实列表且 `maxPage=2`。
+- **Pixiv 全套 UI/UX/动效重做（PaperCrystal + Liquid Glass + 弹簧物理）**：
+  - 新增 `PixivMotionPrimitives.kt`（弹簧按压、`PixivHeartBurstButton`、双击居中爱心绽放、`PixivFloatingStatusToast` 悬浮不挤版、`PixivSheetActionRow`、`PixivFrostedCircleButton`）。
+  - `PixivModels.kt` / `PixivSource.kt` 补充 `artistAvatar`、`bannerUrl`、`previewCovers`；`PixivArtistUi.kt` 修复头像默认走 `GenericCoverLoader` 直连、升级弹簧关注胶囊与图标化公开/私密关注弹窗。
+  - 重做 `PixivMasonryFeed`、`PixivArtworkScreen`、`PixivArtistScreen`、`PixivBookmarkSheet`、`PixivSearchFilters`、`PixivRankingBar`、`PixivTrendingTagsGrid`、`PixivUgoiraPlayer`（消除 `LinearProgressIndicator` 弃用警告）。
+
+### 验证与边界
+- 书源仓库：`build_v6.py --check`（rev 19）、`runtime_v5.py --check`、20/20 unittest、`copymanga_novel_fixture.mjs`（21 scenarios）、`fanqie_fixture.mjs` 全部通过。
+- App 端：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*`、`ManagedComickSourceTest` 共 206 项通过（0 失败，1 跳过；`DiscoverW6SurfaceTest` 单独复跑通过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过；合计 **217 项通过，0 失败**。
+- `bilimanga`（`89.208.246.213`，非 Cloudflare `nginx` 403）仍受源站防爬/登录校验限制，无法通过 CF 边缘直连解决。未升版本（保持 `1.9.14 / 317`），待用户指定版本号后发布新 APK。
 
