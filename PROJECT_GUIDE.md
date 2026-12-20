@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.13.1 / 315。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> **校准基准** 2026-12-20 · 1.9.13.2 / 316。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6161,3 +6161,19 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 - 番茄 App 签名接口只对 GET query 签名，`argus` 的 body hash 要用 16 字节零点 SM3 的前 6 字节；DH 素数常量是十进制，不能按十六进制解析。
 - 旧 APK 的 `effectiveSource` 已优先统一仓库源，因此 v6 清单把 fanqie 改为 JS 后旧 1.9.11+ 也能直接拿到新实现；内置原生实现保留为未同步兜底。
+
+## 124. 拷贝轻小说正文桥接与 Pixiv QUIC 直连（2026-12-20，1.9.13.2）
+
+### 已落地
+- 修复 QuickJS 桥接丢弃 `ArrayBuffer` 参数：`JsSourceEngine` 的 `Convert` 覆盖层新增 `__cialloBytes`，在进入 Kotlin 前把 `ArrayBuffer`/其他 TypedArray 归一化为 `Int8Array`（quickjs-kt 只把 Int8Array 映射为 ByteArray）。这修复了拷贝轻小说 `Network.fetchBytes()` → `Convert.decodeResponseText()` 返回空正文、目录可见但在线阅读/下载失败的问题；书源仓库 `v6/sources/copymanga_novel` 同步升至 2.1.3，脚本自身也做 ArrayBuffer 兼容包裹，旧 APK 可纯热更新修复。
+- 新增 `PixivCronet.kt`：使用应用内嵌 Cronet 以 QUIC/HTTP3 访问 Pixiv 域名，实验选项 `HostResolverRules` 把 7 个 Pixiv 主机固定到 4 个已验证 Cloudflare 边缘地址并 `addQuicHint`，`QuicOptions` 启用 QUIC 并在失败时回退；`PixivCronetInterceptor` 注册在 `SharedHttpTransport`，只拦截 Pixiv 主机，显式代理模式仍走 OkHttp；非 Pixiv 书源行为不变。
+- 书源仓库 `v6/manifest.json` rev17（番茄 3.0.0 JS、拷贝轻小说 2.1.3）；`tools/venera_node_runner.mjs` 补上 `Convert.decodeResponseText` 以支持全源审计。
+
+### 全源实网审计（2026-12-20）
+- JS 源：`aimanhua`、`comick`、`copy_manga`、`copy_manga_multi_accounts`、`fanqie`、`goda`、`hcomic`、`hitomi`、`hot_manga`、`jm`、`manhuaren`、`manwaba`、`mxs`、`nhentai`、`nineteen`、`pufei`、`wnacg`、`xipi`、`xyuzhaiwu`、`copymanga_novel` 全部通过搜索→详情→在线阅读/插画（及 EPUB 打包）。需登录/验证的 `bilimanga`、`mycomic`、`picacg`、`vomic`、`ehentai`（IP 受限）按既有登录/验证流程处理。
+- 原生源模拟器实网：`quanben`、`ihuaben`、`sudugu`、`biquge_co`、`dingdian888`、`auto_novel`、`wenku8_library`（整本下载）、`ixdzs8`、`xbookcn`、`alicesw`、`mangadex` 搜索→详情→在线阅读/图片通过；`sfacg` 测试书含 VIP 锁定章节被拒绝（源站权限）；`pixiv` 需登录，走 Cronet/HTTP3 直连。
+
+### 验证
+- App 单元测试 57 项通过；模拟器真实 QuickJS 验证 `fanqie` 3.0.0 搜索/详情/正文、`copymanga_novel` 2.1.3 卷正文（GBK）、Cronet 对 Pixiv API/图片直连（含共享 OkHttp 拦截器）均成功；本地 UDP 监听确认 Cronet 会发出 QUIC Initial。
+- `:app:assembleRelease`（固定发布签名）构建通过；GitHub Release v1.9.13.2 发布。
+

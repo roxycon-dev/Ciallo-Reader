@@ -407,25 +407,37 @@ class JsSourceEngine(
             Comic.prototype = __cialloBaseComic.prototype;
 
             // ---- Convert（同步） ----
+            // quickjs-kt converts Int8Array/Uint8Array arguments to Kotlin ByteArray but drops
+            // ArrayBuffer arguments (they arrive as null). Normalize byte-like values first so
+            // Network.fetchBytes()'s ArrayBuffer body works with every Convert helper.
+            const __cialloBytes = (value) => {
+                try {
+                    if (value instanceof ArrayBuffer) return new Int8Array(value);
+                    if (ArrayBuffer.isView && ArrayBuffer.isView(value) && !(value instanceof Int8Array)) {
+                        return new Int8Array(value.buffer, value.byteOffset, value.byteLength);
+                    }
+                } catch (_) {}
+                return value;
+            };
             Convert.encodeUtf8 = (str) => sendMessageSync({ method: 'convert', type: 'utf8', value: str, isEncode: true });
-            Convert.decodeUtf8 = (value) => sendMessageSync({ method: 'convert', type: 'utf8', value: value, isEncode: false });
-            Convert.decodeResponseText = (value, headers) => sendMessageSync({ method: 'convert', type: 'response_text', value: value, headers: headers });
+            Convert.decodeUtf8 = (value) => sendMessageSync({ method: 'convert', type: 'utf8', value: __cialloBytes(value), isEncode: false });
+            Convert.decodeResponseText = (value, headers) => sendMessageSync({ method: 'convert', type: 'response_text', value: __cialloBytes(value), headers: headers });
             Convert.encodeGbk = (str) => sendMessageSync({ method: 'convert', type: 'gbk', value: str, isEncode: true });
-            Convert.decodeGbk = (value) => sendMessageSync({ method: 'convert', type: 'gbk', value: value, isEncode: false });
-            Convert.encodeBase64 = (value) => sendMessageSync({ method: 'convert', type: 'base64', value: value, isEncode: true });
+            Convert.decodeGbk = (value) => sendMessageSync({ method: 'convert', type: 'gbk', value: __cialloBytes(value), isEncode: false });
+            Convert.encodeBase64 = (value) => sendMessageSync({ method: 'convert', type: 'base64', value: __cialloBytes(value), isEncode: true });
             Convert.decodeBase64 = (value) => sendMessageSync({ method: 'convert', type: 'base64', value: value, isEncode: false });
-            Convert.md5 = (value) => sendMessageSync({ method: 'convert', type: 'md5', value: value, isEncode: true });
-            Convert.sha1 = (value) => sendMessageSync({ method: 'convert', type: 'sha1', value: value, isEncode: true });
-            Convert.sha256 = (value) => sendMessageSync({ method: 'convert', type: 'sha256', value: value, isEncode: true });
-            Convert.sha512 = (value) => sendMessageSync({ method: 'convert', type: 'sha512', value: value, isEncode: true });
-            Convert.hmac = (key, value, hash) => sendMessageSync({ method: 'convert', type: 'hmac', value: value, key: key, hash: hash, isEncode: true });
-            Convert.hmacString = (key, value, hash) => sendMessageSync({ method: 'convert', type: 'hmac', value: value, key: key, hash: hash, isEncode: true, isString: true });
-            Convert.decryptAesEcb = (value, key) => sendMessageSync({ method: 'convert', type: 'aes-ecb', value: value, key: key, isEncode: false });
-            Convert.decryptAesCbc = (value, key, iv) => sendMessageSync({ method: 'convert', type: 'aes-cbc', value: value, key: key, iv: iv, isEncode: false });
-            Convert.decryptAesCfb = (value, key, blockSize) => sendMessageSync({ method: 'convert', type: 'aes-cfb', value: value, key: key, blockSize: blockSize, isEncode: false });
-            Convert.decryptAesOfb = (value, key, blockSize) => sendMessageSync({ method: 'convert', type: 'aes-ofb', value: value, key: key, blockSize: blockSize, isEncode: false });
-            Convert.decryptRsa = (value, key) => sendMessageSync({ method: 'convert', type: 'rsa', value: value, key: key, isEncode: false });
-            Convert.hexEncode = (value) => sendMessageSync({ method: 'convert', type: 'hex', value: value });
+            Convert.md5 = (value) => sendMessageSync({ method: 'convert', type: 'md5', value: __cialloBytes(value), isEncode: true });
+            Convert.sha1 = (value) => sendMessageSync({ method: 'convert', type: 'sha1', value: __cialloBytes(value), isEncode: true });
+            Convert.sha256 = (value) => sendMessageSync({ method: 'convert', type: 'sha256', value: __cialloBytes(value), isEncode: true });
+            Convert.sha512 = (value) => sendMessageSync({ method: 'convert', type: 'sha512', value: __cialloBytes(value), isEncode: true });
+            Convert.hmac = (key, value, hash) => sendMessageSync({ method: 'convert', type: 'hmac', value: __cialloBytes(value), key: __cialloBytes(key), hash: hash, isEncode: true });
+            Convert.hmacString = (key, value, hash) => sendMessageSync({ method: 'convert', type: 'hmac', value: __cialloBytes(value), key: __cialloBytes(key), hash: hash, isEncode: true, isString: true });
+            Convert.decryptAesEcb = (value, key) => sendMessageSync({ method: 'convert', type: 'aes-ecb', value: __cialloBytes(value), key: __cialloBytes(key), isEncode: false });
+            Convert.decryptAesCbc = (value, key, iv) => sendMessageSync({ method: 'convert', type: 'aes-cbc', value: __cialloBytes(value), key: __cialloBytes(key), iv: __cialloBytes(iv), isEncode: false });
+            Convert.decryptAesCfb = (value, key, blockSize) => sendMessageSync({ method: 'convert', type: 'aes-cfb', value: __cialloBytes(value), key: __cialloBytes(key), blockSize: blockSize, isEncode: false });
+            Convert.decryptAesOfb = (value, key, blockSize) => sendMessageSync({ method: 'convert', type: 'aes-ofb', value: __cialloBytes(value), key: __cialloBytes(key), blockSize: blockSize, isEncode: false });
+            Convert.decryptRsa = (value, key) => sendMessageSync({ method: 'convert', type: 'rsa', value: __cialloBytes(value), key: __cialloBytes(key), isEncode: false });
+            Convert.hexEncode = (value) => sendMessageSync({ method: 'convert', type: 'hex', value: __cialloBytes(value) });
 
             // ---- Network（桥接返回 JSON 字符串，这里解析为普通对象） ----
             Network.sendRequest = async function (method, url, headers, data) {

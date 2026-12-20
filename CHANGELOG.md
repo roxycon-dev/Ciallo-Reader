@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.13.2 · 2026-12-20（316）
+
+- **修复拷贝漫画轻小说有目录但无法在线阅读/下载**：QuickJS 桥接此前会把 `ArrayBuffer` 参数丢成空值，`Convert.decodeResponseText` 得到空正文，导致每卷都报「该卷没有可读取的正文」。现在所有 `Convert` 字节接口先把 `ArrayBuffer`/视图归一化为 `Int8Array` 再传入 Kotlin；书源脚本 2.1.3 同步做了兼容包裹，旧版 APK 同步 rev17 后也能正常阅读与下载。实机 QuickJS 复测 GBK 卷正文解码正常。
+- **Pixiv 免代理直连增强（Cronet QUIC/HTTP3）**：Pixiv 域名改由 Cronet 通过已验证的 Cloudflare 边缘地址发起 HTTP/3（QUIC 内加密 TLS 握手，隐藏 SNI），仍保持证书校验与 SNI 验证；QUIC 不可用时自动回退到既有 OkHttp 边缘 DNS 路径；显式代理模式保持走代理。
+- **书源仓库全量复核**：v6 manifest rev17；JS 公开源搜索/详情/在线阅读（含插画）全部通过实网审计，登录或人机验证类源（BiliManga、MyComic、Picacg、Vomic、E-Hentai）按既有流程需用户登录/验证；12 个原生小说漫画源全部通过模拟器实网搜索→详情→在线读取流程（SF 轻小说所选测试书含 VIP 锁定章节，属于源站权限限制）。
+
 ## 1.9.13.1 · 2026-12-20（315）
 
 - **番茄书源热更新化**：番茄改为官方 v6 JS 书源（`v6/sources/fanqie`，3.0.0），搜索、详情、目录、在线正文与整本 EPUB 下载全部由书源仓库下发并在 QuickJS 内执行；以后番茄接口调整只需更新书源仓库，无需再发 APK。正文通过番茄签名阅读通道（DH 密钥交换 + AES/gzip 本地解密）获取完整明文，不再出现字体混淆乱码，也不再依赖不稳定的第三方正文网关；未同步仓库时仍保留内置原生实现兜底。
