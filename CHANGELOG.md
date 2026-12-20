@@ -5,6 +5,7 @@
 - **修复拷贝漫画轻小说有目录但无法在线阅读/下载**：QuickJS 桥接此前会把 `ArrayBuffer` 参数丢成空值，`Convert.decodeResponseText` 得到空正文，导致每卷都报「该卷没有可读取的正文」。现在所有 `Convert` 字节接口先把 `ArrayBuffer`/视图归一化为 `Int8Array` 再传入 Kotlin；书源脚本 2.1.3 同步做了兼容包裹，旧版 APK 同步 rev17 后也能正常阅读与下载。实机 QuickJS 复测 GBK 卷正文解码正常。
 - **Pixiv 免代理直连增强（Cronet QUIC/HTTP3）**：Pixiv 域名改由 Cronet 通过已验证的 Cloudflare 边缘地址发起 HTTP/3（QUIC 内加密 TLS 握手，隐藏 SNI），仍保持证书校验与 SNI 验证；QUIC 不可用时自动回退到既有 OkHttp 边缘 DNS 路径；显式代理模式保持走代理。
 - **书源仓库全量复核**：v6 manifest rev17；JS 公开源搜索/详情/在线阅读（含插画）全部通过实网审计，登录或人机验证类源（BiliManga、MyComic、Picacg、Vomic、E-Hentai）按既有流程需用户登录/验证；12 个原生小说漫画源全部通过模拟器实网搜索→详情→在线读取流程（SF 轻小说所选测试书含 VIP 锁定章节，属于源站权限限制）。
+- **修复 E-Hentai H@H 图片路由误判**：`isEhentaiHathImageUrl` 复用了会把 `//host/...` 补成 `https://` 的页面地址校验，导致无 scheme 的协议相对图片地址被误送进 H@H 专用 Cronet 缓存；现在只有显式 `https://` 且 authority 为 `hath.network` 的图片才走专用传输，其余交回常规图片加载器。
 
 ## 1.9.13.1 · 2026-12-20（315）
 

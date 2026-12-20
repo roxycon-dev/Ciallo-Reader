@@ -14,6 +14,10 @@ internal fun ehentaiHttpsPageAddress(raw: String): String? {
 
 /** H@H uses a dedicated image transport/cache; match the actual HTTPS authority. */
 internal fun isEhentaiHathImageUrl(value: String): Boolean {
+    // ehentaiHttpsPageAddress() upgrades scheme-relative "//host/..." to "https://", which
+    // is intended for page addresses only. An image URL without an explicit scheme must stay
+    // on the regular image loader so the caller resolves it against the current page scheme.
+    if (!value.trim().startsWith("https://", ignoreCase = true)) return false
     val url = ehentaiHttpsPageAddress(value)?.toHttpUrlOrNull() ?: return false
     val host = url.host.removeSuffix(".")
     return host == "hath.network" || host.endsWith(".hath.network")
