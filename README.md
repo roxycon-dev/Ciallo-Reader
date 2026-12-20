@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.14.1 更新说明（318）](docs/release-1.9.14.1-2026-12-20.md)：将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞（`v6/direct-routes.json` rev 2 / manifest rev 19），修复 `js_comick` 1.3.2 短词与网页误判；全面重做 Pixiv 全套 UI、交互与弹簧动效。
+
 [1.9.14 更新说明（317）](docs/release-1.9.14-2026-12-20.md)：通用直连路由层与热更新路由表（`v6/direct-routes.json` / manifest rev18）；Pixiv 专属瀑布流看图体验升级（关注、公开/私密多标签收藏、画师收藏与相关画师、相关作品、评论、Ugoira 归档与免代理原图保存）。
 
 [1.9.13.2 更新说明（316）](docs/release-1.9.13.2-2026-12-20.md)：修复拷贝轻小说有目录但正文为空、无法在线阅读与下载；Pixiv 直连改用 Cronet QUIC/HTTP3。

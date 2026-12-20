@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.9.14.1 release notes (318)](docs/release-1.9.14.1-2026-12-20.md) · Extends Pixiv's Cloudflare QUIC/HTTP3 direct routing to PicACG, E-Hentai, nhentai, MXS, ComicK, H-Comic, 19Manhua, MYCOMIC, and Pufei (`v6/direct-routes.json` rev 2 / manifest rev 19), fixes `js_comick` 1.3.2 search, and rebuilds the entire Pixiv UI/UX and spring motion system.
+
 [1.9.14 release notes (317)](docs/release-1.9.14-2026-12-20.md) · Generalized direct-routing layer with hot-updatable `v6/direct-routes.json` (manifest rev18), and PixEz-inspired Pixiv gallery UX upgrade (follow/unfollow, public/private tagged bookmarks, artist bookmarks & related artists, related works, comments, Ugoira archives, and direct-route original image saving).
 
 [1.9.13.2 release notes (316)](docs/release-1.9.13.2-2026-12-20.md) · Fixes Copy novel volumes showing a catalogue but failing to read or download, and moves direct Pixiv access to Cronet QUIC/HTTP3.

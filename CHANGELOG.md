@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased（未升版本，1.9.14 / 317）
+## 1.9.14.1 · 2026-12-20（318）
 
 - **坏源直连移植与 `js_comick` 修复**：在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）新增 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`）、`mxs`、`comick`、`hcomic`、`nineteen`（排除超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`，复用经过严格 TLS 1.3 + SNI 校验的 4 个 Cloudflare 边缘 IP；`DirectCronetTransport` 透传 POST `Content-Type`、保留跳转 `finalUrl` 并收紧单槽超时至 12s；`JsMessageHandler` 跳过无边缘映射的通用 Cronet 通道并放宽直连 `callTimeout` 至 24s；`js_comick` 1.3.2 补齐 `X-Requested-With: XMLHttpRequest` 并兼容 `< 3` 字符短关键词查询。
 - **Pixiv 全套 UI/UX/动效重做**：基于 PaperCrystal + Liquid Glass + 弹簧物理重做全部 8 个 Pixiv 页面/面板与 `PixivArtistUi`，新增共享动效原语 `PixivMotionPrimitives.kt`；补齐画师头像/横幅/相似画师 3 图预览、头像默认走直连加载器、双击爱心绽放、悬浮底栏、滚动感知顶栏、悬浮状态提示、公开/私密分段切换与标签一键勾选、紧凑筛选胶囊、动画日期胶囊与自然画幅动图播放器。

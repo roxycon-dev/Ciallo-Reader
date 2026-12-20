@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.14 / 317（含未发版改动，未升版本）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做见第 127 章。
+> **校准基准** 2026-12-20 · 1.9.14.1 / 318。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6269,7 +6269,7 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - Release 构建：`:app:assembleRelease` 通过，APK `36023389` 字节，SHA-256 `25b3871ffd8c71203eaa0a99e2f375b7c3f076f7e631188a38012e77983a91e8`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
 - 验证边界：本机宿主未接真机实测大陆免 VPN 真实 Pixiv 账号链路；`v6/direct-routes.json` 仍仅包含已验证的 `pixiv` 与 `cdndm5`。项目总索引存在改动前旧条目缺失，本轮仅同步本轮修改文件的行数。
 
-## 127. 坏源直连移植、`js_comick` 修复与 Pixiv UI/UX/动效重做（2026-12-20，未升版本）
+## 127. 坏源直连移植、`js_comick` 修复与 Pixiv UI/UX/动效重做（2026-12-20，1.9.14.1 / 318）
 
 ### 已落地
 - **坏源直连移植（严格 TLS 1.3 + SNI 校验）**：实测 4 个 Pixiv 同款 Cloudflare 边缘 IP（`104.18.10.118`、`104.18.11.118`、`104.18.42.239`、`172.64.145.1`）对目标 CF 域均通过严格 CA + SNI 校验并返回有效 HTTP 响应。已在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）同步接入 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`，不含失败的 `i1`/`i2`/`i4`/`i5`）、`mxs`、`comick`、`hcomic`、`nineteen`（不含超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`。
@@ -6283,5 +6283,5 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 验证与边界
 - 书源仓库：`build_v6.py --check`（rev 19）、`runtime_v5.py --check`、20/20 unittest、`copymanga_novel_fixture.mjs`（21 scenarios）、`fanqie_fixture.mjs` 全部通过。
 - App 端：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*`、`ManagedComickSourceTest` 共 206 项通过（0 失败，1 跳过；`DiscoverW6SurfaceTest` 单独复跑通过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过；合计 **217 项通过，0 失败**。
-- `bilimanga`（`89.208.246.213`，非 Cloudflare `nginx` 403）仍受源站防爬/登录校验限制，无法通过 CF 边缘直连解决。未升版本（保持 `1.9.14 / 317`），待用户指定版本号后发布新 APK。
+- `bilimanga`（`89.208.246.213`，非 Cloudflare `nginx` 403）仍受源站防爬/登录校验限制，无法通过 CF 边缘直连解决。已升至 `1.9.14.1 / 318`，Release APK `36058889` 字节，SHA-256 `ad0a1f8cde697bf5236e794681d5f8468bcbd48f17a3893e7fe63419a3e44b6e`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
 

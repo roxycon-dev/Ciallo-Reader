@@ -29,6 +29,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.9.14.1", "12-20", "将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞，修复 comick 短词与网页误判；全面重做 Pixiv UI、纸晶交互与弹簧动效"),
     ReleaseSummary("1.9.14", "12-20", "Pixiv 升级 PixEz 级瀑布流画廊、作品直达页、动图播放、独立画师主页、真实收藏/关注/评论/相关作品、原图保存到相册；通用直连路由层与 v6/direct-routes.json 热更新同步"),
     ReleaseSummary("1.9.13.2", "12-20", "修复拷贝轻小说有目录但正文为空、无法在线阅读与下载；Pixiv 直连改用 Cronet QUIC/HTTP3"),
     ReleaseSummary("1.9.13.1", "12-20", "番茄书源改为可热更新 JS 书源，正文走签名通道无乱码；Pixiv 免代理直连"),
