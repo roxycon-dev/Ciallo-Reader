@@ -208,9 +208,28 @@ class ReadingPlateExportTest {
         }
         assertTrue(allowed)
         assertTrue(png.name.startsWith("Ciallo-plate-") && png.extension == "png")
-        if (File.separatorChar == '/') return ReadingPlateLease.imageUri(app, png)
+        if (File.separatorChar == '/') {
+            // Robolectric gives each test a new cache directory; AndroidX caches the
+            // canonical root by authority. Attach the actual provider to this sandbox.
+            androidx.core.content.FileProvider().attachInfo(app, provider)
+            return ReadingPlateLease.imageUri(app, png)
+        }
         return Uri.Builder().scheme("content").authority(authority).appendPath("share_temp")
             .appendPath(png.name).build()
+    }
+
+    @Test fun providerStrategyUsesThisSandboxCacheRoot() {
+        val app = context.applicationContext
+        val png = File(app.cacheDir, "share_temp/Ciallo-plate-probe.png").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        try {
+            val uri = platformUri(app, png)
+            assertEquals(listOf("share_temp", png.name), uri.pathSegments)
+        } finally {
+            png.delete()
+        }
     }
 
     @Test fun selectPreviewAndRevokeWithoutLaunchingAnyExternalActivity() {

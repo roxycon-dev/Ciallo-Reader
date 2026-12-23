@@ -93,6 +93,7 @@ class AliceSwSource internal constructor(
     )
 
     private val hasCustomClient: Boolean = client != null
+    private val appContext: Context = context.applicationContext
 
     private val http: OkHttpClient = client ?: SharedHttpTransport.builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -106,8 +107,14 @@ class AliceSwSource internal constructor(
     }
 
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
-    private val managedPublicMetadata by lazy { AliceSwManagedPublicMetadata(client) }
-    private val managedPublicHeat by lazy { AliceSwManagedPublicHeat(client) }
+    private suspend fun managedPublicHost(): String {
+        endpoints.currentBase()?.let { base ->
+            runCatching { base.toHttpUrl().host }.getOrNull()?.let { return it }
+        }
+        return com.example.library.AliceSwNodeManager.getSelectedHost(appContext)
+    }
+    private val managedPublicMetadata by lazy { AliceSwManagedPublicMetadata(client) { managedPublicHost() } }
+    private val managedPublicHeat by lazy { AliceSwManagedPublicHeat(client) { managedPublicHost() } }
     private val catalogMutex = Mutex()
 
     private data class CatalogCache(val base: String, val rules: ManagedNativeNovel?, val catalog: DiscoverCatalog)
@@ -251,7 +258,7 @@ class AliceSwSource internal constructor(
     private fun allowMirrorFailover(): Boolean {
         if (!hasCustomClient) return true
         val host = endpoints.currentBase()?.let { runCatching { it.toHttpUrl().host }.getOrNull() }
-        return host == null || host in AliceSwEndpoints.PRESET_HOSTS
+        return host == null || com.example.library.AliceSwNodeManager.isKnownHost(appContext, host)
     }
 
     /** Ordinary public request only. It never accesses or reuse the App's account store. */
@@ -633,7 +640,7 @@ class AliceSwSource internal constructor(
         if (isLoggedIn()) AuthenticationState.Authenticated else AuthenticationState.NotRequired
 
     override suspend fun getRegistrationUrl(): String =
-        (endpoints.currentBase() ?: "https://alicesw1.homes") + "/register"
+        (endpoints.currentBase() ?: "https://${AliceSwEndpoints.configuredHosts().firstOrNull() ?: "www.alicesw.homes"}") + "/register"
 
     private suspend fun verifyAccessToken(base: String, accessToken: String): Boolean {
         val req = Request.Builder()

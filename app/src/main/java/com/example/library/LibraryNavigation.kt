@@ -18,6 +18,7 @@ internal const val LIBRARY_SESSION_ARGUMENT = "librarySession"
 internal const val LIBRARY_SEARCH_ROUTE = "library_search/{$LIBRARY_SESSION_ARGUMENT}"
 private const val SEARCH_KEYWORD = "detailSearchKeyword"
 private const val SEARCH_TEXT_MODE = "detailSearchTextMode"
+private const val PIXIV_TAG_SEARCH = "pixivTagSearch"
 
 internal fun librarySessionArguments() = listOf(
     navArgument(LIBRARY_SESSION_ARGUMENT) {
@@ -42,6 +43,14 @@ internal fun NavController.openDetailSearch(keyword: String, textMode: Boolean) 
     }
 }
 
+/** Search a tag from an artwork without altering the user's home-source choice. */
+internal fun NavController.openPixivTagSearch(tag: String) {
+    val query = tag.trim().removePrefix("#").trim().take(128)
+    if (query.isEmpty()) return
+    navigate("library_search/${UUID.randomUUID()}")
+    currentBackStackEntry?.savedStateHandle?.set(PIXIV_TAG_SEARCH, query)
+}
+
 internal fun librarySearchViewModel(
     entry: NavBackStackEntry,
     sharedLibrary: LibraryViewModel,
@@ -49,7 +58,9 @@ internal fun librarySearchViewModel(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass.isAssignableFrom(LibraryViewModel::class.java))
         val model = LibraryViewModel(sharedLibrary).apply {
-            requestAggregateSearch(
+            val pixivTag = entry.savedStateHandle.get<String>(PIXIV_TAG_SEARCH)
+            if (pixivTag != null) requestPixivTagSearch(pixivTag)
+            else requestAggregateSearch(
                 entry.savedStateHandle.get<String>(SEARCH_KEYWORD).orEmpty(),
                 entry.savedStateHandle.get<Boolean>(SEARCH_TEXT_MODE) ?: false,
             )

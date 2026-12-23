@@ -190,7 +190,7 @@ class ManagedAliceHeatBatchFTest {
         OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val url = request.url
-            assertTrue(url.isHttps && url.host == "alicesw4.homes" && url.port == 443)
+            assertTrue(url.isHttps && url.host == "www.alicesw.homes" && url.port == 443)
             assertEquals("GET", request.method)
             assertEquals("/search", url.encodedPath)
             assertNull(request.header("Cookie"))
@@ -251,7 +251,7 @@ class ManagedAliceHeatBatchFTest {
     }
 
     private companion object {
-        const val HOME = "https://alicesw4.homes"
+        const val HOME = "https://www.alicesw.homes"
         val expectedDigests = mapOf(
             81 to "5ecfcb59a9ac0e4ef4019fa33e4e36da613c5e872cbf56767be8d7b69bfb2a8d",
             82 to "8bde636e1efe915a8213d607b58d431883aa2006ef4c95044fde8d62c00312cd",

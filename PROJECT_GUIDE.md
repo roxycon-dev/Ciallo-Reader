@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.13.1 / 315。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章。
+> **校准基准** 2026-12-23 · 1.9.15 / 320。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -1824,6 +1824,38 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/shelf` | `CategorySheetParts.kt` | 182 | 分类弹窗样式、行内编辑和减少动效轨道。 |
 | `app/src/test/java/com/example/ui/shelf` | `WorkDropMotionTest.kt` | 273 | Home 与 Room 手动排序触控：逐帧检查让位、快速松手与回弹。 |
 | `app/src/test/java/com/example/ui/shelf` | `CategoryRemovalEntryTest.kt` | 185 | 书架与收藏实际工作台：局部移出、全局删除隔离和取消。 |
+
+### 4.42 Pixiv 专属看图体验
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example` | `MainActivity.kt` | 2220 | 仅 Pixiv 作品和画师点击进入专属路由；其他来源保留原入口 |
+| `app/src/main/java/com/example/discover` | `DiscoverCards.kt` | 484 | Pixiv 发现卡分页操作及独立浏览入口 |
+| `app/src/main/java/com/example/discover` | `DiscoverScreen.kt` | 950 | Pixiv 发现瀑布流、历史榜单日期与原站跳转 |
+| `app/src/main/java/com/example/i18n` | `Strings.kt` | 3763 | 新增 Pixiv 的中英文说明 |
+| `app/src/main/java/com/example/library` | `LibraryNavigation.kt` | 159 | 作品标签进入独立的 Pixiv 单源搜索会话 |
+| `app/src/main/java/com/example/library` | `LibraryScreen.kt` | 1039 | Pixiv 单源瀑布流、收藏弹窗、HTTPS 链接直达与本地筛选 |
+| `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1558 | 独立会话接受 Pixiv 标签且不记为主页默认源 |
+| `app/src/main/java/com/example/source/impl` | `PixivAuth.kt` | 389 | 只增加账号会话变化时的界面状态清理，认证协议不变 |
+| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 80 | 作品（含画师头像）、画师（含横幅与作品预览）与分页类型 |
+| `app/src/main/java/com/example/source/impl` | `PixivMuteStore.kt` | 101 | 按作品、画师和标签保存本地屏蔽规则 |
+| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1073 | 复用已有接口接入作品、画师、分页、榜单、标签、收藏、相关作品/画师、评论、动图元数据、画师头像/横幅与预览图 |
+| `app/src/main/java/com/example/source/impl` | `PixivStateStore.kt` | 55 | 账号代际隔离与有界收藏、关注显示状态 |
+| `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 356 | 头像默认走 `GenericCoverLoader` 直连、弹簧动画关注胶囊与图标化关注方式弹窗 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 691 | 折叠横幅/头像、统计胶囊、固定分栏、真实收藏接入与相似画师 3 图预览条 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 1175 | 氛围画布、滚动感知毛玻璃顶栏、双击爱心绽放、悬浮底栏、画师行、可折叠简介、相关作品双列卡片与评论卡片 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 280 | 公开/私密分段切换、作品标签一键勾选与图标化取消收藏行 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivImageSaver.kt` | 200 | 原图与 Ugoira 归档严格 HTTPS 流式保存，接入 `DirectRouteInterceptor` 与完整请求头 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 346 | 自适应画幅瀑布流、底部渐变遮罩、弹簧按压、爱心绽放按钮与画师头像/收藏数脚注 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMotionPrimitives.kt` | 409 | 共享 Pixiv 弹簧按压、爱心绽放按钮/双击绽放、悬浮胶囊提示、图标化弹窗行与毛玻璃圆钮 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 172 | Pixiv 专属纸晶页面、回栈、真实收藏/相关/评论/动图动作与现有阅读/下载连接 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 193 | 毛玻璃胶囊日期切换器（`AnimatedContent` 日期过渡与「最新」胶囊） |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivSearchFilters.kt` | 459 | 紧凑 34dp 筛选胶囊（带计数）、图标化筛选面板与卡片式屏蔽管理弹窗 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivTrendingTagsGrid.kt` | 124 | 热门标签网格（`animateContentSize` 弹簧展开、按压回弹与多层渐变遮罩） |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivUgoiraPlayer.kt` | 370 | 自然画幅动图播放器、点击播放/暂停与悬浮毛玻璃进度控制胶囊 |
+| `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
 
 ## 5. 关键算法清单汇总
 
@@ -6161,3 +6193,118 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 踩到的坑
 - 番茄 App 签名接口只对 GET query 签名，`argus` 的 body hash 要用 16 字节零点 SM3 的前 6 字节；DH 素数常量是十进制，不能按十六进制解析。
 - 旧 APK 的 `effectiveSource` 已优先统一仓库源，因此 v6 清单把 fanqie 改为 JS 后旧 1.9.11+ 也能直接拿到新实现；内置原生实现保留为未同步兜底。
+
+## 124. 拷贝轻小说正文桥接与 Pixiv QUIC 直连（2026-12-20，1.9.13.2）
+
+### 已落地
+- 修复 QuickJS 桥接丢弃 `ArrayBuffer` 参数：`JsSourceEngine` 的 `Convert` 覆盖层新增 `__cialloBytes`，在进入 Kotlin 前把 `ArrayBuffer`/其他 TypedArray 归一化为 `Int8Array`（quickjs-kt 只把 Int8Array 映射为 ByteArray）。这修复了拷贝轻小说 `Network.fetchBytes()` → `Convert.decodeResponseText()` 返回空正文、目录可见但在线阅读/下载失败的问题；书源仓库 `v6/sources/copymanga_novel` 同步升至 2.1.3，脚本自身也做 ArrayBuffer 兼容包裹，旧 APK 可纯热更新修复。
+- 新增 `PixivCronet.kt`：使用应用内嵌 Cronet 以 QUIC/HTTP3 访问 Pixiv 域名，实验选项 `HostResolverRules` 把 7 个 Pixiv 主机固定到 4 个已验证 Cloudflare 边缘地址并 `addQuicHint`，`QuicOptions` 启用 QUIC 并在失败时回退；`PixivCronetInterceptor` 注册在 `SharedHttpTransport`，只拦截 Pixiv 主机，显式代理模式仍走 OkHttp；非 Pixiv 书源行为不变。
+- 书源仓库 `v6/manifest.json` rev17（番茄 3.0.0 JS、拷贝轻小说 2.1.3）；`tools/venera_node_runner.mjs` 补上 `Convert.decodeResponseText` 以支持全源审计。
+- 修复 `EhentaiImageRouting.kt` 的预存误判：`isEhentaiHathImageUrl` 原先复用 `ehentaiHttpsPageAddress`（会把 `//host/...` 补成 `https://`），无 scheme 的协议相对图片地址会被误送进 H@H 专用 Cronet 缓存。现在图片路由先要求显式 `https://` 前缀，再校验 host 为 `hath.network` 或其子域；页面地址函数保持不变（`chapterPageUrl` 仍需支持 `//` 形式）。`EhentaiImageRoutingTest` 两个用例因此全部通过。
+
+### 全源实网审计（2026-12-20）
+- JS 源：`aimanhua`、`comick`、`copy_manga`、`copy_manga_multi_accounts`、`fanqie`、`goda`、`hcomic`、`hitomi`、`hot_manga`、`jm`、`manhuaren`、`manwaba`、`mxs`、`nhentai`、`nineteen`、`pufei`、`wnacg`、`xipi`、`xyuzhaiwu`、`copymanga_novel` 全部通过搜索→详情→在线阅读/插画（及 EPUB 打包）。需登录/验证的 `bilimanga`、`mycomic`、`picacg`、`vomic`、`ehentai`（IP 受限）按既有登录/验证流程处理。
+- 原生源模拟器实网：`quanben`、`ihuaben`、`sudugu`、`biquge_co`、`dingdian888`、`auto_novel`、`wenku8_library`（整本下载）、`ixdzs8`、`xbookcn`、`alicesw`、`mangadex` 搜索→详情→在线阅读/图片通过；`sfacg` 测试书含 VIP 锁定章节被拒绝（源站权限）；`pixiv` 需登录，走 Cronet/HTTP3 直连。
+
+### 验证
+- App 定向单元测试先跑 57 项通过；扩大到 `com.example.source.js.*` 后共 131 项（1 skipped），发现并修复上述 E-Hentai 路由误判后全部通过；模拟器真实 QuickJS 验证 `fanqie` 3.0.0 搜索/详情/正文、`copymanga_novel` 2.1.3 卷正文（GBK）、Cronet 对 Pixiv API/图片直连（含共享 OkHttp 拦截器）均成功；本地 UDP 监听确认 Cronet 会发出 QUIC Initial。
+- `:app:assembleRelease`（固定发布签名）构建通过；GitHub Release v1.9.13.2 发布。
+
+## 125. 通用直连路由层与热更新路由表（2026-12-20，未升版本）
+
+### 已落地
+- **通用直连路由表 `DirectRouteRegistry.kt`**：替代 `PixivDns` / `PixivCronet` 硬编码，支持精确域名与 `*.domain` 最长后缀通配匹配、`replace`/`fallback` 双模式；严格校验 JSON schema（`ciallo-direct-routes/v1`）、体积上限（256 KiB）、`revision >= 1`、安全 `id`、域名格式与公共 IP 字面量（纯数值解析，拒绝回环/私网/CGNAT/链路本地/未指定/组播/ULA/IPv4-mapped 私网地址），强制 `verifyCertificates == true`。内置默认表 `BUILT_IN`（rev 0）包含 `pixiv`（7 hosts + 4 Cloudflare edge IPs，`replace` + `quicEnabled=true`）与 `cdndm5`（`cdndm5.com`、`*.cdndm5.com` + `222.200.254.75`，`fallback` + `quicEnabled=false`）。支持版本单调的 `installRemote` 与缓存失效监听。
+- **通用 Cronet 直连传输 `DirectCronetTransport.kt`**：按边缘槽位（最多 4 槽）共享构建 `ExperimentalCronetEngine` 池，通过 `HostResolverRules` 把所有 `quicEnabled` 路由映射到各自边缘 IP，保留 SNI 与 TLS 证书校验；新增粘性边缘记忆（5 分钟 TTL）、跳转次数上限（10）、`SourceNetworkPolicy` SSRF 校验、非 HTTPS 携带凭据拒绝、跨路由敏感鉴权跳转回退 OkHttp、64 MiB 响应体上限与取消轮询。引擎池失效后延迟 30s 异步 `shutdown()`，避免中断在途请求。
+- **代理模式语义修正**：`DirectRouteInterceptor.shouldBypass()` 明确区分四种模式——`ProxyMode.HTTP` / `SOCKS5` 强制跳过，`ProxyMode.SYSTEM` 仅在检测到活跃系统代理时跳过，`ProxyMode.DIRECT` 与无系统代理的默认 `SYSTEM` 模式启用直连增强（避免在默认 `SYSTEM` 设置下误关 Pixiv 直连）。
+- **DNS 与桥接接线**：`NetworkDns.kt` 与 `SourceDns.kt` 统一读取 `DirectRouteRegistry`（显式代理跳过；`SourceDns` 顺带修复 `ByteArray ==` 去重 bug 为 `contentEquals`）；`PixivDns.kt` 与 `PixivCronet.kt` 保留为薄兼容外观；`SharedHttpTransport.builder()` 在同一拦截器槽位替换为 `DirectRouteInterceptor`（不改变其他拦截器顺序）；`ReaderApplication.kt` 改为初始化 `DirectCronetTransport`；`JsMessageHandler.kt` 新增 `prefersDirectRouteClient()` 让命中 `quicEnabled` 路由的 HTTPS 请求直走共享 OkHttp 拦截链，非目标 host 完全不变。
+- **书源仓库 `v6/direct-routes.json` 热更新同步**：
+  - 书源仓库（`D:/Ciallo-Feedback-Rules-20261219`）新增 `v6/direct-routes.json`（rev 1，LF，`sha256=6fc715466cffcc4fee585744f32f2360b4ae5328e7c835248e3b950a038e1cc8`，1015 字节），仅写入大陆免 VPN 已实测的 `pixiv` 与 `cdndm5`；`tools/build_v6.py` 新增完整结构/IP/TLS/版本单调校验并在 `v6/manifest.json`（`--bump` 至 rev 18）生成 `directRoutes` 引用。
+  - App 端 `UnifiedSourceRepoModels.kt` / `UnifiedSourceRepoFetcher.kt` / `UnifiedSourceRepoStore.kt` / `UnifiedSourceRepoRegistry.kt` / `UnifiedSourceRepoRuntime.kt` 同步拉取、缓存（`blobs/<sha256>.routes.json`）、SHA-256 校验、防降级、原子切换与损坏回滚，并在 `publish` 时原子激活 `DirectRouteRegistry`（缺失时 `resetToBuiltIn()`，绝不退化为空表）。
+
+### 新增 / 变更文件索引
+
+| 文件 | 行数 | 作用 |
+| --- | --- | --- |
+| `app/src/main/java/com/example/source/network/DirectRouteRegistry.kt` | 548 | 通用直连路由表模型、严格校验 Codec、内置表（含 Pixiv 与已验证漫画源 CF 路由）与原子热更新注册中心 |
+| `app/src/main/java/com/example/source/network/DirectCronetTransport.kt` | 471 | 共享 Cronet QUIC/H2 引擎池与 `DirectRouteInterceptor`（POST `Content-Type` 透传、12s 超时与跳转 `finalUrl`） |
+| `app/src/main/java/com/example/source/network/GlobalNetworkPolicy.kt` | 77 | 新增 `activeSystemProxy()` 并在 `clearCaches()` 同步清理 `SourceDns` |
+| `app/src/main/java/com/example/source/network/PixivDns.kt` | 17 | 薄兼容外观，委托至 `DirectRouteRegistry` |
+| `app/src/main/java/com/example/source/network/NetworkDns.kt` | 93 | 接入通用 `REPLACE`/`FALLBACK` 路由与失效监听 |
+| `app/src/main/java/com/example/source/js/SourceDns.kt` | 71 | 移除重复硬编码，接入 `DirectRouteRegistry` 并修复 `contentEquals` 去重 |
+| `app/src/main/java/com/example/source/impl/PixivCronet.kt` | 32 | 薄兼容外观，委托至 `DirectCronetTransport` / `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/source/NetworkCalls.kt` | 100 | `SharedHttpTransport` 同槽位替换为 `DirectRouteInterceptor` |
+| `app/src/main/java/com/example/ReaderApplication.kt` | 15 | 启动初始化切换为 `DirectCronetTransport.init(this)` |
+| `app/src/main/java/com/example/source/js/JsMessageHandler.kt` | 1073 | 命中 `quicEnabled` 路由时直走共享 OkHttp 拦截链，其余源行为不变 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoModels.kt` | 202 | 解析与校验 `directRoutes` 清单引用及路由表载荷 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoFetcher.kt` | 218 | 多镜像拉取与缓存复用 `direct-routes.json`，拒绝版本降级 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoStore.kt` | 184 | `*.routes.json` 原子落盘、GC 保留与损坏回滚 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRegistry.kt` | 85 | `UnifiedSourceMaterializer` 透传已校验路由表 |
+| `app/src/main/java/com/example/source/sync/UnifiedSourceRepoRuntime.kt` | 99 | `publish` 原子激活 `DirectRouteRegistry`，无远端表时回退内置表 |
+| `app/src/test/java/com/example/source/network/DirectRouteTest.kt` | 359 | 路由匹配（含新增漫画源与排除项）、安全校验、代理跳过、POST `Content-Type`/跳转 `finalUrl`、fallback、DNS 去重与热更新回归 |
+| `app/src/test/java/com/example/source/sync/UnifiedSourceRepoTest.kt` | 531 | 新增 `directRoutes` 同步、缓存复用、热激活与损坏回滚测试 |
+
+### 阶段 C 逐源审计与网络基线（2026-12-20）
+- **网络基线**：当前宿主启用 `singbox_tun`（出口 `16.208.103.228`，日本大阪 `AS16509 Amazon.com, Inc.`），Windows 系统代理 `127.0.0.1:10808`；模拟器 `http_proxy` 为 `null`（镜像无 `curl`）。所有探测均关闭 HTTP 代理环境变量与 WinINET（`curl.exe --noproxy "*"`、Python `ProxyHandler({})`、`NODE_USE_ENV_PROXY=0`）。
+- **结论边界**：宿主探测只证明域名解析、自身边缘 IP 的 TLS 证书/SNI 校验、`Alt-Svc: h3` 通告与无 HTTP 代理 E2E 链路可用，**不能代替中国大陆真实无 VPN 网络验证**。因此生产 `v6/direct-routes.json` 仅保留已在大陆免 VPN 真机验证的 `pixiv` 与 `cdndm5`；其余 CF+H3 候选（`js_comick`、`js_copy_manga`、`js_hot_manga`、`js_jm`、`auto_novel`、`wenku8_library`、`xbookcn`）与 CF 非 H3 候选（`js_wnacg`、`js_hcomic`、`js_nhentai`）待大陆免 VPN 真机确认后再热更新加入。
+- `js_picacg`、`js_bilimanga`、`js_mycomic`、`js_vomic`、`js_ehentai`（AWS JP 出口 IP 被封）受登录/人机验证/IP 封禁限制；`zlibrary` 继续走独立 `ZLibraryDns` + `EndpointHealthChecker`；`mangadex` 与 `js_hitomi` 为非 CF 自有基础设施且通告 `h3`。
+
+### 验证与踩坑
+- 书源仓库：`python -B tools/build_v6.py --check` OK（既有 `js_ehentai` 版本 warning 未改动）、`runtime_v5.py --check` OK（rev 6 / 39 sources / 19691 bytes）、`unittest discover -s tests` 20/20 OK、`copymanga_novel_fixture.mjs`（21 scenarios）与 `fanqie_fixture.mjs` OK。
+- App 端：定向测试共 138 项（批跑 127 通过 / 1 skipped；`SourceTlsVerificationTest` 因 `@ConscryptMode(OFF)` 同 JVM fork 冲突单独复跑 11/11 通过），无回归；未升版本（`versionCode=316` / `versionName=1.9.13.2`）。
+- 踩坑：旧 Gradle daemon 继承了 WorkBuddy `safe-bin` PATH 导致测试执行器退出码 5，改为 `--no-daemon` + 干净 `PATH` 后恢复正常；`DirectRouteTest` 因 `org.json.JSONObject` 需使用 Robolectric runner。
+
+## 126. Pixiv 专属看图体验升级与 1.9.14 发布（2026-12-20，1.9.14 / 317）
+
+### 已落地
+- 发现和书库的 Pixiv 结果以作品宽高比自适应瀑布流排布，作品与画师分别进专属纸晶页面；保持非 Pixiv 路由和书库默认源不变。
+- 验收修复并接通完整交互：
+  - `PixivSource.kt`：修正 `PixivApi.setFollow` 取消关注时误返回 `true` 的缺陷；新增 `postFormPairs`（支持重复 `tags[]`）、`setBookmark`/`removeBookmark`、`artistBookmarks`、`relatedArtists`、`relatedArtworks`、`comments`、`ugoiraMetadata` 及公开/私密收藏发现栏目（`px:bookmarks:public` / `px:bookmarks:private`）。缺失 `x_restrict` 时仍 fail-closed 隐藏；明确 `x_restrict in 1..2` 时按纯净模式（`!splashPureMode`）放行查看并显示 `R-18` 角标。
+  - `PixivImageSaver.kt`：为 `PixivOriginalTransport` 接回 `DirectRouteInterceptor` 并传入完整 `pixivImageHeaders`（`Referer` + `User-Agent`）；新增 `openAuthorizedPixivArchive`（32 MiB 上限）支持 Ugoira 归档流式读取。
+  - `PixivNavigation.kt` / `PixivArtworkScreen.kt` / `PixivArtistScreen.kt` / `PixivMasonryFeed.kt` / `DiscoverScreen.kt` / `LibraryScreen.kt`：接线真实收藏/相关/评论/动图动作、画师四分页（插画/漫画/收藏/相关画师）、顶栏 `.statusBarsPadding()`、`ContentScale.Crop` 与 `PixivBookmarkSheet`。
+  - `app/build.gradle.kts` 升至 `1.9.14 / 317`，`ReleaseHistoryDialog.kt` 补齐 `1.9.14` / `1.9.13.2` / `1.9.13.1` 历史条目；`PixivSourceTest.kt` 同步更新推荐栏目期望值。
+
+### 验证与踩坑
+- **测试根因修复**：`PixivUiSmokeTest > galleryShowsOnlyPixivAndCardClickReturnsTheExactWork` 在 Robolectric Legacy 图形模式下，`SquircleShape`（`Outline.Generic(Path)`）的裁剪命中会丢弃 `performClick()` 触摸事件（语义 `OnClick` 仍正常）；切换为与 `DownloadCenterButtonTest` / `AdultSourceDefaultsTest` 一致的 `@GraphicsMode(GraphicsMode.Mode.NATIVE)` + `@Config(sdk = [34])` 后 2/2 通过。
+- 定向单测：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*` 共 24 文件 / 200 项（0 失败 / 0 错误 / 1 跳过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过，合计 **211 项通过，0 失败**。
+- Release 构建：`:app:assembleRelease` 通过，APK `36023389` 字节，SHA-256 `25b3871ffd8c71203eaa0a99e2f375b7c3f076f7e631188a38012e77983a91e8`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
+- 验证边界：本机宿主未接真机实测大陆免 VPN 真实 Pixiv 账号链路；`v6/direct-routes.json` 仍仅包含已验证的 `pixiv` 与 `cdndm5`。项目总索引存在改动前旧条目缺失，本轮仅同步本轮修改文件的行数。
+
+## 127. 坏源直连移植、`js_comick` 修复与 Pixiv UI/UX/动效重做（2026-12-20，1.9.14.1 / 318）
+
+### 已落地
+- **坏源直连移植（严格 TLS 1.3 + SNI 校验）**：实测 4 个 Pixiv 同款 Cloudflare 边缘 IP（`104.18.10.118`、`104.18.11.118`、`104.18.42.239`、`172.64.145.1`）对目标 CF 域均通过严格 CA + SNI 校验并返回有效 HTTP 响应。已在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）同步接入 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`，不含失败的 `i1`/`i2`/`i4`/`i5`）、`mxs`、`comick`、`hcomic`、`nineteen`（不含超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`。
+- **传输层修复**：`DirectCronetTransport.kt` 透传 POST `request.body.contentType()`、将单槽超时收紧至 12s、保留跳转 `finalUrl`；`JsMessageHandler.kt` 对命中 `prefersDirectRouteClient` 的源跳过无边缘映射的通用 Cronet 通道并放宽多槽 `callTimeout` 至 24s。
+- **`js_comick` 1.3.2 修复**：补齐 `X-Requested-With: XMLHttpRequest`（避免 Laravel 302 跳转至首页 HTML 报错「源站返回网页而非接口数据」），为 `< 3` 字符查询（如「雨」）改走浏览列表本地过滤，修复 `encodeURIComponent` 与 `maxPage` 计算；`venera_node_runner` 实测「雨」返回空数组不报错、「one」返回真实列表且 `maxPage=2`。
+- **Pixiv 全套 UI/UX/动效重做（PaperCrystal + Liquid Glass + 弹簧物理）**：
+  - 新增 `PixivMotionPrimitives.kt`（弹簧按压、`PixivHeartBurstButton`、双击居中爱心绽放、`PixivFloatingStatusToast` 悬浮不挤版、`PixivSheetActionRow`、`PixivFrostedCircleButton`）。
+  - `PixivModels.kt` / `PixivSource.kt` 补充 `artistAvatar`、`bannerUrl`、`previewCovers`；`PixivArtistUi.kt` 修复头像默认走 `GenericCoverLoader` 直连、升级弹簧关注胶囊与图标化公开/私密关注弹窗。
+  - 重做 `PixivMasonryFeed`、`PixivArtworkScreen`、`PixivArtistScreen`、`PixivBookmarkSheet`、`PixivSearchFilters`、`PixivRankingBar`、`PixivTrendingTagsGrid`、`PixivUgoiraPlayer`（消除 `LinearProgressIndicator` 弃用警告）。
+
+### 验证与边界
+- 书源仓库：`build_v6.py --check`（rev 19）、`runtime_v5.py --check`、20/20 unittest、`copymanga_novel_fixture.mjs`（21 scenarios）、`fanqie_fixture.mjs` 全部通过。
+- App 端：`Pixiv*`、`network.*`、`UnifiedSourceRepoTest`、`discover.*`、`ManagedComickSourceTest` 共 206 项通过（0 失败，1 跳过；`DiscoverW6SurfaceTest` 单独复跑通过）；`SourceTlsVerificationTest` 单独复跑 11/11 通过；合计 **217 项通过，0 失败**。
+- `bilimanga`（`89.208.246.213`，非 Cloudflare `nginx` 403）仍受源站防爬/登录校验限制，无法通过 CF 边缘直连解决。已升至 `1.9.14.1 / 318`，Release APK `36058889` 字节，SHA-256 `ad0a1f8cde697bf5236e794681d5f8468bcbd48f17a3893e7fe63419a3e44b6e`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
+
+## 128. Pixiv 聚合搜索、底栏交互与相关作品封面修复（2026-12-20，1.9.14.2 / 319）
+
+### 已落地
+- **聚合搜索移除 Pixiv 画师卡片**：`ComicAggregateSearch.kt` 在 `accept(result)` 归一化 `sourceId` 后过滤 `isPixivArtistBook`，确保聚合搜索与单源重试结果和rail 计数均不含画师伪条目；`LibraryScreen.kt` 移除 `AggregateResultsPane` 网格内的画师卡片分支，保留单源 Pixiv 搜索顶部全宽画师卡片。
+- **相关作品封面修复**：`PixivSource.relatedArtworks()` 使用 `rememberWork(..., includeMedia = false)` 导致 `imagePages` 为空而 `book.cover` 有效；`PixivArtworkScreen.kt` 新增 `pixivRelatedCoverUrl(work)` 优先取 `book.cover` 并回退 `imagePages.firstOrNull()?.previewUrl`。
+- **底栏双下载区分与书架下载反馈**：`PixivArtworkScreen.kt` 重构 `DockIconButton` 为图标 + `10sp` 短标签（`收藏`/`已收藏`、`存相册` `AddPhotoAlternate`、`全屏`、`评论`、`下书架`/`已入书架` `LibraryAdd`/`LibraryAddCheck`），并同步 `"page"` 底部菜单图标；`onDownload` 改为 `suspend (SearchBook) -> Boolean`（`PixivNavigation.kt` 移除本地重复 `AppToast` 交由页面状态条统一呈现），点击「下书架」触发轻触感、加载圈与悬浮提示（底边距上调至 `104.dp` 防遮挡）。
+- **单元测试**：`ComicAggregateSearchTest.kt` 新增 `aggregateSearchFiltersOutPixivArtistCardsAndKeepsArtworks`，`PixivUiSmokeTest.kt` 新增 `relatedCoverPrefersBookCoverWhenImagePagesAreEmpty`。
+
+### 验证与发布
+- 定向单测：`Pixiv*`、`com.example.library.*` 共 36 套件 / **179 项通过，0 失败，0 错误，0 跳过**。
+- Release 构建：`:app:assembleRelease` 通过，APK `36060789` 字节，SHA-256 `8691e73756acd9641d99f1cccbea2315a71771ef8e35bb4d04542baaf5a71a83`，`apksigner` 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
+
+## 129. 爱丽丝书屋线路热更新、发布页自动发现与节点管理（2026-12-23，1.9.15 / 320）
+
+### 已落地
+- **资源仓库驱动线路**：`Ciallo-Reader-Sources/runtime-v5/sources/alicesw/rule.json` 新增 `nativeNovel.hosts`（逗号分隔线路域名）与 `nativeNovel.publish`（逗号分隔 https 发布页），编译器 `tools/runtime_v5.py` 与 App `ManagedNativeNovel.decode` 同步做主机/来源/公共 TLD/去重/长度校验；`runtime-v5/catalog.json` 升至 rev 7，`v6/sources/alicesw` 同步线路并升至 2.1.0（manifest rev 20）。App 通过 `AliceSwEndpoints.configuredHosts()` / `configuredPublishSeeds()` 读取，资源字段缺失时回退内置预设。
+- **发布页发现与持久化**：`AliceSwEndpoints.discoverHosts()` 并行抓取配置的发布页，经 `AliceSwDiscovery.hosts` 解析后同时生成 `www.` 与裸域候选、过滤发布页自身并保存到 `AliceSwNodeManager` 已发现列表；`pick` 在全部线路失败时提前结束等待，`refreshPublishedHosts()` 供管理页手动刷新。
+- **节点管理与自定义线路**：新增 `AliceSwNodeManager`（内置/已发现/自定义节点、`selected_node` / `pinned_node` 持久化，手动固化写入线路缓存立即生效）与 `AliceSwNodeManagementScreen`（检测单个/全部、从发布页刷新、使用线路、添加/删除自定义地址）；`SourceManagementScreen` 为爱丽丝书屋显示「节点」入口并注册 `alice_nodes` 页面；`AliceSwManagedPublicMetadata/Heat` 与 `AliceSwOfficialMetadata` 跟随当前节点并接受自定义线路的官网跳转校验。
+
+### 验证与发布
+- 书源仓库：`runtime_v5.py --check`（rev 7）、`build_v6.py --check`（rev 20）、21/21 unittest 通过。
+- App 定向单测：`AliceSw*`（新增 `AliceSwNodeFeatureTest`）、`ManagedNativeNovelTest`、`DictionaryTest`、`OnlineNovelOfficialLinkTest`、`NovelSourceAuditFixesTest`、`SettingsServicesW6UiTest` 全部通过；全量单测仍有 3 个既有无关失败（`MobiFileImportTest` OOM、`ComicCatalogOrderReconciliationTest`）。
+- Release 构建：`:app:verifyReleaseSigning :app:assembleRelease` 通过，APK `36078357` 字节，SHA-256 `e33125bd706f2e56f0de51102b91288f043386b9847b00d5cc93dc59d790c871`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`，`verify-apk-upgrade.py` 对 1.9.13 覆盖升级校验通过。

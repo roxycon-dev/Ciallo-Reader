@@ -54,6 +54,11 @@ internal class UnifiedSourceRepoBackend(
     private val fetcher: UnifiedSourceRepoFetcher,
     private val publish: suspend (UnifiedRepoSnapshot) -> Unit = { snapshot ->
         WholeBookNovelSources.updateDynamicIds(snapshot.wholeBookNovelIds)
+        if (snapshot.directRoutes != null) {
+            com.example.source.network.DirectRouteRegistry.installRemote(snapshot.directRoutes)
+        } else {
+            com.example.source.network.DirectRouteRegistry.resetToBuiltIn()
+        }
         UnifiedSourceRepoRegistry.install(snapshot)
     },
 ) : SourceCatalogSyncBackend {
@@ -68,13 +73,13 @@ internal class UnifiedSourceRepoBackend(
 
     override suspend fun refresh(stillRequested: () -> Boolean): SourceCatalogRefresh? = operations.withLock {
         val fetched = withContext(Dispatchers.IO) {
-            fetcher.fetch(store.loadActive(), store::cachedBlobBytes)
+            fetcher.fetch(store.loadActive(), store::cachedDirectRoutesBytes, store::cachedBlobBytes)
         }
         currentCoroutineContext().ensureActive()
         if (!stillRequested()) return@withLock null
         val previousDigest = activatedDigest
         val verified = withContext(Dispatchers.IO) {
-            store.commit(fetched.manifestBytes, fetched.manifest, fetched.scriptsBySha)
+            store.commit(fetched.manifestBytes, fetched.manifest, fetched.scriptsBySha, fetched.directRoutesBytes)
         }
         val status = activate(verified)
         SourceCatalogRefresh(status, verified.manifestDigest != previousDigest)

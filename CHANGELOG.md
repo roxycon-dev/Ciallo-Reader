@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.9.15 · 2026-12-23（320）
+
+- **爱丽丝书屋线路池可热更新**：资源仓库 `runtime-v5/sources/alicesw/rule.json` 新增 `nativeNovel.hosts`（线路列表）与 `nativeNovel.publish`（发布页列表），App 同步目录后直接采用，以后更新线路只需修改资源仓库并重新生成目录，无需再发版。
+- **自动发现发布页新地址**：线路池并行走遍 `alicesw.net` / `alicesw.click` / `alicesw.quest` / `alicesw.club` / `alicesw.me` 等发布页，解析新线路并同时保留 `www.` 与裸域候选、过滤发布页自身；发现结果持久化以便管理页查看。预设线路更新为实测可用的 `www.alicesw.homes`、`www.alicesw5.homes`、`alicesw2/3/4.homes`、`www.alicesw.tw` 等，移除失效的 `alicesw6.homes`。
+- **节点管理与自定义线路**：书源管理「爱丽丝书屋」行新增「节点」入口，支持单个/全部检测线路、从发布页刷新、手动选择并固化线路，以及添加/删除自定义地址；搜索、发现、详情、章节与官网跳转均跟随当前选定节点，自动容灾不会覆盖用户手动固化的选择。
+
+## 1.9.14.2 · 2026-12-20（319）
+
+- **聚合搜索移除突兀 Pixiv 画师卡片**：`ComicAggregateSearch` 在聚合搜索（及单源重试）中过滤 `isPixivArtistBook` 伪条目，并移除 `AggregateResultsPane` 双列网格中的画师卡片分支，使聚合结果计数与实际作品数一致；单源 Pixiv 搜索仍保留顶部全宽画师卡片。
+- **Pixiv 详情页底栏重构与书架下载反馈**：底部悬浮操作栏改用区分度更高的图标与紧凑短标签（`收藏`/`已收藏`、`存相册`、`全屏`、`评论`、`下书架`/`已入书架`），并将详情页图片操作菜单同步为 `AddPhotoAlternate`；点击「下书架」新增触感反馈、加载态与悬浮状态提示（`正在加入书架下载…` → `已加入书架下载` / `Pixiv 作品无法下载`），同时上调悬浮提示底边距避免遮挡底栏。
+- **修复 Pixiv 详情页相关作品缺少封面**：`relatedArtworks()` 返回的 `PixivWork` 默认不含 `imagePages`，新增 `pixivRelatedCoverUrl(work)` 优先读取 `book.cover` 并回退 `imagePages.firstOrNull()?.previewUrl`，解决相关作品只显示 `Pixiv` 占位文字的问题。
+
+## 1.9.14.1 · 2026-12-20（318）
+
+- **坏源直连移植与 `js_comick` 修复**：在 `DirectRouteRegistry.BUILT_IN` 与书源仓库 `v6/direct-routes.json`（rev 2，`v6/manifest.json` rev 19）新增 `picacg`、`ehentai`、`ehentai_api`（`fallback`）、`nhentai`（精确 `nhentai.net`/`i3`/`t3`）、`mxs`、`comick`、`hcomic`、`nineteen`（排除超时的 `p3p.18rouman.vip`）、`mycomic`、`pufei`，复用经过严格 TLS 1.3 + SNI 校验的 4 个 Cloudflare 边缘 IP；`DirectCronetTransport` 透传 POST `Content-Type`、保留跳转 `finalUrl` 并收紧单槽超时至 12s；`JsMessageHandler` 跳过无边缘映射的通用 Cronet 通道并放宽直连 `callTimeout` 至 24s；`js_comick` 1.3.2 补齐 `X-Requested-With: XMLHttpRequest` 并兼容 `< 3` 字符短关键词查询。
+- **Pixiv 全套 UI/UX/动效重做**：基于 PaperCrystal + Liquid Glass + 弹簧物理重做全部 8 个 Pixiv 页面/面板与 `PixivArtistUi`，新增共享动效原语 `PixivMotionPrimitives.kt`；补齐画师头像/横幅/相似画师 3 图预览、头像默认走直连加载器、双击爱心绽放、悬浮底栏、滚动感知顶栏、悬浮状态提示、公开/私密分段切换与标签一键勾选、紧凑筛选胶囊、动画日期胶囊与自然画幅动图播放器。
+
+## 1.9.14 · 2026-12-20（317）
+
+- **Pixiv 专属看图体验升级与验收修复**：发现和单源搜索的 Pixiv 结果以作品宽高比自适应瀑布流展示，点击直达专属纸晶作品页与画师页；补全关注/取消关注（修正取消关注返回值）、公开/私密与多标签收藏弹窗、画师收藏与相关画师分页、相关作品、评论及 Ugoira 动图元数据/流式归档接口；遵循纯净模式 `splashPureMode` 展示 `R-18` 角标，元数据缺失 `x_restrict` 时仍 fail-closed。为 `PixivOriginalTransport` 接回 `DirectRouteInterceptor` 并补齐完整图片请求头（`Referer` + `User-Agent`），避免大陆免代理环境下保存原图失败；补齐顶栏状态栏内边距与更新历史条目。非 Pixiv 路由与书库默认源保持不变。
+- **通用直连路由层与热更新路由表**：把原先仅服务 Pixiv 的固定边缘 DNS 与 Cronet QUIC/HTTP3 拦截器泛化为 `DirectRouteRegistry` + `DirectCronetTransport` + `DirectRouteInterceptor`，支持精确域名与 `*.domain` 最长后缀通配匹配、`replace`/`fallback` 双模式、共享 Cronet 引擎池与边缘 IP 粘性选择，以及失败自动回退 OkHttp。证书校验与 SNI 验证强制开启（禁止 `verifyCertificates=false` 与私网/回环/CGNAT IP）；显式代理（`HTTP`/`SOCKS5`）及已配置系统代理的 `SYSTEM` 模式自动跳过直连增强，无系统代理的默认 `SYSTEM` 与 `DIRECT` 模式正常启用。
+- **书源仓库 `v6/direct-routes.json` 热更新同步**：接入 `UnifiedSourceRepoFetcher` / `Store` / `Models` / `Registry` / `Runtime`，随 `v6/manifest.json`（rev18）一起做 SHA-256、体积、结构与版本单调校验、原子落盘及损坏回滚；内置默认路由表保留已验证的 `pixiv` 与 `cdndm5` 配置，不会静默退化为空。
+- **逐源直连审计说明**：完成候选源 DNS / 自身边缘证书 / `Alt-Svc: h3` / 无 HTTP 代理 E2E 审计；由于当前宿主处于 `singbox_tun`（JP 大阪出口）环境，生产 `v6/direct-routes.json` 暂仅写入已在大陆免 VPN 真机验证的 `pixiv` 与 `cdndm5`，其余候选源列为待大陆免 VPN 真机确认后再热更新下发。
+
+## 1.9.13.2 · 2026-12-20（316）
+
+- **修复拷贝漫画轻小说有目录但无法在线阅读/下载**：QuickJS 桥接此前会把 `ArrayBuffer` 参数丢成空值，`Convert.decodeResponseText` 得到空正文，导致每卷都报「该卷没有可读取的正文」。现在所有 `Convert` 字节接口先把 `ArrayBuffer`/视图归一化为 `Int8Array` 再传入 Kotlin；书源脚本 2.1.3 同步做了兼容包裹，旧版 APK 同步 rev17 后也能正常阅读与下载。实机 QuickJS 复测 GBK 卷正文解码正常。
+- **Pixiv 免代理直连增强（Cronet QUIC/HTTP3）**：Pixiv 域名改由 Cronet 通过已验证的 Cloudflare 边缘地址发起 HTTP/3（QUIC 内加密 TLS 握手，隐藏 SNI），仍保持证书校验与 SNI 验证；QUIC 不可用时自动回退到既有 OkHttp 边缘 DNS 路径；显式代理模式保持走代理。
+- **书源仓库全量复核**：v6 manifest rev17；JS 公开源搜索/详情/在线阅读（含插画）全部通过实网审计，登录或人机验证类源（BiliManga、MyComic、Picacg、Vomic、E-Hentai）按既有流程需用户登录/验证；12 个原生小说漫画源全部通过模拟器实网搜索→详情→在线读取流程（SF 轻小说所选测试书含 VIP 锁定章节，属于源站权限限制）。
+- **修复 E-Hentai H@H 图片路由误判**：`isEhentaiHathImageUrl` 复用了会把 `//host/...` 补成 `https://` 的页面地址校验，导致无 scheme 的协议相对图片地址被误送进 H@H 专用 Cronet 缓存；现在只有显式 `https://` 且 authority 为 `hath.network` 的图片才走专用传输，其余交回常规图片加载器。
+
 ## 1.9.13.1 · 2026-12-20（315）
 
 - **番茄书源热更新化**：番茄改为官方 v6 JS 书源（`v6/sources/fanqie`，3.0.0），搜索、详情、目录、在线正文与整本 EPUB 下载全部由书源仓库下发并在 QuickJS 内执行；以后番茄接口调整只需更新书源仓库，无需再发 APK。正文通过番茄签名阅读通道（DH 密钥交换 + AES/gzip 本地解密）获取完整明文，不再出现字体混淆乱码，也不再依赖不稳定的第三方正文网关；未同步仓库时仍保留内置原生实现兜底。

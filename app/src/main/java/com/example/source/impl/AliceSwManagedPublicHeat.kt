@@ -12,9 +12,21 @@ import org.jsoup.nodes.Element
 import org.json.JSONArray
 
 /** Public HTML heat-list metadata only. No details, chapters, account state or files. */
-internal class AliceSwManagedPublicHeat(testClient: OkHttpClient? = null) {
-    private val home = "https://alicesw4.homes/".toHttpUrl()
-    private val transport = ManagedNativeNovelTransport(setOf(home.host), testClient)
+internal class AliceSwManagedPublicHeat(
+    private val testClient: OkHttpClient? = null,
+    private val hostProvider: suspend () -> String = { AliceSwEndpoints.configuredHosts().first() },
+) {
+    private data class HostState(val host: String, val home: HttpUrl, val transport: ManagedNativeNovelTransport)
+    @Volatile private var currentState: HostState? = null
+
+    private suspend fun state(): HostState {
+        val requested = AliceSwEndpoints.canonicalHost(hostProvider())
+            ?: AliceSwEndpoints.configuredHosts().first()
+        currentState?.takeIf { it.host == requested }?.let { return it }
+        val home = "https://$requested/".toHttpUrl()
+        return HostState(requested, home, ManagedNativeNovelTransport(setOf(requested), testClient))
+            .also { currentState = it }
+    }
 
     suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel): DiscoverPage {
         require(aliceSwUsesNativeHeat(query)) { "Only the source-native heat list can use this profile" }
@@ -24,9 +36,10 @@ internal class AliceSwManagedPublicHeat(testClient: OkHttpClient? = null) {
             return DiscoverPage(supported = false, notice = "公开榜单没有可靠的年龄分类，未在过滤模式下展示")
         }
         require(query.page in 1..250 && query.offset in 0..25_000) { "Invalid public heat-list page" }
-        val url = pageUrl(query.page)
+        val st = state()
+        val url = pageUrl(st.home, query.page)
         require(query.cursor == null || query.cursor == url.toString()) { "Unexpected public heat-list cursor" }
-        val doc = transport.html(url)
+        val doc = st.transport.html(url)
         val notices = doc.select("title, h1, [role=alert], .access-notice").filter(::managedNovelVisible)
         require(doc.selectFirst(blockedPage) == null && notices.none { blockedNotice.containsMatchIn(it.text()) }) {
             "Public heat list requires site authorization"
@@ -40,7 +53,7 @@ internal class AliceSwManagedPublicHeat(testClient: OkHttpClient? = null) {
         val books = visibleCards.mapNotNull { card ->
             val link = card.select("a.book-feature__link[href]").filter(::visibleListingNode).singleOrNull()
                 ?: return@mapNotNull null
-            val bookNo = publicBookNo(link.attr("href")) ?: return@mapNotNull null
+            val bookNo = publicBookNo(st.home, link.attr("href")) ?: return@mapNotNull null
             val title = plainText(card.selectFirst("h3.book-feature__title"), 200) ?: return@mapNotNull null
             val author = plainText(card.selectFirst("p.book-feature__author span[data-zh-skip]"), 150).orEmpty()
             // Preserve the old profile contract. Never guess an internal ID under the mapped profile.
@@ -54,7 +67,7 @@ internal class AliceSwManagedPublicHeat(testClient: OkHttpClient? = null) {
                 (item.attr("rel").split(Regex("\\s+")).any { it.equals("next", true) } || item.text().trim() == "下一页")
         }
         val next = if (query.page < 250 && nextLinks.isNotEmpty()) {
-            val expected = pageUrl(query.page + 1)
+            val expected = pageUrl(st.home, query.page + 1)
             require(nextLinks.any { item ->
                 val raw = item.attr("href")
                 raw == expected.toString() || raw == expected.encodedPath + "?" + expected.encodedQuery ||
@@ -136,10 +149,10 @@ internal class AliceSwManagedPublicHeat(testClient: OkHttpClient? = null) {
         return ids
     }
 
-    private fun pageUrl(page: Int): HttpUrl = home.newBuilder().encodedPath("/search")
+    private fun pageUrl(home: HttpUrl, page: Int): HttpUrl = home.newBuilder().encodedPath("/search")
         .apply { if (page > 1) addQueryParameter("page", page.toString()) }.build()
 
-    private fun publicBookNo(raw: String): String? {
+    private fun publicBookNo(home: HttpUrl, raw: String): String? {
         val url = home.resolve(raw) ?: return null
         if (!url.isHttps || url.host != home.host || url.port != 443 ||
             url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null ||

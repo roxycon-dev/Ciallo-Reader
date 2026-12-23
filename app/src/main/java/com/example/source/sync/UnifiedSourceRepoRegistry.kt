@@ -79,6 +79,7 @@ internal object UnifiedSourceMaterializer {
             removedIds = removedIds,
             wholeBookNovelIds = wholeBookNovelIds,
             totalEntries = verified.manifest.sources.size,
+            directRoutes = verified.directRoutes,
         )
     }
 }

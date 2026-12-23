@@ -52,7 +52,7 @@ internal class ManagedNativeNovel private constructor(
             "xbookcn" to setOf("searchPath", "searchParam", "searchCards", "searchTitle", "searchAuthor", "searchSynopsis",
                 "detailTitle", "detailAuthor", "detailSynopsis", "catalog", "reader") + discoverPublicHtml,
             "alicesw" to setOf("searchListKey", "searchTitleKey", "searchAuthorKey", "titleKey", "authorKey", "detailSynopsisKey", "catalogListKey",
-                "chapterTitleKey", "readerKey") + (discoverHtml - "discoverCategoryLinks") +
+                "chapterTitleKey", "readerKey", "hosts", "publish") + (discoverHtml - "discoverCategoryLinks") +
                 setOf("discoverListKey", "discoverTitleKey", "discoverCategoryListKey", "discoverHeatCardClass", "discoverHeatIdKey"),
             "copymanga_novel" to setOf("searchListKey", "titleKey", "catalogListKey", "chapterTitleKey",
                 "detailSynopsisKey", "searchParam", "searchPath", "detailPath", "catalogPath", "readerEncodingKey"),
@@ -209,13 +209,42 @@ internal class ManagedNativeNovel private constructor(
             return decode("ihuaben", fields)
         }
 
+        private val aliceLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        private val aliceTld = Regex("[a-z][a-z0-9-]{1,23}")
+        private val aliceBlockedTlds = setOf("local", "localhost", "internal", "lan", "home", "onion", "test", "invalid", "example")
+        private fun checkAliceHost(value: String) {
+            val labels = value.split('.')
+            require(labels.size >= 2 && value.length <= 253 && labels.all(aliceLabel::matches) &&
+                aliceTld.matches(labels.last()) && labels.last() !in aliceBlockedTlds) { "Invalid AliceSw host" }
+        }
+        private fun checkAliceHosts(value: String) {
+            val hosts = value.split(',')
+            require(hosts.size in 1..32 && hosts.size == hosts.toSet().size) { "Invalid AliceSw host list" }
+            hosts.forEach(::checkAliceHost)
+        }
+        private fun checkAlicePublish(value: String) {
+            val seeds = value.split(',')
+            require(seeds.size in 1..8 && seeds.size == seeds.toSet().size) { "Invalid AliceSw publish list" }
+            seeds.forEach { seed ->
+                require(seed.startsWith("https://") && seed.endsWith("/") &&
+                    seed.removePrefix("https://").removeSuffix("/").let { host ->
+                        !host.contains('/') && !host.contains(':') && !host.contains('@')
+                    }) { "Invalid AliceSw publish address" }
+                checkAliceHost(seed.removePrefix("https://").removeSuffix("/"))
+            }
+        }
+
         fun decode(id: String, fields: Map<String, String>): ManagedNativeNovel {
             val allowed = requireNotNull(types[id]) { "Unknown native novel source" }
             require(fields.size in 1..24 && allowed.containsAll(fields.keys)) { "Unexpected source field" }
             fields.forEach { (key, value) ->
-                require(value.length in 1..120 && value == value.trim() && value.all { it in ' '..'~' })
+                val aliceList = id == "alicesw" && key in setOf("hosts", "publish")
+                require(value.length in 1..(if (aliceList) 600 else 120) && value == value.trim() &&
+                    value.all { it in ' '..'~' })
                 when {
                     key == "origin" -> checkOrigin(value)
+                    id == "alicesw" && key == "hosts" -> checkAliceHosts(value)
+                    id == "alicesw" && key == "publish" -> checkAlicePublish(value)
                     id == "alicesw" && key == "catalogListKey" -> require(value in setOf("data", "chapters")) {
                         "Unexpected AliceSw public directory rows key"
                     }

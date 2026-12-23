@@ -1,5 +1,9 @@
 # releases
 
+**1.9.15 / 320** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.9.15) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.9.15/Ciallo-Reader-v1.9.15.apk) · [SHA-256](SHA256SUMS-v1.9.15.txt) · [发布说明](../docs/release-1.9.15-2026-12-23.md)
+
+爱丽丝书屋线路支持资源仓库热更新，自动从 alicesw.net 发布页发现新地址，并新增节点管理与自定义线路。
+
 **1.9.13 / 314** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.9.13) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.9.13/Ciallo-Reader-v1.9.13.apk) · [SHA-256](SHA256SUMS-v1.9.13.txt) · [发布说明](../docs/release-1.9.13-2026-12-19.md)
 
 新增 Pixiv 原生书源（画师/作品 ID、推荐榜单、关注画师更新与热门标签）、双页单页落位修正与登录/更新安全加固。

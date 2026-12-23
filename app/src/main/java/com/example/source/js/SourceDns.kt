@@ -14,13 +14,16 @@ import java.net.UnknownHostException
  */
 object SourceDns {
 
-    /** 域名后缀 -> 已验证可用的候选边缘 IP。 */
-    private val pinnedCandidates: List<Pair<String, List<InetAddress>>> = listOf(
-        "cdndm5.com" to ips("222.200.254.75"),
-    )
-
     private const val CACHE_TTL_MS = 5 * 60_000L
     private val cache = HashMap<String, Pair<Long, List<InetAddress>>>()
+
+    init {
+        com.example.source.network.DirectRouteRegistry.addInvalidationListener { clearCaches() }
+    }
+
+    fun clearCaches() {
+        synchronized(cache) { cache.clear() }
+    }
 
     /**
      * Cloudflare-hosted sources (wenku8.ywy.moe, n.novelia.cc) publish AAAA records ahead of A.
@@ -40,37 +43,29 @@ object SourceDns {
         com.example.source.network.GlobalNetworkPolicy.settings()
     )): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            val host = hostname.lowercase().trim().trimEnd('.')
-            val extra = pinnedCandidates
-                .firstOrNull { (zone, _) -> host == zone || host.endsWith(".$zone") }
-                ?.second
-                .orEmpty()
-            if (extra.isEmpty()) {
+            val host = com.example.source.network.DirectRouteRegistry.normalizeHost(hostname)
+            val settings = com.example.source.network.GlobalNetworkPolicy.settings()
+            val explicitProxy = com.example.source.network.GlobalNetworkPolicy.isExplicitProxy()
+            val route = if (explicitProxy) null else com.example.source.network.DirectRouteRegistry.match(host)
+            if (route == null) {
                 val resolved = base.lookup(hostname)
-                return if (com.example.source.network.GlobalNetworkPolicy.settings().preferIpv4) {
-                    preferIpv4(resolved)
-                } else resolved
+                return if (settings.preferIpv4) preferIpv4(resolved) else resolved
             }
+            if (route.mode == com.example.source.network.DirectRouteMode.REPLACE) {
+                return if (settings.preferIpv4) preferIpv4(route.edgeAddresses) else route.edgeAddresses
+            }
+            val cacheKey = "$host|${route.id}|${settings.preferIpv4}|${com.example.source.network.DirectRouteRegistry.generation()}"
             synchronized(cache) {
-                cache[host]?.takeIf { System.currentTimeMillis() - it.first < CACHE_TTL_MS }
+                cache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < CACHE_TTL_MS }
                     ?.let { return it.second }
             }
             val system = runCatching { base.lookup(host) }.getOrElse { emptyList() }
-            val combined = system + extra.filter { pinned -> system.none { it.address == pinned.address } }
-            val merged = if (com.example.source.network.GlobalNetworkPolicy.settings().preferIpv4) {
-                preferIpv4(combined)
-            } else combined
+            val extra = route.edgeAddresses
+            val combined = system + extra.filter { pinned -> system.none { it.address.contentEquals(pinned.address) } }
+            val merged = if (settings.preferIpv4) preferIpv4(combined) else combined
             if (merged.isEmpty()) throw UnknownHostException(host)
-            synchronized(cache) { cache[host] = System.currentTimeMillis() to merged }
+            synchronized(cache) { cache[cacheKey] = System.currentTimeMillis() to merged }
             return merged
         }
-    }
-
-    private fun ips(vararg addresses: String): List<InetAddress> = addresses.mapNotNull {
-        runCatching {
-            val parts = it.split('.')
-            require(parts.size == 4)
-            InetAddress.getByAddress(parts.map { p -> p.toInt().toByte() }.toByteArray())
-        }.getOrNull()
     }
 }

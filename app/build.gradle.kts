@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 315
-    versionName = "1.9.13.1"
+    versionCode = 320
+    versionName = "1.9.15"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -221,18 +221,45 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        // MOBI regression fixtures need more heap than Gradle's default test worker.
+        it.maxHeapSize = "2g"
         if (project.providers.gradleProperty("ciUnitTestDiagnostics").orNull == "true") {
-          // Give the test worker headroom for large MOBI fixtures and Robolectric.
-          // org.gradle.jvmargs controls only the build daemon, not this worker.
-          it.maxHeapSize = "1536m"
-          // Keep all CI sandboxes on one JVM TLS provider. The existing TLS fixtures use
-          // ConscryptMode.OFF; switching the process provider after OkHttp caches its
-          // platform can pair that platform with the wrong trust manager.
+          // Keep Robolectric's JVM provider consistent; real TLS assertions still execute.
           it.systemProperty("robolectric.conscryptMode", "OFF")
+          // Each test class gets a clean process: no leaked Compose scheduler, cached
+          // OkHttp platform, Android Keystore provider, or static application registry.
+          it.forkEvery = 1L
+          it.maxParallelForks = 2
           it.testLogging {
-            events("started", "failed")
+            events("started", "failed", "skipped")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
           }
+        }
+        if (project.providers.gradleProperty("ciUnitTestShard").isPresent) {
+          // Truly live external service diagnostics are a separate manual suite.
+          // Run locally with :app:testDebugUnitTest -PexternalSourceDiagnostics=true.
+          it.useJUnit { excludeCategories("com.example.source.zlibrary.ExternalZLibrary") }
+        }
+        if (project.providers.gradleProperty("externalSourceDiagnostics").orNull == "true") {
+          check(!project.providers.gradleProperty("ciUnitTestShard").isPresent)
+          it.useJUnit { includeCategories("com.example.source.zlibrary.ExternalZLibrary") }
+        }
+        // CI shards are disjoint and exhaustive; local testDebugUnitTest still runs all tests.
+        when (val shard = project.providers.gradleProperty("ciUnitTestShard").orNull) {
+          null -> Unit
+          "core" -> it.filter {
+            excludeTestsMatching("com.example.source.*")
+            excludeTestsMatching("com.example.ui.*")
+          }
+          "source" -> it.filter { includeTestsMatching("com.example.source.*") }
+          "ui-comic" -> it.filter { includeTestsMatching("com.example.ui.comic.*") }
+          "ui-components" -> it.filter { includeTestsMatching("com.example.ui.components.*") }
+          "ui-other" -> it.filter {
+            includeTestsMatching("com.example.ui.*")
+            excludeTestsMatching("com.example.ui.comic.*")
+            excludeTestsMatching("com.example.ui.components.*")
+          }
+          else -> error("Unknown CI test shard: $shard")
         }
         // JBR 21.0.10 的 C2 在编译 SQLiteStatement.executeInsert 时会 EXCEPTION_ACCESS_VIOLATION，
         // 整个测试 JVM 被杀掉（表现为"只跑了 183 个用例"而不是 600 个）。

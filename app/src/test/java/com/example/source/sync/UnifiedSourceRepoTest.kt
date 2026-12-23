@@ -14,6 +14,7 @@ import com.example.source.SourceResult
 import com.example.source.WholeBookNovelSources
 import com.example.source.js.JsComicSource
 import com.example.source.js.JsSourceKind
+import com.example.source.network.DirectRouteRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
@@ -44,6 +45,7 @@ class UnifiedSourceRepoTest {
     fun tearDown() {
         WholeBookNovelSources.updateDynamicIds(emptySet())
         UnifiedSourceRepoRegistry.clear()
+        DirectRouteRegistry.resetToBuiltIn()
     }
 
     private fun sha256(text: String): String = UnifiedSourceRepoCodec.sha256Hex(text.toByteArray(Charsets.UTF_8))
@@ -379,6 +381,140 @@ class UnifiedSourceRepoTest {
         assertTrue("custom_user" in availableIds)
         assertFalse("paused_src" in availableIds)
         assertFalse("dead_src" in availableIds)
+    }
+
+    @Test
+    fun syncsDirectRoutesAtomicallyRollsBackAndActivatesRegistry() = runBlocking {
+        val tempRoot = File(context.cacheDir, "unified-routes-test-${System.nanoTime()}")
+        try {
+            val routes1 = """
+                {
+                  "schema": "ciallo-direct-routes/v1",
+                  "revision": 1,
+                  "routes": [
+                    {
+                      "id": "pixiv",
+                      "hosts": ["app-api.pixiv.net"],
+                      "edgeIps": ["104.18.10.118"],
+                      "mode": "replace",
+                      "quicEnabled": true,
+                      "verifyCertificates": true
+                    }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            val routes1Sha = UnifiedSourceRepoCodec.sha256Hex(routes1)
+            val manifest1 = """
+                {
+                  "schema": "${UnifiedSourceRepoCodec.SCHEMA_V6}",
+                  "revision": 10,
+                  "minEngine": 6,
+                  "sources": [],
+                  "directRoutes": {
+                    "path": "direct-routes.json",
+                    "revision": 1,
+                    "sha256": "$routes1Sha",
+                    "size": ${routes1.size}
+                  }
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            val routes2 = """
+                {
+                  "schema": "ciallo-direct-routes/v1",
+                  "revision": 2,
+                  "routes": [
+                    {
+                      "id": "pixiv",
+                      "hosts": ["app-api.pixiv.net"],
+                      "edgeIps": ["104.18.10.118", "172.64.145.1"],
+                      "mode": "replace",
+                      "quicEnabled": true,
+                      "verifyCertificates": true
+                    },
+                    {
+                      "id": "hot_test",
+                      "hosts": ["hot.example.org"],
+                      "edgeIps": ["104.18.42.239"],
+                      "mode": "fallback",
+                      "quicEnabled": false,
+                      "verifyCertificates": true
+                    }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            val routes2Sha = UnifiedSourceRepoCodec.sha256Hex(routes2)
+            val manifest2 = """
+                {
+                  "schema": "${UnifiedSourceRepoCodec.SCHEMA_V6}",
+                  "revision": 11,
+                  "minEngine": 6,
+                  "sources": [],
+                  "directRoutes": {
+                    "path": "direct-routes.json",
+                    "revision": 2,
+                    "sha256": "$routes2Sha",
+                    "size": ${routes2.size}
+                  }
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            var activeManifest = manifest1
+            var activeRoutes = routes1
+            val calls = mutableListOf<String>()
+            val client = Call.Factory { req: Request ->
+                val u = req.url.toString()
+                calls += u
+                val reply = when {
+                    u.endsWith("/manifest.json") -> 200 to activeManifest
+                    u.endsWith("/direct-routes.json") -> 200 to activeRoutes
+                    else -> 404 to ByteArray(0)
+                }
+                object : Call {
+                    override fun request(): Request = req
+                    override fun execute(): Response = Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(reply.first)
+                        .message("fixture").body(reply.second.toResponseBody()).build()
+                    override fun enqueue(responseCallback: okhttp3.Callback) = error("sync only")
+                    override fun cancel() = Unit
+                    override fun isExecuted() = true
+                    override fun isCanceled() = false
+                    override fun timeout() = okio.Timeout.NONE
+                    override fun clone() = this
+                }
+            }
+
+            val store = UnifiedSourceRepoStore(tempRoot)
+            val fetcher = UnifiedSourceRepoFetcher(client)
+            val backend = UnifiedSourceRepoBackend(context, store, fetcher)
+
+            val firstRefresh = backend.refresh { true }
+            assertNotNull(firstRefresh)
+            assertEquals(1, DirectRouteRegistry.activeTable().revision)
+            assertNull(DirectRouteRegistry.match("hot.example.org"))
+
+            // Cached blob reuse: second fetch with same manifest does not re-download direct-routes.json
+            calls.clear()
+            fetcher.fetch(store.loadActive(), store::cachedDirectRoutesBytes, store::cachedBlobBytes)
+            assertTrue(calls.none { it.endsWith("/direct-routes.json") })
+
+            // Upgrade to rev 2 activates hot_test immediately
+            activeManifest = manifest2
+            activeRoutes = routes2
+            backend.refresh { true }
+            assertEquals(2, DirectRouteRegistry.activeTable().revision)
+            assertEquals("hot_test", DirectRouteRegistry.match("hot.example.org")?.id)
+
+            // Corrupt active routes blob -> store rolls back cleanly to revision 1
+            File(tempRoot, "blobs/$routes2Sha.routes.json").writeText("{corrupt", Charsets.UTF_8)
+            val restored = store.loadActive()
+            assertNotNull(restored)
+            assertEquals(10, restored!!.manifest.revision)
+            assertEquals(1, restored.directRoutes?.revision)
+            assertNull(restored.directRoutes?.routes?.firstOrNull { it.id == "hot_test" })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     private fun fakeSource(id: String, name: String): BookSource = object : BookSource {

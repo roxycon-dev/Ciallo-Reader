@@ -18,6 +18,16 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.15 更新说明（320）](docs/release-1.9.15-2026-12-23.md)：爱丽丝书屋线路改为资源仓库热更新并自动从 alicesw.net 发布页发现新地址；新增节点管理，可检测、切换线路及添加自定义地址。
+
+[1.9.14.2 更新说明（319）](CHANGELOG.md)：聚合搜索不再混入突兀的 Pixiv 画师卡片；Pixiv 详情页底栏重构为图标 + 短标签（区分「存相册」与「下书架」）并补齐加入书架下载提示；修复相关作品封面显示为占位文字。
+
+[1.9.14.1 更新说明（318）](docs/release-1.9.14.1-2026-12-20.md)：将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞（`v6/direct-routes.json` rev 2 / manifest rev 19），修复 `js_comick` 1.3.2 短词与网页误判；全面重做 Pixiv 全套 UI、交互与弹簧动效。
+
+[1.9.14 更新说明（317）](docs/release-1.9.14-2026-12-20.md)：通用直连路由层与热更新路由表（`v6/direct-routes.json` / manifest rev18）；Pixiv 专属瀑布流看图体验升级（关注、公开/私密多标签收藏、画师收藏与相关画师、相关作品、评论、Ugoira 归档与免代理原图保存）。
+
+[1.9.13.2 更新说明（316）](docs/release-1.9.13.2-2026-12-20.md)：修复拷贝轻小说有目录但正文为空、无法在线阅读与下载；Pixiv 直连改用 Cronet QUIC/HTTP3。
+
 [1.9.13.1 更新说明（315）](docs/release-1.9.13.1-2026-12-20.md)：番茄书源改为可热更新 JS 书源，正文走签名通道无乱码、支持整本下载；Pixiv 免代理直连；修复书源列表末尾开关与拷贝轻小说插图 EPUB。
 
 [1.9.13 更新说明（314）](docs/release-1.9.13-2026-12-19.md)：新增 Pixiv 原生书源（画师/作品 ID、推荐与榜单、关注画师更新、热门标签），修正双页单页落位，加固登录与更新校验。

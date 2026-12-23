@@ -31,8 +31,13 @@ concurrency:
 
 jobs:
   build:
+    name: Android CI (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, source, ui-comic, ui-components, ui-other]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -58,7 +63,7 @@ jobs:
           import subprocess
           import time
 
-          time.sleep(1500)
+          time.sleep(3300)
           workers = subprocess.run(["jcmd", "-l"], capture_output=True, text=True, timeout=20)
           for process in workers.stdout.splitlines():
               pid = process.split(maxsplit=1)[0] if process else ""
@@ -70,10 +75,11 @@ jobs:
           PY
           watchdog=$!
           trap 'kill "$watchdog" 2>/dev/null || true' EXIT
-          timeout --kill-after=30s 35m ./gradlew :app:testDebugUnitTest \
-            -PciUnitTestDiagnostics=true --no-daemon --max-workers=2 --stacktrace
+          timeout --kill-after=30s 70m ./gradlew :app:testDebugUnitTest \
+            -PciUnitTestDiagnostics=true -PciUnitTestShard="${{ matrix.shard }}" \
+            --no-daemon --max-workers=2 --stacktrace
 
       - name: Build debug APK
         # Reports build status independently; a failed test step still makes the job fail.
-        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 'core' && steps.sdk.outcome == 'success' }}
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace

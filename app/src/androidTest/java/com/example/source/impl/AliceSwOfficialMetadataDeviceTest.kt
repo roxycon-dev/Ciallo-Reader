@@ -66,7 +66,7 @@ class AliceSwOfficialMetadataDeviceTest {
             assertEquals(ID, item.id)
             assertEquals("Owned clockwork garden", item.title)
             assertEquals("Original work prepared only for this fixture", item.description)
-            assertEquals("https://alicesw4.homes/local-placeholder.png", item.cover)
+            assertEquals("https://www.alicesw.homes/local-placeholder.png", item.cover)
             val rows = fixture.one(CHAPTERS) { fixture.source.getChapters(ID) }.owned()
             assertEquals(listOf("91111", "91112"), rows.map { it.id })
             assertEquals(listOf("Garden gate", "The morning workshop"), rows.map { it.title })
@@ -174,7 +174,7 @@ class AliceSwOfficialMetadataDeviceTest {
     private class TestFixture(host: String? = null, initialSecrets: Map<String, String> = emptyMap()) {
         private val app = ApplicationProvider.getApplicationContext<Context>()
         private val prefName = "owned-alice-metadata-" + UUID.randomUUID()
-        private val expectedHost = host ?: "alicesw4.homes"
+        private val expectedHost = host ?: "www.alicesw.homes"
         private val expectedHome = "https://$expectedHost/"
         private val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
@@ -248,7 +248,7 @@ class AliceSwOfficialMetadataDeviceTest {
     private data class Answer(val status: Int, val body: String, val type: String = "application/json", val location: String? = null)
 
     private companion object {
-        const val HOME = "https://alicesw4.homes/"
+        const val HOME = "https://www.alicesw.homes/"
         // Deliberately separate synthetic identities: refusal cases never inherit the seen book number.
         const val ID = "978512345001"
         const val PUBLIC_NO = "000734002"

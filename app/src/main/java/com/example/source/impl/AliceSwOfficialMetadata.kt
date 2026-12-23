@@ -1,6 +1,7 @@
 package com.example.source.impl
 
 import com.example.i18n.tr
+import com.example.library.AliceSwNodeManager
 import com.example.source.SourceException
 import com.example.source.SourceWebsiteAction
 import okhttp3.HttpUrl
@@ -11,8 +12,8 @@ import org.jsoup.Jsoup
 
 /** Fixed-origin metadata requests and a separate, user-initiated browser destination. */
 internal object AliceSwOfficialMetadata {
-    private val home = "https://alicesw4.homes/".toHttpUrl()
-    private val knownHosts = AliceSwEndpoints.PRESET_HOSTS.toSet()
+    private fun defaultHome(): HttpUrl =
+        "https://${AliceSwEndpoints.configuredHosts().firstOrNull() ?: AliceSwNodeManager.DEFAULT_HOST}/".toHttpUrl()
     private val publicBookNo = Regex("[0-9]{1,12}")
     private val publicBookPath = Regex("/books/([0-9]{1,12})")
     private const val gateMarkup = "#challenge-form, .login-gate, .age-gate, .age-verification, " +
@@ -29,13 +30,13 @@ internal object AliceSwOfficialMetadata {
     enum class Barrier { LOGIN, VERIFICATION, REDIRECT, ORIGIN_CHANGED }
 
     private fun HttpUrl.isOfficial(): Boolean =
-        isHttps && port == 443 && host in knownHosts && username.isEmpty() && password.isEmpty() &&
-            query == null && fragment == null
+        isHttps && port == 443 && AliceSwNodeManager.isKnownHostCached(host) &&
+            username.isEmpty() && password.isEmpty() && query == null && fragment == null
 
     fun selectedOrigin(currentBase: String?): HttpUrl? =
         currentBase?.toHttpUrlOrNull()?.takeIf { it.isOfficial() && it.encodedPath == "/" }
 
-    fun origin(currentBase: String?): HttpUrl = selectedOrigin(currentBase) ?: home
+    fun origin(currentBase: String?): HttpUrl = selectedOrigin(currentBase) ?: defaultHome()
 
     fun isBrowserDestination(raw: String): Boolean =
         raw.toHttpUrlOrNull()?.takeIf { it.isOfficial() && it.toString() == raw }?.encodedPath

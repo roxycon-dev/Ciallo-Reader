@@ -439,3 +439,46 @@ internal fun DiscoverSkeleton(layout: DiscoverLayout) {
         }
     }
 }
+
+/** Pixiv-specific loading and error states. A failed page never looks like an empty gallery. */
+@Composable
+internal fun PixivDiscoverFooter(
+    loading: Boolean,
+    error: String?,
+    empty: Boolean,
+    more: Boolean,
+    notice: String?,
+    onManage: () -> Unit,
+    onRetry: () -> Unit,
+    onMore: () -> Unit,
+) {
+    val login = error == tr("该源需要登录：请在书源管理中登录") ||
+        notice == tr("该源需要登录：请在书源管理中登录")
+    com.example.ui.components.GlassCard(
+        Modifier.fillMaxWidth().testTag("pixiv_discover_status"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.Start) {
+            when {
+                loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(tr("加载中"), style = MaterialTheme.typography.bodySmall)
+                }
+                login -> {
+                    Text(tr("该源需要登录：请在书源管理中登录"), style = MaterialTheme.typography.bodySmall)
+                    com.example.ui.wenku.WenkuTextButton(tr("管理书源"), onManage, compact = true)
+                }
+                error != null -> {
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    com.example.ui.wenku.WenkuTextButton(tr("重试"), onRetry, compact = true)
+                }
+                more -> {
+                    if (empty) Text(tr("已加载作品暂无匹配"), style = MaterialTheme.typography.bodySmall)
+                    com.example.ui.wenku.WenkuTextButton(tr("加载更多"), onMore, compact = true)
+                }
+                empty -> Text(notice?.takeIf(String::isNotBlank) ?: tr("这个书源暂时没有数据"),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}

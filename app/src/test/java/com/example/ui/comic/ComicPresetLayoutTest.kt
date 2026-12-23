@@ -40,7 +40,7 @@ class ComicPresetLayoutTest {
         }
         compose.onNodeWithText("日漫").assertIsDisplayed()
         assertTrue(compose.onNodeWithText("日漫").fetchSemanticsNode().boundsInRoot.width > 40f)
-        compose.onNodeWithText("单页 · 右 → 左 · 仿真翻页").assertIsDisplayed()
+        compose.onNodeWithText("智能双页 · 右 → 左 · 仿真翻页").assertIsDisplayed()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("老漫画"))
         compose.onNodeWithText("老漫画").assertIsDisplayed()
         compose.onNodeWithText("单页 · 左 → 右 · 平移").performScrollTo()

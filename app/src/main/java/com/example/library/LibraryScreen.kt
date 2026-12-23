@@ -53,8 +53,20 @@ import com.example.source.BookSource
 import com.example.source.SourceResult
 import com.example.source.isNovelSource
 import com.example.source.isComicSource
+import com.example.source.impl.PIXIV_SOURCE_ID
+import com.example.source.impl.PixivMuteState
+import com.example.source.impl.PixivSource
+import com.example.source.impl.PixivStateStore
 import com.example.source.impl.isPixivArtistBook
+import com.example.source.impl.pixivMuteStore
 import com.example.ui.PixivArtistResultCard
+import com.example.ui.pixiv.PixivMasonryFeed
+import com.example.ui.pixiv.PixivSearchFilterBar
+import com.example.ui.pixiv.PixivSearchFilters
+import com.example.ui.pixiv.PixivSearchTarget
+import com.example.ui.pixiv.filterLoadedPixivResults
+import com.example.ui.pixiv.loadedPixivTagSuggestions
+import com.example.ui.pixiv.parsePixivSearchTarget
 import com.example.ui.components.CollapsingTabScreenHeader
 import com.example.ui.components.GlassCard
 import com.example.ui.components.scrollTiltSource
@@ -82,6 +94,8 @@ fun LibraryScreen(
     extraBottomPadding: Dp = 0.dp,
     onBack: (() -> Unit)? = null,
     onOpenDownloads: () -> Unit = {},
+    onOpenPixivArtwork: ((String) -> Unit)? = null,
+    onOpenPixivArtist: ((String) -> Unit)? = null,
 ) {
     val dockCovers = com.example.ui.components.LocalDockCovers.current
     val previewOnly = dockCovers == com.example.ui.components.DockCovers.LocalOnly
@@ -105,6 +119,23 @@ fun LibraryScreen(
     val availableSources by viewModel.availableSources.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val searchResults = (uiState as? LibraryUiState.SearchResults)?.results ?: emptyList()
+    val pixivSource = currentSource as? PixivSource
+    val pixivMode = !aggregateMode && currentSource?.id == PIXIV_SOURCE_ID && pixivSource != null
+    val localPixivMutes = if (pixivMode) remember(context) { pixivMuteStore(context) } else null
+    val pixivMutes = localPixivMutes?.state?.collectAsStateWithLifecycle()?.value ?: PixivMuteState()
+    val pixivBookmarks = if (pixivMode) PixivStateStore.bookmarks.collectAsStateWithLifecycle().value else emptyMap()
+    val pixivSession = if (pixivMode) PixivStateStore.sessions.collectAsStateWithLifecycle().value else null
+    var pixivFilters by remember { mutableStateOf(PixivSearchFilters()) }
+    val pixivAllowRestricted = !com.example.data.PreferencesManager(context).splashPureMode
+    var pixivBookmarkTarget by remember { mutableStateOf<String?>(null) }
+    val pixivVisibleResults = remember(pixivMode, searchResults, searchKeywords.firstOrNull(), pixivFilters, pixivMutes, pixivSource, pixivSession, pixivAllowRestricted) {
+        if (!pixivMode) emptyList() else filterLoadedPixivResults(
+            books = searchResults, query = searchKeywords.firstOrNull().orEmpty(), policy = pixivFilters,
+            mutes = pixivMutes,
+            lookup = { pixivSource?.workMetadata(it) },
+            allowRestricted = pixivAllowRestricted,
+        )
+    }
     val isSearching = uiState is LibraryUiState.Searching ||
         (uiState as? LibraryUiState.SearchResults)?.let { it.loading && it.results.isEmpty() } == true
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
@@ -288,6 +319,15 @@ fun LibraryScreen(
         }
     }
 
+    val submitSearch: (String) -> Unit = { query ->
+        val target = if (!viewModel.searchSelectionPending.value && !viewModel.aggregateMode.value &&
+            viewModel.currentSource.value?.id == PIXIV_SOURCE_ID) parsePixivSearchTarget(query) else null
+        when {
+            target is PixivSearchTarget.Artwork && onOpenPixivArtwork != null -> onOpenPixivArtwork(target.id)
+            target is PixivSearchTarget.Artist && onOpenPixivArtist != null -> onOpenPixivArtist(target.id)
+            else -> performSearch(query)
+        }
+    }
     val hasSeenWelcome by viewModel.hasSeenWelcome.collectAsStateWithLifecycle()
     val isCurrentSourceLoggedIn by viewModel.isCurrentSourceLoggedIn.collectAsStateWithLifecycle()
 
@@ -455,7 +495,7 @@ fun LibraryScreen(
                     UnifiedSearchField(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        onSearch = { performSearch(searchQuery) },
+                        onSearch = { submitSearch(searchQuery) },
                         onFocusChanged = { searchFieldFocused = it },
                         onSourceClick = {
                             focusManager.clearFocus()
@@ -473,6 +513,27 @@ fun LibraryScreen(
                             (uiState as? LibraryUiState.SearchResults)?.loading == true,
                         modifier = Modifier.fillMaxWidth().wenkuPagePart(1)
                     )
+
+                    if (pixivMode && localPixivMutes != null) {
+                        val suggestions = if (searchFieldFocused) remember(searchQuery, pixivVisibleResults) {
+                            loadedPixivTagSuggestions(searchQuery, pixivVisibleResults)
+                        } else emptyList()
+                        PixivSearchFilterBar(
+                            filters = pixivFilters,
+                            onFiltersChange = { filters ->
+                                pixivFilters = filters
+                                staggeredGridState.requestScrollToItem(0)
+                            },
+                            mutes = pixivMutes, muteStore = localPixivMutes,
+                            suggestions = suggestions,
+                            onSuggestion = { tag ->
+                                focusManager.clearFocus()
+                                searchQuery = "#" + tag
+                                performSearch(searchQuery)
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
 
                     if (errorMessage != null) {
                         Spacer(modifier = Modifier.height(12.dp))
@@ -595,17 +656,6 @@ fun LibraryScreen(
                                     modifier = Modifier.wenkuReveal(order),
                                     supportsDownload = bookSource.capabilities.supportDownload,
                                 )
-                            } else if (isPixivArtistBook(book)) {
-                                PixivArtistResultCard(
-                                    book = dockCovers.search(book),
-                                    imageLoader = imageLoader,
-                                    modifier = Modifier.wenkuReveal(order),
-                                    onClickSearch = { keyword ->
-                                        focusManager.clearFocus()
-                                        searchQuery = keyword
-                                        performSearch(keyword)
-                                    },
-                                )
                             } else {
                                 StaggeredComicCard(
                                     book = dockCovers.search(book),
@@ -630,7 +680,84 @@ fun LibraryScreen(
                             )
                         },
                     )
-                } else if (isSearching || uiState is LibraryUiState.Error || searchResults.isEmpty()) {
+                } else if (pixivMode && !isSearching && uiState is LibraryUiState.SearchResults && pixivVisibleResults.isNotEmpty()) {
+                    val authors = remember(pixivVisibleResults) { pixivVisibleResults.filter(::isPixivArtistBook) }
+                    val artworks = remember(pixivVisibleResults) { pixivVisibleResults.filterNot(::isPixivArtistBook) }
+                    val header: (@Composable () -> Unit)? = if (authors.isNotEmpty() || keywordPreviewWords.isNotEmpty()) {
+                        {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (keywordPreviewWords.isNotEmpty()) KeywordSearchPreview(
+                                    keywordPreviewWords, keywordStatus, keywordOrigins, keywordDispatches,
+                                    providers = keywordProviders, onRetry = retryKeywordLookup,
+                                )
+                                authors.forEach { artist ->
+                                    key(artist.id) {
+                                        PixivArtistResultCard(
+                                            book = dockCovers.search(artist.copy(authorFollowed = null)), imageLoader = imageLoader,
+                                            onOpenArtist = onOpenPixivArtist,
+                                            onClickSearch = { word ->
+                                                focusManager.clearFocus()
+                                                searchQuery = word
+                                                performSearch(word)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else null
+                    PixivMasonryFeed(
+                        books = artworks.map(dockCovers::search),
+                        onOpen = { book ->
+                            val original = artworks.firstOrNull { it.id == book.id } ?: book
+                            if (onOpenPixivArtwork != null) onOpenPixivArtwork(original.id) else onOpenComic(original)
+                        },
+                        modifier = Modifier.fillMaxWidth().weight(1f).paperOverscroll().testTag("pixiv_library_gallery"),
+                        metadata = { pixivSource?.workMetadata(it.id) },
+                        state = staggeredGridState,
+                        bookmarks = pixivBookmarks,
+                        onBookmark = pixivSource?.let { src ->
+                            { book, next ->
+                                val id = book.id.takeIf { it.length in 1..20 && it.all { ch -> ch in '0'..'9' } }
+                                if (id != null) scope.launch {
+                                    val res = if (next) src.setBookmark(id, false) else src.removeBookmark(id)
+                                    if (res is SourceResult.Error) {
+                                        com.example.ui.components.AppToast.makeText(context, res.exception.message ?: tr("收藏操作失败"), android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        onBookmarkOptions = { book ->
+                            pixivBookmarkTarget = book.id.takeIf { it.length in 1..20 && it.all { ch -> ch in '0'..'9' } }
+                        },
+                        contentPadding = PaddingValues(
+                            start = DesignTokens.SpacePage, top = DesignTokens.SpaceSm, end = DesignTokens.SpacePage,
+                            bottom = DesignTokens.SpacePage + extraBottomPadding,
+                        ),
+                        header = header,
+                    )
+                    pixivBookmarkTarget?.let { id ->
+                        val isMarked = pixivBookmarks[id] == true
+                        com.example.ui.pixiv.PixivBookmarkSheet(
+                            initial = null,
+                            onDismiss = { pixivBookmarkTarget = null },
+                            onSave = pixivSource?.let { src ->
+                                { edit -> src.setBookmark(id, edit.privateBookmark, edit.tags) is SourceResult.Success }
+                            },
+                            onRemove = if (isMarked && pixivSource != null) {
+                                { pixivSource.removeBookmark(id) is SourceResult.Success }
+                            } else null,
+                            onOpenWebsite = {
+                                pixivBookmarkTarget = null
+                                runCatching {
+                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.pixiv.net/artworks/$id")))
+                                }.onFailure {
+                                    com.example.ui.components.AppToast.makeText(context, tr("无法打开浏览器"), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                    }
+                } else if (isSearching || uiState is LibraryUiState.Error || searchResults.isEmpty() || pixivMode) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f).paperOverscroll(),
@@ -668,6 +795,17 @@ fun LibraryScreen(
                                         }
                                     },
                                     symbol = if (error is LibraryError.AuthenticationRequired || websiteAction != null) WenkuSymbol.Shield else WenkuSymbol.Refresh,
+                                )
+                            } else if (pixivMode && searchResults.isNotEmpty() && pixivVisibleResults.isEmpty()) {
+                                if (pixivFilters.active) LibrarySearchNotice(
+                                    title = tr("当前筛选下没有可显示的作品"),
+                                    description = tr("筛选只作用于本次已加载的作品。"),
+                                    action = tr("清除筛选"), tag = "pixiv_no_filtered_results",
+                                    symbol = WenkuSymbol.Refresh,
+                                    onAction = { pixivFilters = PixivSearchFilters() },
+                                ) else Text(
+                                    tr("没有可显示的作品"),
+                                    modifier = Modifier.padding(vertical = 12.dp),
                                 )
                             } else {
                                 LibrarySearchNotice(
@@ -722,6 +860,7 @@ fun LibraryScreen(
                                     book = dockCovers.search(book),
                                     imageLoader = imageLoader,
                                     modifier = Modifier.wenkuReveal(index),
+                                    onOpenArtist = onOpenPixivArtist,
                                     onClickSearch = { keyword ->
                                         focusManager.clearFocus()
                                         searchQuery = keyword

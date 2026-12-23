@@ -29,6 +29,11 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.9.15", "12-23", "爱丽丝书屋线路支持资源仓库热更新，自动从 alicesw.net 发布页发现新地址，并新增节点管理与自定义线路"),
+    ReleaseSummary("1.9.14.1", "12-20", "将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞，修复 comick 短词与网页误判；全面重做 Pixiv UI、纸晶交互与弹簧动效"),
+    ReleaseSummary("1.9.14", "12-20", "Pixiv 升级 PixEz 级瀑布流画廊、作品直达页、动图播放、独立画师主页、真实收藏/关注/评论/相关作品、原图保存到相册；通用直连路由层与 v6/direct-routes.json 热更新同步"),
+    ReleaseSummary("1.9.13.2", "12-20", "修复拷贝轻小说有目录但正文为空、无法在线阅读与下载；Pixiv 直连改用 Cronet QUIC/HTTP3"),
+    ReleaseSummary("1.9.13.1", "12-20", "番茄书源改为可热更新 JS 书源，正文走签名通道无乱码；Pixiv 免代理直连"),
     ReleaseSummary("1.9.13", "12-19", "新增 Pixiv 原生书源（画师/作品 ID、推荐榜单、关注更新、热门标签），修正双页单页落位，加固登录与更新校验"),
     ReleaseSummary("1.9.12", "12-19", "书源规则同步补全国内镜像回退；新增忽略此版本与自定义天数免打扰更新提醒"),
     ReleaseSummary("1.9.11.7", "12-19", "修复爱下电子书 403 拦截，恢复搜索、发现、目录与正文阅读"),

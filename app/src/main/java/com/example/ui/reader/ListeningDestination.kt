@@ -76,7 +76,7 @@ internal fun visibleListeningTarget(
 
 internal fun miniRouteAllowed(route: String?): Boolean = when (route) {
     "home", "settings", "downloads", "cache_management", "theme_palette", "card_appearance",
-    "god_ranking", "source_management", "source_nodes", "network_toolbox", LIBRARY_SEARCH_ROUTE -> true
+    "god_ranking", "source_management", "source_nodes", "alice_nodes", "network_toolbox", LIBRARY_SEARCH_ROUTE -> true
     // Readers, private vault, external handoffs, editing overlays and unknown
     // destinations own their whole surface. Do not put a shortcut over them.
     else -> false

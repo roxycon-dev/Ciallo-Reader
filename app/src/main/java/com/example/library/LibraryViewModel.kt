@@ -541,6 +541,20 @@ class LibraryViewModel private constructor(
         _detailSearchRequest.value = DetailSearchRequest(keyword.trim(), ++detailSearchToken)
     }
 
+    internal fun requestPixivTagSearch(tag: String) {
+        val word = tag.trim().removePrefix("#").trim()
+        if (sharedLibrary == null || word.isEmpty()) return
+        viewModelScope.launch {
+            val pixivId = "pixiv"
+            combine(availableSources, sourcesReady) { sources, ready ->
+                ready || sources.any { it.id == pixivId }
+            }.first { it }
+            selectSource(pixivId)
+            if (currentSource.value?.id != pixivId) return@launch
+            _detailSearchRequest.value = DetailSearchRequest("#$word", ++detailSearchToken)
+        }
+    }
+
     fun consumeDetailSearch(token: Long) {
         if (_detailSearchRequest.value?.token == token) _detailSearchRequest.value = null
     }

@@ -77,7 +77,7 @@ class ManagedAlicePublicBatchETest {
                 assertEquals("$phase owned category page 1", categoryBook.title)
                 assertTrue(first.hasMore)
                 val cursor = requireNotNull(first.nextCursor)
-                assertEquals("https://alicesw4.homes/api/v1/books?category_id=$category&page_size=20&page=2", cursor)
+                assertEquals("https://www.alicesw.homes/api/v1/books?category_id=$category&page_size=20&page=2", cursor)
                 val second = source.discover(q.copy(page = 2, offset = 1, cursor = cursor)).successful()
                 val pagination = second.entries.single()
                 assertEquals((id + 2).toString(), pagination.book.id)
@@ -171,7 +171,7 @@ class ManagedAlicePublicBatchETest {
             val r = chain.request()
             val u = r.url
             assertEquals("GET", r.method)
-            assertTrue(u.isHttps && u.port == 443 && u.host == "alicesw4.homes")
+            assertTrue(u.isHttps && u.port == 443 && u.host == "www.alicesw.homes")
             assertNull(r.header("Cookie"))
             assertNull(r.header("Authorization"))
             assertNull(r.header("Referer"))

@@ -140,7 +140,7 @@ class Release132Test {
         }
         var epoch by mutableIntStateOf(0)
         var open by mutableStateOf(true)
-        var reported = -1
+        var reported by mutableIntStateOf(-1)
         compose.setContent { MaterialTheme {
             if (open) key(epoch) {
                 ComicReaderCore(List(6) { ComicPageRef.Local("url-epoch-$epoch-$it", file.absolutePath) }, "续读", "第1话", book,
@@ -148,11 +148,11 @@ class Release132Test {
                     onPageChanged = { page, _ -> reported = page }, onExit = {})
             }
         } }
-        compose.waitForIdle()
+        compose.waitUntil(5_000) { reported != -1 }
         compose.runOnIdle { assertEquals(3, reported); open = false }
         compose.waitForIdle()
         compose.runOnIdle { epoch++; reported = -1; open = true }
-        compose.waitForIdle()
+        compose.waitUntil(5_000) { reported != -1 }
         compose.runOnIdle { assertEquals(3, reported) }
     }
 

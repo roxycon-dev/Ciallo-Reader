@@ -9,7 +9,6 @@ import com.example.source.sync.ManagedSourceCatalog
 import com.example.source.sync.ManagedSourceCatalogRegistry
 import com.example.source.sync.ManagedSourceEntry
 import org.junit.After
-import org.junit.experimental.categories.Category
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -127,7 +126,6 @@ class ZLibraryEndpointProviderTest {
     }
 
     @Test
-    @Category(ExternalZLibrary::class)
     fun testZLibrarySourceUnauthenticatedDownloadRequiresLogin() = runTest {
         val zlibSource = ZLibrarySource(context, credentialStorage)
         zlibSource.logout()

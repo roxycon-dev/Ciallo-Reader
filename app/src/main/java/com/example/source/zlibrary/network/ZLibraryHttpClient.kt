@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
 class ZLibraryHttpClient(
     val credentialStorage: ZLibraryCredentialStorage,
     val cookieJar: EncryptedCookieJar = EncryptedCookieJar(credentialStorage),
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val transportOverride: OkHttpClient? = null,
 ) {
 
     companion object {
@@ -31,6 +32,7 @@ class ZLibraryHttpClient(
         else okHttpClient
 
     val okHttpClient: OkHttpClient by lazy {
+        transportOverride?.let { return@lazy it }
         val builder = com.example.source.SharedHttpTransport.builder()
             .dns(ZLibraryDns.INSTANCE)
             .cookieJar(cookieJar)

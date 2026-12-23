@@ -70,7 +70,7 @@ class ComicSettingsStoreTest {
     fun `per-book override wins over global`() {
         val s = store()
         val effective0 = s.effectiveConfig("book_a")
-        assertEquals(ComicMode.SINGLE, effective0.config.mode) // 默认预设(日漫)
+        assertEquals(ComicMode.SMART, effective0.config.mode) // 默认预设(日漫)
         assertFalse(effective0.hasOverride)
 
         s.saveBookConfig("book_a", ComicReaderConfig(mode = ComicMode.DOUBLE, direction = ComicDirection.LTR))
@@ -80,12 +80,12 @@ class ComicSettingsStoreTest {
         assertEquals(ComicDirection.LTR, effective1.config.direction)
 
         // 其它漫画不受影响
-        assertEquals(ComicMode.SINGLE, s.effectiveConfig("book_b").config.mode)
+        assertEquals(ComicMode.SMART, s.effectiveConfig("book_b").config.mode)
 
         // 清除覆盖恢复全局
         s.clearBookConfig("book_a")
         assertFalse(s.effectiveConfig("book_a").hasOverride)
-        assertEquals(ComicMode.SINGLE, s.effectiveConfig("book_a").config.mode)
+        assertEquals(ComicMode.SMART, s.effectiveConfig("book_a").config.mode)
     }
 
     @Test

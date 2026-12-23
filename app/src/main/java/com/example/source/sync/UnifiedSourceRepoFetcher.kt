@@ -17,6 +17,7 @@ internal data class FetchedUnifiedRepo(
     val manifestBytes: ByteArray,
     val manifest: UnifiedSourceRepoManifest,
     val scriptsBySha: Map<String, ByteArray>,
+    val directRoutesBytes: ByteArray? = null,
 )
 
 /**
@@ -29,6 +30,7 @@ internal class UnifiedSourceRepoFetcher(
 ) {
     fun fetch(
         installed: VerifiedUnifiedRepo? = null,
+        cachedDirectRoutesProvider: (sha256: String, expectedSize: Int) -> ByteArray? = { _, _ -> null },
         cachedBlobProvider: (sha256: String, expectedSize: Int) -> ByteArray?,
     ): FetchedUnifiedRepo {
         val custom = customManifestUrl()?.trim().orEmpty().takeIf {
@@ -51,6 +53,9 @@ internal class UnifiedSourceRepoFetcher(
                     (manifest.revision < installed.manifest.revision ||
                         (manifest.revision == installed.manifest.revision && manifestDigest != installed.manifestDigest))
                 ) continue
+                if (custom == null && installed?.manifest?.directRoutes != null && manifest.directRoutes != null &&
+                    manifest.directRoutes.revision < installed.manifest.directRoutes.revision
+                ) continue
                 val orderedBases = listOf(manifestBase) + baseCandidates.filterNot { it == manifestBase }
                 val scripts = HashMap<String, ByteArray>()
                 for (entry in manifest.sources) {
@@ -65,7 +70,15 @@ internal class UnifiedSourceRepoFetcher(
                     val relPath = entry.scriptPath ?: throw SourceCatalogSyncException(SourceCatalogSyncFailure.InvalidCatalog)
                     scripts[sha] = fetchVerifiedScript(orderedBases, relPath, sha, entry.size)
                 }
-                return FetchedUnifiedRepo(manifestBytes, manifest, scripts)
+                val directRoutesBytes = manifest.directRoutes?.let { ref ->
+                    val cached = cachedDirectRoutesProvider(ref.sha256, ref.size)
+                    if (cached != null && UnifiedSourceRepoCodec.isValidDirectRoutes(cached, ref) != null) {
+                        cached
+                    } else {
+                        fetchVerifiedDirectRoutes(orderedBases, ref)
+                    }
+                }
+                return FetchedUnifiedRepo(manifestBytes, manifest, scripts, directRoutesBytes)
             } catch (e: SourceCatalogSyncException) {
                 if (manifestDigest != null && e.failure == SourceCatalogSyncFailure.InvalidCatalog) {
                     failedManifestDigests += manifestDigest
@@ -98,6 +111,28 @@ internal class UnifiedSourceRepoFetcher(
             try {
                 val bytes = getBytes(url, UnifiedSourceRepoCodec.MAX_SCRIPT_BYTES)
                 if (!UnifiedSourceRepoCodec.isValidScript(bytes, expectedSha256, expectedSize)) {
+                    lastFailure = SourceCatalogSyncFailure.InvalidCatalog
+                    continue
+                }
+                return bytes
+            } catch (e: SourceCatalogSyncException) {
+                lastFailure = e.failure
+            }
+        }
+        throw SourceCatalogSyncException(lastFailure)
+    }
+
+    private fun fetchVerifiedDirectRoutes(
+        baseCandidates: List<String>,
+        ref: UnifiedDirectRoutesRef,
+    ): ByteArray {
+        val cleanRel = ref.path.trimStart('/')
+        var lastFailure: SourceCatalogSyncFailure = SourceCatalogSyncFailure.Unavailable
+        for (base in baseCandidates) {
+            val url = "$base/$cleanRel"
+            try {
+                val bytes = getBytes(url, com.example.source.network.DirectRouteCodec.MAX_BYTES)
+                if (UnifiedSourceRepoCodec.isValidDirectRoutes(bytes, ref) == null) {
                     lastFailure = SourceCatalogSyncFailure.InvalidCatalog
                     continue
                 }

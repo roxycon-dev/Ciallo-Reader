@@ -6,6 +6,7 @@ import com.example.source.BookSource
 import com.example.source.SearchBook
 import com.example.source.SourceException
 import com.example.source.SourceResult
+import com.example.source.impl.isPixivArtistBook
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineDispatcher
@@ -91,8 +92,10 @@ internal class ComicAggregateSearch(
                     when (result) {
                         is SourceResult.Success -> {
                             result.data.forEach { book ->
+                                val normalized = book.copy(sourceId = source.id)
+                                if (isPixivArtistBook(normalized)) return@forEach
                                 // Keep first-hit order and all distinct resources in each source.
-                                if (book.id !in books) books[book.id] = book.copy(sourceId = source.id)
+                                if (normalized.id !in books) books[normalized.id] = normalized
                             }
                             publish(loading = true)
                         }
