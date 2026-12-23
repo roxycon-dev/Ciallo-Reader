@@ -17,10 +17,19 @@ import java.io.File
 @Config(sdk = [34], qualifiers = "zh-rCN-w411dp-h891dp-420dpi")
 class ReaderGlassPolishTest {
     @get:Rule val compose = createAndroidComposeRule<ReaderPolishProbeActivity>()
-    private fun probe(name: String) {
+    private fun openReaderControls() {
+        // Actual pagination is asynchronous; an idle Compose clock does not mean
+        // that the first page is installed. Wait for the same visible prose that
+        // the user can tap, before exercising the real reader gestures.
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("秋日的风", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(1_000)
         compose.onRoot().performTouchInput { click() }
+    }
+
+    private fun probe(name: String) {
+        openReaderControls()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("排版设置").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("排版设置").performClick()
         compose.waitForIdle()
@@ -59,9 +68,7 @@ class ReaderGlassPolishTest {
     fun tabletTypographyUsesTheRightPanelAndKeepsTextReadable() = probe("novel-glass-tablet")
 
     @Test fun typographySlidersUseTheReaderPreferencesAndResetTogether() {
-        compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.onRoot().performTouchInput { click() }
+        openReaderControls()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("排版设置").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("排版设置").performClick()
         val prefs = com.example.data.PreferencesManager(compose.activity)
@@ -104,9 +111,7 @@ class ReaderGlassPolishTest {
     }
 
     @Test fun presetsScriptSpacingAndFontLibraryAreReachableWithoutChangingPaperOrBrightness() {
-        compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.onRoot().performTouchInput { click() }
+        openReaderControls()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("排版设置").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("排版设置").performClick()
         val prefs = com.example.data.PreferencesManager(compose.activity)
@@ -157,9 +162,7 @@ class ReaderGlassPolishTest {
     }
 
     @Test fun moreMenuDoesNotDuplicateTypographySettings() {
-        compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.onRoot().performTouchInput { click() }
+        openReaderControls()
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("更多").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("排版设置").assertIsDisplayed()
         compose.onNodeWithContentDescription("更多").performClick()
@@ -169,13 +172,7 @@ class ReaderGlassPolishTest {
     }
 
     @Test fun bottomDockKeepsPaperThemeAndGetsOutOfTheWay() {
-        // Pagination prepares actual chapter text off the Compose test clock. Tapping
-        // before that content is installed is a tap on the loading surface, not the reader.
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("秋日的风", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.waitForIdle()
-        compose.onRoot().performTouchInput { click() }
+        openReaderControls()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithContentDescription("夜间模式").fetchSemanticsNodes().isNotEmpty()
         }
