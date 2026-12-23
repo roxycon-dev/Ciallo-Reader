@@ -296,8 +296,12 @@ tasks.register("prepareCiTestDependencies") {
     )
     val directory = file(requireNotNull(project.providers.gradleProperty("ciRobolectricSdkDirectory").orNull))
     directory.mkdirs()
-    // Resolve ordinary dependencies, including native runtime, using existing Gradle repositories.
-    configurations.getByName("debugUnitTestRuntimeClasspath").files
+    // Only external artifacts need warming; Android project variants are built by the real test tasks.
+    // A raw classpath file lookup is ambiguous for local Android libraries (AAR vs runtime classes).
+    val externalArtifacts = configurations.getByName("debugUnitTestRuntimeClasspath").incoming.artifactView {
+      componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+    }.files.files
+    logger.lifecycle("Prepared ${externalArtifacts.size} external test artifacts")
     // Keep SDK requests serial and each artifact separately resolved/cached.
     for (version in sdkVersions) {
       val sdk = configurations.detachedConfiguration(
