@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-20 · 1.9.14.2 / 319。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章。
+> **校准基准** 2026-12-23 · 1.9.15 / 320。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -6297,3 +6297,14 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 定向单测：`Pixiv*`、`com.example.library.*` 共 36 套件 / **179 项通过，0 失败，0 错误，0 跳过**。
 - Release 构建：`:app:assembleRelease` 通过，APK `36060789` 字节，SHA-256 `8691e73756acd9641d99f1cccbea2315a71771ef8e35bb4d04542baaf5a71a83`，`apksigner` 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`。
 
+## 129. 爱丽丝书屋线路热更新、发布页自动发现与节点管理（2026-12-23，1.9.15 / 320）
+
+### 已落地
+- **资源仓库驱动线路**：`Ciallo-Reader-Sources/runtime-v5/sources/alicesw/rule.json` 新增 `nativeNovel.hosts`（逗号分隔线路域名）与 `nativeNovel.publish`（逗号分隔 https 发布页），编译器 `tools/runtime_v5.py` 与 App `ManagedNativeNovel.decode` 同步做主机/来源/公共 TLD/去重/长度校验；`runtime-v5/catalog.json` 升至 rev 7，`v6/sources/alicesw` 同步线路并升至 2.1.0（manifest rev 20）。App 通过 `AliceSwEndpoints.configuredHosts()` / `configuredPublishSeeds()` 读取，资源字段缺失时回退内置预设。
+- **发布页发现与持久化**：`AliceSwEndpoints.discoverHosts()` 并行抓取配置的发布页，经 `AliceSwDiscovery.hosts` 解析后同时生成 `www.` 与裸域候选、过滤发布页自身并保存到 `AliceSwNodeManager` 已发现列表；`pick` 在全部线路失败时提前结束等待，`refreshPublishedHosts()` 供管理页手动刷新。
+- **节点管理与自定义线路**：新增 `AliceSwNodeManager`（内置/已发现/自定义节点、`selected_node` / `pinned_node` 持久化，手动固化写入线路缓存立即生效）与 `AliceSwNodeManagementScreen`（检测单个/全部、从发布页刷新、使用线路、添加/删除自定义地址）；`SourceManagementScreen` 为爱丽丝书屋显示「节点」入口并注册 `alice_nodes` 页面；`AliceSwManagedPublicMetadata/Heat` 与 `AliceSwOfficialMetadata` 跟随当前节点并接受自定义线路的官网跳转校验。
+
+### 验证与发布
+- 书源仓库：`runtime_v5.py --check`（rev 7）、`build_v6.py --check`（rev 20）、21/21 unittest 通过。
+- App 定向单测：`AliceSw*`（新增 `AliceSwNodeFeatureTest`）、`ManagedNativeNovelTest`、`DictionaryTest`、`OnlineNovelOfficialLinkTest`、`NovelSourceAuditFixesTest`、`SettingsServicesW6UiTest` 全部通过；全量单测仍有 3 个既有无关失败（`MobiFileImportTest` OOM、`ComicCatalogOrderReconciliationTest`）。
+- Release 构建：`:app:verifyReleaseSigning :app:assembleRelease` 通过，APK `36078357` 字节，SHA-256 `e33125bd706f2e56f0de51102b91288f043386b9847b00d5cc93dc59d790c871`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`，`verify-apk-upgrade.py` 对 1.9.13 覆盖升级校验通过。

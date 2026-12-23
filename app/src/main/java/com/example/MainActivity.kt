@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         com.example.library.ZLibraryNodeManager.restoreSelection(applicationContext)
+        com.example.library.AliceSwNodeManager.refreshKnownCache(applicationContext)
         // 卡片微调 v2 默认档：一次性迁移（幂等）必须在 setContent 之前完成，
         // 避免在组合期执行持久化副作用
         com.example.data.PreferencesManager(this).migrateCardTweaksDefaultsV2()
@@ -2173,12 +2174,19 @@ class MainActivity : ComponentActivity() {
                                 },
                                 viewModel = sourceViewModel,
                                 onBack = { navController.dismissPaperPage() },
-                                onOpenNodeManagement = { navController.openPaperPage("source_nodes") }
+                                onOpenNodeManagement = { navController.openPaperPage("source_nodes") },
+                                onOpenAliceNodeManagement = { navController.openPaperPage("alice_nodes") },
                             )
                         }
 
                         paperComposable("source_nodes", navController, revealContent = true) {
                             com.example.ui.source.ZLibraryNodeManagementScreen(
+                                onBack = { navController.dismissPaperPage() }
+                            )
+                        }
+
+                        paperComposable("alice_nodes", navController, revealContent = true) {
+                            com.example.ui.source.AliceSwNodeManagementScreen(
                                 onBack = { navController.dismissPaperPage() }
                             )
                         }

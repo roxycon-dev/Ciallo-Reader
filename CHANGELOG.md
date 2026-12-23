@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.15 · 2026-12-23（320）
+
+- **爱丽丝书屋线路池可热更新**：资源仓库 `runtime-v5/sources/alicesw/rule.json` 新增 `nativeNovel.hosts`（线路列表）与 `nativeNovel.publish`（发布页列表），App 同步目录后直接采用，以后更新线路只需修改资源仓库并重新生成目录，无需再发版。
+- **自动发现发布页新地址**：线路池并行走遍 `alicesw.net` / `alicesw.click` / `alicesw.quest` / `alicesw.club` / `alicesw.me` 等发布页，解析新线路并同时保留 `www.` 与裸域候选、过滤发布页自身；发现结果持久化以便管理页查看。预设线路更新为实测可用的 `www.alicesw.homes`、`www.alicesw5.homes`、`alicesw2/3/4.homes`、`www.alicesw.tw` 等，移除失效的 `alicesw6.homes`。
+- **节点管理与自定义线路**：书源管理「爱丽丝书屋」行新增「节点」入口，支持单个/全部检测线路、从发布页刷新、手动选择并固化线路，以及添加/删除自定义地址；搜索、发现、详情、章节与官网跳转均跟随当前选定节点，自动容灾不会覆盖用户手动固化的选择。
+
 ## 1.9.14.2 · 2026-12-20（319）
 
 - **聚合搜索移除突兀 Pixiv 画师卡片**：`ComicAggregateSearch` 在聚合搜索（及单源重试）中过滤 `isPixivArtistBook` 伪条目，并移除 `AggregateResultsPane` 双列网格中的画师卡片分支，使聚合结果计数与实际作品数一致；单源 Pixiv 搜索仍保留顶部全宽画师卡片。

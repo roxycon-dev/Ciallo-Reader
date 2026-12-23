@@ -309,6 +309,7 @@ fun SourceManagementScreen(
     onOpenNodeManagement: () -> Unit,
     sourceCatalogSyncState: SourceCatalogSyncUiState = SourceCatalogSyncUiState(),
     onSourceCatalogSyncNow: (() -> Unit)? = null,
+    onOpenAliceNodeManagement: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val allSources by viewModel.allSources.collectAsStateWithLifecycle()
@@ -559,6 +560,7 @@ fun SourceManagementScreen(
                                     loginSource = source
                                 },
                                 onOpenNodeManager = onOpenNodeManagement,
+                                onOpenAliceNodeManager = onOpenAliceNodeManagement,
                                 onDelete = { source -> viewModel.removeSource(source.id) }
                             )
                         }
@@ -1077,6 +1079,7 @@ internal fun SourceGroupCard(
     onDelete: (BookSource) -> Unit,
     modifier: Modifier = Modifier,
     pausedOfficialSources: Set<String> = emptySet(),
+    onOpenAliceNodeManager: (() -> Unit)? = null,
 ) {
     val previewLimit = if (group.kind == SourceGroupKind.COMIC) {
         COMIC_GROUP_PREVIEW_COUNT
@@ -1137,9 +1140,11 @@ internal fun SourceGroupCard(
                             ) {
                                 { onOpenLogin(source) }
                             } else null,
-                            onOpenNodeManager = if (source.id == "zlibrary") {
-                                onOpenNodeManager
-                            } else null,
+                            onOpenNodeManager = when (source.id) {
+                                "zlibrary" -> onOpenNodeManager
+                                "alicesw" -> onOpenAliceNodeManager
+                                else -> null
+                            },
                             onDelete = { onDelete(source) }
                         )
                     }

@@ -18,27 +18,42 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Anonymous listings only. No details, page content, file routes, or access-control handoff. */
-internal class AliceSwManagedPublicMetadata(testClient: OkHttpClient? = null) {
-    private val home = "https://alicesw4.homes/".toHttpUrl()
-    private val transport = ManagedNativeNovelTransport(setOf(home.host), testClient)
+internal class AliceSwManagedPublicMetadata(
+    private val testClient: OkHttpClient? = null,
+    private val hostProvider: suspend () -> String = { AliceSwEndpoints.configuredHosts().first() },
+) {
+    private data class HostState(val host: String, val home: HttpUrl, val transport: ManagedNativeNovelTransport)
+    @Volatile private var currentState: HostState? = null
+
+    private suspend fun state(): HostState {
+        val requested = AliceSwEndpoints.canonicalHost(hostProvider())
+            ?: AliceSwEndpoints.configuredHosts().first()
+        currentState?.takeIf { it.host == requested }?.let { return it }
+        val home = "https://$requested/".toHttpUrl()
+        return HostState(requested, home, ManagedNativeNovelTransport(setOf(requested), testClient))
+            .also { currentState = it }
+    }
+
     private val mutex = Mutex()
-    private data class CatalogCache(val rules: ManagedNativeNovel, val at: Long, val data: DiscoverCatalog)
+    private data class CatalogCache(val host: String, val rules: ManagedNativeNovel, val at: Long, val data: DiscoverCatalog)
     private var cached: CatalogCache? = null
 
     suspend fun search(query: String, rules: ManagedNativeNovel): List<SearchBook> {
         val keyword = query.trim()
         if (keyword.isBlank()) return emptyList()
         require(keyword.length <= 256) { "Public metadata query is too long" }
-        val url = home.newBuilder().encodedPath(SEARCH)
+        val st = state()
+        val url = st.home.newBuilder().encodedPath(SEARCH)
             .addQueryParameter("q", keyword).addQueryParameter("page_size", "20").build()
-        val rows = data(url).getJSONArray(rules.value("searchListKey", "items"))
+        val rows = data(st, url).getJSONArray(rules.value("searchListKey", "items"))
         return books(rows, rules.value("searchTitleKey", "title"), rules.value("searchAuthorKey", "author"))
     }
 
     suspend fun catalog(rules: ManagedNativeNovel): DiscoverCatalog = mutex.withLock {
+        val st = state()
         val now = System.currentTimeMillis()
-        cached?.takeIf { rules == it.rules && now - it.at in 0 until 60_000 }?.let { return@withLock it.data }
-        val json = transport.json(home.newBuilder().encodedPath(CATEGORIES).build())
+        cached?.takeIf { st.host == it.host && rules == it.rules && now - it.at in 0 until 60_000 }?.let { return@withLock it.data }
+        val json = st.transport.json(st.home.newBuilder().encodedPath(CATEGORIES).build())
         val source = json.getJSONArray(rules.value("discoverCategoryListKey", "data"))
         require(source.length() <= 500) { "Public category list is too large" }
         val categories = (0 until source.length()).mapNotNull { i ->
@@ -56,10 +71,11 @@ internal class AliceSwManagedPublicMetadata(testClient: OkHttpClient? = null) {
                 DiscoverFeed(AliceSwDiscover.FEED_LATEST, "最近更新", "updates")),
             categories = categories, declared = true, explicit = true,
             capabilities = mapOf("ranking" to listOf("热门", "收藏"), "updates" to listOf("最新")),
-        ).also { cached = CatalogCache(rules, now, it) }
+        ).also { cached = CatalogCache(st.host, rules, now, it) }
     }
 
     suspend fun discover(query: DiscoverQuery, rules: ManagedNativeNovel): DiscoverPage {
+        val st = state()
         val catalog = catalog(rules)
         val ids = (listOfNotNull(query.categoryId) + query.categoryIds).distinct()
         if (ids.size > 1 || ids.any { key -> catalog.categories.none { it.id == key } }) return unsupported(catalog)
@@ -71,14 +87,14 @@ internal class AliceSwManagedPublicMetadata(testClient: OkHttpClient? = null) {
             else -> return unsupported(catalog)
         }
         require(query.page in 1..250 && query.offset in 0..5_000) { "Invalid public metadata page" }
-        val url = listUrl(query.page, section, sort)
+        val url = listUrl(st.home, query.page, section, sort)
         // Pagination is entirely generated from native method, source and operation; cursor text
         // only confirms that the UI is continuing the exact same query.
         require(query.cursor == null || url.toString() == query.cursor) { "Unexpected public metadata cursor" }
-        val result = data(url)
+        val result = data(st, url)
         require(result.optInt("page", query.page) == query.page) { "Public list returned the wrong page" }
         val next = if (result.optInt("total_pages", result.optInt("max_page", 1)) > query.page && query.page < 250)
-            listUrl(query.page + 1, section, sort).toString() else null
+            listUrl(st.home, query.page + 1, section, sort).toString() else null
         val key = rules.value("discoverListKey", if (section != null) "books" else "items")
         val rows = books(result.getJSONArray(key), rules.value("discoverTitleKey", "title"), "author")
         return DiscoverPage(rows.mapIndexed { i, item ->
@@ -86,7 +102,7 @@ internal class AliceSwManagedPublicMetadata(testClient: OkHttpClient? = null) {
         }, hasMore = next != null, nextCursor = next, catalog = catalog, native = true)
     }
 
-    private fun listUrl(page: Int, section: String?, sort: String?): HttpUrl = home.newBuilder()
+    private fun listUrl(home: HttpUrl, page: Int, section: String?, sort: String?): HttpUrl = home.newBuilder()
         .encodedPath(if (section != null) BOOKS else SEARCH)
         .apply {
             if (section != null) addQueryParameter("category_id", section)
@@ -95,7 +111,7 @@ internal class AliceSwManagedPublicMetadata(testClient: OkHttpClient? = null) {
             if (page > 1) addQueryParameter("page", page.toString())
         }.build()
 
-    private suspend fun data(url: HttpUrl): JSONObject = transport.json(url).getJSONObject("data")
+    private suspend fun data(st: HostState, url: HttpUrl): JSONObject = st.transport.json(url).getJSONObject("data")
 
     private fun books(rows: JSONArray, titleKey: String, authorKey: String): List<SearchBook> {
         require(rows.length() <= 300) { "Public metadata page is too large" }

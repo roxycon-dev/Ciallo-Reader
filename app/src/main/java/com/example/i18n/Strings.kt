@@ -3598,6 +3598,20 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "Pixiv 登录失败" to "Pixiv sign-in failed",
     "Pixiv 发现目录加载失败" to "Could not load the Pixiv discovery catalog",
     "Pixiv 发现加载失败" to "Could not load Pixiv discovery",
+    "节点管理" to "Node management",
+    "当前节点：%s" to "Current node: %s",
+    "从发布页刷新" to "Refresh from publish page",
+    "读取发布页中…" to "Reading publish page…",
+    "发布页没有返回新地址" to "The publish page returned no new addresses",
+    "已从发布页刷新 %d 个地址" to "Refreshed %d addresses from the publish page",
+    "自动读取 alicesw.net 发布页的最新线路；可手动选择线路或添加自定义地址。" to "Routes are refreshed automatically from the alicesw.net publish page; you can also pick a route or add a custom address.",
+    "内置节点" to "Built-in nodes",
+    "发布页线路" to "Publish-page route",
+    "备用节点" to "Backup node",
+    "不可用（连接失败）" to "Unavailable (connection failed)",
+    "已切换到 %s" to "Switched to %s",
+    "自定义地址域名" to "Custom address domain",
+    "已添加自定义地址" to "Custom address added",
 )
 
 

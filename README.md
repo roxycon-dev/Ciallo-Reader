@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.9.15 更新说明（320）](docs/release-1.9.15-2026-12-23.md)：爱丽丝书屋线路改为资源仓库热更新并自动从 alicesw.net 发布页发现新地址；新增节点管理，可检测、切换线路及添加自定义地址。
+
 [1.9.14.2 更新说明（319）](CHANGELOG.md)：聚合搜索不再混入突兀的 Pixiv 画师卡片；Pixiv 详情页底栏重构为图标 + 短标签（区分「存相册」与「下书架」）并补齐加入书架下载提示；修复相关作品封面显示为占位文字。
 
 [1.9.14.1 更新说明（318）](docs/release-1.9.14.1-2026-12-20.md)：将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞（`v6/direct-routes.json` rev 2 / manifest rev 19），修复 `js_comick` 1.3.2 短词与网页误判；全面重做 Pixiv 全套 UI、交互与弹簧动效。
