@@ -221,6 +221,8 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        // 64MB+ 流式导入回归（MobiFileImportTest）需要比默认 512MB 更大的测试堆。
+        it.maxHeapSize = "2g"
         // JBR 21.0.10 的 C2 在编译 SQLiteStatement.executeInsert 时会 EXCEPTION_ACCESS_VIOLATION，
         // 整个测试 JVM 被杀掉（表现为"只跑了 183 个用例"而不是 600 个）。
         // 只把这个方法排除出 C2 编译，比整体降到 C1 更划算：Compose 测试不会因为解释执行变慢而超时。
