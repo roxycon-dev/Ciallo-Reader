@@ -3,6 +3,7 @@ package com.example.discover
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
@@ -32,6 +33,7 @@ import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.theme.MyApplicationTheme
 import com.github.takahirom.roborazzi.*
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Synthetic, offline source. Exercise page routing rather than a second hand-built preview. */
@@ -55,6 +58,13 @@ class DiscoverW6SurfaceTest {
     private val followed = mutableListOf<String>()
     private val opened = mutableListOf<String>()
     private var coverUris = emptyMap<Int, String>()
+    private val decodedFixtureRanks = ConcurrentHashMap.newKeySet<Int>()
+    private val fixtureFiles = mutableListOf<File>()
+
+    @After
+    fun removeCoverFixtures() {
+        fixtureFiles.forEach { it.delete() }
+    }
     private val source = object : DiscoverUiTest.FixtureSource("local-gallery") {
         override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
             calls.incrementAndGet()
@@ -84,11 +94,18 @@ class DiscoverW6SurfaceTest {
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     DiscoverViewModel(manager, store, DiscoverPartition.COMIC) as T
             })["discover_COMIC", DiscoverViewModel::class.java]
-            coverUris.values.forEach { uri ->
+            coverUris.forEach { (rank, uri) ->
                 val cacheKey = "${source.id}|$uri"
                 model.coverRequests.put(cacheKey, ImageRequest.Builder(compose.activity.applicationContext)
                     .data(uri).memoryCacheKey(cacheKey).diskCacheKey(cacheKey)
-                    .allowHardware(false).crossfade(false).build())
+                    .allowHardware(false).crossfade(false)
+                    .listener(onSuccess = { _, result ->
+                        val bitmap = (result.drawable as? BitmapDrawable)?.bitmap
+                        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+                            decodedFixtureRanks.add(rank)
+                        }
+                    })
+                    .build())
             }
         }
         compose.setContent {
@@ -125,8 +142,13 @@ class DiscoverW6SurfaceTest {
 
     private fun awaitPodiumArt() {
         compose.waitUntil(15_000) {
-            (1..3).all { n -> compose.onAllNodesWithContentDescription("风筝集 $n", useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty() }
+            (1..3).all { n ->
+                // AsyncImage exposes its semantics before decoding; a local cover must
+                // actually reach Coil's successful bitmap result as well.
+                (n !in coverUris || n in decodedFixtureRanks) &&
+                    compose.onAllNodesWithContentDescription("风筝集 $n", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
         }
         compose.waitForIdle()
     }
@@ -184,10 +206,10 @@ class DiscoverW6SurfaceTest {
         assertEquals(before, calls.get())
     }
 
-    private fun checkLandscapePodium(name: String) {
-        val dimensions = listOf(120 to 240, 120 to 168, 180 to 120)
+    private fun installPodiumCoverFixtures(name: String, dimensions: List<Pair<Int, Int>>) {
+        decodedFixtureRanks.clear()
         coverUris = dimensions.mapIndexed { index, (w, h) ->
-            val fixture = File(compose.activity.cacheDir, "$name-face-${index + 1}.png")
+            val fixture = File(compose.activity.cacheDir, "$name-face-${index + 1}.png").also { fixtureFiles += it }
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val colors = IntArray(w * h) { pixel ->
                 when (pixel / w) {
@@ -201,6 +223,11 @@ class DiscoverW6SurfaceTest {
             bitmap.recycle()
             (index + 1) to Uri.fromFile(fixture).toString()
         }.toMap()
+    }
+
+    private fun checkLandscapePodium(name: String) {
+        val dimensions = listOf(120 to 240, 120 to 168, 180 to 120)
+        installPodiumCoverFixtures(name, dimensions)
         mount(DiscoverLayout.GRID, ranking = true, reduced = true)
         awaitPodiumArt()
         val cells = (1..3).map { rank ->
@@ -257,6 +284,10 @@ class DiscoverW6SurfaceTest {
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h690dp-mdpi")
     fun compactLargeTypePodiumKeepsFollowAndLongPressSeparateFromOpen() {
+        // This is an interaction/layout regression, not a fallback typography test.
+        // Avoid racing the native EditorialCover raster work on Dispatchers.Default;
+        // use real decoded local artwork, exactly as the landscape podium checks do.
+        installPodiumCoverFixtures("podium-320-dark-130", listOf(120 to 240, 120 to 168, 180 to 120))
         mount(DiscoverLayout.LARGE, ranking = true, reduced = true, scale = 1.3f)
         awaitPodiumArt()
         compose.onNodeWithTag("discover_podium_1").assertIsDisplayed()

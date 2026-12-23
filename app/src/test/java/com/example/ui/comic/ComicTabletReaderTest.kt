@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -208,12 +211,18 @@ class ComicTabletReaderTest {
             showThumbPreview = false, hideSystemBars = false,
         ))
         var latestRaw = -1
+        var mounted by mutableStateOf(true)
         try {
+            // Warm the independent native fixture before ComicReaderCore can launch
+            // parallel size probes and IO loads. All actual page loads remain real.
+            compose.runOnUiThread { warmNativeComicDecode(files.first(), 120, 330) }
             compose.setContent {
                 MaterialTheme {
                     CompositionLocalProvider(LocalReduceMotion provides true) {
-                        ComicReaderCore(refs, key, null, key, 0, modifier = Modifier.fillMaxSize().testTag("tablet_comic_entry"),
-                            onPageChanged = { raw, _ -> latestRaw = raw }, onExit = {})
+                        if (mounted) {
+                            ComicReaderCore(refs, key, null, key, 0, modifier = Modifier.fillMaxSize().testTag("tablet_comic_entry"),
+                                onPageChanged = { raw, _ -> latestRaw = raw }, onExit = {})
+                        }
                     }
                 }
             }
@@ -240,7 +249,14 @@ class ComicTabletReaderTest {
             canvas.performTouchInput { advanceEventTime(450); click(Offset(width - 24f, height * .79f)) }
             compose.waitUntil(6_000) { compose.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isNotEmpty() }
         } finally {
-            files.forEach { it.delete() }
+            try {
+                // Dispose the reader (including its background loader) before
+                // deleting the fixture images it may still be reading.
+                compose.runOnUiThread { mounted = false }
+                compose.waitForIdle()
+            } finally {
+                files.forEach { it.delete() }
+            }
         }
     }
 }

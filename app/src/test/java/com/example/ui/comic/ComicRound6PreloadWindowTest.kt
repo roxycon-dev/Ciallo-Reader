@@ -170,6 +170,7 @@ class ComicRound6PreloadWindowTest {
     fun `整窗预载-窗口内全部槽位真实入队加载`() = runBlocking {
         val loader = testLoader()
         val paths = (0 until 3).map { realJpeg("all$it") }
+        warmNativeComicDecode(File(paths.first()), 40, 60)
         val window = paths.mapIndexed { i, p -> entry("all$i", p) }
         loader.preloadWindow(window, tone())
         // 回归契约：旧实现逐槽调用时每次都会取消其它槽位任务，只有最后一个槽位
@@ -184,6 +185,7 @@ class ComicRound6PreloadWindowTest {
     fun `整窗预载-窗口平移只取消离开窗口的任务`() = runBlocking {
         val loader = testLoader()
         val p = (0 until 4).map { realJpeg("shift$it") }
+        warmNativeComicDecode(File(p.first()), 40, 60)
         val w1 = listOf(entry("shift0", p[0]), entry("shift1", p[1]), entry("shift2", p[2]))
         loader.preloadWindow(w1, tone())
         val w2 = listOf(entry("shift1", p[1]), entry("shift2", p[2]), entry("shift3", p[3]))
