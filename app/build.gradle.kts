@@ -233,7 +233,9 @@ android {
           // Each test class gets a clean process: no leaked Compose scheduler, cached
           // OkHttp platform, Android Keystore provider, or static application registry.
           it.forkEvery = 1L
-          it.maxParallelForks = 2
+          // The graphics-heavy comic shard has had a native SIGABRT with two concurrent
+          // Robolectric workers. Serialize this shard; all test classes still run.
+          it.maxParallelForks = if (project.providers.gradleProperty("ciUnitTestShard").orNull == "ui-comic") 1 else 2
           it.testLogging {
             events("started", "failed", "skipped")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

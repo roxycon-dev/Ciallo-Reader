@@ -53,6 +53,8 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.cache/ciallo/robolectric-sdk
           key: android-ci-deps-v2-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            android-ci-deps-v2-${{ runner.os }}-
       - name: Resolve test dependencies (retry transient repository errors)
         shell: bash
         run: |
@@ -124,6 +126,17 @@ jobs:
             -PciUnitTestDiagnostics=true -PciUnitTestShard="${{ matrix.shard }}" \
             -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
             --no-daemon --max-workers=2 --stacktrace
+
+      - name: Report native test crash signature
+        if: ${{ failure() && !cancelled() }}
+        shell: bash
+        run: |
+          # Expose only the native failure signature, not a full environment dump.
+          find . -type f -name 'hs_err_pid*.log' -print0 | while IFS= read -r -d '' log; do
+            echo "JVM crash: $(basename "$log")"
+            grep -m 1 -E '^#  (SIG|EXCEPTION_)' "$log" || true
+            grep -A 2 -m 1 '^# Problematic frame:' "$log" || true
+          done
 
       - name: Build debug APK
         # Reports build status independently; a failed test step still makes the job fail.

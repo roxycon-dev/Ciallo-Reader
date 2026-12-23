@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -25,10 +26,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [28], qualifiers = "zh-rCN-w360dp-h640dp-160dpi")
 class StartupDiagnosticsExportButtonTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -66,17 +69,45 @@ class StartupDiagnosticsExportButtonTest {
             }
         }
         return registry to {
-            compose.waitUntil(5_000) { request.get() != null }
-            checkNotNull(request.get()) { "Save picker was not launched" }
+            compose.runOnIdle {
+                // ActivityResultRegistry.onLaunch is synchronous for the real CreateDocument
+                // contract. Include the recorded picker exception, if the production
+                // handler caught one, rather than presenting another opaque timeout.
+                checkNotNull(request.get()) {
+                    val diagnostic = File(activity.filesDir, "startup-diagnostic.txt")
+                    val pickerFailure = runCatching {
+                        diagnostic.useLines { lines ->
+                            lines.filter {
+                                it == "stage=diagnostic-picker" || it.startsWith("Exception:")
+                            }.take(2).joinToString(" ")
+                        }
+                    }.getOrDefault("")
+                    "Save picker was not launched. ${pickerFailure.ifBlank { "No captured picker failure" }}"
+                }
+            }
         }
+    }
+
+    private fun activateSaveButton() {
+        // Invoke the actual accessible button action. This is the same callback used
+        // by touch/keyboard and avoids testing Robolectric's synthetic pointer dispatch
+        // here (the common AppActionButton already has dedicated touch-input tests).
+        compose.onNodeWithTag("export_startup_diagnostics_button")
+            .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick) {
+                assertTrue("The accessible save action must consume activation", it())
+            }
     }
 
     @Test fun visibleButtonOpensASaveDialogAndCancellationKeepsItUsable() {
         val (registry, saveRequest) = installButton()
-        compose.onNodeWithTag("export_startup_diagnostics_button").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performTouchInput { click() }
+        activateSaveButton()
         val request = saveRequest()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.intent.action)
         assertEquals("text/plain", request.intent.type)
+        val title = request.intent.getStringExtra(Intent.EXTRA_TITLE)
+        assertTrue("The created document must have a diagnostic filename", title != null &&
+            title.startsWith("Ciallo-Reader-diagnostic-") && title.endsWith(".txt"))
         compose.runOnIdle {
             assertTrue(registry.dispatchResult(request.requestCode, Activity.RESULT_CANCELED, null))
         }
@@ -85,8 +116,7 @@ class StartupDiagnosticsExportButtonTest {
 
     @Test fun selectedDestinationReceivesTheCompleteDiagnosticBundle() {
         val (registry, saveRequest) = installButton()
-        compose.onNodeWithTag("export_startup_diagnostics_button")
-            .assertIsDisplayed().assertIsEnabled().assertHasClickAction().performTouchInput { click() }
+        activateSaveButton()
         val request = saveRequest()
         val destination = File(compose.activity.cacheDir, "diagnostic-test-export.txt")
         try {
