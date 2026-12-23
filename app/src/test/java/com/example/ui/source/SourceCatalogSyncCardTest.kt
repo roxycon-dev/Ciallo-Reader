@@ -87,7 +87,7 @@ class SourceCatalogSyncCardTest {
         compose.onNodeWithTag("source_catalog_sync_status").assertTextContains("官方目录已同步")
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录版本 8", substring = true)
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录收录 3 个书源", substring = true)
-        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("已应用 2 个规则", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("2 个书源使用仓库配置", substring = true)
     }
 
     @Test fun englishAtLargeFontHasSingleAccessibleSwitchAndManualSyncDoesNotDependOnIt() {

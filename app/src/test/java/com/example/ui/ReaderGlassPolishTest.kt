@@ -169,10 +169,16 @@ class ReaderGlassPolishTest {
     }
 
     @Test fun bottomDockKeepsPaperThemeAndGetsOutOfTheWay() {
+        // Pagination prepares actual chapter text off the Compose test clock. Tapping
+        // before that content is installed is a tap on the loading surface, not the reader.
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("秋日的风", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(1000)
         compose.onRoot().performTouchInput { click() }
-        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("夜间模式").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("夜间模式").fetchSemanticsNodes().isNotEmpty()
+        }
         val prefs = com.example.data.PreferencesManager(compose.activity)
         compose.onNodeWithContentDescription("目录").assertIsDisplayed()
         compose.onNodeWithContentDescription("听书").assertIsDisplayed()

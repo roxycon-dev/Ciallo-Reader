@@ -92,6 +92,10 @@ class ComicFeatureInteractionTest {
         store.saveBookConfig("override", global.copy(filterGamma = 1.8f, direction = ComicDirection.LTR))
         val pages = refs()
         compose.setContent { MaterialTheme { ComicReaderCore(pages, "独立设置", chapterTitle = null, initialPage = 0, bookKey = "override", onExit = {}) } }
+        // The preference snapshot is loaded on IO; idle alone is not reader readiness.
+        compose.waitUntil(12_000) {
+            compose.onAllNodesWithContentDescription("阅读设置").fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithContentDescription("阅读设置").performClick()
         compose.onNodeWithText("本漫画独立设置").assertIsOn().performClick().assertIsOff()
         compose.runOnIdle {

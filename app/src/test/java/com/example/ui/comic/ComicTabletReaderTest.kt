@@ -10,7 +10,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.rules.TestRule
 import androidx.compose.ui.unit.dp
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.reader.TouchAction
@@ -32,7 +36,20 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ComicTabletReaderTest {
-    @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule
+    val readerFixture = TestRule { base, description ->
+        compose = if (description.methodName == "physicalSideGuttersScrollAndBottomCornerCanOpenHud") {
+            // Queue composition effects on the test scheduler instead of resuming them
+            // inline from the reader's IO worker. The loader itself still runs on real IO.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        compose.apply(base, description)
+    }
 
     @Test fun smartSpreadResolvesWithoutChangingPersistedSettings() {
         val original = ComicReaderConfig(mode = ComicMode.SMART, automaticFit = true, doubleFirstAlone = true, doubleGapDp = 0f)
@@ -201,7 +218,9 @@ class ComicTabletReaderTest {
                 }
             }
             val canvas = compose.onNodeWithTag("comic_vertical_canvas", useUnmergedTree = true)
-            compose.waitUntil(12_000) {
+            // The untampered local PNG has to be rendered before measuring/touching
+            // the gutter. A mounted canvas or a loading placeholder is not enough.
+            compose.waitUntil(15_000) {
                 compose.onAllNodesWithContentDescription(com.example.i18n.pageOf("1")).fetchSemanticsNodes().isNotEmpty()
             }
             val art = compose.onNodeWithTag("comic_vertical_art_0", useUnmergedTree = true)

@@ -30,7 +30,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: Prepare Android CI dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+      - name: Cache test dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cache/ciallo/robolectric-sdk
+          key: android-ci-deps-v2-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Resolve test dependencies (retry transient repository errors)
+        shell: bash
+        run: |
+          for delay in 30 90 0; do
+            if ./gradlew :app:prepareCiTestDependencies \
+              -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
+              --no-daemon --max-workers=2 --stacktrace; then
+              exit 0
+            fi
+            if [ "$delay" -eq 0 ]; then exit 1; fi
+            sleep "$delay"
+          done
+
   build:
+    needs: prepare
     name: Android CI (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 100
@@ -47,13 +84,21 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
 
       - name: Set up Android SDK
         id: sdk
         uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+
+      - name: Restore prepared test dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cache/ciallo/robolectric-sdk
+          key: android-ci-deps-v2-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          fail-on-cache-miss: true
 
       - name: Run unit tests
         shell: bash
@@ -77,6 +122,7 @@ jobs:
           trap 'kill "$watchdog" 2>/dev/null || true' EXIT
           timeout --kill-after=30s 70m ./gradlew :app:testDebugUnitTest \
             -PciUnitTestDiagnostics=true -PciUnitTestShard="${{ matrix.shard }}" \
+            -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
             --no-daemon --max-workers=2 --stacktrace
 
       - name: Build debug APK

@@ -226,6 +226,10 @@ android {
         if (project.providers.gradleProperty("ciUnitTestDiagnostics").orNull == "true") {
           // Keep Robolectric's JVM provider consistent; real TLS assertions still execute.
           it.systemProperty("robolectric.conscryptMode", "OFF")
+          project.providers.gradleProperty("ciRobolectricSdkDirectory").orNull?.let { sdkDirectory ->
+            // All shards consume the same Maven Central artifacts prepared before testing.
+            it.systemProperty("robolectric.dependency.dir", sdkDirectory)
+          }
           // Each test class gets a clean process: no leaked Compose scheduler, cached
           // OkHttp platform, Android Keystore provider, or static application registry.
           it.forkEvery = 1L
@@ -271,6 +275,35 @@ android {
           "-XX:+UseSerialGC",
         )
       }
+    }
+  }
+}
+
+// A CI-only dependency preparation task. Robolectric normally downloads these large
+// Android jars from Maven Central inside every test worker. Resolve once, before
+// running tests, instead of allowing transient HTTP 429 to fail hundreds of cases.
+tasks.register("prepareCiTestDependencies") {
+  group = "verification"
+  description = "Resolve Android unit-test dependencies and pre-instrumented SDKs"
+  doLast {
+    // Match Robolectric 4.14.1 DefaultSdkProvider, for the SDKs exercised by the suite.
+    val sdkVersions = listOf(
+      "7.0.0_r1-robolectric-r1-i7", "7.1.0_r7-robolectric-r1-i7",
+      "8.0.0_r4-robolectric-r1-i7", "8.1.0-robolectric-4611349-i7",
+      "9-robolectric-4913185-2-i7", "11-robolectric-6757853-i7",
+      "12.1-robolectric-8229987-i7", "13-robolectric-9030017-i7",
+      "14-robolectric-10818077-i7", "15-robolectric-12650502-i7"
+    )
+    val directory = file(requireNotNull(project.providers.gradleProperty("ciRobolectricSdkDirectory").orNull))
+    directory.mkdirs()
+    // Resolve ordinary dependencies, including native runtime, using existing Gradle repositories.
+    configurations.getByName("debugUnitTestRuntimeClasspath").files
+    // Keep SDK requests serial and each artifact separately resolved/cached.
+    for (version in sdkVersions) {
+      val sdk = configurations.detachedConfiguration(
+        dependencies.create("org.robolectric:android-all-instrumented:$version")
+      ).apply { isTransitive = false }.singleFile
+      sdk.copyTo(directory.resolve(sdk.name), overwrite = true)
     }
   }
 }
