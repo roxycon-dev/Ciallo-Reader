@@ -47,24 +47,38 @@ jobs:
         with:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
       - name: Cache test dependencies
+        id: test-deps
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches/modules-2
             ~/.cache/ciallo/robolectric-sdk
-          key: android-ci-deps-v2-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: android-ci-deps-v3-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
+            android-ci-deps-v3-${{ runner.os }}-
             android-ci-deps-v2-${{ runner.os }}-
       - name: Resolve test dependencies (retry transient repository errors)
         shell: bash
+        env:
+          DEPENDENCY_CACHE_HIT: ${{ steps.test-deps.outputs.cache-hit }}
         run: |
+          tasks=(:app:prepareCiTestDependencies)
+          # On a cache miss, compile (but do not execute) tests once to fill KSP,
+          # annotation-processor and Kotlin compiler classpaths as well as runtime jars.
+          # Otherwise the shards still race to download those uncached dependencies.
+          if [[ "$DEPENDENCY_CACHE_HIT" != "true" ]]; then
+            tasks+=(:app:compileDebugUnitTestKotlin :app:compileDebugUnitTestJavaWithJavac)
+          fi
+          log="$RUNNER_TEMP/prepare-test-dependencies.log"
           for delay in 30 90 0; do
-            if ./gradlew :app:prepareCiTestDependencies \
+            if ./gradlew "${tasks[@]}" \
               -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
-              --no-daemon --max-workers=2 --stacktrace; then
+              --no-daemon --max-workers=2 --stacktrace 2>&1 | tee "$log"; then
               exit 0
             fi
-            if [ "$delay" -eq 0 ]; then exit 1; fi
+            if [ "$delay" -eq 0 ] || ! grep -Eqi 'Received status code (429|5[0-9][0-9])|Read timed out|Connection reset|Connect timed out' "$log"; then
+              exit 1
+            fi
             sleep "$delay"
           done
 
@@ -99,7 +113,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.cache/ciallo/robolectric-sdk
-          key: android-ci-deps-v2-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          key: android-ci-deps-v3-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
           fail-on-cache-miss: true
 
       - name: Run unit tests
