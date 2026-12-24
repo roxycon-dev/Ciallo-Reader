@@ -3,6 +3,7 @@ package com.example.source.sync
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -94,6 +95,70 @@ class ManagedSourceCatalogTest {
         assertEquals(1, ManagedSourceCatalogDecoder.decode(source(glyph.repeat(80))).sources.size)
         listOf(glyph.repeat(81), "\u202eHello", "test\u200d", "\ud800", " ", "leading ", "line\u2028break").forEach {
             assertTrue(runCatching { ManagedSourceCatalogDecoder.decode(source(it)) }.isFailure)
+        }
+    }
+
+    /** Minimal complete stable catalog exercises the same JSON entry path as repository updates. */
+    private fun stableNativeCatalog(overrides: Map<String, String>): ByteArray {
+        val kindById = buildMap {
+            put("zlibrary", "ebook")
+            listOf(
+                "alicesw", "auto_novel", "biquge_co", "copymanga_novel", "dingdian888",
+                "fanqie", "ihuaben", "ixdzs8", "quanben", "sfacg", "sudugu",
+                "wenku8_library", "xbookcn", "xyuzhaiwu",
+            ).forEach { put(it, "novel") }
+            listOf(
+                "mangadex", "js_aimanhua", "js_bilimanga", "js_nineteen", "js_pufei",
+                "js_vomic", "js_xipi",
+            ).forEach { put(it, "comic") }
+            ManagedSourceCatalogDecoder.legacyComicSourceIds.forEach { put(it, "comic") }
+        }
+        val entries = kindById.map { (id, kind) ->
+            // Rule first, id last: parser must not require a specific JSON field order.
+            val rules = overrides[id]?.let { "$it," }.orEmpty()
+            """{$rules"kind":"$kind","title":"Fixture $id","id":"$id"}"""
+        }.joinToString(",", "[", "]")
+        return """{"schema":4,"channel":"stable","revision":7,"minEngine":5,"maxEngine":5,"approvals":[],"sources":$entries}"""
+            .toByteArray(Charsets.UTF_8)
+    }
+
+    @Test fun stableAliceSwLongRouteListsReachSourceSpecificValidation() {
+        val hosts = (1..13).joinToString(",") { "reader-$it.fixture.example.org" }
+        val publish = (1..5).joinToString(",") { "https://publish-$it.fixture.example.org/" }
+        assertTrue(hosts.length in 121..600)
+        assertTrue(publish.length in 121..600)
+        val rules = """"nativeNovel":{"hosts":"$hosts","publish":"$publish","searchTitleKey":"title"}"""
+        val verifier = ManagedSourceCatalogDecoder.stableVerifier()
+        val catalog = verifier.verify(stableNativeCatalog(mapOf("alicesw" to rules))).sources
+        val rule = requireNotNull(catalog.nativeNovel("alicesw"))
+        assertEquals(hosts, rule["hosts"])
+        assertEquals(publish, rule["publish"])
+        assertEquals("title", rule["searchTitleKey"])
+    }
+
+    @Test fun stableAliceSwLongRouteAllowanceDoesNotWidenOtherFieldsOrIds() {
+        val hosts = (1..13).joinToString(",") { "reader-$it.fixture.example.org" }
+        val oversized = "a".repeat(121)
+        val tooManyBytes = (1..20).joinToString(",") { "reader-$it.${"a".repeat(25)}.fixture.example.org" }
+        assertTrue(hosts.length in 121..600)
+        assertTrue(tooManyBytes.length > 600)
+        val verifier = ManagedSourceCatalogDecoder.stableVerifier()
+        val cases = listOf(
+            "ordinary Alice field" to mapOf("alicesw" to """"nativeNovel":{"searchTitleKey":"$oversized"}"""),
+            "ordinary other source field" to mapOf("auto_novel" to """"nativeNovel":{"titleKey":"$oversized"}"""),
+            "hosts on a different source" to mapOf("auto_novel" to """"nativeNovel":{"hosts":"$hosts"}"""),
+            "publish on a different source" to mapOf("auto_novel" to """"nativeNovel":{"publish":"$hosts"}"""),
+            "nativeComic field" to mapOf("mangadex" to """"nativeComic":{"hosts":"$hosts"}"""),
+            "list over 600" to mapOf("alicesw" to """"nativeNovel":{"hosts":"$tooManyBytes"}"""),
+            "duplicate host" to mapOf("alicesw" to """"nativeNovel":{"hosts":"$hosts,${hosts.substringBefore(',')}"}"""),
+            "invalid host" to mapOf("alicesw" to """"nativeNovel":{"hosts":"$hosts,localhost"}"""),
+            "non-HTTPS publish address" to mapOf("alicesw" to """"nativeNovel":{"publish":"http://publish.fixture.example.org/"}"""),
+        )
+        cases.forEach { (label, overrides) ->
+            val rejected = assertThrows(label, SourceCatalogRejected::class.java) {
+                verifier.verify(stableNativeCatalog(overrides))
+            }
+            assertEquals(label, SourceCatalogRejectReason.INVALID_SOURCES, rejected.reason)
         }
     }
 }
