@@ -59,10 +59,22 @@ private fun OverlayEntrance(
             val raw = progress.value.coerceIn(0f, 1f)
             val plane = WenkuMotion.plane.transform(raw)
             val remaining = 1f - plane
-            alpha = if (fromBottom) 1f else WenkuMotion.ease.transform(raw)
-            translationX = -(if (fromBottom) 18.dp else 8.dp).toPx() * remaining
-            translationY = if (fromBottom) (size.height + 24.dp.toPx()) * remaining else {
-                20.dp.toPx() * (1f - WenkuMotion.settle.transform(raw))
+            alpha = if (fromBottom) {
+                (raw / 0.35f).coerceIn(0f, 1f)
+            } else {
+                WenkuMotion.ease.transform(raw)
+            }
+            if (fromBottom) {
+                // Clean vertical rise with zero horizontal drift, matching Telegram sheet glide.
+                translationX = 0f
+                translationY = (size.height + 20.dp.toPx()) * remaining
+            } else {
+                val settled = WenkuMotion.ease.transform(raw)
+                val s = 0.95f + 0.05f * settled
+                scaleX = s
+                scaleY = s
+                translationX = 0f
+                translationY = 12.dp.toPx() * (1f - settled)
             }
         }) {
             CompositionLocalProvider(LocalPaperOwner provides owner) {

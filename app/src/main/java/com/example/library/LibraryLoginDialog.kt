@@ -5,10 +5,15 @@ import com.example.i18n.tr
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -131,21 +136,19 @@ fun LibraryLoginDialog(
         )
         if (saved != null && email == saved.username && password == saved.password) {
             Text(
-                tr("已从密码箱自动填入账号；登录成功后会自动更新密码箱"),
+                tr("已从密码箱填入"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !loading) { saveToVault = !saveToVault },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it }, enabled = !loading)
-            Column(Modifier.weight(1f)) {
-                Text(tr("保存到密码箱"), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    tr("加密保存在本机，升级 App 不会丢"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(tr("保存到密码箱"), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
         if (message.isNotBlank()) {
             Text(
@@ -154,7 +157,10 @@ fun LibraryLoginDialog(
                 color = if (loading) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
             )
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading) LinearProgressIndicator(
+            Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+        )
         WenkuTextButton(
             if (loading) tr("登录中") else tr("确认登录"),
             { if (!loading && email.isNotBlank() && password.isNotBlank()) { keyboard?.hide(); submit() } },
@@ -164,7 +170,7 @@ fun LibraryLoginDialog(
             wenkuSymbol = WenkuSymbol.Check,
         )
         WenkuTextButton(
-            tr("改用内置网页登录（可过人机验证）"),
+            tr("网页登录"),
             { webLogin = true },
             Modifier.fillMaxWidth(),
             enabled = !loading,
@@ -172,7 +178,7 @@ fun LibraryLoginDialog(
             wenkuSymbol = WenkuSymbol.Shield,
         )
         WenkuTextButton(
-            tr("没有账号？去注册"),
+            tr("注册账号"),
             onClick = {
                 val url = "https://${ZLibraryNodeConfig.domain}/registration"
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure {

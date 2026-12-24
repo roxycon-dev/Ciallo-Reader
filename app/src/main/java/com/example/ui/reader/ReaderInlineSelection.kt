@@ -10,9 +10,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,7 +148,7 @@ internal fun InlineSelectionOverlay(
                         scaleY = .86f + .14f * opening
                         translationY = (if (above >= top) 5.dp else (-5).dp).toPx() * (1f - opening)
                     }
-                    .readingGlass(RoundedCornerShape(24.dp), surface.tint.copy(alpha = .96f), strong = true)
+                    .readingGlass(PaperCrystal.Pill, surface.tint.copy(alpha = .96f), strong = true)
                     .horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

@@ -12,6 +12,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.library.ImageBytes
 import com.example.data.readImportBytes
+import com.example.source.ensureDirectRouteLast
 import com.example.source.executeWithCancellation
 import kotlinx.coroutines.ensureActive
 import okhttp3.MediaType.Companion.toMediaType
@@ -80,13 +81,20 @@ class JsMessageHandler(
     // ---- 真实 Bitmap 图像桥：供 onImageLoad.modifyImage 等脚本做像素级重排 ----
     private val images = LinkedHashMap<Int, Bitmap>()
     private val imageKeyGen = AtomicInteger(1)
-    private val imageBudget: Long get() = minOf(64L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
+    private val imageBudget: Long
+        get() = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            // Android 8.0+ Bitmap 像素缓冲区位于 Native 内存而非 Java 堆；高分辨率漫页（如 JM C108 2150×3035）
+            // 原图 + 输出图合计约 50MB，跨页双图约 100MB，原 maxMemory()/6（256MB 堆下仅 42.6MB）会误拦截导致图片错乱。
+            192L * 1024 * 1024
+        } else {
+            minOf(128L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 2)
+        }
     private fun checkImageAllocation(width: Int, height: Int) = synchronized(images) {
         val pixels=width.toLong()*height
-        require(pixels<=imageBudget/4) { tr("脚本图片尺寸过大") }
         val requested=pixels*4
-        require(width>0 && height>0 && requested<=imageBudget &&
-            images.values.distinct().sumOf { it.allocationByteCount.toLong() }+requested<=imageBudget) { "脚本图像内存预算不足" }
+        val singleLimit = imageBudget / 2
+        require(width>0 && height>0 && requested<=singleLimit) { tr("脚本图片尺寸过大") }
+        require(images.values.distinct().sumOf { it.allocationByteCount.toLong() }+requested<=imageBudget) { "脚本图像内存预算不足" }
     }
     private fun putImage(bmp: Bitmap): Int = synchronized(images) {
         require(images.size<48) { tr("脚本创建的图片过多") }
@@ -111,11 +119,13 @@ class JsMessageHandler(
         return putImage(bmp)
     }
 
-    /** 供 JsSourceEngine 导出处理后的图片（PNG） */
+    /** 供 JsSourceEngine 导出处理后的图片（不透明图用高质 JPEG 降体积提速，含透明通道保 PNG） */
     fun exportImageBytes(key: Int): ByteArray? {
         val bmp = getImage(key) ?: return null
         val out = ByteArrayOutputStream()
-        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
+        val format = if (bmp.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        val quality = if (bmp.hasAlpha()) 100 else 95
+        if (!bmp.compress(format, quality, out)) return null
         return out.toByteArray()
     }
 
@@ -276,7 +286,7 @@ class JsMessageHandler(
         if (sourceKey == "aimanhua") {
             context.assets.open("certificates/isrg-root-x2.pem").use { AimanhuaTls.configure(builder, it) }
         }
-        return builder.build()
+        return builder.ensureDirectRouteLast().build()
     }
 
     fun handle(message: Any?): Any? {
@@ -433,7 +443,9 @@ class JsMessageHandler(
         return try {
             val picacgLogin = !userImported && PicacgLoginTransport.isLoginRequest(sourceKey, httpMethod, url)
             if (picacgLogin) PicacgLoginTransport.requireSecureUrl(url)
-            if (!userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes)) {
+            if (!userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes) &&
+                !prefersDirectRouteClient(url)
+            ) {
                 val verifiedAgent = verifiedBrowserSettings.getString("${sourceKey}_user_agent", null)
                 if (sourceKey == "mycomic" || !verifiedAgent.isNullOrBlank()) {
                     val userAgent = verifiedAgent ?: android.webkit.WebSettings.getDefaultUserAgent(context)

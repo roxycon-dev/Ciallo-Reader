@@ -34,11 +34,13 @@ import androidx.compose.ui.unit.dp
 import com.example.data.*
 import com.example.ui.components.pullOutClickable
 import com.example.ui.design.DesignTokens
+import com.example.ui.feedback.AppMotion
 import com.example.ui.reader.readingGlass
 import com.example.ui.theme.MintGold
 import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.clickableWithFeedback
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.rememberWenkuAccessibility
 import java.util.*
 
@@ -83,15 +85,16 @@ internal fun ReaderThemePreviewCard(
             com.example.ui.reader.PaperTextures.bleedBitmap(context)
         } else null
     }
+    val borderColor by animateColorAsState(
+        if (selected) MintPrimary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        animationSpec = AppMotion.press(),
+        label = "themePreviewBorder",
+    )
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(DesignTokens.RadiusControl),
+        shape = PaperCrystal.Inset,
         color = preview.bg,
-        border = if (selected) {
-            BorderStroke(2.dp, MintPrimary)
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        },
+        border = BorderStroke(if (selected) 1.5.dp else 0.5.dp, borderColor),
         modifier = modifier.height(66.dp)
     ) {
         Box(
@@ -170,11 +173,11 @@ internal fun ReaderPageModeChip(
     val tint = if (selected) accentColor.copy(alpha = 0.12f) else contentColor.copy(alpha = 0.04f)
     val motion = rememberWenkuAccessibility().decorativeMotion && LocalWenkuDecorativeMotion.current
     val selectedTint = if (motion) androidx.compose.animation.animateColorAsState(tint, label = "readerModeTint").value else tint
-    val shape = RoundedCornerShape(DesignTokens.RadiusSm)
+    val shape = PaperCrystal.Control
     Surface(
         shape = shape,
         color = Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, MintPrimary.copy(alpha = 0.8f)) else null,
+        border = if (selected) BorderStroke(0.75.dp, MintPrimary.copy(alpha = 0.72f)) else null,
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clickableWithFeedback(onClick = onClick)
@@ -220,12 +223,16 @@ internal fun ReaderFontOptionRow(
     trailing: (@Composable () -> Unit)? = null
 ) {
     val contentColor = LocalContentColor.current
+    val rowBg by animateColorAsState(
+        if (selected) MintPrimary.copy(alpha = 0.10f) else Color.Transparent,
+        animationSpec = AppMotion.press(),
+        label = "fontOptionBg",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(DesignTokens.RadiusSm))
-            .background(if (selected) MintPrimary.copy(alpha = 0.10f) else Color.Transparent)
+            .background(rowBg, PaperCrystal.Control)
             .pullOutClickable(onClick = onClick)
             .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceCompact),
         verticalAlignment = Alignment.CenterVertically

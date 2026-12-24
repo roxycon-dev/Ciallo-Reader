@@ -1,4 +1,4 @@
-// Gradle build config
+﻿// Gradle build config
 
 import java.util.Properties
 import java.security.KeyStore
@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 320
-    versionName = "1.9.15"
+    versionCode = 321
+    versionName = "1.10.0"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }

@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
@@ -11,7 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -84,20 +85,34 @@ internal fun CategoryManagerSheet(
         val reduce = LocalReduceMotion.current
         if (onBoardChange != null) {
             Row(Modifier.fillMaxWidth().padding(top = 5.dp)
-                .background(wenkuColors().raised, RoundedCornerShape(18.dp)).padding(horizontal = 4.dp),
+                .background(wenkuColors().raised, PaperCrystal.Pill)
+                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f), PaperCrystal.Pill)
+                .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 CategoryBoard.entries.forEach { target ->
                     val active = target == board
                     val name = if (target == CategoryBoard.SHELF) t("我的书架", "Shelf") else t("我喜欢的", "Favorites")
+                    val tabBg by animateColorAsState(
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                        tween(if (reduce) 0 else 170), label = "catBoardBg",
+                    )
+                    val tabBorder by animateColorAsState(
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else Color.Transparent,
+                        tween(if (reduce) 0 else 170), label = "catBoardBorder",
+                    )
+                    val tabFg by animateColorAsState(
+                        if (active) MaterialTheme.colorScheme.primary else wenkuColors().inkSecondary,
+                        tween(if (reduce) 0 else 170), label = "catBoardFg",
+                    )
                     Box(Modifier.weight(1f).heightIn(min = 44.dp).testTag("category_board_$target")
                         .semantics { selected = active }
-                        .pressScale(.95f) { if (!active) onBoardChange(target) },
+                        .pressScale(.96f) { if (!active) onBoardChange(target) },
                         contentAlignment = Alignment.Center) {
                         Box(Modifier.fillMaxWidth().heightIn(min = 36.dp)
-                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-                            Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else wenkuColors().inkSecondary)
+                            .background(tabBg, PaperCrystal.Pill)
+                            .border(0.5.dp, tabBorder, PaperCrystal.Pill),
+                            contentAlignment = Alignment.Center) {
+                            Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tabFg)
                         }
                     }
                 }
@@ -152,14 +167,8 @@ internal fun CategoryManagerSheet(
                                 onCreateInline(raw) { id -> collapse(); created = id }
                             })
                         }
-                        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            val n = ordered.size
-                            SectionLabel(t("分类列表（$n）", "Categories ($n)"), Modifier.weight(1f))
-                            if (ordered.count { reorder.movable(it) } > 1)
-                                Text(t("按住左侧拖动", "Hold grip to move"), fontSize = WenkuTokens.TypeSection,
-                                    color = wenkuColors().inkSecondary)
-                        }
+                        val n = ordered.size
+                        SectionLabel(t("分类列表（$n）", "Categories ($n)"), Modifier.padding(bottom = 8.dp))
                     }
                     itemsIndexed(reorder.rows, key = { _, group -> group.id }) { index, group ->
                         val locked = group.id in lockedIds
@@ -196,7 +205,9 @@ internal fun CategoryManagerSheet(
                             key(locked) {
                                 CategoryReveal(open) {
                                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                                        .background(wenkuColors().raised, RoundedCornerShape(12.dp)).padding(10.dp)) {
+                                        .background(wenkuColors().raised, PaperCrystal.Panel)
+                                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f), PaperCrystal.Panel)
+                                        .padding(10.dp)) {
                                         if (locked) {
                                             CategoryButton(t("请先解锁此分类", "Unlock to edit"), WenkuSymbol.Shield,
                                                 Modifier.testTag("category_unlock_${group.id}")) { onUnlock(group) }
@@ -294,7 +305,7 @@ private fun CategoryRow(
         .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
             if (active) Box(Modifier.align(Alignment.CenterStart).size(3.dp, 18.dp)
-                .background(c.primary, RoundedCornerShape(2.dp)))
+                .background(c.primary, CircleShape))
             if (locked) WenkuIcon(WenkuSymbol.Shield, size = 17.dp, tint = wenkuColors().inkSecondary, entrance = false)
             else if (!group.system) CategoryGrip(group, reorder, collapse)
         }

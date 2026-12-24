@@ -187,46 +187,6 @@ object JsSourceRepo {
     /** 证书不完整/自签名，需要忽略 TLS 校验的源。 */
     private val INSECURE_KEYS = setOf("baozi")
 
-    /**
-     * 本地内置源：不在远端仓库索引里，随 App 资产分发（assets/js_extra/）。
-     * 嗶哩/vomic/爱漫画参考 Keiyoushi；扑飞按本站公开目录及阅读器数据格式适配。
-     * （tencent/kuaikan 已按用户要求下架：官方平台付费墙锁内容，归档于
-     *   %LOCALAPPDATA%/Temp/mp/archive_sources/，可随时恢复）
-     */
-    private val LOCAL_EXTRA_SOURCES = listOf(
-        Triple("bilimanga", "嗶哩漫畫", "bilimanga.js"),
-        Triple("vomic", "vomic漫画", "vomic.js"),
-        Triple("pufei", "扑飞漫画", "pufei.js"),
-        Triple("aimanhua", "爱漫画", "aimanhua.js"),
-        Triple("nineteen", "19漫画", "nineteen.js"),
-        Triple("xipi", "嬉皮漫画", "xipi.js"),
-    )
-
-    /** 从 assets 读取本地内置源并包装成 JsComicSource（不受远端仓库可用性影响）。 */
-    private fun loadLocalExtras(context: Context): List<JsComicSource> {
-        return LOCAL_EXTRA_SOURCES.mapNotNull { (key, name, fileName) ->
-            runCatching {
-                val body = context.assets.open("js_extra/$fileName").bufferedReader().readText()
-                if (!validScript(body)) {
-                    Log.w("JsRepo", "invalid local extra script: $fileName")
-                    return@mapNotNull null
-                }
-                JsComicSource(
-                    context = context,
-                    sourceKey = key,
-                    name = name,
-                    version = Regex("""\bversion\s*=\s*["']([^"']+)["']""")
-                        .find(body)?.groupValues?.get(1) ?: "1.0.0",
-                    script = patchScript(key, body),
-                    insecureTls = key in INSECURE_KEYS,
-                    loginRequired = key in LOGIN_KEYS,
-                    apkOwnsAiManhuaSearch = key == "aimanhua" && fileName == "aimanhua.js",
-                    apkOwnsManagedProfile = true,
-                )
-            }.onFailure { Log.w("JsRepo", "load local extra failed: $fileName", it) }.getOrNull()
-        }
-    }
-
     private val baseClient = com.example.source.SharedHttpTransport.builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -437,7 +397,7 @@ object JsSourceRepo {
                     emptyList()
                 }
             }
-            loaded + loadLocalExtras(context)
+            loaded
         }
 
     /** A partial refresh must retry even when every retained fallback looks valid. */
@@ -578,7 +538,7 @@ object JsSourceRepo {
                 ?.forEach { it.delete() }
             active
         }
-        installed + loadLocalExtras(context)
+        installed
     }
 
     private const val OFFICIAL_INDEX = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json"
@@ -630,7 +590,7 @@ object JsSourceRepo {
             val obj = arr.optJSONObject(i)
             val key = obj?.opt("key") as? String ?: ""
             val fileName = obj?.opt("fileName") as? String ?: ""
-            if (key in EXCLUDED_KEYS || LOCAL_EXTRA_SOURCES.any { it.first == key }) return@mapNotNull null
+            if (key in EXCLUDED_KEYS) return@mapNotNull null
             if (obj == null || !safeKey.matches(key) || ImportedComicSources.isImportedId("js_$key") ||
                 !safeName.matches(fileName) || ".." in fileName || key in seen || fileName in files
             ) {

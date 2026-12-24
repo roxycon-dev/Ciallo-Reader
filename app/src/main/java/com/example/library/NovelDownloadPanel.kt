@@ -6,7 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -361,21 +361,27 @@ private fun SelectionActionBar(
         else fadeOut(tween(90)) + slideOutVertically(tween(180)) { it },
         modifier = modifier.onSizeChanged { onHeightChange(it.height) },
     ) {
-        FlowRow(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .96f), com.example.ui.wenku.PaperCrystal.Pill)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            WenkuTextButton(
-                if (allSelected) tr("取消全选") else tr("全选"),
-                onToggleAll,
-                selected = allSelected,
-                wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.CheckCircle,
-            )
-            WenkuTextButton(tr("删除所选"), onDelete,
-                enabled = deleteEnabled, color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
+            FlowRow(
+                Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .96f), PaperCrystal.Pill)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), PaperCrystal.Pill)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                WenkuTextButton(
+                    if (allSelected) tr("取消全选") else tr("全选"),
+                    onToggleAll,
+                    selected = allSelected,
+                    wenkuSymbol = if (allSelected) WenkuSymbol.Selected else WenkuSymbol.CheckCircle,
+                )
+                WenkuTextButton(tr("删除所选"), onDelete,
+                    enabled = deleteEnabled, color = MaterialTheme.colorScheme.error, wenkuSymbol = WenkuSymbol.Delete)
+            }
         }
     }
 }
@@ -397,9 +403,10 @@ private fun DownloadTaskRow(
     val state = row.state
     val colors = MaterialTheme.colorScheme
     val reduceMotion = LocalReduceMotion.current
-    val tint by animateColorAsState(if (checked) colors.primaryContainer else colors.surface.copy(alpha = .82f),
+    val selectedTint = androidx.compose.ui.graphics.lerp(colors.surface, colors.primary, 0.12f)
+    val tint by animateColorAsState(if (checked) selectedTint else colors.surface.copy(alpha = .82f),
         if (reduceMotion) snap() else tween(180), label = "transferSelection")
-    GlassCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), tint = tint) {
+    GlassCard(modifier.fillMaxWidth(), shape = PaperCrystal.Panel, tint = tint) {
         Row(
             Modifier.fillMaxWidth()
                 .pullOutCombinedClickable(onClick = { if (selecting) onSelect() }, onLongClick = onSelect)

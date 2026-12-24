@@ -17,6 +17,7 @@ import okhttp3.ResponseBody
 import okio.ForwardingSource
 import okio.buffer
 import com.example.data.readImportBytes
+import com.example.source.ensureDirectRouteLast
 import okhttp3.ResponseBody.Companion.toResponseBody
 
 /**
@@ -93,7 +94,11 @@ object JsSourceProxy {
 
     /** Learn successful proxy routes so neighbouring pages do not repeat a failed direct attempt. */
     fun failoverClient(context: Context, base: OkHttpClient): OkHttpClient {
-        val builder = base.newBuilder().proxy(Proxy.NO_PROXY)
+        val builder = base.newBuilder().apply {
+            if (!com.example.source.network.GlobalNetworkPolicy.isExplicitProxy()) {
+                proxy(Proxy.NO_PROXY)
+            }
+        }
         val proxyClient = AtomicReference<Pair<Proxy, OkHttpClient>?>(null)
         val importedClient by lazy { base.newBuilder().restrictImportedComicNetwork().build() }
         // 图床域名被本地 DNS 解析到坏节点时，用已验证边缘 IP 兜底重连
@@ -102,6 +107,9 @@ object JsSourceProxy {
                 val request = chain.request()
                 if (ImportedComicSources.mediaScope(request.header(ImportedComicSources.MEDIA_SCOPE_HEADER)) != null) {
                     return@Interceptor executeTracked(importedClient.newCall(request), chain.call())
+                }
+                if (com.example.source.network.GlobalNetworkPolicy.isExplicitProxy()) {
+                    return@Interceptor chain.proceed(request)
                 }
                 if (request.method != "GET") return@Interceptor chain.proceed(request)
                 val publicImageDirectFirst = request.url.host in setOf("manga.iqtao.cn", "i.motiezw.com") ||
@@ -193,7 +201,7 @@ object JsSourceProxy {
                     throughProxy()?.let(::completeImage) ?: throw IOException("system proxy disappeared")
                 }
             })
-        return builder.build()
+        return builder.ensureDirectRouteLast().build()
     }
 
     private fun executeTracked(call: okhttp3.Call, parent: okhttp3.Call): okhttp3.Response {

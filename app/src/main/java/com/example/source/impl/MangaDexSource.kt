@@ -900,6 +900,30 @@ class MangaDexSource(
     override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> =
         SourceResult.Error(SourceException.ParseError(tr("漫画源按章节在线阅读/下载，不支持单文件下载")))
 
+    private fun coverHeadersFor(url: String): Map<String, String> {
+        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+        val official = host == "mangadex.org" || host.endsWith(".mangadex.org") ||
+            host == "mangadex.network" || host.endsWith(".mangadex.network")
+        return if (official) {
+            // uploads.mangadex.org serves an HTML bot-challenge to generic browser User-Agents,
+            // whereas the app User-Agent receives the raw JPEG cover directly.
+            mapOf("User-Agent" to "Ciallo-Reader/${com.example.BuildConfig.VERSION_NAME} (Android)")
+        } else {
+            mapOf("User-Agent" to UA, "Referer" to REFERER)
+        }
+    }
+
+    override fun peekCoverRequest(coverUrl: String): com.example.source.CoverRequest? {
+        val normalized = com.example.source.normalizeCoverUrl(coverUrl)
+        if (normalized.isEmpty()) return null
+        return com.example.source.CoverRequest(normalized, coverHeadersFor(normalized))
+    }
+
+    override suspend fun getCoverHeaders(coverUrl: String): Map<String, String> {
+        val normalized = com.example.source.normalizeCoverUrl(coverUrl)
+        return coverHeadersFor(normalized.ifEmpty { coverUrl })
+    }
+
     override suspend fun getChapterImageHeaders(
         chapterId: String,
         urls: List<String>

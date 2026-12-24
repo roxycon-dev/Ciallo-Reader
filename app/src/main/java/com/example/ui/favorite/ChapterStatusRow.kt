@@ -121,8 +121,7 @@ fun ChapterStatusRow(
     /** 滑动切读书签回调；null 时该行不启用手势 */
     onToggleBookmark: (() -> Unit)? = null,
 ) {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
-    val readGray = if (isDark) Color(0xFFB3B3B3) else Color(0xFF6B6B6B)
+    val readGray = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     val titleColor = when (state.visual) {
         ChapterVisual.READ -> readGray
         ChapterVisual.READING -> MintPrimary
@@ -148,7 +147,7 @@ fun ChapterStatusRow(
     var dragPreviewBookmark by remember { mutableStateOf(false) }
     val bookmarkScale by animateFloatAsState(
         targetValue = if (bookmarked) 1f else 0.82f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
         label = "chapter_bookmark_scale",
     )
     val bookmarkAlpha by animateFloatAsState(
@@ -161,17 +160,17 @@ fun ChapterStatusRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(com.example.ui.wenku.PaperCrystal.Inset)
                 .graphicsLayer { translationX = dragAnim.value }
                 .background(
                     if (highlight > 0f) MintPrimary.copy(alpha = 0.10f * highlight)
-                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
                 )
                 .border(
-                    1.dp,
-                    if (grayed) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                    RoundedCornerShape(14.dp),
+                    0.5.dp,
+                    if (grayed) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.56f),
+                    com.example.ui.wenku.PaperCrystal.Inset,
                 )
                 .semantics {
                 contentDescription = buildString {
@@ -266,10 +265,10 @@ fun ChapterStatusRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .background(Color(0xFFFF4D4F), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
                     ) {
-                        Text(tr("新"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(tr("新"), fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onError)
                     }
                 }
             }
@@ -357,7 +356,7 @@ fun ChapterStatusRow(
     val markShown = bookmarked || dragPreviewBookmark
     val markProgress by animateFloatAsState(
         targetValue = if (markShown) 1f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
         label = "chapter_bookmark_mark",
     )
     if (markProgress > 0.01f) {

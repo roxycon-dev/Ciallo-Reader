@@ -133,7 +133,8 @@ internal fun ReaderFontManager(
                 }.padding(vertical = 6.dp)) {
                     Text(title, fontSize = DesignTokens.TypeBodySmall, color = if (selected) accentColor else textColor,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(file.extension.uppercase() + " · " + tr(if (selected) "已选用" else "选用"),
+                    Text(
+                        if (selected) file.extension.uppercase() + " · " + tr("已选用") else file.extension.uppercase(),
                         color = if (selected) accentColor else muted, fontSize = caption)
                 }
                 PullOutTextButton(enabled = !busy, onClick = { remove = file }) {

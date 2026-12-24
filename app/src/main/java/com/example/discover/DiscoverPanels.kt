@@ -54,9 +54,30 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                         else state.notices[source.id] ?: if (state.loading) tr("加载中")
                         else if (status != SerialStatus.ALL && state.entries.any { it.book.sourceId == source.id && serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN })
                             com.example.i18n.tr("作品状态尚未提供或待补全") else tr("当前筛选无结果")
-                    Column {
+                    val hasError = state.errors[source.id] != null
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(PaperCrystal.Control)
+                            .background(
+                                if (hasError) MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                            )
+                            .border(
+                                0.5.dp,
+                                if (hasError) MaterialTheme.colorScheme.error.copy(alpha = 0.28f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
+                                PaperCrystal.Control,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(source.name, style = MaterialTheme.typography.titleSmall)
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         state.websiteActions[source.id]?.let { action ->
                             PullOutTextButton(onClick = { com.example.ui.source.openSourceWebsiteAction(context, action) },
                                 modifier = Modifier.testTag("discover_official_site_" + source.id)) { Text(action.label) }
@@ -89,7 +110,8 @@ internal fun DiscoverSourcePicker(sources: List<BookSource>, enabled: Map<String
                 item { SourceOption("aggregate", tr("聚合 · 全部已启用书源"), true, selected, closeThenSelect) }
                 items(sources, key = { it.id }) { s -> SourceOption(s.id, s.name, enabled[s.id] != false, selected, closeThenSelect) }
             }
-            PullOutTextButton(onClick = paperOpen(onManage), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) { Text(tr("管理书源")) }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            PullOutTextButton(onClick = paperOpen(onManage), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) { Text(tr("管理书源")) }
         }
     }
 }
@@ -105,8 +127,9 @@ private fun SourceOption(id: String, title: String, enabled: Boolean, selected: 
     )
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("discover_source_$id")
-            .alpha(if (enabled) 1f else .58f).clip(PaperCrystal.Panel)
-            .background(background).then(if (checked) Modifier.crystalRim(PaperCrystal.Panel) else Modifier)
+            .alpha(if (enabled) 1f else .58f)
+            .background(background, PaperCrystal.Panel)
+            .then(if (checked) Modifier.crystalRim(PaperCrystal.Panel) else Modifier)
             .pullOutSelectable(checked, remember { MutableInteractionSource() }, indication = null,
                 enabled = enabled, role = Role.RadioButton, onClick = { onSelect(id) })
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -285,7 +308,5 @@ private fun CategoryFacetStrip(
         PullOutVisibility(draft.isNotEmpty()) {
             DiscoverFilterChips(draft, onRemove, Modifier.fillMaxWidth())
         }
-        Text(tr("组内多选，跨组组合 · 本数仅统计已加载作品"), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
     }
 }

@@ -1,43 +1,41 @@
 package com.example.ui.help
 
 import com.example.i18n.tr
-
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
 import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.PaperCrystal
 
 @Composable
 fun JsonSourceGuideCard(modifier: Modifier = Modifier) {
-    Card(
+    val colors = MaterialTheme.colorScheme
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-        )
+        shape = PaperCrystal.Panel,
+        color = colors.surfaceVariant.copy(alpha = 0.28f),
+        border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = tr("什么是 JSON 书源？"),
-                fontWeight = FontWeight.Bold,
+                text = tr("JSON 书源规则"),
+                fontWeight = FontWeight.SemiBold,
                 fontSize = 15.sp,
-                color = MintPrimary
+                color = colors.primary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = tr("JSON 书源是一种不需要修改 APP 代码即可扩展站点检索的配置文件，兼容「开源阅读 Legado」社区规则。您只需用选择器描述搜索、目录和图片规则："),
+                text = tr("兼容 Legado 社区规则，通过选择器描述搜索、目录与图片规则："),
                 fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.onSurfaceVariant,
                 lineHeight = 18.sp
             )
 
@@ -45,17 +43,17 @@ fun JsonSourceGuideCard(modifier: Modifier = Modifier) {
 
             // JSON Code block
             Text(
-                text = tr("漫画/图集站 JSON 模板（可直接复制修改）："),
+                text = tr("示例模板："),
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurface
+                color = colors.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF1E1E1E))
+                    .clip(PaperCrystal.Small)
+                    .background(Color(0xFF181816))
                     .padding(12.dp)
             ) {
                 Text(
@@ -84,36 +82,37 @@ fun JsonSourceGuideCard(modifier: Modifier = Modifier) {
 }""",
                     fontFamily = AppFonts.Monospace,
                     fontSize = 11.sp,
-                    color = Color(0xFFD4D4D4),
+                    color = Color(0xFFE4E0D8),
                     lineHeight = 16.sp
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Table Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MintPrimary.copy(alpha = 0.1f))
+                    .clip(PaperCrystal.Small)
+                    .background(colors.primary.copy(alpha = 0.08f))
                     .padding(8.dp)
             ) {
-                Text(tr("字段名称"), fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1.2f), color = MintPrimary)
-                Text(tr("对应描述与作用说明"), fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(2.8f), color = MintPrimary)
+                Text(tr("字段"), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(1.2f), color = colors.primary)
+                Text(tr("说明"), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.weight(2.8f), color = colors.primary)
             }
-            HorizontalDivider(color = MintPrimary.copy(alpha = 0.3f))
+            HorizontalDivider(thickness = 0.5.dp, color = colors.primary.copy(alpha = 0.25f))
 
             val fields = listOf(
-                "id" to com.example.i18n.tr("唯一英文字符标识，保证书源独立性"),
-                "name" to com.example.i18n.tr("在书源列表中显示的友好名称"),
-                "baseUrl" to com.example.i18n.tr("站点主站域名，用于拼合相对路径"),
-                "htmlSearch.url" to com.example.i18n.tr("搜索地址，{keyword} 替换关键词，{page} 替换页码"),
-                "htmlSearch.listSelector" to com.example.i18n.tr("结果列表项规则（支持 Legado 语法与 @css:）"),
-                "htmlChapters.url" to com.example.i18n.tr("目录页地址，{id} 为搜索结果详情链接"),
-                "htmlContent.imageSelector" to com.example.i18n.tr("章节图片规则，支持 @src / @data-src / JSONPath")
+                "id" to com.example.i18n.tr("唯一英文标识"),
+                "name" to com.example.i18n.tr("列表显示名称"),
+                "baseUrl" to com.example.i18n.tr("主站域名"),
+                "htmlSearch.url" to com.example.i18n.tr("搜索地址（{keyword}/{page}）"),
+                "htmlSearch.listSelector" to com.example.i18n.tr("结果列表规则（支持 @css:）"),
+                "htmlChapters.url" to com.example.i18n.tr("目录地址（{id} 为详情链接）"),
+                "htmlContent.imageSelector" to com.example.i18n.tr("图片规则（@src/@data-src/JSONPath）")
             )
 
-            fields.forEach { (field, desc) ->
+            fields.forEachIndexed { index, (field, desc) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -123,18 +122,20 @@ fun JsonSourceGuideCard(modifier: Modifier = Modifier) {
                         text = field,
                         fontFamily = AppFonts.Monospace,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
                         modifier = Modifier.weight(1.2f)
                     )
                     Text(
                         text = desc,
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
                         modifier = Modifier.weight(2.8f)
                     )
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                if (index < fields.lastIndex) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.35f))
+                }
             }
         }
     }

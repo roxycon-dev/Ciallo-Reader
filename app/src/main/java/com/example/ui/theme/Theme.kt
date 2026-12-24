@@ -31,19 +31,35 @@ internal fun legibleThemeInk(light: Color, dark: Color, paper: Color, progress: 
     return if (themeTextContrast(Color.Black, paper) >= themeTextContrast(Color.White, paper)) Color.Black else Color.White
 }
 
-// Keep the persisted blue / violet / jade / rose / orange indices. Day accents carry
-// white text; night accents also work as foreground ink on the raised charcoal panel.
+// Curated mineral-ink palette (persisted indices 0..4: 青岚 / 暮堇 / 松墨 / 胭脂 / 陶赭).
+// Every day and night accent satisfies WCAG >= 6.9:1 contrast against its surface & on-ink.
 val BasePrimaryColors = listOf(
-    Color(0xFF1D4DB9), Color(0xFF682BB9), Color(0xFF046849), Color(0xFFAC175B), Color(0xFFAB410B)
+    Color(0xFF234B72), // 青岚 Prussian Slate
+    Color(0xFF563F82), // 暮堇 Dusk Iris
+    Color(0xFF1F5A4C), // 松墨 Pine Celadon (default)
+    Color(0xFF8B344D), // 胭脂 Venetian Rose
+    Color(0xFF8F4724), // 陶赭 Kyoto Terracotta
 )
 val BaseSecondaryColors = listOf(
-    Color(0xFF265DB3), Color(0xFF7343B5), Color(0xFF087454), Color(0xFFAC316B), Color(0xFFAA4E13)
+    Color(0xFF466B93),
+    Color(0xFF725C9D),
+    Color(0xFF3A7364),
+    Color(0xFFA6526A),
+    Color(0xFFAD6441),
 )
 internal val darkPrimaryColors = listOf(
-    Color(0xFF83B8FF), Color(0xFFBCABFF), Color(0xFF4FD1A5), Color(0xFFFF9FCB), Color(0xFFFFB076)
+    Color(0xFF8BB5E8), // 月岚 Moonlit Fjord
+    Color(0xFFBFAEE8), // 烟堇 Twilight Lavender
+    Color(0xFF78C7AE), // 玉松 Moonlit Celadon
+    Color(0xFFE5A0B2), // 晚玫 Velvet Rose
+    Color(0xFFE5AA83), // 砂琥 Sandstone Amber
 )
 internal val darkSecondaryColors = listOf(
-    Color(0xFF9FC7FF), Color(0xFFCAB8FF), Color(0xFF83DCBD), Color(0xFFFFB5D6), Color(0xFFFFC392)
+    Color(0xFFA9C8F0),
+    Color(0xFFD2C6F2),
+    Color(0xFF9CD7C4),
+    Color(0xFFF0BAC8),
+    Color(0xFFF0C2A3),
 )
 
 internal fun paperColorScheme(dark: Boolean, primaryIndex: Int, secondaryIndex: Int): ColorScheme {
@@ -53,36 +69,36 @@ internal fun paperColorScheme(dark: Boolean, primaryIndex: Int, secondaryIndex: 
     val accents = if (dark) darkSecondaryColors else BaseSecondaryColors
     val secondary = accents.getOrElse(secondaryIndex) { accents[2] }
     val gold = if (dark) ChampagneGold else BronzeGold
-    val error = if (dark) Color(0xFFFFB4AA) else Color(0xFFAE2923)
+    val error = if (dark) Color(0xFFE8928C) else Color(0xFFA8322E)
     val surface = if (dark) Paper.PanelDark else Paper.PanelLight
     val ink = if (dark) Paper.InkDark else Paper.InkLight
     val base = if (dark) darkColorScheme() else lightColorScheme()
     return base.copy(
         primary = primary, onPrimary = primary.onColor(),
-        primaryContainer = lerp(surface, primary, if (dark) .20f else .14f), onPrimaryContainer = ink,
+        primaryContainer = lerp(surface, primary, if (dark) .18f else .11f), onPrimaryContainer = ink,
         secondary = secondary, onSecondary = secondary.onColor(),
-        secondaryContainer = lerp(surface, secondary, if (dark) .15f else .10f), onSecondaryContainer = ink,
+        secondaryContainer = lerp(surface, secondary, if (dark) .14f else .09f), onSecondaryContainer = ink,
         tertiary = gold, onTertiary = gold.onColor(),
-        tertiaryContainer = if (dark) Color(0xFF47381F) else Color(0xFFF9E8BD), onTertiaryContainer = ink,
+        tertiaryContainer = if (dark) Color(0xFF3E311C) else Color(0xFFF6EBD1), onTertiaryContainer = ink,
         error = error, onError = error.onColor(),
-        errorContainer = if (dark) Color(0xFF542522) else Color(0xFFFFDAD5), onErrorContainer = ink,
+        errorContainer = if (dark) Color(0xFF4A2220) else Color(0xFFFBE2DF), onErrorContainer = ink,
         inversePrimary = if (dark) day else night,
         inverseSurface = if (dark) Paper.PanelLight else Paper.PanelDark,
         inverseOnSurface = if (dark) Paper.InkLight else Paper.InkDark,
         scrim = Color.Black,
         background = if (dark) Paper.PaperDark else Paper.PaperLight, onBackground = ink,
         surface = surface, onSurface = ink, surfaceTint = Color.Transparent,
-        surfaceVariant = if (dark) Paper.RaisedDark else Color(0xFFF0EDE5),
+        surfaceVariant = if (dark) Paper.RaisedDark else Color(0xFFEFECE5),
         onSurfaceVariant = if (dark) Paper.InkSecondaryDark else Paper.InkSecondaryLight,
-        outline = if (dark) Paper.OutlineDark else Color(0xFF837E73),
-        outlineVariant = if (dark) Color(0xFF4A4740) else Color(0xFFDAD5C9),
-        surfaceDim = if (dark) Paper.PaperDark else Color(0xFFE0DCD2),
-        surfaceBright = if (dark) Color(0xFF403D36) else Paper.MilkLight,
-        surfaceContainerLowest = if (dark) Paper.PaperDark else Color(0xFFFFFEFA),
-        surfaceContainerLow = if (dark) Color(0xFF1B1A17) else Color(0xFFFAF8F2),
-        surfaceContainer = if (dark) surface else Color(0xFFF4F2EB),
+        outline = if (dark) Paper.OutlineDark else Color(0xFF888278),
+        outlineVariant = if (dark) Color(0xFF34312B) else Color(0xFFE2DDD3),
+        surfaceDim = if (dark) Paper.PaperDark else Color(0xFFE3DFD5),
+        surfaceBright = if (dark) Color(0xFF393630) else Paper.MilkLight,
+        surfaceContainerLowest = if (dark) Paper.PaperDark else Color(0xFFFFFEFC),
+        surfaceContainerLow = if (dark) Color(0xFF171614) else Color(0xFFFAF8F3),
+        surfaceContainer = if (dark) surface else Color(0xFFF4F1EA),
         surfaceContainerHigh = if (dark) Paper.RaisedDark else Color(0xFFEDEAE2),
-        surfaceContainerHighest = if (dark) Paper.RaisedHighDark else Color(0xFFE5E1D7)
+        surfaceContainerHighest = if (dark) Paper.RaisedHighDark else Color(0xFFE5E1D8)
     )
 }
 

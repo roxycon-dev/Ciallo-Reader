@@ -1,5 +1,6 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -10,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,7 +33,9 @@ import com.example.i18n.tr
 import com.example.ui.adaptive.AdaptiveSpec
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.LocalOverlayClose
+import com.example.ui.feedback.AppMotion
 import com.example.ui.theme.clickableWithFeedback
+import com.example.ui.wenku.PaperCrystal
 
 private enum class AnnotationKind(val label: String) {
     All("全部"), Highlighted("高亮"), Underlined("下划线"), Note("批注"), Bookmark("书签");
@@ -92,18 +94,28 @@ internal fun ReaderAnnotations(
             AnnotationKind.entries.forEach { kind ->
                 val count = if (kind == AnnotationKind.All) records.size else records.count { it.kind == kind }
                 val chosen = filter == kind
-                val shape = RoundedCornerShape(16.dp)
+                val shape = PaperCrystal.Pill
+                val chipBg by animateColorAsState(
+                    if (chosen) palette.secondaryContainer else Color.Transparent,
+                    animationSpec = AppMotion.press(),
+                    label = "annotationFilterBg",
+                )
+                val chipBorder by animateColorAsState(
+                    if (chosen) Color.Transparent else palette.outlineVariant.copy(alpha = 0.65f),
+                    animationSpec = AppMotion.press(),
+                    label = "annotationFilterBorder",
+                )
                 val ink = if (chosen) palette.onSecondaryContainer else palette.onSurfaceVariant
                 Box(Modifier.testTag("reader-filter-" + kind.name).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(shape).selectable(chosen, role = Role.Tab, onClick = { filter = kind }),
+                    .selectable(chosen, role = Role.Tab, onClick = { filter = kind }),
                     contentAlignment = Alignment.Center) {
-                    Row(Modifier.background(if (chosen) palette.secondaryContainer else Color.Transparent, shape)
-                        .border(1.dp, if (chosen) Color.Transparent else palette.outlineVariant, shape)
-                        .padding(horizontal = 7.dp, vertical = 7.dp),
+                    Row(Modifier.background(chipBg, shape)
+                        .border(0.5.dp, chipBorder, shape)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(tr(kind.label), style = MaterialTheme.typography.labelMedium, color = ink,
-                            fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-                        Text(count.toString(), style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .8f))
+                            fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+                        Text(count.toString(), style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = .78f))
                     }
                 }
             }
@@ -141,10 +153,10 @@ private fun ReaderRecordCard(record: ReaderRecord, open: () -> Unit, remove: () 
         AnnotationKind.Note -> Icons.Filled.EditNote to if (dark) Color(0xffd9baff) else Color(0xff734599)
         else -> Icons.Filled.Bookmark to if (dark) Color(0xffffd288) else Color(0xff845318)
     }
-    val shape = RoundedCornerShape(17.dp)
-    Row(Modifier.fillMaxWidth().testTag("reader-record-" + record.key).clip(shape)
-        .background(tint.copy(alpha = if (dark) .08f else .045f))
-        .border(1.dp, tint.copy(alpha = .15f), shape), verticalAlignment = Alignment.Top) {
+    val shape = PaperCrystal.Panel
+    Row(Modifier.fillMaxWidth().testTag("reader-record-" + record.key)
+        .background(tint.copy(alpha = if (dark) .08f else .045f), shape)
+        .border(0.5.dp, tint.copy(alpha = .20f), shape), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f).clickableWithFeedback(onClick = open)
             .padding(start = 14.dp, top = 12.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -154,7 +166,7 @@ private fun ReaderRecordCard(record: ReaderRecord, open: () -> Unit, remove: () 
                     fontWeight = FontWeight.SemiBold)
                 if (record.kind == AnnotationKind.Note) {
                     Text(tr(if (record.underline) "下划线" else "高亮"),
-                        modifier = Modifier.background(tint.copy(alpha = .10f), RoundedCornerShape(8.dp))
+                        modifier = Modifier.background(tint.copy(alpha = .10f), PaperCrystal.Micro)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                         color = tint, style = MaterialTheme.typography.labelSmall)
                 }
@@ -168,7 +180,7 @@ private fun ReaderRecordCard(record: ReaderRecord, open: () -> Unit, remove: () 
                     textDecoration = if (record.underline) TextDecoration.Underline else null)
             }
             if (record.note.isNotBlank()) Text(record.note, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().background(tint.copy(alpha = .08f), RoundedCornerShape(10.dp))
+                modifier = Modifier.fillMaxWidth().background(tint.copy(alpha = .08f), PaperCrystal.Small)
                     .padding(10.dp), style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
         }
         AppIconButton(Icons.Filled.Delete, tr("删除"), onClick = remove, glyphSize = 18.dp,

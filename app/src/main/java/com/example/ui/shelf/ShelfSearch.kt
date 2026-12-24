@@ -17,6 +17,7 @@ import com.example.i18n.tr
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -70,6 +71,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.LiquidSegmentOption
 import com.example.ui.components.LiquidSegmentedSelector
 import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.RetainedPaneLifecycle
 import com.example.ui.wenku.WenkuFlightBridge
 import com.example.ui.wenku.WenkuIcon
@@ -283,8 +285,10 @@ private fun ShelfSearchResults(
                     item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             if (searchTerm.isEmpty()) "暂无可搜索的书籍" else tr("没有找到匹配的书籍"),
-                            Modifier.fillMaxWidth().padding(top = 20.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 24.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -316,9 +320,22 @@ private fun ShelfSearchResults(
 
 @Composable
 private fun SearchSectionTitle(title: String, count: Int) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).wenkuReveal(0)) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Text("${count} 项", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).wenkuReveal(0),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "${count} 项",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(PaperCrystal.Pill)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), PaperCrystal.Pill)
+                .padding(horizontal = 9.dp, vertical = 3.dp),
+        )
     }
 }
 
@@ -381,9 +398,22 @@ private fun SearchBookRow(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, fontFamily = AppFonts.Serif, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = AppFonts.Serif,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (author.isNotBlank()) {
-                    Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

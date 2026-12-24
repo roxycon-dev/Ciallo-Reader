@@ -316,14 +316,102 @@ class JsComicSource(
     private val chapterCacheMonitor = Any()
     private val chapterCache = LinkedHashMap<String, CachedChapters>()
     private val detailCache = LinkedHashMap<String, Pair<Long, SearchBook>>()
+    private val coverRequestCache = LinkedHashMap<String, CoverRequest>(64, 0.75f, true)
     private var chapterCacheEpoch = 0L
     private fun invalidateChapterCache() {
         synchronized(chapterCacheMonitor) {
             chapterCacheEpoch++
             chapterCache.clear()
             detailCache.clear()
+            coverRequestCache.clear()
             // Image configuration may contain the old account's authorization headers.
             imageConfigCache.clear()
+        }
+    }
+
+    private fun cacheCoverRequest(rawUrl: String, request: CoverRequest) {
+        synchronized(chapterCacheMonitor) {
+            coverRequestCache[rawUrl] = request
+            if (request.url != rawUrl) coverRequestCache[request.url] = request
+            while (coverRequestCache.size > 512) {
+                coverRequestCache.remove(coverRequestCache.keys.first())
+            }
+        }
+    }
+
+    private fun parseCoverConfig(rawUrl: String, data: JSONObject?, fallbackReferer: String?): CoverRequest {
+        val normalizedRaw = normalizeCoverUrl(rawUrl)
+        val merged = LinkedHashMap<String, String>()
+        data?.optJSONObject("headers")?.let { hdr ->
+            hdr.keys().forEach { k ->
+                if (!hdr.isNull(k)) merged[k] = hdr.optString(k)
+            }
+        }
+        data?.optString("referer")?.trim()?.ifBlank { null }?.let {
+            if (merged.keys.none { k -> k.equals("Referer", true) }) merged["Referer"] = it
+        }
+        if (fallbackReferer != null && merged.keys.none { k -> k.equals("Referer", true) }) {
+            merged["Referer"] = fallbackReferer
+        }
+        val rewrittenRaw = data?.optString("url")?.trim()?.ifBlank { null }
+        val finalUrl = rewrittenRaw?.let(::normalizeCoverUrl)?.takeIf { candidate ->
+            candidate.startsWith("https://", true) || candidate.startsWith("http://", true)
+        }?.let { candidate ->
+            if (isUserImported) ImportedComicSources.mediaUrl(candidate) ?: normalizedRaw else candidate
+        } ?: normalizedRaw
+        return CoverRequest(finalUrl, mediaHeaders(finalUrl, merged))
+    }
+
+    private suspend fun preResolveSearchCovers(books: List<SearchBook>): List<SearchBook> {
+        if (books.isEmpty()) return books
+        val urls = books.mapNotNull { book ->
+            book.cover?.takeIf { it.isNotBlank() && !ManagedBundleMedia.token(it) }
+        }.distinct()
+        if (urls.isEmpty()) return books
+        val resolvedByRaw = LinkedHashMap<String, CoverRequest>()
+        runCatching {
+            val urlsJson = JSONArray(urls).toString()
+            val obj = callJs(
+                """(() => {
+                    const urls = $urlsJson;
+                    const fn = src.comic && typeof src.comic.onThumbnailLoad === 'function' ? src.comic.onThumbnailLoad : null;
+                    const base = typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '';
+                    const items = {};
+                    for (const u of urls) {
+                        if (!fn) continue;
+                        try {
+                            const cfg = fn.call(src, u);
+                            if (cfg && typeof cfg === 'object' && typeof cfg.then !== 'function') {
+                                items[u] = cfg;
+                            }
+                        } catch (_) {}
+                    }
+                    return { items, baseUrl: base, hasThumb: !!fn };
+                })()""".trimIndent()
+            )
+            if (obj?.optBoolean("ok") == true) {
+                val data = obj.optJSONObject("data")
+                val items = data?.optJSONObject("items")
+                val hasThumb = data?.optBoolean("hasThumb") == true
+                val baseUrl = data?.optString("baseUrl")?.trim().orEmpty()
+                val fallbackReferer = if (!hasThumb && baseUrl.startsWith("https://", true)) {
+                    if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+                } else null
+                for (raw in urls) {
+                    val cfg = items?.optJSONObject(raw)
+                    if (cfg != null || !hasThumb) {
+                        val req = parseCoverConfig(raw, cfg, fallbackReferer)
+                        resolvedByRaw[raw] = req
+                        cacheCoverRequest(raw, req)
+                    }
+                }
+            }
+        }
+        if (resolvedByRaw.isEmpty()) return books
+        return books.map { book ->
+            val raw = book.cover
+            val resolved = if (raw != null) resolvedByRaw[raw] else null
+            if (resolved != null && resolved.url != raw) book.copy(cover = resolved.url) else book
         }
     }
 
@@ -553,10 +641,11 @@ class JsComicSource(
                 if (comics.length() > 0 && books.isEmpty()) throw SourceException.ParseError(tr("源站搜索条目缺少作品编号或标题，请更新书源后重试"))
                 if (books.isEmpty() && wnacgLayout == null) {
                     numericIdFallback(keyword)?.let {
-                        return@withContext SourceResult.Success(listOf(it))
+                        val resolved = preResolveSearchCovers(listOf(it))
+                        return@withContext SourceResult.Success(resolved)
                     }
                 }
-                SourceResult.Success(books)
+                SourceResult.Success(preResolveSearchCovers(books))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SourceException) {
@@ -1179,38 +1268,58 @@ class JsComicSource(
         }.getOrDefault(false)
     }
 
-    override suspend fun getCoverHeaders(url: String): Map<String, String> =
+    override fun peekCoverRequest(url: String): CoverRequest? {
+        if (url.isBlank()) return null
+        if (ManagedBundleMedia.token(url)) return CoverRequest(url)
+        val normalized = normalizeCoverUrl(url)
+        return synchronized(chapterCacheMonitor) {
+            coverRequestCache[url] ?: coverRequestCache[normalized]
+        }
+    }
+
+    override suspend fun resolveCoverRequest(url: String): CoverRequest =
         withContext(Dispatchers.IO) {
-            if (ManagedBundleMedia.token(url)) return@withContext emptyMap()
-            val headers = try {
+            if (url.isBlank() || ManagedBundleMedia.token(url)) return@withContext CoverRequest(url)
+            peekCoverRequest(url)?.let { return@withContext it }
+            val normalized = normalizeCoverUrl(url)
+            val resolved = try {
                 val obj = callJs(
-                    """src.comic && typeof src.comic.onThumbnailLoad === 'function' ? src.comic.onThumbnailLoad.call(src, ${q(url)}) : null"""
+                    """(() => {
+                        const fn = src.comic && typeof src.comic.onThumbnailLoad === 'function' ? src.comic.onThumbnailLoad : null;
+                        const base = typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '';
+                        if (fn) {
+                            return Promise.resolve(fn.call(src, ${q(normalized)})).then(cfg => ({ cfg, baseUrl: base, hasThumb: true }));
+                        }
+                        return { cfg: null, baseUrl: base, hasThumb: false };
+                    })()""".trimIndent()
                 )
                 if (obj?.optBoolean("ok") == true) {
-                    val data = obj.optJSONObject("data") ?: return@withContext mediaHeaders(url, emptyMap())
-                    val merged = LinkedHashMap<String, String>()
-                    data.optJSONObject("headers")?.keys()?.forEach { k ->
-                        merged[k] = data.optJSONObject("headers")!!.optString(k)
-                    }
-                    data.optString("referer").ifBlank { null }?.let {
-                        merged.putIfAbsent("Referer", it)
-                    }
-                    merged
+                    val data = obj.optJSONObject("data")
+                    val hasThumb = data?.optBoolean("hasThumb") == true
+                    val baseUrl = data?.optString("baseUrl")?.trim().orEmpty()
+                    val fallbackReferer = if (!hasThumb && baseUrl.startsWith("https://", true)) {
+                        if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+                    } else null
+                    parseCoverConfig(normalized, data?.optJSONObject("cfg"), fallbackReferer)
                 } else {
-                    emptyMap()
+                    CoverRequest(normalized, mediaHeaders(normalized, emptyMap()))
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                emptyMap()
+            } catch (_: Exception) {
+                CoverRequest(normalized, mediaHeaders(normalized, emptyMap()))
             }
-            mediaHeaders(url, headers)
+            cacheCoverRequest(url, resolved)
+            resolved
         }
+
+    override suspend fun getCoverHeaders(url: String): Map<String, String> =
+        resolveCoverRequest(url).headers
 
     private fun coverUrl(raw: String, managed: Boolean = false): String? = when {
         isUserImported -> ImportedComicSources.mediaUrl(raw)
         managed -> ManagedBundleMedia.image(sourceKey, raw)
-        else -> raw.ifBlank { null }
+        else -> normalizeCoverUrl(raw).ifBlank { null }
     }
 
     private fun buildSearchBook(

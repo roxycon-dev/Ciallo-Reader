@@ -578,7 +578,7 @@ private fun PixivArtworkContent(
                                     .align(Alignment.Center)
                                     .pixivSpringPress(playInteraction, enabled = !animWaiting, pressedScale = 0.92f)
                                     .clip(PaperCrystal.Pill)
-                                    .background(Color(0xC81C1A22))
+                                    .background(Color(0xC81C1A18))
                                     .crystalRim(PaperCrystal.Pill, strength = 0.7f)
                                     .clickable(playInteraction, null, enabled = !animWaiting, role = Role.Button) {
                                         ugoiraAction()
@@ -657,8 +657,7 @@ private fun PixivArtworkContent(
                             Row(
                                 Modifier
                                     .pixivSpringPress(copyInteraction, pressedScale = 0.92f)
-                                    .clip(PaperCrystal.Pill)
-                                    .background(colors.surfaceVariant.copy(alpha = 0.65f))
+                                    .background(colors.surfaceVariant.copy(alpha = 0.65f), PaperCrystal.Pill)
                                     .clickable(copyInteraction, null, role = Role.Button, onClick = onCopy)
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -676,7 +675,7 @@ private fun PixivArtworkContent(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(PaperCrystal.Panel)
+                                    .clip(PaperCrystal.Control)
                                     .background(colors.surfaceVariant.copy(alpha = 0.42f))
                                     .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -691,20 +690,14 @@ private fun PixivArtworkContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     PixivArtistAvatar(work.book.author, work.artistAvatar, Modifier.size(44.dp))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(
-                                            work.book.author.ifBlank { tr("画师主页") },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            tr("查看画师主页"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.primary,
-                                        )
-                                    }
+                                    Text(
+                                        work.book.author.ifBlank { tr("画师主页") },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                     Icon(Icons.Rounded.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                                 PixivFollowChip(authorId, work.book.authorFollowed, showFollowOptions = true)
@@ -738,8 +731,7 @@ private fun PixivArtworkContent(
                                     val sub = tag.translatedName?.takeIf { it != tag.name }?.let { tag.name }
                                     Row(
                                         Modifier
-                                            .clip(PaperCrystal.Pill)
-                                            .background(colors.secondaryContainer.copy(alpha = 0.72f))
+                                            .background(colors.secondaryContainer.copy(alpha = 0.72f), PaperCrystal.Pill)
                                             .crystalRim(PaperCrystal.Pill, strength = 0.45f)
                                             .combinedClickable(
                                                 onClick = {
@@ -1139,7 +1131,6 @@ private fun DockIconButton(
             .widthIn(min = 52.dp)
             .heightIn(min = 48.dp)
             .pixivSpringPress(interaction, enabled = enabled, pressedScale = 0.90f)
-            .clip(PaperCrystal.Pill)
             .clickable(interaction, null, enabled = enabled, role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

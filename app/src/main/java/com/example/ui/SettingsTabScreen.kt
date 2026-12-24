@@ -10,6 +10,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -29,6 +30,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import com.example.ui.adaptive.WindowPosture
 import com.example.ui.adaptive.rememberWindowPosture
 import androidx.compose.foundation.layout.*
@@ -117,6 +121,7 @@ fun SettingsTabScreen(
     onOpenCacheManager: (() -> Unit)? = null,
     onOpenCredentialVault: (() -> Unit)? = null,
     onOpenNetworkToolbox: (() -> Unit)? = null,
+    onOpenWebDavSync: (() -> Unit)? = null,
     /* ── 神回（GodMoment）设置分组 ── */
     godSettings: com.example.god.GodMomentSettingsStore? = null,
     onOpenGodRanking: (() -> Unit)? = null,
@@ -319,7 +324,7 @@ fun SettingsTabScreen(
                         }) {
                             SettingsNavigationCard(
                                 str.t("主题配色方案"), WenkuSymbol.Brightness,
-                                subtitle = str.t("预览和调整主色调与强调色"), onClick = open,
+                                onClick = open,
                                 specimen = { PaletteSpecimen() },
                             )
                         }
@@ -330,7 +335,7 @@ fun SettingsTabScreen(
                         }) {
                             SettingsNavigationCard(
                                 str.t("自定义卡片参数"), WenkuSymbol.Layers,
-                                subtitle = str.t("调整玻璃、圆角与按压反馈"), onClick = open,
+                                onClick = open,
                                 specimen = { CardSpecimen() },
                             )
                         }
@@ -343,7 +348,6 @@ fun SettingsTabScreen(
                         SettingsNavigationCard(
                             title = str.t("发现设置"),
                             symbol = WenkuSymbol.Discover,
-                            subtitle = str.t("浏览布局、推荐偏好与屏蔽管理"),
                             onClick = { showDiscoverSettings = true }
                         )
                     }
@@ -354,7 +358,7 @@ fun SettingsTabScreen(
                 item(key = "settings-开屏海报设置") {
                     SettingsGroup {
                         GlassCard(
-                            modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 136.dp else 0.dp).wenkuTabTitle(2, strength = .55f),
                             shape = PaperCrystal.Panel
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -382,9 +386,9 @@ fun SettingsTabScreen(
                                             }
                                         }
                                         AppActionButton(
-                                            text = str.t("选择相册图片"),
+                                            text = str.t("选择图片"),
                                             onClick = { posterLauncher.launch("image/*") },
-                                            variant = AppButtonVariant.Primary,
+                                            variant = AppButtonVariant.Secondary,
                                             buttonSize = AppButtonSize.Small
                                         )
                                     }
@@ -396,8 +400,9 @@ fun SettingsTabScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(130.dp)
-                                            .clip(PaperCrystal.Small)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            .clip(PaperCrystal.Control)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), PaperCrystal.Control),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         AsyncImage(
@@ -410,7 +415,7 @@ fun SettingsTabScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))
                                 Spacer(modifier = Modifier.height(12.dp))
 
                                 Row(
@@ -433,10 +438,10 @@ fun SettingsTabScreen(
                 }
 
                 // Section: 软件背景
-                item(key = "settings-软件背景设置", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "settings-软件背景设置", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
-                            modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 136.dp else 0.dp).wenkuTabTitle(2, strength = .55f),
                             shape = PaperCrystal.Panel
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -467,8 +472,9 @@ fun SettingsTabScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(160.dp)
-                                                .clip(PaperCrystal.Small)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                .clip(PaperCrystal.Control)
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), PaperCrystal.Control),
                                         ) {
                                             // 实时预览：背景图 + 遮罩 + 模拟内容卡片，直观感受可读性
                                             AsyncImage(
@@ -489,18 +495,24 @@ fun SettingsTabScreen(
                                                     .padding(20.dp)
                                                     .clip(PaperCrystal.Small)
                                                     .background(previewCardColor)
-                                                    .padding(12.dp)
+                                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), PaperCrystal.Small)
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                                             ) {
-                                                Column {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
                                                     Text(
-                                                        tr("实时预览"),
-                                                        fontWeight = FontWeight.Bold,
+                                                        "Ciallo Reader",
+                                                        fontWeight = FontWeight.SemiBold,
                                                         fontSize = 13.sp,
                                                         color = previewCardColor.onColor()
                                                     )
                                                     Text(
-                                                        tr("背景遮罩强度") + " $appBgDim%",
-                                                        fontSize = 11.sp,
+                                                        "$appBgDim%",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = previewCardColor.onColor().copy(alpha = 0.65f)
                                                     )
                                                 }
@@ -573,7 +585,7 @@ fun SettingsTabScreen(
                 item(key = "settings-屏幕方向", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
-                            modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f).testTag("settings_rotation_card"),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 128.dp else 0.dp).wenkuTabTitle(2, strength = .55f).testTag("settings_rotation_card"),
                             shape = PaperCrystal.Panel
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -589,7 +601,7 @@ fun SettingsTabScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
                                 SegmentedPillSelector(
                                     options = listOf(0 to str.t("跟随系统"), 1 to str.t("锁定竖屏"), 2 to str.t("锁定横屏")),
@@ -605,18 +617,14 @@ fun SettingsTabScreen(
                 item(key = "settings-画面与性能", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
-                            modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 128.dp else 0.dp).wenkuTabTitle(2, strength = .55f),
                             shape = PaperCrystal.Panel
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     WenkuIcon(WenkuSymbol.Wand, size = 24.dp, tint = MaterialTheme.colorScheme.primary, entrance = false)
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(str.t("渲染画质"), fontWeight = FontWeight.SemiBold)
-                                        Text(tr("极致在实时玻璃上增加边缘折射"), style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text(str.t("渲染画质"), fontWeight = FontWeight.SemiBold)
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -642,10 +650,10 @@ fun SettingsTabScreen(
                 // 马达坏了 / 开会不想震动 / 省电的用户只能去系统层关触感，或者改代码。
                 item(key = "shelf-appearance", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     GlassCard(
-                        modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 76.dp else 0.dp).wenkuTabTitle(2, strength = .55f),
                         shape = PaperCrystal.Panel
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.Center) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -657,9 +665,7 @@ fun SettingsTabScreen(
                                 ) {
                                     WenkuIcon(WenkuSymbol.Touch, size = 24.dp, tint = MaterialTheme.colorScheme.primary, entrance = false)
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(str.t("触控反馈"), fontWeight = FontWeight.SemiBold)
-                                    }
+                                    Text(str.t("触控反馈"), fontWeight = FontWeight.SemiBold)
                                 }
                                 AppSwitch(
                                     checked = hapticsEnabledVal,
@@ -676,7 +682,6 @@ fun SettingsTabScreen(
                         SettingsNavigationCard(
                             title = str.t("发现设置"),
                             symbol = WenkuSymbol.Discover,
-                            subtitle = str.t("浏览布局、推荐偏好与屏蔽管理"),
                             onClick = { showDiscoverSettings = true }
                         )
                     }
@@ -711,7 +716,6 @@ fun SettingsTabScreen(
                                      PageTurnType.entries.chunked(2).forEach { pair ->
                                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                              pair.forEach { turnType -> Box(Modifier.weight(1f)) { renderChoice(turnType) } }
-                                             if (pair.size == 1) Spacer(Modifier.weight(1f))
                                          }
                                      }
                                  } else PageTurnType.entries.forEach { renderChoice(it) }
@@ -790,11 +794,18 @@ fun SettingsTabScreen(
                                         buttonSize = AppButtonSize.Small
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
 
-                                Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Spacer(modifier = Modifier.height(12.dp))
-
+                item(key = "settings-视觉护眼", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
+                    SettingsGroup {
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
+                            shape = PaperCrystal.Panel
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -817,7 +828,7 @@ fun SettingsTabScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))
                                 Spacer(modifier = Modifier.height(12.dp))
 
                                 Row(
@@ -874,7 +885,7 @@ fun SettingsTabScreen(
                 }
 
                 // Section 5.5: 隐私与安全（第七轮第 6.4 条）
-                item(key = "settings-隐私与安全", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
+                item(key = "settings-隐私与安全", span = { GridItemSpan(maxLineSpan) }) {
                     SettingsGroup {
                         GlassCard(
                             modifier = Modifier.fillMaxWidth().wenkuTabTitle(2, strength = .55f),
@@ -888,12 +899,13 @@ fun SettingsTabScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(str.t("隐私模式"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    Text(
-                                        if (privacyModeEnabled) str.t("已开启 · 分类密码保护与无痕阅读")
-                                        else str.t("设置 6 位密码，为分类加锁"),
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (privacyModeEnabled) {
+                                        Text(
+                                            str.t("已开启"),
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 // 第十一轮第 4 条：隐私模式开启/关闭的行内过渡动画——
                                 // 尾部控件（开关 ↔ str.t("管理")入口）与副标题随状态淡入淡出切换，不再硬跳变
@@ -948,8 +960,8 @@ fun SettingsTabScreen(
                     }
                 }
                 item(key = "comic_preload_wifi") {
-                    GlassCard(modifier = Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    GlassCard(modifier = Modifier.fillMaxWidth().heightIn(min = if (twoCards && !workspace) 74.dp else 0.dp), shape = PaperCrystal.Panel) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.Center) {
                             var preloadWifiOnly by remember { mutableStateOf(prefs.preloadWifiOnly) }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -962,9 +974,7 @@ fun SettingsTabScreen(
                                 ) {
                                     WenkuIcon(WenkuSymbol.Wifi, size = 24.dp, tint = MaterialTheme.colorScheme.primary, entrance = false)
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(str.t("仅 Wi-Fi 预加载漫画"), fontWeight = FontWeight.SemiBold)
-                                    }
+                                    Text(str.t("仅 Wi-Fi 预加载漫画"), fontWeight = FontWeight.SemiBold)
                                 }
                                 AppSwitch(
                                     checked = preloadWifiOnly,
@@ -981,10 +991,20 @@ fun SettingsTabScreen(
                     item(key = "settings-网络工具箱") {
                         SettingsNavigationCard(
                             title = str.t("网络工具箱"),
-                            subtitle = str.t("代理、DoH 与 IPv4 优先"),
                             symbol = WenkuSymbol.Wifi,
                             modifier = Modifier.testTag("network_toolbox_entry"),
                             specimen = { NetworkSpecimen() },
+                            onClick = open
+                        )
+                    }
+                }
+                onOpenWebDavSync?.let { open ->
+                    item(key = "settings-webdav云同步") {
+                        SettingsNavigationCard(
+                            title = str.t("WebDAV 云同步"),
+                            symbol = WenkuSymbol.Cloud,
+                            modifier = Modifier.testTag("webdav_sync_entry"),
+                            specimen = { WebDavSpecimen() },
                             onClick = open
                         )
                     }
@@ -993,7 +1013,6 @@ fun SettingsTabScreen(
                     item(key = "settings-存储管理") {
                         SettingsNavigationCard(
                             title = str.t("缓存管理"),
-                            subtitle = str.t("查看存储占用与离线文件"),
                             symbol = WenkuSymbol.Folder,
                             onClick = open
                         )
@@ -1125,7 +1144,7 @@ fun SettingsTabScreen(
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))
                                 Spacer(Modifier.height(6.dp))
                                 val remainingMuteDays = remember(updateMuteUntilMs) {
                                     UpdateReminderPolicy.remainingMuteDays(updateMuteUntilMs)
@@ -1139,7 +1158,6 @@ fun SettingsTabScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(PaperCrystal.Small)
                                         .clickable(role = Role.Button) { updateReminderExpanded = !updateReminderExpanded }
                                         .heightIn(min = 48.dp)
                                         .padding(vertical = 8.dp, horizontal = 2.dp)
@@ -1158,26 +1176,28 @@ fun SettingsTabScreen(
                                         val summaryText = when {
                                             remainingMuteDays > 0 -> if (str.isEnglish) {
                                                 if (remainingMuteDays == 1) "Muted · 1 day left" else "Muted · $remainingMuteDays days left"
-                                            } else "暂停自动提醒 · 剩余 $remainingMuteDays 天"
+                                            } else "暂停 · 剩余 $remainingMuteDays 天"
                                             !ignoredUpdateVersion.isNullOrBlank() -> if (str.isEnglish) {
                                                 "Ignored $ignoredUpdateVersion"
                                             } else "已忽略 $ignoredUpdateVersion"
-                                            else -> str.t("自动检查并提示新版本")
+                                            else -> null
                                         }
-                                        AnimatedContent(
-                                            targetState = summaryText,
-                                            transitionSpec = {
-                                                if (!motionEnabled) {
-                                                    androidx.compose.animation.EnterTransition.None.togetherWith(
-                                                        androidx.compose.animation.ExitTransition.None
-                                                    )
-                                                } else {
-                                                    fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
-                                                }
-                                            },
-                                            label = "updateReminderSummary"
-                                        ) { text ->
-                                            Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (summaryText != null) {
+                                            AnimatedContent(
+                                                targetState = summaryText,
+                                                transitionSpec = {
+                                                    if (!motionEnabled) {
+                                                        androidx.compose.animation.EnterTransition.None.togetherWith(
+                                                            androidx.compose.animation.ExitTransition.None
+                                                        )
+                                                    } else {
+                                                        fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                                                    }
+                                                },
+                                                label = "updateReminderSummary"
+                                            ) { text ->
+                                                Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
                                     }
                                     WenkuIcon(
@@ -1284,7 +1304,7 @@ fun SettingsTabScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))
                                 Spacer(Modifier.height(12.dp))
                                 com.example.ui.components.StartupDiagnosticsExportButton(Modifier.fillMaxWidth())
                                 Spacer(Modifier.height(12.dp))
@@ -1317,11 +1337,6 @@ fun SettingsTabScreen(
                                 text = str.t("界面语言"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
-                            )
-                            Text(
-                                text = str.t("切换后立即生效，无需重启。"),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             SegmentedPillSelector(
                                 options = listOf(0 to str.t("中文"), 1 to "English"),
@@ -1591,18 +1606,66 @@ private fun SettingsWorkspaceDirectory(
     modifier: Modifier,
 ) {
     val strings = com.example.i18n.LocalStrings.current
+    val colors = MaterialTheme.colorScheme
     Column(
-        modifier.testTag("settings_workspace_directory").verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier
+            .testTag("settings_workspace_directory")
+            .verticalScroll(rememberScrollState())
+            .selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SettingsWorkspaceGroup.entries.forEach { section ->
-            FilterChip(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .testTag("settings_group_" + section.name),
-                selected = section == selected,
-                onClick = { onSelect(section) },
-                label = { Text(if (strings.isEnglish) section.englishTitle else section.title, style = MaterialTheme.typography.titleSmall) },
+            val isSelected = section == selected
+            val bgColor by animateColorAsState(
+                targetValue = if (isSelected) colors.primary.copy(alpha = 0.12f) else Color.Transparent,
+                label = "settingsDirBg",
             )
+            val contentColor by animateColorAsState(
+                targetValue = if (isSelected) colors.primary else colors.onSurface,
+                label = "settingsDirFg",
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (isSelected) colors.primary.copy(alpha = 0.28f) else Color.Transparent,
+                label = "settingsDirBorder",
+            )
+            val symbol = when (section) {
+                SettingsWorkspaceGroup.Appearance -> WenkuSymbol.Brightness
+                SettingsWorkspaceGroup.Reading -> WenkuSymbol.Book
+                SettingsWorkspaceGroup.Privacy -> WenkuSymbol.Shield
+                SettingsWorkspaceGroup.Network -> WenkuSymbol.Wifi
+                SettingsWorkspaceGroup.Accounts -> WenkuSymbol.Layers
+                SettingsWorkspaceGroup.About -> WenkuSymbol.Help
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_group_" + section.name)
+                    .background(bgColor, PaperCrystal.Control)
+                    .border(0.5.dp, borderColor, PaperCrystal.Control)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(section) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WenkuIcon(
+                    symbol = symbol,
+                    size = 19.dp,
+                    tint = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                    entrance = false,
+                )
+                Text(
+                    text = if (strings.isEnglish) section.englishTitle else section.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

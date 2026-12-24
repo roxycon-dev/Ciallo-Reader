@@ -5,7 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import java.io.File
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -15,6 +25,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -31,6 +43,7 @@ import com.example.i18n.tr
 import com.example.ui.wenku.WenkuSheetDialog
 import com.example.ui.components.paperDismiss
 import com.example.ui.theme.AppFonts
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuPillButton
 import com.example.ui.wenku.WenkuSymbol
@@ -160,26 +173,45 @@ internal fun ReadingPlatePreview(
                                 { expanded = !expanded },
                                 Modifier.fillMaxWidth().testTag("plate_choices"), selected = expanded,
                             )
-                            if (expanded) {
-                                choices.forEachIndexed { index, cover ->
-                                    val checked = cover.bookId in chosen
-                                    Row(
-                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plate_choice_$index")
-                                            .toggleable(checked, role = Role.Checkbox) { include ->
-                                                if (ready && (eligibleIds == null || cover.bookId in allowed)) {
-                                                    session.cancel()
-                                                    chosen = if (include) chosen + cover.bookId else chosen - cover.bookId
-                                                }
-                                            },
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        WenkuIcon(
-                                            if (checked) WenkuSymbol.CheckCircle else WenkuSymbol.Circle,
-                                            size = 23.dp, tint = colors.ink, entrance = false,
+                            AnimatedVisibility(
+                                visible = expanded,
+                                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 560f)) + fadeIn(tween(150)),
+                                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 620f)) + fadeOut(tween(120)),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    choices.forEachIndexed { index, cover ->
+                                        val checked = cover.bookId in chosen
+                                        val rowBg by animateColorAsState(
+                                            if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                            else Color.Transparent,
+                                            tween(160),
+                                            label = "plateChoiceBg",
                                         )
-                                        Text(cover.title, color = colors.ink, style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        val iconTint by animateColorAsState(
+                                            if (checked) MaterialTheme.colorScheme.primary else colors.inkSecondary,
+                                            tween(160),
+                                            label = "plateChoiceTint",
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plate_choice_$index")
+                                                .background(rowBg, PaperCrystal.Control)
+                                                .toggleable(checked, role = Role.Checkbox) { include ->
+                                                    if (ready && (eligibleIds == null || cover.bookId in allowed)) {
+                                                        session.cancel()
+                                                        chosen = if (include) chosen + cover.bookId else chosen - cover.bookId
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            WenkuIcon(
+                                                if (checked) WenkuSymbol.CheckCircle else WenkuSymbol.Circle,
+                                                size = 22.dp, tint = iconTint, entrance = false,
+                                            )
+                                            Text(cover.title, color = colors.ink, style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                             }
@@ -235,7 +267,10 @@ private fun PlateArtwork(
     if (canShow) {
         Image(
             remember(image) { image.asImageBitmap() }, description,
-            Modifier.widthIn(max = 312.dp).fillMaxWidth().aspectRatio(.75f).testTag("plate_artwork"),
+            Modifier.widthIn(max = 312.dp).fillMaxWidth().aspectRatio(.75f)
+                .clip(PaperCrystal.Control)
+                .border(0.5.dp, colors.outline.copy(alpha = 0.45f), PaperCrystal.Control)
+                .testTag("plate_artwork"),
         )
     }
 

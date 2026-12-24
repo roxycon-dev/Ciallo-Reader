@@ -104,11 +104,24 @@ fun AcrylicDialog(
                         .verticalScroll(rememberScrollState())
                         .padding(24.dp)
                 ) {
-                    if (title != null) Box(Modifier.wenkuTabTitle(0)) { title() }
+                    if (title != null) Box(Modifier.wenkuTabTitle(0)) {
+                        androidx.compose.material3.ProvideTextStyle(
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        ) { title() }
+                    }
                     if (title != null && text != null) {
                         Spacer(modifier = Modifier.height(12.dp))
                     }
-                    if (text != null) Box(Modifier.wenkuPagePart(1)) { text() }
+                    if (text != null) Box(Modifier.wenkuPagePart(1)) {
+                        androidx.compose.material3.ProvideTextStyle(
+                            MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) { text() }
+                    }
                     if (confirmButton != null || dismissButton != null) {
                         Spacer(modifier = Modifier.height(18.dp))
                         Row(

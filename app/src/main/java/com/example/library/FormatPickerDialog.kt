@@ -5,8 +5,13 @@ import com.example.i18n.tr
 
 import com.example.ui.components.PullOutIconButton
 import com.example.ui.components.pullOutClickable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.ui.feedback.AppMotion
+import com.example.ui.feedback.LocalReduceMotion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -83,7 +88,7 @@ fun FormatPickerDialog(
                     ) {
                         ChasingDots(color = MaterialTheme.colorScheme.primary)
                         Text(
-                            "正在获取可用格式…",
+                            tr("获取格式中…"),
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -109,13 +114,23 @@ fun FormatPickerDialog(
 @Composable
 private fun FormatRow(format: BookFormat, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val reduce = LocalReduceMotion.current
+    val scale by animateFloatAsState(
+        if (pressed && !reduce) 0.98f else 1f,
+        animationSpec = AppMotion.press(),
+        label = "formatRowScale",
+    )
+    val colors = MaterialTheme.colorScheme
     Surface(
-        shape = PaperCrystal.Panel,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = PaperCrystal.Inset,
+        color = colors.surfaceContainerHigh.copy(alpha = 0.48f),
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.52f)),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(PaperCrystal.Panel)
+            .heightIn(min = 52.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(PaperCrystal.Inset)
             .pullOutClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -126,27 +141,26 @@ private fun FormatRow(format: BookFormat, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Icon(
-                Icons.Default.Download,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Surface(
+                shape = PaperCrystal.Small,
+                color = colors.primary.copy(alpha = 0.11f),
+            ) {
                 Text(
                     text = format.format.uppercase(),
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    fontSize = 12.sp,
+                    color = colors.primary,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
-                format.sizeText?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        text = it,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = format.sizeText?.takeIf { it.isNotBlank() } ?: format.format.uppercase(),
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant
+                )
             }
             AppActionButton(
                 text = tr("下载"),

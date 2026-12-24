@@ -71,7 +71,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
-import com.example.ui.theme.MintPrimary
+import com.example.ui.theme.LocalAppDarkTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.ui.components.CialloCrystalSlider
@@ -79,6 +79,7 @@ import com.example.ui.components.CrystalSliderVariant
 import com.example.ui.reader.readingGlass
 import com.example.ui.feedback.AppMotion
 import com.example.ui.wenku.LocalWenkuIconContact
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuIconContact
 import com.example.ui.wenku.WenkuMotion
@@ -95,17 +96,25 @@ import com.example.ui.wenku.rememberWenkuAccessibility
  * 沿用同一套语言。
  */
 
+/** Always-dark cinema glass accent: luminous mineral glaze regardless of day/night app theme. */
+internal val PanelAccent: Color
+    @Composable
+    get() = if (LocalAppDarkTheme.current) {
+        androidx.compose.material3.MaterialTheme.colorScheme.primary
+    } else {
+        androidx.compose.material3.MaterialTheme.colorScheme.inversePrimary
+    }
+
 /** 玻璃卡片内层：极淡的白雾填充 + 细描边（模块化区块分隔的"玻璃描边"） */
 internal val PanelCardBg = Color(0x12FFFFFF)
 internal val PanelCardStroke = Color(0x26FFFFFF)
 
-/** 选中背景（品牌薄荷绿 18% 透明度填充）——明确但克制的选中反馈。
- *  MintPrimary 是 @Composable getter（MaterialTheme 动态取色），故此二函数同样标注。 */
+/** 选中背景（矿物高光 18% 透明度填充）——明确但克制的选中反馈。 */
 @Composable
-private fun selectedBg(): Color = MintPrimary.copy(alpha = 0.18f)
+private fun selectedBg(): Color = PanelAccent.copy(alpha = 0.18f)
 
 @Composable
-private fun selectedStroke(): Color = MintPrimary.copy(alpha = 0.55f)
+private fun selectedStroke(): Color = PanelAccent.copy(alpha = 0.55f)
 
 /**
  * 模块化玻璃卡片：面板内每个功能区块的容器。
@@ -123,13 +132,13 @@ internal fun PanelSectionCard(
             .fillMaxWidth()
             .padding(vertical = DesignTokens.SpaceXs)
             .animateContentSize(tween(180))
-            .readingGlass(RoundedCornerShape(DesignTokens.RadiusXl), strong = true)
+            .readingGlass(PaperCrystal.Panel, strong = true)
             .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceComfortable)
     ) {
         if (title != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 icon?.let {
-                    WenkuButtonGlyph(it, size = 15.dp, tint = MintPrimary.copy(alpha = .9f))
+                    WenkuButtonGlyph(it, size = 15.dp, tint = PanelAccent.copy(alpha = .92f))
                     Spacer(Modifier.width(DesignTokens.SpaceCompact))
                 }
                 Text(title, color = TextPrimary, fontSize = DesignTokens.TypeSection, fontWeight = FontWeight.SemiBold, lineHeight = DesignTokens.TypeSectionLineHeight)
@@ -145,7 +154,7 @@ internal data class PanelTabData(val label: String, val icon: WenkuSymbol)
 
 /**
  * 图标 Tab 导航行：作为完整导航区域设计——图标在上文字在下，统一高度与间距，
- * 选中 = 薄荷半透明填充 + 细边框（不再只靠文字变色），未选中弱化。
+ * 选中 = 矿物色半透明填充 + 细边框（不再只靠文字变色），未选中弱化。
  */
 @Composable
 internal fun PanelTabRow(
@@ -157,7 +166,7 @@ internal fun PanelTabRow(
     Row(
         modifier
             .fillMaxWidth()
-            .readingGlass(RoundedCornerShape(DesignTokens.RadiusNavigation))
+            .readingGlass(PaperCrystal.Panel)
             .horizontalScroll(rememberScrollState())
             .selectableGroup()
             .padding(DesignTokens.SpaceXs),
@@ -202,8 +211,8 @@ private fun PanelTab(tab: PanelTabData, active: Boolean, onSelect: () -> Unit, m
         animationSpec = tween(if (animate) 160 else 0),
         label = "comicSettingsTabTint"
     )
-    val tint = if (active) MintPrimary else TextSecondary
-    val shape = RoundedCornerShape(if (compact) DesignTokens.RadiusControl else DesignTokens.RadiusNavigation)
+    val tint = if (active) PanelAccent else TextSecondary
+    val shape = if (compact) PaperCrystal.Small else PaperCrystal.Panel
     Column(
         modifier
             .selectable(active, interactionSource = interaction, indication = null, role = Role.Tab) {
@@ -244,7 +253,7 @@ internal fun PanelSlider(
             value = value, onValueChange = onValueChange, modifier = modifier,
             valueRange = valueRange, steps = steps, enabled = enabled, reverse = reverse,
             onValueChangeFinished = onValueChangeFinished, variant = CrystalSliderVariant.Compact,
-            contentDescription = contentDescription, anchorValue = anchorValue, tint = MintPrimary,
+            contentDescription = contentDescription, anchorValue = anchorValue, tint = PanelAccent,
             formatLabel = formatLabel,
         )
     }
@@ -265,7 +274,7 @@ internal fun PanelSwitch(
         animationSpec = AppMotion.press(),
         label = "panelSwitch"
     )
-    val trackColor = lerpColor(ReadingPalette.SwitchTrack, MintPrimary.copy(alpha = 0.85f), t)
+    val trackColor = lerpColor(ReadingPalette.SwitchTrack, PanelAccent.copy(alpha = 0.85f), t)
     val travel = with(LocalDensity.current) { DesignTokens.SpaceLoose.toPx() }
     Box(
         modifier
@@ -275,7 +284,7 @@ internal fun PanelSwitch(
             .background(trackColor)
             .border(
                 0.5.dp,
-                lerpColor(ReadingPalette.ControlTrack, MintPrimary.copy(alpha = 0.6f), t),
+                lerpColor(ReadingPalette.ControlTrack, PanelAccent.copy(alpha = 0.6f), t),
                 CircleShape
             )
             .clickableNoRipple { onChange(!checked) }

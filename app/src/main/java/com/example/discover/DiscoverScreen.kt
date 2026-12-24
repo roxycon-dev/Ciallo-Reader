@@ -152,6 +152,9 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     val all by manager.allSources.collectAsStateWithLifecycle()
     val enabled by manager.enabledStates.collectAsStateWithLifecycle()
     val sourceCatalog by com.example.source.sync.ManagedSourceCatalogRegistry.updates.collectAsStateWithLifecycle()
+    val appContext = LocalContext.current.applicationContext
+    val unifiedRepoController = remember(appContext) { com.example.source.sync.UnifiedSourceRepoRuntime.get(appContext) }
+    val unifiedRepoState by unifiedRepoController.state.collectAsStateWithLifecycle()
     val sources = all.filter(partition::accepts)
     var sourceId by rememberSaveable { mutableStateOf(store.string("last_source", "aggregate")) }
     var dimension by rememberSaveable { mutableStateOf(DiscoverDimension.entries.firstOrNull {
@@ -620,6 +623,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                         books = pixivBooks, onOpen = { openPixiv(it, null) },
                         onOpenAnchored = ::openPixiv, metadata = ::pixivMetadata, ranks = pixivRanks,
                         state = pixivGrid,
+                        layout = layout,
                         bookmarks = bookmarks,
                         onBookmark = pixivSource?.let { src ->
                             { book, next ->
@@ -762,28 +766,36 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             val filtered = selected.isNotEmpty() || statusFilter != SerialStatus.ALL
                             val canSearch = state.more.isNotEmpty()
                             val manage = disabled || login
+                            val fetchingSources = sources.isEmpty() && unifiedRepoState.phase == com.example.source.sync.SourceCatalogSyncPhase.Checking
+                            val noSourcesYet = sources.isEmpty() && !fetchingSources
                             DiscoverEmptyState(if (filtered) MascotSpriteSheet.sadDrawable else MascotSpriteSheet.idleDrawable,
                                 when {
+                                    fetchingSources -> tr("正在拉取书源")
+                                    noSourcesYet -> tr("暂无书源")
                                     disabled -> tr("已停用")
-                                    websiteAction != null -> tr("需要官网验证")
-                                    login -> tr("登录")
-                                    canSearch -> tr("已加载作品暂无匹配")
-                                    filtered -> tr("换个分类，遇见新故事")
-                                    dateWindow -> tr("所选时段暂无可确认的更新")
-                                    else -> tr("这个书源暂时没有数据")
+                                    websiteAction != null -> tr("需要验证")
+                                    login -> tr("需要登录")
+                                    canSearch -> tr("暂无匹配")
+                                    filtered -> tr("换个分类试试")
+                                    dateWindow -> tr("暂无更新")
+                                    else -> tr("暂无内容")
                                 },
                                 when {
-                                    disabled -> tr("该漫画的书源已停用")
-                                    websiteAction != null -> state.errors[sourceId] ?: tr("请在官网按提示操作")
-                                    login -> tr("该源需要登录：请在书源管理中登录")
-                                    canSearch -> tr("还有更多原站内容，可以继续查找")
-                                    filtered -> tr("试试其他分类，或清除筛选继续浏览")
-                                    noPicks -> tr("该站未提供独立推荐")
-                                    dateWindow -> tr("仅显示源站有明确时间的更新")
+                                    fetchingSources -> tr("首次启动正在获取独立书源…")
+                                    noSourcesYet -> tr("请检查网络后重新拉取")
+                                    disabled -> tr("该书源已停用")
+                                    websiteAction != null -> state.errors[sourceId] ?: tr("请在官网验证")
+                                    login -> tr("请先在书源管理中登录")
+                                    canSearch -> tr("还有更多内容")
+                                    filtered -> tr("清除筛选或切换分类")
+                                    noPicks -> tr("该站未提供推荐")
+                                    dateWindow -> tr("所选时段暂无更新")
                                     comics && !notice.isNullOrBlank() -> tr(notice)
-                                    else -> tr("下拉刷新，或换个书源继续发现")
+                                    else -> tr("下拉刷新或切换书源")
                                 },
                                 actionLabel = when {
+                                    fetchingSources -> tr("同步中…")
+                                    noSourcesYet -> tr("拉取书源")
                                     disabled -> tr("管理书源")
                                     websiteAction != null -> websiteAction.label
                                     manage -> tr("管理书源")
@@ -797,6 +809,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                 },
                                 onActionClick = {
                                     when {
+                                        fetchingSources -> Unit
+                                        noSourcesYet -> unifiedRepoController.syncNow()
                                         disabled -> onSourceManagement()
                                         websiteAction != null -> com.example.ui.source.openSourceWebsiteAction(context, websiteAction)
                                         manage -> onSourceManagement()
@@ -835,11 +849,11 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                             )
                         }
                     }
-                    if (state.loading) items(if (rows.isEmpty()) 6 else 2) {
+                    if (state.loading) items(if (rows.isEmpty()) (if (windowWidth >= 600 && gridLayout) 8 else 6) else 2) {
                         DiscoverSkeleton(layout)
                     }
                     if (!state.loading && state.more.isEmpty() && rows.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(tr("已看完当前书源的可用内容 · 换个维度继续发现"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(16.dp))
+                        Text(tr("到底了"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                     }
                 }
                 }

@@ -161,14 +161,17 @@ class UnifiedSourceRepoTest {
             """{"id":"mn","name":"MN","kind":"novel","runtime":"js","status":"active","script":"sources/mn/script.js","sha256":"${sha256(script)}","size":${scriptBytes.size}}""",
         )
         val calls = mutableListOf<String>()
+        val primary = UnifiedSourceRepoFetcher.MIRROR_BASES[0]
+        val secondary = UnifiedSourceRepoFetcher.MIRROR_BASES[1]
+        val tertiary = UnifiedSourceRepoFetcher.MIRROR_BASES[2]
         val client = Call.Factory { req: Request ->
             val u = req.url.toString()
             calls += u
             val reply: Pair<Int, ByteArray> = when {
-                u.startsWith("https://fastly.jsdelivr.net/") -> 503 to "unavailable".toByteArray()
-                u.startsWith("https://cdn.jsdelivr.net/") && u.endsWith("/manifest.json") -> 200 to manifest
-                u.startsWith("https://cdn.jsdelivr.net/") && u.endsWith("/script.js") -> 200 to "tampered".toByteArray()
-                u.startsWith("https://gcore.jsdelivr.net/") && u.endsWith("/script.js") -> 200 to scriptBytes
+                u.startsWith("$primary/") -> 503 to "unavailable".toByteArray()
+                u == "$secondary/manifest.json" -> 200 to manifest
+                u == "$secondary/sources/mn/script.js" -> 200 to "tampered".toByteArray()
+                u == "$tertiary/sources/mn/script.js" -> 200 to scriptBytes
                 else -> 404 to ByteArray(0)
             }
             okhttp3.Call::class.java
@@ -188,8 +191,8 @@ class UnifiedSourceRepoTest {
         val fetcher = UnifiedSourceRepoFetcher(client)
         val fetched = fetcher.fetch { _, _ -> null }
         assertEquals(5, fetched.manifest.revision)
-        assertTrue(calls.any { it.startsWith("https://fastly.jsdelivr.net/") })
-        assertTrue(calls.any { it.contains("gcore.jsdelivr.net") && it.endsWith("/script.js") })
+        assertTrue(calls.any { it.startsWith("$primary/") })
+        assertTrue(calls.any { it == "$tertiary/sources/mn/script.js" })
 
         // When cached blob already exists, script.js is not fetched over the network again
         calls.clear()
@@ -249,13 +252,16 @@ class UnifiedSourceRepoTest {
             """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${sha256(script)}","size":${scriptBytes.size}}""",
         )
         val calls = mutableListOf<String>()
+        val firstMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[0]
+        val secondMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[1]
+        val thirdMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[2]
         val client = Call.Factory { req: Request ->
             val u = req.url.toString()
             calls += u
             val reply: Pair<Int, ByteArray> = when {
-                u == "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6/manifest.json" -> 200 to staleManifest
-                u == "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json" -> 200 to staleManifest
-                u == "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json" -> 200 to freshManifest
+                u == "$firstMirror/manifest.json" -> 200 to staleManifest
+                u == "$secondMirror/manifest.json" -> 200 to staleManifest
+                u == "$thirdMirror/manifest.json" -> 200 to freshManifest
                 u.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
                 else -> 404 to ByteArray(0)
             }
@@ -274,13 +280,13 @@ class UnifiedSourceRepoTest {
         }
         val fetched = UnifiedSourceRepoFetcher(client).fetch { _, _ -> null }
         assertEquals(4, fetched.manifest.revision)
-        // First stale manifest triggered script verification once per mirror (9), then second identical stale digest skipped script fetches entirely (still 9, not 18)
-        val hkManifestIdx = calls.indexOf("https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6/manifest.json")
-        assertTrue(hkManifestIdx > 0)
-        val callsBeforeFreshManifest = calls.subList(0, hkManifestIdx)
+        // First stale manifest triggered script verification once per mirror, then second identical stale digest skipped script fetches entirely
+        val thirdManifestIdx = calls.indexOf("$thirdMirror/manifest.json")
+        assertTrue(thirdManifestIdx > 0)
+        val callsBeforeFreshManifest = calls.subList(0, thirdManifestIdx)
         assertEquals(UnifiedSourceRepoFetcher.MIRROR_BASES.size, callsBeforeFreshManifest.count { it.endsWith("/sources/fn/script.js") })
         assertEquals(
-            UnifiedSourceRepoFetcher.MIRROR_BASES.take(3).map { "$it/manifest.json" },
+            UnifiedSourceRepoFetcher.MIRROR_BASES.take(2).map { "$it/manifest.json" },
             callsBeforeFreshManifest.filter { it.endsWith("/manifest.json") },
         )
     }
@@ -317,7 +323,11 @@ class UnifiedSourceRepoTest {
             assertNotNull(verified)
             val snapshot = UnifiedSourceMaterializer.buildSnapshot(context, verified!!)
             assertTrue(snapshot.revision >= 4)
-            assertEquals(proxyScripts.map { it.id }.toSet(), snapshot.activeSources.map { it.id }.toSet())
+            val expectedIds = proxyFetched.manifest.sources
+                .filter { it.status != UnifiedSourceStatus.REMOVED }
+                .map { it.id }
+                .toSet()
+            assertEquals(expectedIds, snapshot.activeSources.map { it.id }.toSet())
             assertEquals(proxyFetched.manifest.sources.size, snapshot.totalEntries)
         } finally {
             tempRoot.deleteRecursively()

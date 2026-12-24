@@ -45,10 +45,8 @@ internal object SharedHttpTransport {
             .dispatcher(dispatcher)
     )
         .addInterceptor(com.example.source.sync.ManagedPublicTransfer.interceptor)
-        // Route QUIC-enabled direct-route hosts through Cronet (SNI hidden inside QUIC); all other hosts pass through.
-        .addInterceptor(com.example.source.network.DirectRouteInterceptor)
-        // Outermost application interceptor: turn low-level transport failures into
-        // messages that tell the reader which network-toolbox switch to try.
+        // Outermost application interceptor: turn low-level transport failures (both Cronet and OkHttp)
+        // into messages that tell the reader which network-toolbox switch to try.
         .addInterceptor { chain ->
             try { chain.proceed(chain.request()) }
             catch (e: java.io.IOException) {
@@ -61,6 +59,16 @@ internal object SharedHttpTransport {
                 }
             }
         }
+        // Let OkHttp negotiate/decode gzip. Script-supplied br/zstd prevented its
+        // transparent decoding and exposed compressed bytes to text/JSON parsers.
+        .addInterceptor { chain ->
+            val request = chain.request()
+            chain.proceed(if (request.header("Accept-Encoding").equals("identity", true)) request
+                else request.newBuilder().removeHeader("Accept-Encoding").build())
+        }
+        // Route QUIC-enabled direct-route hosts through Cronet (SNI hidden inside QUIC); all other hosts pass through.
+        // Callers that append custom request-mutating or response-decoding interceptors should call ensureDirectRouteLast().
+        .addInterceptor(com.example.source.network.DirectRouteInterceptor)
         // Runs after cookie/application interceptors and on every redirect hop.
         .addNetworkInterceptor { chain ->
             val request = chain.request()
@@ -70,13 +78,19 @@ internal object SharedHttpTransport {
             }
             chain.proceed(request)
         }
-        // Let OkHttp negotiate/decode gzip. Script-supplied br/zstd prevented its
-        // transparent decoding and exposed compressed bytes to text/JSON parsers.
-        .addInterceptor { chain ->
-            val request = chain.request()
-            chain.proceed(if (request.header("Accept-Encoding").equals("identity", true)) request
-                else request.newBuilder().removeHeader("Accept-Encoding").build())
-        }
+}
+
+/**
+ * Keeps [com.example.source.network.DirectRouteInterceptor] at the tail of application interceptors
+ * so caller-installed interceptors (URL resolvers, UA/Cookie injectors, retries, image decryptors)
+ * always run around Cronet direct transport instead of being short-circuited.
+ */
+internal fun okhttp3.OkHttpClient.Builder.ensureDirectRouteLast(): okhttp3.OkHttpClient.Builder {
+    val list = interceptors()
+    if (list.remove(com.example.source.network.DirectRouteInterceptor)) {
+        list.add(com.example.source.network.DirectRouteInterceptor)
+    }
+    return this
 }
 
 internal object SourceNetworkPolicy {

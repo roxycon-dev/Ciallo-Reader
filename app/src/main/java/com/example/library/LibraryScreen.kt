@@ -336,6 +336,12 @@ fun LibraryScreen(
         availableSources.filter { !it.capabilities.environmentOnly }
     }
 
+    val appContext = LocalContext.current.applicationContext
+    val unifiedRepoState by remember(appContext) {
+        com.example.source.sync.UnifiedSourceRepoRuntime.get(appContext)
+    }.state.collectAsStateWithLifecycle()
+    val firstRunSyncing = visibleSources.isEmpty() &&
+        unifiedRepoState.phase == com.example.source.sync.SourceCatalogSyncPhase.Checking
     var loginDialogSource by remember { mutableStateOf<BookSource?>(null) }
     // 搜索词跨导航保持（1.05 修复）：进详情页回来后搜索结果原样还在
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -503,7 +509,8 @@ fun LibraryScreen(
                         },
                         sourceSheetOpen = showSourceSheet,
                         sourceLabel = when {
-                            searchSelectionPending -> tr("正在恢复书源")
+                            firstRunSyncing -> tr("拉取书源中")
+                            searchSelectionPending -> tr("恢复书源中")
                             aggregateMode -> if (aggregateKind == "novel") tr("全部小说") else tr("全部漫画")
                             else -> currentSource?.name ?: tr("书源")
                         },
@@ -538,7 +545,7 @@ fun LibraryScreen(
                     if (errorMessage != null) {
                         Spacer(modifier = Modifier.height(12.dp))
                         GlassCard(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = com.example.ui.wenku.PaperCrystal.Control,
                             tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -647,20 +654,27 @@ fun LibraryScreen(
                             val bookSource = availableSources.firstOrNull { it.id == book.sourceId }
                             if (bookSource?.isNovelSource == true) {
                                 val taskId = com.example.download.DownloadManager.taskId(book.sourceId, book.id)
+                                val displayBook = dockCovers.search(book)
+                                val coverReq = rememberCoverRequest(displayBook, availableSources, disabled = previewOnly)
                                 NovelSearchCard(
-                                    dockCovers.search(book), group.sourceName,
+                                    displayBook, group.sourceName,
                                     if (book.sourceId == "zlibrary") ZLibraryCoverLoader.get(context) else imageLoader,
                                     state = downloadStatesState.value[taskId] ?: DownloadState.Idle,
                                     downloaded = taskId in downloadedNovelKeys,
                                     onClick = { novelDetailBook = book },
                                     modifier = Modifier.wenkuReveal(order),
                                     supportsDownload = bookSource.capabilities.supportDownload,
+                                    coverRequest = coverReq,
+                                    coverPending = !displayBook.cover.isNullOrBlank() && coverReq == null,
                                 )
                             } else {
+                                val displayBook = dockCovers.search(book)
+                                val coverReq = rememberCoverRequest(displayBook, availableSources, disabled = previewOnly)
                                 StaggeredComicCard(
-                                    book = dockCovers.search(book),
+                                    book = displayBook,
                                     imageLoader = imageLoader,
-                                    coverHeaders = if (previewOnly) emptyMap() else rememberCoverHeaders(book, availableSources),
+                                    coverRequest = coverReq,
+                                    coverPending = !displayBook.cover.isNullOrBlank() && coverReq == null,
                                     sourceName = group.sourceName, novel = false,
                                     favorite = com.example.data.favorite.favoriteKey(book.sourceId, book.id) in favoriteKeys,
                                     onToggleFavorite = { next -> onToggleFavorite(book, next) },
@@ -815,7 +829,7 @@ fun LibraryScreen(
                                     } else {
                                         tr("未找到与“%s”匹配的内容，请尝试更换关键词或书源").format(searchQuery)
                                     },
-                                    action = com.example.i18n.AppLocale.t("管理与导入书源"),
+                                    action = com.example.i18n.AppLocale.t("管理书源"),
                                     tag = "search_empty_state",
                                     symbol = WenkuSymbol.Folder,
                                     onAction = onOpenSourceManagement,
@@ -850,11 +864,15 @@ fun LibraryScreen(
                                 }
                             }
                             if (currentSource?.isNovelSource == true) {
-                                NovelSearchCard(dockCovers.search(book), currentSource?.name.orEmpty(), imageLoader, state = st,
+                                val displayBook = dockCovers.search(book)
+                                val coverReq = rememberCoverRequest(displayBook, availableSources, disabled = previewOnly)
+                                NovelSearchCard(displayBook, currentSource?.name.orEmpty(), imageLoader, state = st,
                                     downloaded = com.example.download.DownloadManager.taskId(book.sourceId, book.id) in downloadedNovelKeys,
                                     onClick = { novelDetailBook = book },
                                     modifier = Modifier.wenkuReveal(index),
-                                    supportsDownload = currentSource?.capabilities?.supportDownload != false)
+                                    supportsDownload = currentSource?.capabilities?.supportDownload != false,
+                                    coverRequest = coverReq,
+                                    coverPending = !displayBook.cover.isNullOrBlank() && coverReq == null)
                             } else if (isPixivArtistBook(book)) {
                                 PixivArtistResultCard(
                                     book = dockCovers.search(book),
@@ -867,40 +885,45 @@ fun LibraryScreen(
                                         performSearch(keyword)
                                     },
                                 )
-                            } else LibraryBookCard(
-                                book = dockCovers.search(book),
-                                downloadState = st,
-                                // 同上：输入法动画期间不做卡片位移动画，避免几十个动画器并发
-                                modifier = Modifier.wenkuReveal(index),
-                                imageLoader = imageLoader,
-                                coverHeaders = if (previewOnly) emptyMap() else rememberCoverHeaders(book, availableSources),
-                                comicMode = currentSource?.capabilities?.supportComic == true ||
-                                        currentSource?.capabilities?.supportOnlineText == true,
-                                favorite = com.example.data.favorite.favoriteKey(
-                                    book.sourceId, book.id
-                                ) in favoriteKeys,
-                                onToggleFavorite = { next -> onToggleFavorite(book, next) },
-                                onStartDownload = {
-                                    if (currentSource?.capabilities?.supportComic == true ||
-                                        currentSource?.capabilities?.supportOnlineText == true) {
-                                        onOpenComic(book)
-                                    } else if (currentSource?.capabilities?.downloadRequiresLogin == true && !isCurrentSourceLoggedIn) {
-                                        loginDialogSource = currentSource
-                                    } else {
-                                        activeDownloadBook = book
-                                        onOpenDownloads()
-                                        viewModel.startDownload(book)
-                                    }
-                                },
-                                onPauseDownload = { viewModel.pauseDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
-                                onResumeDownload = { viewModel.resumeDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
-                                onOpenDetails = {
-                                    if (currentSource?.capabilities?.supportComic == true ||
-                                        currentSource?.capabilities?.supportOnlineText == true) onOpenComic(book)
-                                    else novelDetailBook = book
-                                },
-                                onOpenDownloads = onOpenDownloads,
-                            )
+                            } else {
+                                val displayBook = dockCovers.search(book)
+                                val coverReq = rememberCoverRequest(displayBook, availableSources, disabled = previewOnly)
+                                LibraryBookCard(
+                                    book = displayBook,
+                                    downloadState = st,
+                                    // 同上：输入法动画期间不做卡片位移动画，避免几十个动画器并发
+                                    modifier = Modifier.wenkuReveal(index),
+                                    imageLoader = imageLoader,
+                                    coverRequest = coverReq,
+                                    coverPending = !displayBook.cover.isNullOrBlank() && coverReq == null,
+                                    comicMode = currentSource?.capabilities?.supportComic == true ||
+                                            currentSource?.capabilities?.supportOnlineText == true,
+                                    favorite = com.example.data.favorite.favoriteKey(
+                                        book.sourceId, book.id
+                                    ) in favoriteKeys,
+                                    onToggleFavorite = { next -> onToggleFavorite(book, next) },
+                                    onStartDownload = {
+                                        if (currentSource?.capabilities?.supportComic == true ||
+                                            currentSource?.capabilities?.supportOnlineText == true) {
+                                            onOpenComic(book)
+                                        } else if (currentSource?.capabilities?.downloadRequiresLogin == true && !isCurrentSourceLoggedIn) {
+                                            loginDialogSource = currentSource
+                                        } else {
+                                            activeDownloadBook = book
+                                            onOpenDownloads()
+                                            viewModel.startDownload(book)
+                                        }
+                                    },
+                                    onPauseDownload = { viewModel.pauseDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
+                                    onResumeDownload = { viewModel.resumeDownload(com.example.download.DownloadManager.taskId(book.sourceId, book.id)) },
+                                    onOpenDetails = {
+                                        if (currentSource?.capabilities?.supportComic == true ||
+                                            currentSource?.capabilities?.supportOnlineText == true) onOpenComic(book)
+                                        else novelDetailBook = book
+                                    },
+                                    onOpenDownloads = onOpenDownloads,
+                                )
+                            }
                             }
                             }
                             }

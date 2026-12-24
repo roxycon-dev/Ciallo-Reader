@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -42,6 +41,7 @@ import com.example.ui.components.AppIconButton
 import com.example.ui.components.GlassCard
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.glasskit.GlassKitCard
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuIcon
@@ -63,7 +63,7 @@ private fun SourceSortMode.symbol(): WenkuSymbol = when (this) {
 @Composable
 internal fun SourceOrderEntry(mode: SourceSortMode, onClick: () -> Unit) {
     val reduceMotion = LocalReduceMotion.current
-    GlassKitCard(shape = RoundedCornerShape(22.dp), onClick = onClick, interactiveHighlight = true) {
+    GlassKitCard(shape = PaperCrystal.Panel, onClick = onClick, interactiveHighlight = true) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -127,9 +127,7 @@ internal fun SourceOrderSheet(
                     }, label = "sourceOrderOptions") { mode ->
                         when (mode) {
                             SourceSortMode.DEFAULT -> Unit
-                            SourceSortMode.SPEED -> Text(tr("按实际搜索的成功响应耗时排序，未测量的书源排在后面。"),
-                                Modifier.padding(horizontal = 4.dp, vertical = 5.dp),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            SourceSortMode.SPEED -> Unit
                             SourceSortMode.CUSTOM -> WenkuTextButton(tr("调整顺序"), {
                                 draft = ordering.applyTo(sources, SourceSortMode.CUSTOM).map { it.id }
                                 editing = true
@@ -140,8 +138,6 @@ internal fun SourceOrderSheet(
                     Text(tr("调整顺序"), style = MaterialTheme.typography.titleMedium)
                     val names = sources.associate { it.id to it.name }
                     val visible = draft.filter(names::containsKey)
-                    Text(tr("用箭头移动书源，保存后立即生效。"),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyColumn(
                         Modifier.fillMaxWidth().heightIn(max = orderListHeight),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -150,9 +146,9 @@ internal fun SourceOrderSheet(
                             val surface = MaterialTheme.colorScheme
                             GlassCard(
                                 modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
-                                shape = RoundedCornerShape(14.dp), tint = surface.surfaceVariant.copy(alpha = .48f),
+                                shape = PaperCrystal.Control, tint = surface.surfaceVariant.copy(alpha = .48f),
                             ) {
-                                Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(names.getValue(id), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     AppIconButton(Icons.Filled.ArrowUpward, "${tr("向上移动")} ${names.getValue(id)}",

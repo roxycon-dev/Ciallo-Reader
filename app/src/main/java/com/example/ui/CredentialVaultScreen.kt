@@ -7,6 +7,7 @@ import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -16,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -122,7 +124,7 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                     ) {
                         WenkuIcon(WenkuSymbol.Shield, tint = colors.primary, entrance = false)
                         Text(
-                            tr("加密保存在本机，升级 App 不会丢；不随备份迁移到新设备"),
+                            tr("仅本机加密保存，不随备份迁移"),
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         )
                     }
@@ -131,7 +133,7 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                     item("vault_unavailable", span = { GridItemSpan(maxLineSpan) }) {
                         GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
                             Text(
-                                tr("系统安全存储不可用，密码箱暂时无法读写。请在设备解锁后重试，或检查系统安全设置。"),
+                                tr("系统安全存储暂不可用，请解锁设备后重试"),
                                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = colors.error,
                             )
                         }
@@ -139,13 +141,12 @@ fun CredentialVaultScreen(sources: List<BookSource>, onBack: () -> Unit) {
                 } else if (entries.isEmpty()) {
                     item("vault_empty", span = { GridItemSpan(maxLineSpan) }) {
                         GlassCard(Modifier.fillMaxWidth().wenkuPagePart(2), shape = PaperCrystal.Panel) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(tr("还没有保存的账号"), fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    tr("登录书源时勾选「保存到密码箱」，或点下面的按钮手动添加。"),
-                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                tr("暂无已保存账号"),
+                                Modifier.padding(16.dp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -276,7 +277,6 @@ internal fun VaultRow(
                 val scale = LocalDensity.current.fontScale
                 if (maxWidth < 256.dp * scale) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(tr("复制"), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                         copyAccount(Modifier.fillMaxWidth())
                         copyPassword(Modifier.fillMaxWidth())
                     }
@@ -285,7 +285,6 @@ internal fun VaultRow(
                         Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(tr("复制"), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                         copyAccount(Modifier.weight(1f))
                         copyPassword(Modifier.weight(1f))
                     }
@@ -310,8 +309,8 @@ private fun VaultCopyPill(
         if (activation == 0 || !motion) rebound.snapTo(1f)
         if (activation != 0) {
             if (motion) {
-                rebound.snapTo(.84f)
-                rebound.animateTo(1f, spring(.49f, 620f))
+                rebound.snapTo(.90f)
+                rebound.animateTo(1f, spring(.76f, 620f))
             }
             delay(1150)
             activation = 0
@@ -397,11 +396,6 @@ private fun VaultEditorSheet(
             )
         }
         SourceCredentialFields(username, { username = it }, password, { password = it }, true) {}
-        Text(
-            tr("只保存在本机（加密），不会上传；升级 App 后仍然可用。"),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         WenkuTextButton(
             tr("保存"),
             {
@@ -446,12 +440,26 @@ internal fun VaultSourceChoice(name: String, selected: Boolean, select: () -> Un
         label = "vaultSourcePress",
     )
     val colors = MaterialTheme.colorScheme
-    val ink = if (selected) colors.primary else colors.onSurfaceVariant
+    val ink by animateColorAsState(
+        if (selected) colors.primary else colors.onSurfaceVariant,
+        tween(if (motion) 160 else 0),
+        label = "vaultSourceInk",
+    )
+    val bg by animateColorAsState(
+        if (selected) colors.primary.copy(alpha = .12f) else Color.Transparent,
+        tween(if (motion) 160 else 0),
+        label = "vaultSourceBg",
+    )
+    val rim by animateColorAsState(
+        if (selected) colors.primary.copy(alpha = .28f) else Color.Transparent,
+        tween(if (motion) 160 else 0),
+        label = "vaultSourceRim",
+    )
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .clip(PaperCrystal.Small)
-            .background(if (selected) ink.copy(alpha = .13f) else Color.Transparent)
+            .background(bg, PaperCrystal.Control)
+            .border(0.5.dp, rim, PaperCrystal.Control)
             .pullOutSelectable(selected, interaction, indication = null, role = Role.RadioButton, onClick = select)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),

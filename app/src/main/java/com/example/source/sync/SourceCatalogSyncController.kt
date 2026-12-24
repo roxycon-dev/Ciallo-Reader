@@ -99,6 +99,20 @@ internal class SourceCatalogSyncController(
         }
     }
 
+    /**
+     * First-run bootstrap: when no verified source catalog exists locally yet, immediately fetch
+     * the remote repository so the app stays free of embedded sources while populating on launch.
+     */
+    fun ensureInitialSync() {
+        scope.launch {
+            restoreCached()
+            if (_state.value.revision == null) {
+                delayedAutomatic?.cancel()
+                startIfNeeded(manual = true)
+            }
+        }
+    }
+
     fun setAutoSync(enabled: Boolean) {
         scope.launch {
             if (enabled == _autoSync.value) return@launch

@@ -1,11 +1,13 @@
 package com.example.ui.source
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -18,12 +20,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.i18n.tr
 import com.example.source.BookSource
 import com.example.source.SourceViewModel
 import com.example.source.js.JsComicSource
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuTextButton
@@ -44,7 +48,7 @@ internal fun ComicSourceImportSheet(
         AnimatedContent(preview.busy, label = "comicSourceImport") { busy ->
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(Modifier.padding(4.dp))
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text(tr(if (candidates.isEmpty()) "正在识别 JS 文件…" else "正在导入漫画源…"))
                 }
             } else {
@@ -53,8 +57,22 @@ internal fun ComicSourceImportSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     candidates.forEachIndexed { index, candidate ->
                         val definition = candidate.definition
-                        if (index != 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (index != 0) HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                        val isChecked = definition != null && definition.id in selected
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (definition != null) Modifier.clickable {
+                                        selected = if (isChecked) selected - definition.id else selected + definition.id
+                                    } else Modifier
+                                )
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
                                 Text(definition?.name ?: candidate.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleSmall)

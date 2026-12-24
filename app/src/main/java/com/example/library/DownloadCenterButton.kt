@@ -76,7 +76,13 @@ internal fun DownloadCenterButton(state: DownloadIndicatorState, onClick: () -> 
                 if (running) progressBarRangeInfo = state.progress?.let { ProgressBarRangeInfo(it, 0f..1f) }
                     ?: ProgressBarRangeInfo.Indeterminate
             }) {
-            DownloadGlyph(running, showingCompletion, state.progress, Modifier.size(34.dp))
+            DownloadGlyph(
+                running = running,
+                completed = showingCompletion,
+                fraction = state.progress,
+                modifier = Modifier.size(34.dp),
+                tint = if (running || showingCompletion) colors.primary else colors.onSurface,
+            )
         }
 
         // Keep the badge inside the tap target and outside the icon's circular clip.

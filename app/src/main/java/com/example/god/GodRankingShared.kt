@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -150,12 +152,7 @@ private fun GodCoverPlaceholder(modifier: Modifier = Modifier) {
                             radius = size.maxDimension * 0.6f,
                         ),
                     )
-                }
-                .border(
-                    width = 1.dp,
-                    color = GodGold.LightMid.copy(alpha = 0.28f),
-                    shape = RoundedCornerShape(12.dp),
-                ),
+                },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -181,10 +178,11 @@ fun GodItemMenu(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp,
+        shape = PaperCrystal.Inset,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        tonalElevation = 2.dp,
+        shadowElevation = 10.dp,
     ) {
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             GodMenuItem(text = tr("编辑"), onClick = onEdit)
@@ -306,9 +304,9 @@ fun GodRankStamp(rank: Int, modifier: Modifier = Modifier) {
             .size(22.dp)
             .background(
                 MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                RoundedCornerShape(50),
+                CircleShape,
             )
-            .border(1.dp, GodGold.LightMid.copy(alpha = 0.6f), RoundedCornerShape(50)),
+            .border(0.5.dp, GodGold.LightMid.copy(alpha = 0.58f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Text("$rank", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GodGold.LightEnd)

@@ -935,7 +935,7 @@ fun ComicReaderCore(
         if (config.translationEnabled && modelStatus != null && !panelShown) {
             Text(modelStatus, color = Color.White, fontSize = DesignTokens.TypeCaption,
                 modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
+                    .clip(com.example.ui.wenku.PaperCrystal.Pill).background(PanelBg)
                     .clickableNoRipple { settingsInitialTab = 3; panel = ComicPanel.SETTINGS }.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceMd))
         }
         val currentTranslationKeys = currentSpreadData?.slots?.map { slot ->
@@ -946,8 +946,8 @@ fun ComicReaderCore(
         if (config.translationEnabled && currentTranslationBusy != null && !panelShown) {
             Box(
                 statusModifier
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                    .background(Color(0xB3141416))
+                    .clip(com.example.ui.wenku.PaperCrystal.Pill)
+                    .background(ReadingPalette.ChromeSurface)
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = 7.dp)
             ) {
                 Text(translationProgress[currentTranslationBusy] ?: com.example.i18n.tr("正在翻译…"), color = Color(0xE6FFFFFF), fontSize = DesignTokens.TypeCaption)
@@ -958,7 +958,7 @@ fun ComicReaderCore(
             val action = if (currentFailure.retryable) tr("点按重试") else tr("点按检查设置")
             Text("${currentFailure.description} · $action", color = Color.White, fontSize = DesignTokens.TypeCaption,
                 modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
+                    .clip(com.example.ui.wenku.PaperCrystal.Pill).background(PanelBg)
                     .clickableNoRipple {
                         if (currentFailure.retryable) {
                             currentTranslationKeys.forEach { loader.evictProcessed(it) }
@@ -970,7 +970,7 @@ fun ComicReaderCore(
         if (config.translationEnabled && currentNotice != null && currentFailure == null && currentTranslationBusy == null && !panelShown) {
             Text(currentNotice, color = Color.White, fontSize = DesignTokens.TypeCaption,
                 modifier = statusModifier.padding(horizontal = DesignTokens.SpaceXl)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(PanelBg)
+                    .clip(com.example.ui.wenku.PaperCrystal.Pill).background(PanelBg)
                     .clickableNoRipple { settingsInitialTab = 3; panel = ComicPanel.SETTINGS }.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceMd))
         }
     }
@@ -2550,7 +2550,7 @@ internal fun DoubleSpreadContent(
                 } else if (failed != null) {
                     Box(
                         Modifier.comicPageFrame(frame)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(DesignTokens.RadiusInner))
+                            .clip(com.example.ui.wenku.PaperCrystal.Small)
                             .background(ReadingPalette.SubtleFill),
                         contentAlignment = Alignment.Center
                     ) {

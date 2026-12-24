@@ -159,8 +159,8 @@ fun AppActionButton(
             AppButtonVariant.Tertiary -> cs.primary
         }
         Row(target.pullOutAnchor(paperSource).then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
-            .heightIn(min = maxOf(buttonSize.height, 48.dp)).clip(PaperCrystal.Pill)
-            .background(bg).clickable(
+            .heightIn(min = maxOf(buttonSize.height, 48.dp))
+            .background(bg, PaperCrystal.Pill).clickable(
                 interactionSource = interactionSource, indication = androidx.compose.foundation.LocalIndication.current,
                 enabled = actionable, role = Role.Button, onClick = activate,
             )
@@ -181,14 +181,15 @@ fun AppActionButton(
     val scale = animateFloatAsState(
         targetValue = if (pressed && actionable && !reduceMotion) 0.96f else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessHigh
+            dampingRatio = 0.84f,
+            stiffness = 680f
         ),
         label = "appButtonScale"
     )
     // Only Primary draws this shadow. Other variants previously ran an unread spring.
     val shadowElevation = if (variant == AppButtonVariant.Primary) animateDpAsState(
-        targetValue = if (pressed && actionable && !reduceMotion) 2.dp else 6.dp,
+        targetValue = if (pressed && actionable && !reduceMotion) 1.5.dp else 5.dp,
+        animationSpec = spring(dampingRatio = 0.90f, stiffness = 560f),
         label = "appButtonShadow"
     ) else remember { mutableStateOf(0.dp) }
 
@@ -213,7 +214,7 @@ fun AppActionButton(
                     spotColor = PaperCrystal.WarmShadow.copy(alpha = .16f)
                 )
                 .then(
-                    if (access.highContrast) Modifier.clip(shape).background(colors.primary)
+                    if (access.highContrast) Modifier.background(colors.primary, shape)
                     else rememberCrystalSurface(
                         shape = shape, source = LocalGlassBackdrop.current,
                         tint = colors.primary.copy(alpha = .95f), fallback = colors.primary,
@@ -222,18 +223,15 @@ fun AppActionButton(
                 )
 
             AppButtonVariant.Secondary -> pressModifier
-                .clip(shape)
-                .background(colors.accent.copy(alpha = .14f))
-                .border(1.dp, colors.accent.copy(alpha = .30f), shape)
+                .background(colors.accent.copy(alpha = .11f), shape)
+                .border(0.5.dp, colors.accent.copy(alpha = .24f), shape)
 
             AppButtonVariant.Tertiary -> pressModifier
-                .clip(shape)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .12f), shape)
+                .border(0.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .14f), shape)
 
             AppButtonVariant.Destructive -> pressModifier
-                .clip(shape)
-                .background(colors.destructive.copy(alpha = .12f))
-                .border(1.dp, colors.destructive.copy(alpha = .35f), shape)
+                .background(colors.destructive.copy(alpha = .10f), shape)
+                .border(0.5.dp, colors.destructive.copy(alpha = .28f), shape)
         }
             .clickable(
                 interactionSource = interactionSource,
@@ -248,7 +246,7 @@ fun AppActionButton(
         val contentColor = when (variant) {
             AppButtonVariant.Primary -> colors.primary.onColor()
             AppButtonVariant.Secondary -> colors.accent
-            AppButtonVariant.Tertiary -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+            AppButtonVariant.Tertiary -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
             AppButtonVariant.Destructive -> colors.destructive
         }
 
@@ -273,7 +271,7 @@ fun AppActionButton(
                         text = text,
                         color = contentColor,
                         fontSize = buttonSize.fontSize,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

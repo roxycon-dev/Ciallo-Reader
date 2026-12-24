@@ -341,11 +341,15 @@ internal object DirectRouteRegistry {
         "172.64.145.1",
     )
 
-    private fun cfQuicRoute(id: String, hosts: List<String>): DirectRouteEntry = DirectRouteEntry(
+    private fun cfQuicRoute(
+        id: String,
+        hosts: List<String>,
+        quicHints: List<String> = hosts.filterNot { it.startsWith("*.") },
+    ): DirectRouteEntry = DirectRouteEntry(
         id = id,
         hosts = hosts,
         edgeIps = VERIFIED_CF_EDGE_IPS,
-        quicHints = hosts,
+        quicHints = quicHints,
         mode = DirectRouteMode.REPLACE,
         quicEnabled = true,
         verifyCertificates = true,
@@ -372,7 +376,6 @@ internal object DirectRouteRegistry {
                     "e-hentai.org",
                     "exhentai.org",
                     "forums.e-hentai.org",
-                    "ehgt.org",
                     "s.exhentai.org",
                 ),
             ),
@@ -389,9 +392,92 @@ internal object DirectRouteRegistry {
                 "nhentai",
                 listOf(
                     "nhentai.net",
+                    "i.nhentai.net",
+                    "i2.nhentai.net",
                     "i3.nhentai.net",
+                    "i4.nhentai.net",
+                    "i5.nhentai.net",
+                    "i7.nhentai.net",
+                    "t.nhentai.net",
+                    "t2.nhentai.net",
                     "t3.nhentai.net",
+                    "t4.nhentai.net",
+                    "t5.nhentai.net",
+                    "t7.nhentai.net",
                 ),
+            ),
+            cfQuicRoute(
+                "copy_manga",
+                listOf(
+                    "api.copy202601.com",
+                    "www.mangacopy.com",
+                    "mangacopy.com",
+                ),
+            ),
+            cfQuicRoute(
+                "wnacg",
+                listOf(
+                    "www.wnacg.com",
+                    "wnacg.com",
+                    "wn01.link",
+                    "www.wn01.link",
+                    "*.qy0.ru",
+                    "t1.qy0.ru",
+                    "t2.qy0.ru",
+                    "t3.qy0.ru",
+                    "t4.qy0.ru",
+                    "img1.qy0.ru",
+                    "img2.qy0.ru",
+                    "img3.qy0.ru",
+                    "img4.qy0.ru",
+                    "img5.qy0.ru",
+                ),
+            ),
+            cfQuicRoute(
+                "manwaba",
+                listOf(
+                    "www.manwacs.cc",
+                    "manwacs.cc",
+                    "tu.mhttu.cc",
+                ),
+            ),
+            cfQuicRoute(
+                "hot_manga",
+                listOf(
+                    "mapi.hotmangasd.com",
+                    "api.manga2026.com",
+                    "www.manga2026.com",
+                    "manga2026.com",
+                ),
+            ),
+            cfQuicRoute(
+                "goda",
+                listOf(
+                    "baozimh.org",
+                    "www.baozimh.org",
+                    "m.g-mh.org",
+                    "api-get-v3.mgsearcher.com",
+                    "godamh.com",
+                ),
+            ),
+            cfQuicRoute(
+                "xipi",
+                listOf(
+                    "m.hipmh.com",
+                    "cover.s3imgs.top",
+                    "hip-tx-1.s3imgs.top",
+                    "hip-tx-s1.s3imgs.top",
+                    "hipapi1.s3file.top",
+                    "reader.hipmh.top",
+                ),
+            ),
+            cfQuicRoute(
+                "bilimanga",
+                listOf("www.bilimanga.net"),
+            ),
+            cfQuicRoute(
+                "jm",
+                listOf("cdn-msp.jmapinodeudzn.net"),
             ),
             cfQuicRoute(
                 "mxs",
@@ -417,9 +503,7 @@ internal object DirectRouteRegistry {
             cfQuicRoute(
                 "hcomic",
                 listOf(
-                    "h-comic.com",
                     "h-comic.link",
-                    "api.h-comic.com",
                 ),
             ),
             cfQuicRoute(
@@ -428,6 +512,7 @@ internal object DirectRouteRegistry {
                     "www.19manhua.com",
                     "19manhua.com",
                     "p4p.18rouman.vip",
+                    "p6.18rouman.vip",
                 ),
             ),
             cfQuicRoute(

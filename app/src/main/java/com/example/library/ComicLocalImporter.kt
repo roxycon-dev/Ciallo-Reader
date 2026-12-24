@@ -33,6 +33,7 @@ import okhttp3.Protocol
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.Request
 import okhttp3.Response
+import com.example.source.ensureDirectRouteLast
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -65,6 +66,7 @@ object ComicLocalImporter {
                     .connectTimeout(20, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
                     .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                    .ensureDirectRouteLast()
                     .build()
             )
                 .also { cachedClient = it }

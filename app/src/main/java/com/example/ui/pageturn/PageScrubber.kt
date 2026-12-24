@@ -40,9 +40,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -254,7 +254,7 @@ fun PageScrubberOverlay(
             if (offset.value < min) offset.snapTo(min)
         }
         val enter = remember { Animatable(if (simple) 1f else 0f) }
-        val pageShape = remember { RoundedCornerShape(12.dp) }
+        val pageShape = PaperCrystal.Control
         val frameAlpha = animateFloatAsState(
             targetValue = if (committed == null) 1f else 0f,
             animationSpec = if (simple) snap() else tween(115),
@@ -380,7 +380,7 @@ fun PageScrubberOverlay(
                     )
                     onDrawBehind {
                         val e = enter.value.coerceIn(0f, 1f)
-                        drawRect(Color(0xFF0F1115), alpha = e)
+                        drawRect(Color(0xFF11100E), alpha = e)
                         drawRect(glow, alpha = e)
                         drawRect(vignette, alpha = e)
                     }
@@ -532,7 +532,7 @@ fun PageScrubberOverlay(
                                     val shade = ((abs(d) - 0.22f) / 3.2f).coerceIn(0f, 0.45f) * e +
                                         (1f - e) * 0.55f
                                     if (shade > 0.004f) {
-                                        drawRect(Color(0xFF0A0C11), alpha = shade.coerceIn(0f, 1f))
+                                        drawRect(Color(0xFF0C0B0A), alpha = shade.coerceIn(0f, 1f))
                                     }
                                 }
                             }
@@ -583,8 +583,9 @@ fun PageScrubberOverlay(
 
             // 顶部页码胶囊：数字随滑动方向横滑 + 金色进度条
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xEE1C1F26),
+                shape = PaperCrystal.Floating,
+                color = Color(0xEE1C1B18),
+                border = BorderStroke(0.5.dp, Color(0x28F5F0E6)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding().padding(top = 10.dp)
@@ -592,7 +593,7 @@ fun PageScrubberOverlay(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp)
                 ) {
                     AnimatedContent(
                         targetState = centerIdx,
@@ -607,25 +608,25 @@ fun PageScrubberOverlay(
                     ) { idx ->
                         Text(
                             text = cylinderPageLabel(idx + 1, pageCount),
-                            color = Color.White,
+                            color = Color(0xFFF5F2EC),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
                         text = tr("左右滑动选页 · 点击进入"),
-                        color = Color(0xB3FFFFFF),
+                        color = Color(0xB3EAE5DC),
                         fontSize = 11.sp
                     )
                     Canvas(
                         modifier = Modifier
-                            .padding(top = 5.dp)
+                            .padding(top = 6.dp)
                             .width(132.dp)
                             .height(3.dp)
                     ) {
                         val w = size.width * ((centerIdx + 1f) / pageCount)
                         drawRoundRect(
-                            color = Color(0x30FFFFFF),
+                            color = Color(0x2EF5F0E6),
                             size = Size(size.width, size.height),
                             cornerRadius = CornerRadius(size.height / 2f)
                         )
@@ -641,10 +642,10 @@ fun PageScrubberOverlay(
             // 底部取消：胶囊按钮
             Surface(
                 onClick = { cancelScrubInternal() },
-                shape = RoundedCornerShape(22.dp),
-                color = Color(0x1AFFFFFF),
-                contentColor = Color(0xE6FFFFFF),
-                border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+                shape = PaperCrystal.Pill,
+                color = Color(0x1CF5F0E6),
+                contentColor = Color(0xECF5F2EC),
+                border = BorderStroke(0.5.dp, Color(0x30F5F0E6)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .safeDrawingPadding().padding(bottom = 18.dp)
@@ -653,7 +654,8 @@ fun PageScrubberOverlay(
                 Text(
                     text = tr("取消"),
                     fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 30.dp, vertical = 9.dp)
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 30.dp, vertical = 10.dp)
                 )
             }
         }

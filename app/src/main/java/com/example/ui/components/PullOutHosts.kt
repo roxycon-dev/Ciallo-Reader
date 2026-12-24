@@ -20,6 +20,7 @@ import androidx.compose.animation.core.animateFloat
 import com.example.ui.wenku.predictiveCard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -156,7 +157,7 @@ fun NavController.replacePaperPage(route: String) {
 private val paperPageOrigins = java.util.WeakHashMap<androidx.navigation.NavBackStackEntry, PullOutSource>()
 private val paperPageClosers = java.util.WeakHashMap<androidx.navigation.NavBackStackEntry, () -> Unit>()
 /** 整页退场动画时长：连点去抖窗口与它对齐。 */
-private const val PAPER_POP_MS = 320L
+private const val PAPER_POP_MS = 260L
 /** 每个 NavController 上一次「关闭整页」的时刻，用来把连点折叠成一次。 */
 private val paperPopAt = java.util.WeakHashMap<NavController, Long>()
 
@@ -177,30 +178,30 @@ fun NavController.dismissPaperPage() {
     paperPopAt[this] = now
     popBackStack()
 }
-/** Cupertino push/pop timing from app_ui.dart; the covered page moves one third. */
-private val pageEase = androidx.compose.animation.core.CubicBezierEasing(.22f, .8f, .2f, 1f)
+/** Telegram-inspired fast exponential-out push/pop; the covered page slides one third with subtle depth. */
+private val pageEase = androidx.compose.animation.core.CubicBezierEasing(.18f, .94f, .24f, 1f)
 internal fun paperPageEnter(reduce: Boolean) =
     if (reduce) androidx.compose.animation.EnterTransition.None
     else androidx.compose.animation.slideInHorizontally(
-        animationSpec = androidx.compose.animation.core.tween(420, easing = pageEase)
+        animationSpec = androidx.compose.animation.core.tween(300, easing = pageEase)
     ) { it }
 
 internal fun paperPageExit(reduce: Boolean) =
     if (reduce) androidx.compose.animation.ExitTransition.None
     else androidx.compose.animation.slideOutHorizontally(
-        animationSpec = androidx.compose.animation.core.tween(420, easing = pageEase)
+        animationSpec = androidx.compose.animation.core.tween(300, easing = pageEase)
     ) { -it / 3 }
 
 internal fun paperPagePopEnter(reduce: Boolean) =
     if (reduce) androidx.compose.animation.EnterTransition.None
     else androidx.compose.animation.slideInHorizontally(
-        animationSpec = androidx.compose.animation.core.tween(320, easing = pageEase)
+        animationSpec = androidx.compose.animation.core.tween(260, easing = pageEase)
     ) { -it / 3 }
 
 internal fun paperPagePopExit(reduce: Boolean) =
     if (reduce) androidx.compose.animation.ExitTransition.None
     else androidx.compose.animation.slideOutHorizontally(
-        animationSpec = androidx.compose.animation.core.tween(320, easing = pageEase)
+        animationSpec = androidx.compose.animation.core.tween(260, easing = pageEase)
     ) { it }
 
 internal data class PaperPageWallpaper(val painter: androidx.compose.ui.graphics.painter.Painter, val dim: Float)
@@ -395,7 +396,7 @@ private fun DisablePlatformWindowMotion(fullPage: Boolean = false, lightSystemBa
 fun PullOutBottomSheet(
     onDismissRequest: () -> Unit, modifier: Modifier = Modifier,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    shape: Shape = RoundedCornerShape(topStart = DesignTokens.RadiusOverlay, topEnd = DesignTokens.RadiusOverlay),
+    shape: Shape = com.example.ui.wenku.PaperCrystal.Sheet,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = contentColorFor(containerColor),
     tonalElevation: Dp = DesignTokens.Zero,
@@ -434,7 +435,7 @@ fun PullOutAlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(DesignTokens.RadiusOverlay),
+    shape: Shape = com.example.ui.wenku.PaperCrystal.Floating,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     dismissEnabled: Boolean = true,
 ) {
@@ -484,8 +485,13 @@ fun PullOutDropdownMenu(
                 modifier = modifier
                     .widthIn(min = 184.dp, max = 324.dp)
                     .then(if (borderless) Modifier else Modifier
-                        .clip(RoundedCornerShape(DesignTokens.SpaceXl))
-                        .background(containerColor))
+                        .clip(com.example.ui.wenku.PaperCrystal.Panel)
+                        .background(containerColor)
+                        .border(
+                            0.5.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                            com.example.ui.wenku.PaperCrystal.Panel,
+                        ))
                     .padding(vertical = DesignTokens.SpaceSm)
             ) {
                 content()

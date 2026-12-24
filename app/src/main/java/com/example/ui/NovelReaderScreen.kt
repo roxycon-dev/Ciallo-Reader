@@ -74,7 +74,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.library.OnlineNovelChapterState
 import com.example.library.OnlineNovelPage
 import com.example.source.NovelChapterBlock
@@ -446,22 +445,45 @@ internal fun NovelReaderScreen(
                         Text(tr("范围批注"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                         AppIconButton(Icons.Filled.Close, tr("关闭"), { close = true })
                     }
-                    marks.forEach { item ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).pullOutClickable {
-                                showBars = false
-                                target = item.mark.start
-                                close = true
-                            }.padding(vertical = 8.dp)) {
-                                Text(item.text, maxLines = 2)
-                                if (item.note.isNotBlank()) Text(item.note, maxLines = 2,
-                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    marks.forEachIndexed { idx, item ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(PaperCrystal.Control)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(PaperCrystal.Control)
+                                    .pullOutClickable {
+                                        showBars = false
+                                        target = item.mark.start
+                                        close = true
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(item.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (item.note.isNotBlank()) Text(
+                                    item.note, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                                )
                             }
-                            AppIconButton(Icons.Filled.DeleteOutline, tr("删除"), {
-                                marks = markStore.remove(marks, item.id)
-                            })
+                            AppIconButton(
+                                Icons.Filled.DeleteOutline,
+                                tr("删除"),
+                                { marks = markStore.remove(marks, item.id) },
+                                tint = colors.error.copy(alpha = 0.82f),
+                            )
                         }
-                        HorizontalDivider(color = colors.outlineVariant)
+                        if (idx < marks.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.outlineVariant.copy(alpha = 0.35f),
+                            )
+                        }
                     }
                 }
             }
@@ -557,7 +579,7 @@ private fun OnlineNovelBody(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = .4f))
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = .4f))
                 }
             }
             itemsIndexed(rows, key = { index, row -> "block-$index-${row.block.imageUrl ?: row.block.text.hashCode()}" }) { index, row ->
@@ -623,7 +645,7 @@ private fun OnlineNovelBlockImage(
     }
     val modifier = (if (motion) Modifier.wenkuReveal(revealIndex) else Modifier)
         .fillMaxWidth()
-        .clip(RoundedCornerShape(8.dp))
+        .clip(PaperCrystal.Control)
         .then(if (enabled) Modifier.illustrationHold(url, onTap).clickable(onClick = onTap) else Modifier)
     SubcomposeAsyncImage(
         model = request,

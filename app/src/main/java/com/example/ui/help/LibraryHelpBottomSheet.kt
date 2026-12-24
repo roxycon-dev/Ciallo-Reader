@@ -4,11 +4,8 @@ import com.example.i18n.tr
 
 import com.example.ui.components.PullOutBottomSheet
 import android.widget.Toast
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpCenter
 import androidx.compose.material.icons.filled.Close
@@ -17,22 +14,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
-import com.example.ui.theme.MintSecondary
 import com.example.ui.theme.clickableWithFeedback
+import com.example.ui.wenku.PaperCrystal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import com.example.ui.components.AppIconButton
-import androidx.compose.foundation.layout.widthIn
 import com.example.ui.components.AppToast
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,16 +40,18 @@ fun LibraryHelpBottomSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val colors = MaterialTheme.colorScheme
+
     PullOutBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState, wideMaxWidth = 840.dp,
         dragHandle = null,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = colors.surface,
         modifier = modifier
             .fillMaxHeight(0.9f)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("library_help_bottom_sheet"),
-        shape = RoundedCornerShape(24.dp)
+        shape = PaperCrystal.Floating
     ) {
         val close = com.example.ui.components.paperDismiss {}
         val openSourceManager = com.example.ui.components.paperOpen(onOpenSourceManager)
@@ -64,13 +60,12 @@ fun LibraryHelpBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-
+                    .height(60.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -78,78 +73,63 @@ fun LibraryHelpBottomSheet(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.HelpCenter,
                             contentDescription = tr("帮助中心"),
-                            tint = MintPrimary,
-                            modifier = Modifier.size(24.dp)
+                            tint = colors.primary,
+                            modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = tr("书库使用手册"),
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = colors.onSurface
                         )
                     }
                     AppIconButton(
                         icon = Icons.Default.Close,
                         contentDescription = tr("关闭帮助"),
                         onClick = close,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier.testTag("close_help_bottom_sheet_button")
                     )
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
 
             com.example.ui.wenku.SheetColumns(
                 modifier = Modifier.weight(1f).padding(16.dp),
                 spacing = 16.dp,
                 primary = {
-                    // 欢迎提示
-                    Card(
-                        shape = RoundedCornerShape(8.dp),
-                        colors = CardDefaults.cardColors(containerColor = MintPrimary.copy(alpha = 0.1f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = tr("书库使用手册已更新：快速掌握搜索、下载与书源管理。"),
-                            fontSize = 12.sp,
-                            color = MintPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-
                     // 1. 快速上手
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         HelpSectionHeader(title = tr("1. 快速上手"))
                         FlowStepItem(
                             stepNumber = "1",
                             title = tr("选择书源"),
-                            desc = tr("顶部书源选择器可切换小说源或漫画源；选择“聚合漫画（全部）”可并行搜索已启用的漫画源。Venera 源可在书源管理中更新。")
+                            desc = tr("顶部切换小说或漫画源；聚合模式并行搜索已启用书源。")
                         )
                         FlowStepItem(
                             stepNumber = "2",
                             title = tr("搜索图书"),
-                            desc = tr("输入书名或作者后点击搜索 / 回车；可按小说或漫画查看分类结果。点击搜索框会显示搜索历史，点历史词可直接再次搜索，也可一键清空。")
+                            desc = tr("输入书名或作者检索，点搜索框可快速复用历史词。")
                         )
                         FlowStepItem(
                             stepNumber = "3",
                             title = tr("下载与阅读"),
-                            desc = tr("结果卡片点击“下载/阅读”：小说自动后台下载到书架，漫画先进章节页，选择章节在线阅读或下载。")
+                            desc = tr("小说直接后台下载到书架；漫画进入章节页在线看或缓存。")
                         )
                         FlowStepItem(
                             stepNumber = "4",
-                            title = tr("打开书架"),
-                            desc = tr("下载完成的书籍会出现在书架，点击即可打开阅读器，支持离线阅读。")
+                            title = tr("离线阅读"),
+                            desc = tr("下载完成自动归入书架，无网也能顺畅阅读。")
                         )
                     }
 
                     // 2. 搜索与搜索历史
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HelpSectionHeader(title = tr("2. 搜索与搜索历史"))
+                        HelpSectionHeader(title = tr("2. 搜索与历史"))
                         TextDetailCard(
-                            text = tr("点击搜索框且输入为空时，会显示最近 10 条搜索历史；点历史词直接搜索，点“清空”删除全部历史。漫画聚合搜索会优先显示先返回的结果，再补齐其他源和标题变体；个别源失败不会阻塞其他源。")
+                            text = tr("空搜索框显示最近 10 条记录。聚合搜索先返回先展示，单源异常不阻塞其他源。")
                         )
                     }
 
@@ -157,7 +137,7 @@ fun LibraryHelpBottomSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         HelpSectionHeader(title = tr("3. 下载与进度"))
                         TextDetailCard(
-                            text = tr("书库右上角下载按钮可打开下载面板查看任务进度、速度与剩余大小；支持小说整本下载和漫画章节下载，完成后可离线阅读。漫画下载支持暂停后续传；Z-Library 下载前可能需要登录，按提示进入登录窗口即可。")
+                            text = tr("右上角下载入口可查看进度与速度，支持断点续传；部分源需先登录。")
                         )
                     }
 
@@ -165,7 +145,7 @@ fun LibraryHelpBottomSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         HelpSectionHeader(title = tr("4. 书源管理"))
                         TextDetailCard(
-                            text = tr("管理书源：可启用或停用来源、导入自定义 JSON 书源、更新 Venera 漫画源，也可删除失效源。成人漫画源已固定开启，无需连续点击解锁或打开专用开关；等待 Venera 源列表更新后，返回书库并在漫画书源选择器中选择对应来源。自定义源兼容 Legado 规则与 JSON API。")
+                            text = tr("支持启停、更新远端书源及导入自定义脚本/JSON 源，兼容 Legado 与 Venera 规则。")
                         )
                     }
 
@@ -173,7 +153,7 @@ fun LibraryHelpBottomSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         HelpSectionHeader(title = tr("5. 漫画阅读"))
                         TextDetailCard(
-                            text = tr("在线阅读优先加载当前页并渐进显示后续图片，支持单页、滚动和仿真翻页等模式。章节可添加书签；作品详情可查看标签、神回入口及神回排行榜。站外链接章节一般只能在线阅读，推荐优先选择站内章节下载。")
+                            text = tr("支持单页、滚动、仿真翻页与书签；详情页可查看标签与神回。")
                         )
                     }
                 },
@@ -184,55 +164,51 @@ fun LibraryHelpBottomSheet(
 
                         FaqExpandableItem(
                             question = tr("为什么搜索没有结果？"),
-                            answer = tr("确认当前书源已启用且网络正常；可尝试切换“聚合漫画（全部）”或更换关键词。个别源因站点维护 / 网络波动失败时，不影响其他源继续搜索。")
+                            answer = tr("确认书源已启用且网络正常，可尝试切换聚合模式或更换关键词。")
                         )
 
                         FaqExpandableItem(
                             question = tr("下载后书架没有书？"),
-                            answer = tr("下载完成后系统需要解析 / 打包，稍等片刻再进入书架刷新。漫画需要先在章节页下载章节，才会出现在书架。")
+                            answer = tr("下载完成后需短暂解析；漫画需在章节页下载章节才会进入书架。")
                         )
 
                         FaqExpandableItem(
-                            question = tr("成人漫画源不显示？"),
-                            answer = tr("成人漫画源已固定开启，无需点击解锁或使用开关。请在书源管理中更新 Venera 源列表，更新完成后回到书库，在漫画书源选择器中选择需要的来源。")
+                            question = tr("远端书源未显示？"),
+                            answer = tr("在书源管理中拉取或更新远端书源，完成后返回书库即可选择。")
                         )
 
                         FaqExpandableItem(
                             question = tr("自定义 JSON 源搜不到？"),
-                            answer = tr("先确认 listSelector / detailUrl 与站点当前 HTML 匹配，推荐先用 @css: 规则，并用浏览器开发者工具核对元素类名；需要登录或 JS 渲染的站点暂不支持。")
+                            answer = tr("核对 listSelector 与 detailUrl 是否匹配站点 HTML，推荐 @css: 规则。")
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     // 快捷操作
-                    Text(
-                        text = tr("快捷操作"),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    HelpSectionHeader(title = tr("快捷操作"))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Card(
+                        Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(PaperCrystal.Control)
                                 .clickableWithFeedback {
                                     openSourceManager()
                                 }
                                 .testTag("shortcut_open_source_manager"),
-                            colors = CardDefaults.cardColors(containerColor = MintPrimary.copy(alpha = 0.08f)),
-                            shape = RoundedCornerShape(8.dp)
+                            color = colors.primary.copy(alpha = 0.09f),
+                            border = BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.24f)),
+                            shape = PaperCrystal.Control
                         ) {
                             Text(
                                 text = tr("打开书源管理"),
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
-                                color = MintPrimary,
+                                color = colors.primary,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -240,9 +216,10 @@ fun LibraryHelpBottomSheet(
                             )
                         }
 
-                        Card(
+                        Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .clip(PaperCrystal.Control)
                                 .clickableWithFeedback {
                                     AppToast.makeText(context, tr("已复制 JSON 示例模板到剪贴板"), Toast.LENGTH_SHORT).show()
                                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -272,14 +249,15 @@ fun LibraryHelpBottomSheet(
                                     clipboard.setPrimaryClip(clip)
                                 }
                                 .testTag("shortcut_copy_template"),
-                            colors = CardDefaults.cardColors(containerColor = MintSecondary.copy(alpha = 0.08f)),
-                            shape = RoundedCornerShape(8.dp)
+                            color = colors.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                            shape = PaperCrystal.Control
                         ) {
                             Text(
-                                text = tr("查看JSON模板"),
-                                fontWeight = FontWeight.Bold,
+                                text = tr("复制 JSON 模板"),
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
-                                color = MintSecondary,
+                                color = colors.onSurface,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -288,9 +266,10 @@ fun LibraryHelpBottomSheet(
                         }
                     }
 
-                    Card(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(PaperCrystal.Control)
                             .clickableWithFeedback {
                                 // 真正的下载临时文件在 filesDir/downloads/*.tmp；只清 30 分钟前的旧文件，
                                 // 避免误伤进行中/暂停待续传的下载；磁盘 IO 放后台线程
@@ -306,14 +285,15 @@ fun LibraryHelpBottomSheet(
                                 }
                             }
                             .testTag("shortcut_clear_cache"),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)),
-                        shape = RoundedCornerShape(8.dp)
+                        color = colors.error.copy(alpha = 0.08f),
+                        border = BorderStroke(0.5.dp, colors.error.copy(alpha = 0.24f)),
+                        shape = PaperCrystal.Control
                     ) {
                         Text(
                             text = tr("清除下载临时文件"),
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.error,
+                            color = colors.error,
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -321,7 +301,7 @@ fun LibraryHelpBottomSheet(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // 版本信息
                     Column(
@@ -331,15 +311,15 @@ fun LibraryHelpBottomSheet(
                         Text(
                             text = tr("Ciallo Reader · 书库引擎"),
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            fontWeight = FontWeight.Bold
+                            color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                            fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = tr("Legado Rule Compatible · Venera JS 兼容"),
+                            text = tr("Legado Rule · Venera JS"),
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            color = colors.onSurfaceVariant.copy(alpha = 0.45f)
                         )
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
                     }
                 },
             )

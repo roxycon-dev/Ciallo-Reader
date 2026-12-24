@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         com.example.source.sync.SourceCatalogRuntime.get(application).onAppOpened()
         com.example.source.sync.UnifiedSourceRepoRuntime.get(application).onAppOpened()
+        com.example.sync.webdav.WebDavSyncManager.get(applicationContext).syncOnAppStart()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -214,7 +215,10 @@ class MainActivity : ComponentActivity() {
         com.example.library.AliceSwNodeManager.refreshKnownCache(applicationContext)
         // 卡片微调 v2 默认档：一次性迁移（幂等）必须在 setContent 之前完成，
         // 避免在组合期执行持久化副作用
-        com.example.data.PreferencesManager(this).migrateCardTweaksDefaultsV2()
+        com.example.data.PreferencesManager(this).apply {
+            migrateCardTweaksDefaultsV2()
+            migrateCardTweaksDefaultsV3()
+        }
         // 界面语言：在 setContent 之前恢复，避免首帧先渲染中文再跳成英文。
         com.example.i18n.syncReaderLanguage(this)
         // 冷启动兜底：清空书架分享的"用完即焚"临时文件，防止异常残留堆积
@@ -564,12 +568,12 @@ class MainActivity : ComponentActivity() {
                     restoreOffer?.let { snapshot ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = { viewModel.dismissRestoreOffer() }, dismissEnabled = !restoreBusy,
-                            title = { androidx.compose.material3.Text("发现可恢复的备份") },
+                            title = { androidx.compose.material3.Text("发现备份") },
                             text = {
                                 androidx.compose.material3.Text(
-                                    "书架是空的。备份目录里有 ${snapshot.name}（${
+                                    "检测到 ${snapshot.name}（${
                                         android.text.format.DateUtils.getRelativeTimeSpanString(snapshot.modifiedAt)
-                                    }），要恢复到这台设备吗？"
+                                    }），是否恢复？"
                                 )
                             },
                             confirmButton = {
@@ -678,6 +682,11 @@ class MainActivity : ComponentActivity() {
                         paperComposable("onboarding", navController, revealContent = true) {
                             if (initialRoute == "onboarding") androidx.activity.compose.ReportDrawn()
                             com.example.ui.OnboardingScreen(
+                                sourceSyncState = unifiedRepoSync.state.collectAsStateWithLifecycle().value,
+                                onRetrySourceSync = {
+                                    sourceCatalogSync.syncNow()
+                                    unifiedRepoSync.syncNow()
+                                },
                                 onFinished = {
                                     viewModel.prefs.hasSeenOnboarding = true
                                     navController.navigate("home") {
@@ -1221,6 +1230,7 @@ class MainActivity : ComponentActivity() {
                                                 onOpenCacheManager = { navController.openPaperPage("cache_management") },
                                                 onOpenCredentialVault = { navController.openPaperPage("credential_vault") },
                                                 onOpenNetworkToolbox = { navController.openPaperPage("network_toolbox") },
+                                                onOpenWebDavSync = { navController.openPaperPage("webdav_sync") },
                                                 /* ── 隐私模式（第七轮第 6.4 条；第八轮审查修复：
                                                     底部 Tab 的设置页此前漏传隐私参数，全部落到默认
                                                     { false }——隐私模式在 Tab 设置页永远无法开启） ── */
@@ -1322,6 +1332,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenCacheManager = { navController.openPaperPage("cache_management") },
                                 onOpenCredentialVault = { navController.openPaperPage("credential_vault") },
                                 onOpenNetworkToolbox = { navController.openPaperPage("network_toolbox") },
+                                onOpenWebDavSync = { navController.openPaperPage("webdav_sync") },
                                 /* ── 隐私模式（第七轮第 6.4 条） ── */
                                 privacyModeEnabled = viewModel.privacyModeEnabled.collectAsStateWithLifecycle().value,
                                 onEnablePrivacyMode = { pin -> viewModel.enablePrivacyMode(pin) },
@@ -2197,6 +2208,25 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
+                        paperComposable("webdav_sync", navController, revealContent = true) {
+                            com.example.ui.WebDavSyncScreen(
+                                backupManager = viewModel.backupManager,
+                                onOpenServerConfig = { navController.openPaperPage("webdav_server") },
+                                onRestored = {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        libraryViewModel.sourceManager.reloadAfterTransfer()
+                                    }
+                                },
+                                onBack = { navController.dismissPaperPage() },
+                            )
+                        }
+
+                        paperComposable("webdav_server", navController, revealContent = true) {
+                            com.example.ui.WebDavServerScreen(
+                                onBack = { navController.dismissPaperPage() },
+                            )
+                        }
+
                         paperComposable("device_transfer", navController, revealContent = true) {
                             DisposableEffect(Unit) { onDispose { transferManager.hide() } }
                             androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background) {
@@ -2215,6 +2245,16 @@ class MainActivity : ComponentActivity() {
                         com.example.ui.reader.GlobalListeningMiniPill(
                             miniPlacement, listeningDock, navBarBottom,
                             navController, viewModel, sharedLibraryViewModel,
+                        )
+                        val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+                        com.example.ui.source.FirstRunSourceSyncBanner(
+                            state = unifiedRepoSync.state.collectAsStateWithLifecycle().value,
+                            onRetry = {
+                                sourceCatalogSync.syncNow()
+                                unifiedRepoSync.syncNow()
+                            },
+                            hostReady = currentRoute == "home",
+                            modifier = Modifier.align(Alignment.TopCenter),
                         )
                         MainRouteOverlays(navController, viewModel, shelfSearch) { selectedTab == 2 }
                     }

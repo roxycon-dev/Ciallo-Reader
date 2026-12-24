@@ -1,5 +1,12 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
@@ -56,30 +63,32 @@ internal fun ReaderSelectionControls(
             Spacer(Modifier.width(12.dp))
             AppSwitch(policy.enabled, toggle, Modifier.clearAndSetSemantics {})
         }
-        Text(
-            readerStringResource(if (policy.enabled) R.string.reader_select_hint_on else R.string.reader_select_hint_off),
-            color = contentColor.copy(alpha = .76f), style = MaterialTheme.typography.bodySmall
-        )
-        if (policy.enabled) {
-            val stored = policy.delayMs.takeIf { it > 0 } ?: system
-            var draft by remember(stored, policy.delayMs) { mutableIntStateOf(stored) }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f), color = contentColor, style = MaterialTheme.typography.bodyMedium)
-                Text(readerStringResource(R.string.reader_select_ms, draft), color = contentColor)
+        AnimatedVisibility(
+            visible = policy.enabled,
+            enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 560f)) + fadeIn(tween(150)),
+            exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 620f)) + fadeOut(tween(120)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                val stored = policy.delayMs.takeIf { it > 0 } ?: system
+                var draft by remember(stored, policy.delayMs) { mutableIntStateOf(stored) }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f), color = contentColor, style = MaterialTheme.typography.bodyMedium)
+                    Text(readerStringResource(R.string.reader_select_ms, draft), color = contentColor)
+                }
+                CialloCrystalSlider(
+                    value = draft.coerceIn(250, 2000).toFloat(),
+                    onValueChange = { draft = (it / 50).roundToInt().coerceIn(5, 40) * 50 },
+                    modifier = Modifier.fillMaxWidth(), contentDescription = label,
+                    valueRange = 250f..2000f, steps = 34,
+                    onValueChangeFinished = { prefs.readerSelectionHoldMs = draft },
+                    formatLabel = { it.roundToInt().toString() + " ms" }
+                )
+                PullOutTextButton(
+                    onClick = { prefs.readerSelectionHoldMs = 0 },
+                    enabled = policy.delayMs != 0,
+                    modifier = Modifier.align(Alignment.End)
+                ) { Text(readerStringResource(R.string.reader_select_system)) }
             }
-            CialloCrystalSlider(
-                value = draft.coerceIn(250, 2000).toFloat(),
-                onValueChange = { draft = (it / 50).roundToInt().coerceIn(5, 40) * 50 },
-                modifier = Modifier.fillMaxWidth(), contentDescription = label,
-                valueRange = 250f..2000f, steps = 34,
-                onValueChangeFinished = { prefs.readerSelectionHoldMs = draft },
-                formatLabel = { it.roundToInt().toString() + " ms" }
-            )
-            PullOutTextButton(
-                onClick = { prefs.readerSelectionHoldMs = 0 },
-                enabled = policy.delayMs != 0,
-                modifier = Modifier.align(Alignment.End)
-            ) { Text(readerStringResource(R.string.reader_select_system)) }
         }
     }
 }

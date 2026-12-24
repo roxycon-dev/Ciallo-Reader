@@ -1,9 +1,9 @@
 package com.example.ui.help
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -12,29 +12,30 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
+import com.example.ui.wenku.PaperCrystal
 
 @Composable
 fun HelpSectionHeader(
     title: String,
     modifier: Modifier = Modifier
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(4.dp, 16.dp)
+                .size(2.5.dp, 13.dp)
                 .clip(CircleShape)
-                .background(MintPrimary)
+                .background(colors.primary.copy(alpha = 0.8f))
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = title,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onBackground
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            color = colors.onSurface
         )
     }
 }
@@ -46,45 +47,45 @@ fun FlowStepItem(
     desc: String,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    val colors = MaterialTheme.colorScheme
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-        )
+        shape = PaperCrystal.Panel,
+        color = colors.surfaceVariant.copy(alpha = 0.28f),
+        border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.42f))
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(MintPrimary.copy(alpha = 0.15f)),
+                    .background(colors.primary.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = stepNumber,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = MintPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = colors.primary
                 )
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colors.onSurface
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = desc,
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 16.sp
+                    color = colors.onSurfaceVariant,
+                    lineHeight = 17.sp
                 )
             }
         }
@@ -96,19 +97,19 @@ fun TextDetailCard(
     text: String,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    val colors = MaterialTheme.colorScheme
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-        )
+        shape = PaperCrystal.Panel,
+        color = colors.surfaceVariant.copy(alpha = 0.24f),
+        border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.42f))
     ) {
         Text(
             text = text,
             fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(16.dp),
-            lineHeight = 18.sp
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(14.dp),
+            lineHeight = 19.sp
         )
     }
 }

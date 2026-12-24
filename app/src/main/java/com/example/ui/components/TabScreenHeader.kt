@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -240,7 +239,7 @@ fun CollapsingTabScreenHeader(
                 alpha = 1f - ((fraction.value - .4f) / .4f).coerceIn(0f, 1f)
                 clip = true
             },
-        shape = RoundedCornerShape(24.dp)
+        shape = com.example.ui.glasskit.SquircleShape(androidx.compose.foundation.shape.CornerSize(22.dp))
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)
             .headerHeight(padding = { (8f - 4f * compact).dp })) {
@@ -315,7 +314,16 @@ private fun rememberHeaderProgress(source: () -> Float, focusDriven: Boolean): S
             val jump = abs(next - previous) >= .5f
             previous = next
             if (progress.value == next) return@collectLatest
-            if (focusDriven || jump) progress.animateTo(next, tween(if (focusDriven) 260 else 120))
+            if (focusDriven || jump) {
+                progress.animateTo(
+                    next,
+                    if (focusDriven) androidx.compose.animation.core.spring(
+                        dampingRatio = 0.94f,
+                        stiffness = 440f,
+                        visibilityThreshold = 0.001f
+                    ) else tween(120)
+                )
+            }
             else progress.snapTo(next)
         }
     }

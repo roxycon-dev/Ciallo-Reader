@@ -4,6 +4,7 @@ import com.example.i18n.tr
 
 
 import com.example.ui.components.pullOutClickable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AppSwitch
+import com.example.ui.wenku.PaperCrystal
 import kotlinx.coroutines.launch
 
 /**
@@ -66,6 +67,8 @@ fun GodSettingsSection(
     val gyro by store.gyroParallaxEnabled.collectAsStateWithLifecycle(initialValue = true)
     val dark = godIsDark()
     val gold = GodGold.goldGradient(dark)
+    val accentText = if (dark) Color(0xFFE6C06A) else Color(0xFF8A590A)
+    val accentBg = if (dark) Color(0x20E6C06A) else Color(0x168A590A)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
@@ -79,7 +82,7 @@ fun GodSettingsSection(
 
         com.example.ui.components.GlassCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = PaperCrystal.Panel,
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -100,6 +103,7 @@ fun GodSettingsSection(
                             style = s,
                             selected = style == s,
                             gold = gold,
+                            accentText = accentText,
                             modifier = Modifier.weight(1f),
                             onClick = { scope.launch { store.setRankingStyle(s) } },
                         )
@@ -109,7 +113,7 @@ fun GodSettingsSection(
                 if (hasGyro) {
                     GodSettingSwitchRow(
                         title = tr("排行榜陀螺仪视差"),
-                        desc = tr("倾斜手机时封面与光环反向位移，形成景深"),
+                        desc = "",
                         checked = gyro,
                         onCheckedChange = { scope.launch { store.setGyroParallaxEnabled(it) } },
                     )
@@ -118,8 +122,8 @@ fun GodSettingsSection(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f))
+                            .background(accentBg, PaperCrystal.Control)
+                            .border(0.5.dp, accentText.copy(alpha = 0.25f), PaperCrystal.Control)
                             .pullOutClickable { onOpenRanking() }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center,
@@ -128,7 +132,7 @@ fun GodSettingsSection(
                             com.example.i18n.tr("查看神回排行榜 ✦"),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (dark) GodGold.DarkMid else GodGold.LightEnd,
+                            color = accentText,
                         )
                     }
                 }
@@ -174,36 +178,43 @@ private fun GodStyleCard(
     style: GodRankingStyle,
     selected: Boolean,
     gold: List<Color>,
+    accentText: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.04f else 1f,
+        targetValue = if (selected) 1.02f else 1f,
         animationSpec = GodMotion.springMain<Float>(),
         label = "styleScale",
     )
     val borderAlpha by animateFloatAsState(
-        targetValue = if (selected) 0.95f else 0.12f,
+        targetValue = if (selected) 0.90f else 0.14f,
         animationSpec = GodMotion.springMain<Float>(),
         label = "styleBorder",
     )
-    val surface = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (selected) 0.55f else 0.32f)
+    val surface by animateColorAsState(
+        targetValue = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (selected) 0.56f else 0.28f),
+        label = "styleSurface",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "styleLabel",
+    )
 
     Column(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(14.dp))
-            .background(surface)
+            .background(surface, PaperCrystal.Control)
             .border(
-                width = if (selected) 1.6.dp else 1.dp,
+                width = if (selected) 1.2.dp else 0.5.dp,
                 brush = if (selected) Brush.horizontalGradient(gold)
                 else Brush.horizontalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = borderAlpha),
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = borderAlpha),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha * 2.5f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha * 2.5f),
                     ),
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = PaperCrystal.Control,
             )
             .pullOutClickable(onClick = onClick)
             .padding(8.dp),
@@ -224,13 +235,13 @@ private fun GodStyleCard(
                     val w = size.width
                     val h = size.height
                     // 三张唱片套 + 一张抽出的黑胶
-                    drawRoundRectStyleStep(w * 0.06f, h * 0.24f, w * 0.16f, h * 0.62f, Color(0xFF5A5F6B))
+                    drawRoundRectStyleStep(w * 0.06f, h * 0.24f, w * 0.16f, h * 0.62f, Color(0xFF5D5B57))
                     drawRoundRectStyleStep(w * 0.30f, h * 0.18f, w * 0.18f, h * 0.68f, gold[0])
-                    drawRoundRectStyleStep(w * 0.58f, h * 0.24f, w * 0.16f, h * 0.62f, Color(0xFF5A5F6B))
-                    drawCircle(Color(0xFF121316), radius = h * 0.24f, center = Offset(w * 0.84f, h * 0.52f))
+                    drawRoundRectStyleStep(w * 0.58f, h * 0.24f, w * 0.16f, h * 0.62f, Color(0xFF5D5B57))
+                    drawCircle(Color(0xFF1A1917), radius = h * 0.24f, center = Offset(w * 0.84f, h * 0.52f))
                     drawCircle(gold[0], radius = h * 0.08f, center = Offset(w * 0.84f, h * 0.52f))
                     // 搁板
-                    drawRect(Color(0x33666666), topLeft = Offset(0f, h * 0.88f), size = Size(w, h * 0.08f))
+                    drawRect(Color(0x336E6A63), topLeft = Offset(0f, h * 0.88f), size = Size(w, h * 0.08f))
                 }
                 GodRankingStyle.POLAROID_WALL -> {
                     val w = size.width
@@ -252,7 +263,7 @@ private fun GodStyleCard(
             text = style.label,
             fontSize = 11.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) gold[0] else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = labelColor,
         )
     }
 }

@@ -1,13 +1,21 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.ui.feedback.AppMotion
 import com.example.ui.feedback.HapticKind
 import com.example.ui.feedback.rememberAppHaptics
+import com.example.ui.components.AppActionButton
+import com.example.ui.components.AppButtonSize
+import com.example.ui.components.AppButtonVariant
 import com.example.ui.components.AppToast
+import com.example.ui.components.PaperTextField
+import com.example.ui.wenku.PaperCrystal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -311,7 +319,9 @@ internal fun ReaderSelectionSheet(
             if (anchor == null) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(colors.surfaceContainer, RoundedCornerShape(16.dp))
+                        .clip(PaperCrystal.Inset)
+                        .background(colors.surfaceContainerHigh.copy(alpha = 0.45f))
+                        .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f), PaperCrystal.Inset)
                         .padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(tr("选中文字"), style = MaterialTheme.typography.labelMedium, color = colors.primary)
@@ -345,23 +355,37 @@ internal fun ReaderSelectionSheet(
                 Spacer(Modifier.height(10.dp))
             }
             if (editing && onMark != null) {
-                OutlinedTextField(note, { note = it.readerTextWindow(1200) }, Modifier.fillMaxWidth(), maxLines = 5,
-                    label = { Text(tr("笔记（可选）")) })
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                PaperTextField(
+                    value = note,
+                    onValueChange = { note = it.readerTextWindow(1200) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 5,
+                    label = { Text(tr("笔记（可选）")) },
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val highlightBg by animateColorAsState(
+                        if (!underline) colors.tertiaryContainer else Color.Transparent,
+                        animationSpec = AppMotion.press(),
+                        label = "selectionHighlightBg",
+                    )
                     PullOutTextButton(onClick = { underline = false }) {
-                        Text(tr("高亮"), Modifier.background(
-                            if (!underline) colors.tertiaryContainer else Color.Transparent,
-                            RoundedCornerShape(4.dp)
-                        ).padding(4.dp), color = if (!underline) colors.onTertiaryContainer else colors.onSurface)
+                        Text(tr("高亮"), Modifier.clip(PaperCrystal.Micro).background(highlightBg)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            color = if (!underline) colors.onTertiaryContainer else colors.onSurfaceVariant)
                     }
                     PullOutTextButton(onClick = { underline = true }) {
-                        Text(tr("下划线"), color = if (underline) colors.primary else colors.onSurface,
+                        Text(tr("下划线"), color = if (underline) colors.primary else colors.onSurfaceVariant,
                             textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
                     }
                     Spacer(Modifier.weight(1f))
-                    PullOutTextButton(onClick = {
-                        exit { confirm(TextRange(start, end), excerpt, note, underline) }
-                    }, enabled = excerpt.isNotBlank()) { Text(tr("保存")) }
+                    AppActionButton(
+                        text = tr("保存"),
+                        onClick = { exit { confirm(TextRange(start, end), excerpt, note, underline) } },
+                        variant = AppButtonVariant.Primary,
+                        buttonSize = AppButtonSize.Small,
+                        enabled = excerpt.isNotBlank(),
+                    )
                 }
             }
             if (editor != SelectionAction.NOTE) {
@@ -376,11 +400,15 @@ internal fun ReaderSelectionSheet(
                         }
                     }
                     preview?.let {
-                        Image(it.asImageBitmap(), tr("摘录预览"),
-                            Modifier.fillMaxWidth().heightIn(max = 216.dp).padding(vertical = 8.dp))
+                        Image(
+                            it.asImageBitmap(), tr("摘录预览"),
+                            Modifier.fillMaxWidth().heightIn(max = 216.dp).padding(vertical = 10.dp)
+                                .clip(PaperCrystal.Inset)
+                                .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.50f), PaperCrystal.Inset)
+                        )
                     }
                 }
-                HorizontalDivider(color = colors.outlineVariant)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.50f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PullOutTextButton(onClick = { export(false) }, enabled = excerpt.isNotBlank() && !working) {
                         Text(tr("分享摘录图片"))

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -190,15 +191,20 @@ fun AppBottomTabBar(
         Row(
             modifier.fillMaxWidth().navigationBarsPadding()
                 .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = dockCap).fillMaxWidth()
-                .then(if (tablet) Modifier.padding(vertical = 6.dp).clip(PaperCrystal.Pill) else Modifier)
-                .background(colors.panel)
+                .then(if (tablet) Modifier.padding(vertical = 6.dp) else Modifier)
+                .background(colors.panel, if (tablet) PaperCrystal.Pill else androidx.compose.ui.graphics.RectangleShape)
+                .border(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                    if (tablet) PaperCrystal.Pill else androidx.compose.ui.graphics.RectangleShape,
+                )
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { index, item ->
                 Column(
-                    Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).clip(PaperCrystal.Small)
-                        .background(if (index == selectedIndex) colors.raised else Color.Transparent)
+                    Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        .background(if (index == selectedIndex) colors.raised else Color.Transparent, PaperCrystal.Small)
                         .pullOutClickable { onTabSelected(index) }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -466,10 +472,12 @@ internal fun AppNavigationRail(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            val activeShape = remember { PaperCrystal.concentric(24.dp, 6.dp) }
             Box(
                 Modifier.fillMaxWidth().offset { androidx.compose.ui.unit.IntOffset(0, position.value.roundToPx()) }
-                    .height(56.dp).clip(PaperCrystal.Panel)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .14f)),
+                    .height(56.dp).clip(activeShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .13f))
+                    .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = .24f), activeShape),
             )
             Column(Modifier.fillMaxWidth()) {
                 items.forEachIndexed { index, item ->

@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.i18n.tr
 import com.example.source.impl.PixivTag
 import com.example.ui.components.AppLiquidButton
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.theme.AppFonts
 import com.example.ui.wenku.PaperCrystal
@@ -139,63 +139,54 @@ internal fun PixivBookmarkSheet(
                 }
 
                 if (suggestedTags.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            tr("快速添加作品标签"),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            suggestedTags.take(12).forEach { tag ->
-                                val active = tag.name in tags
-                                val interaction = remember { MutableInteractionSource() }
-                                val chipBg by animateColorAsState(
-                                    if (active) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.5f),
-                                    tween(160), label = "bmTagBg",
-                                )
-                                val chipFg by animateColorAsState(
-                                    if (active) colors.onPrimaryContainer else colors.onSurface,
-                                    tween(160), label = "bmTagFg",
-                                )
-                                Row(
-                                    Modifier
-                                        .pixivSpringPress(interaction, enabled = !busy, pressedScale = 0.94f)
-                                        .clip(PaperCrystal.Pill)
-                                        .background(chipBg)
-                                        .crystalRim(PaperCrystal.Pill, strength = if (active) 0.8f else 0.45f)
-                                        .clickable(interaction, null, enabled = !busy, role = Role.Button) {
-                                            toggleTag(tag.name)
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (active) {
-                                        Icon(Icons.Rounded.Check, null, tint = chipFg, modifier = Modifier.size(13.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        suggestedTags.take(12).forEach { tag ->
+                            val active = tag.name in tags
+                            val interaction = remember { MutableInteractionSource() }
+                            val chipBg by animateColorAsState(
+                                if (active) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.5f),
+                                tween(160), label = "bmTagBg",
+                            )
+                            val chipFg by animateColorAsState(
+                                if (active) colors.onPrimaryContainer else colors.onSurface,
+                                tween(160), label = "bmTagFg",
+                            )
+                            Row(
+                                Modifier
+                                    .pixivSpringPress(interaction, enabled = !busy, pressedScale = 0.94f)
+                                    .background(chipBg, PaperCrystal.Pill)
+                                    .crystalRim(PaperCrystal.Pill, strength = if (active) 0.8f else 0.45f)
+                                    .clickable(interaction, null, enabled = !busy, role = Role.Button) {
+                                        toggleTag(tag.name)
                                     }
-                                    Text(
-                                        tag.translatedName?.takeIf { it != tag.name } ?: tag.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = chipFg,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, null, tint = chipFg, modifier = Modifier.size(13.dp))
                                 }
+                                Text(
+                                    tag.translatedName?.takeIf { it != tag.name } ?: tag.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = chipFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
                 }
 
-                OutlinedTextField(
+                PaperTextField(
                     value = tagText,
                     onValueChange = { if (it.length <= 620) tagText = it },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !busy,
                     isError = !tagsValid,
-                    shape = PaperCrystal.Panel,
                     label = { Text(tr("收藏标签（逗号分隔）")) },
                     supportingText = {
                         Text(
@@ -255,8 +246,7 @@ private fun PrivacySegment(
     Box(
         modifier = modifier
             .pixivSpringPress(interaction, enabled = enabled, pressedScale = 0.96f)
-            .clip(PaperCrystal.Pill)
-            .background(bg)
+            .background(bg, PaperCrystal.Pill)
             .then(if (selected) Modifier.crystalRim(PaperCrystal.Pill, strength = 0.7f) else Modifier)
             .clickable(interaction, null, enabled = enabled, role = Role.Tab, onClick = onClick)
             .heightIn(min = 38.dp)

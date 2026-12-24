@@ -1,6 +1,7 @@
 package com.example.source.network
 
 import android.app.Application
+import com.example.source.ensureDirectRouteLast
 import com.example.source.js.SourceDns
 import okhttp3.Call
 import okhttp3.Connection
@@ -271,13 +272,26 @@ class DirectRouteTest {
             "www.jjmhw13.one" to "mxs",
             "comick.art" to "comick",
             "cdn1.comicknew.pictures" to "comick",
-            "h-comic.com" to "hcomic",
-            "api.h-comic.com" to "hcomic",
+            "h-comic.link" to "hcomic",
             "www.19manhua.com" to "nineteen",
             "p4p.18rouman.vip" to "nineteen",
+            "p6.18rouman.vip" to "nineteen",
             "mycomic.com" to "mycomic",
             "biccam.com" to "mycomic",
             "www.pufeimanhua.com" to "pufei",
+            "api.copy202601.com" to "copy_manga",
+            "www.wnacg.com" to "wnacg",
+            "t4.qy0.ru" to "wnacg",
+            "img5.qy0.ru" to "wnacg",
+            "www.manwacs.cc" to "manwaba",
+            "tu.mhttu.cc" to "manwaba",
+            "mapi.hotmangasd.com" to "hot_manga",
+            "baozimh.org" to "goda",
+            "m.hipmh.com" to "xipi",
+            "www.bilimanga.net" to "bilimanga",
+            "cdn-msp.jmapinodeudzn.net" to "jm",
+            "i2.nhentai.net" to "nhentai",
+            "t7.nhentai.net" to "nhentai",
         )
         for ((host, id) in expectedQuic) {
             val route = DirectRouteRegistry.match(host)
@@ -293,10 +307,66 @@ class DirectRouteTest {
         assertEquals(DirectRouteMode.FALLBACK, ehApi.mode)
         assertFalse(ehApi.quicEnabled)
 
-        // Broken CF hosts must stay excluded.
+        // Broken, non-CF, or cross-zone-403 hosts must stay excluded.
+        assertNull(DirectRouteRegistry.match("ehgt.org"))
+        assertNull(DirectRouteRegistry.match("h-comic.com"))
+        assertNull(DirectRouteRegistry.match("api.h-comic.com"))
+        assertNull(DirectRouteRegistry.match("sd.mangafunb.fun"))
         assertNull(DirectRouteRegistry.match("i1.nhentai.net"))
         assertNull(DirectRouteRegistry.match("t1.nhentai.net"))
         assertNull(DirectRouteRegistry.match("p3p.18rouman.vip"))
+    }
+
+    @Test
+    fun ensureDirectRouteLastKeepsDirectInterceptorAfterCustomInterceptors() {
+        val custom = Interceptor { chain -> chain.proceed(chain.request()) }
+        val built = com.example.source.SharedHttpTransport.builder()
+            .addInterceptor(custom)
+            .ensureDirectRouteLast()
+            .build()
+        val directIndices = built.interceptors.mapIndexedNotNull { idx, it ->
+            if (it === DirectRouteInterceptor || it is DirectRouteInterceptor) idx else null
+        }
+        assertEquals(listOf(built.interceptors.lastIndex), directIndices)
+        assertTrue(built.interceptors.indexOf(custom) < directIndices.single())
+    }
+
+    @Test
+    fun coverHelpersHandleProtocolRelativeEncryptedPathsAndHitomiWebp() {
+        assertEquals("https://t4.qy0.ru/a.webp", com.example.source.normalizeCoverUrl("//t4.qy0.ru/a.webp"))
+        assertEquals("", com.example.source.normalizeCoverUrl("   "))
+
+        assertTrue(com.example.library.MhttuImageDecryptor.isEncryptedUrl("tu.mhttu.cc", "/a/1.jpg"))
+        assertTrue(com.example.library.MhttuImageDecryptor.isEncryptedUrl("52.128.238.250", "/en_images/20255/cover/59836.jpg"))
+        assertFalse(com.example.library.MhttuImageDecryptor.isEncryptedUrl("example.com", "/covers/1.jpg"))
+
+        // Round-trip AES-256-CBC decryption for /en_images/ cover bytes.
+        val key = "0B6666A0-BB59-1381-B746-a0E4C9AC".toByteArray(Charsets.UTF_8).copyOf(32)
+        val iv = ByteArray(16) { (it + 1).toByte() }
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10)
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(key, "AES"),
+            javax.crypto.spec.IvParameterSpec(iv),
+        )
+        val encrypted = iv + cipher.doFinal(fakeJpeg)
+        val decrypted = com.example.library.MhttuImageDecryptor.decryptIfNeeded(encrypted)
+        assertTrue(fakeJpeg.contentEquals(decrypted))
+
+        val hitomiVariants = com.example.library.ImageBytes.webpVariants(
+            "https://atn.gold-usergeneratedcontent.net/avifbigtn/a/d5/deadbeef.webp",
+        )
+        assertEquals(
+            "https://tn.gold-usergeneratedcontent.net/webpbigtn/a/d5/deadbeef.webp",
+            hitomiVariants.firstOrNull(),
+        )
+
+        val md = com.example.source.impl.MangaDexSource()
+        val officialCover = md.peekCoverRequest("https://uploads.mangadex.org/covers/id/file.jpg.512.jpg")
+        assertNotNull(officialCover)
+        assertTrue(officialCover!!.headers["User-Agent"].orEmpty().startsWith("Ciallo-Reader/"))
+        assertFalse(officialCover.headers.containsKey("Referer"))
     }
 
     @Test

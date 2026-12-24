@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import com.example.i18n.tr
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
@@ -22,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuIconButton
 import com.example.ui.wenku.WenkuSectionHeader
 import com.example.ui.wenku.WenkuSheetDialog
@@ -131,18 +134,26 @@ internal fun ReleaseHistoryDialog(onDismiss: () -> Unit) {
                 }
                 WenkuIconButton(Icons.Default.Close, "关闭更新目录", onClick = { close {} })
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(tr("已安装版本"), style = MaterialTheme.typography.bodySmall)
-                Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("已安装版本"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    BuildConfig.VERSION_NAME,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), PaperCrystal.Pill)
+                        .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.26f), PaperCrystal.Pill)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                )
             }
             WenkuSectionHeader("01", "RELEASE NOTES", tr("版本记录"))
             LazyColumn(
                 Modifier.weight(1f, fill = false).fillMaxWidth().testTag("release-history-list"),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(releaseHistory, key = { it.version }) { release ->
+                itemsIndexed(releaseHistory, key = { _, it -> it.version }) { index, release ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 if (release.version == BuildConfig.VERSION_NAME) tr("当前版本") else release.version,
                                 fontWeight = FontWeight.SemiBold,
@@ -150,8 +161,14 @@ internal fun ReleaseHistoryDialog(onDismiss: () -> Unit) {
                             )
                             Text(release.date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(tr(release.summary), style = MaterialTheme.typography.bodySmall)
-                        HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(tr(release.summary), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (index < releaseHistory.lastIndex) {
+                            HorizontalDivider(
+                                Modifier.padding(top = 8.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
                     }
                 }
             }

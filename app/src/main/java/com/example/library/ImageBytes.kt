@@ -130,14 +130,27 @@ object ImageBytes {
     } catch (_: Exception) { false }
 
     /**
-     * hitomi 类图源会返回平台解不了的 AVIF；
-     * 按 hitomi 域名规则生成 webp 变体候选（w 子域 + .webp 后缀）。
+     * hitomi 类图源会返回平台解不了的 AVIF，或旧脚本将缩略图拼为 atn 子域 avifbigtn 路径的 .webp（404）；
+     * 按 hitomi 域名规则生成 webp 变体候选（缩略图走 tn/webpbigtn，正页走 w 子域 + .webp）。
      */
     fun webpVariants(url: String): List<String> {
         val out = LinkedHashSet<String>()
+        val tnPattern = Regex("""//(atn|wtn|tn)\.(gold-usergeneratedcontent\.net|hitomi\.la)/""")
+        tnPattern.find(url)?.let { m ->
+            val domain = m.groupValues[2]
+            val rest = url.substring(m.range.last + 1)
+            val baseNoExt = rest.removeSuffix(".avif").removeSuffix(".webp")
+            val webpPath = baseNoExt
+                .replaceFirst("avifbigtn/", "webpbigtn/")
+                .replaceFirst("avifsmalltn/", "webpsmalltn/")
+            out += "https://tn.$domain/$webpPath.webp"
+            if (rest.startsWith("avifbigtn/") || rest.startsWith("avifsmalltn/")) {
+                out += "https://atn.$domain/$baseNoExt.avif"
+            }
+            return out.toList().filterNot { it == url }
+        }
         val hostPattern = Regex("""//(a|w)(\d*)\.(gold-usergeneratedcontent\.net|hitomi\.la)/""")
         val m = hostPattern.find(url) ?: return emptyList()
-        val suffix = m.groupValues[1]
         val digits = m.groupValues[2]
         val domain = m.groupValues[3]
         val rest = url.substring(m.range.last + 1)
@@ -150,6 +163,6 @@ object ImageBytes {
         // 无数字的 w 子域
         out += "https://w.$domain/$baseNoExt"
         out += "https://w.$domain/$baseNoExt.webp"
-        return out.toList()
+        return out.toList().filterNot { it == url }
     }
 }

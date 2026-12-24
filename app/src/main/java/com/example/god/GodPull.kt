@@ -4,6 +4,7 @@ import com.example.i18n.tr
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.feedback.HapticsGate
+import com.example.ui.wenku.PaperCrystal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -307,9 +308,10 @@ fun GodHintCapsule(
     if (alpha <= 0.01f) return
     Surface(
         modifier = modifier.graphicsLayer { this.alpha = alpha },
-        shape = RoundedCornerShape(50),
-        color = Color(0xCC111318),
+        shape = PaperCrystal.Pill,
+        color = Color(0xCC1A1815),
         contentColor = Color.White,
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
         shadowElevation = 6.dp,
     ) {
         Text(

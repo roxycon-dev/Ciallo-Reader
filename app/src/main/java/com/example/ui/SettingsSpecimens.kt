@@ -137,3 +137,44 @@ internal fun NetworkSpecimen() {
         light(center + dx, colors.secondary, doh)
     }
 }
+
+/** Live WebDAV sync indicator dot for the Settings dashboard card (never exposes credentials). */
+@Composable
+internal fun WebDavSpecimen() {
+    val app = LocalContext.current.applicationContext
+    val manager = remember(app) { com.example.sync.webdav.WebDavSyncManager.get(app) }
+    val config by manager.config.collectAsStateWithLifecycle()
+    val runtime by manager.runtime.collectAsStateWithLifecycle()
+    val status = com.example.sync.webdav.WebDavConfigStore.deriveStatus(config, runtime.busy)
+    val colors = MaterialTheme.colorScheme
+    val (dotColor, active) = when (status) {
+        com.example.sync.webdav.WebDavSyncStatus.ENABLED,
+        com.example.sync.webdav.WebDavSyncStatus.SYNCING -> colors.primary to true
+        com.example.sync.webdav.WebDavSyncStatus.CONNECTION_ERROR -> colors.error to true
+        com.example.sync.webdav.WebDavSyncStatus.CONTENT_REQUIRED -> colors.secondary to true
+        else -> colors.outline to false
+    }
+    val stateLabel = when (status) {
+        com.example.sync.webdav.WebDavSyncStatus.ENABLED -> tr("已开启")
+        com.example.sync.webdav.WebDavSyncStatus.SYNCING -> tr("正在同步")
+        com.example.sync.webdav.WebDavSyncStatus.CONNECTION_ERROR -> tr("连接异常")
+        com.example.sync.webdav.WebDavSyncStatus.CONTENT_REQUIRED -> tr("待选择内容")
+        com.example.sync.webdav.WebDavSyncStatus.DISABLED -> tr("已关闭")
+        com.example.sync.webdav.WebDavSyncStatus.UNCONFIGURED -> tr("未配置")
+    }
+    Canvas(
+        Modifier
+            .size(com.example.ui.design.DesignTokens.SpaceXxl, com.example.ui.design.DesignTokens.SpaceXxl)
+            .testTag("settings_webdav_sample")
+            .semantics { stateDescription = stateLabel },
+    ) {
+        val radius = com.example.ui.design.DesignTokens.SpaceXs.toPx()
+        if (active) {
+            drawCircle(dotColor.copy(alpha = 0.18f), radius * 1.9f, center)
+            drawCircle(dotColor, radius, center)
+        } else {
+            drawCircle(colors.surface, radius, center)
+            drawCircle(dotColor, radius, center, style = Stroke(com.example.ui.design.DesignTokens.Hairline.toPx()))
+        }
+    }
+}

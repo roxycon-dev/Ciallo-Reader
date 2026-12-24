@@ -92,6 +92,118 @@ class ReaderTurnFrameTest {
         } finally { clock.autoAdvance = true }
     }
 
+    @Test fun consecutiveTurnsNeverFlashAdjacentOrPreviousPage() {
+        val palette = listOf(
+            Color(0xFFCC2222), // page 0: red
+            Color(0xFF228833), // page 1: green
+            Color(0xFF2244CC), // page 2: blue
+            Color(0xFFCC9922), // page 3: gold
+        )
+        val paletteArgb = palette.map { it.toArgb() }
+        var mode by mutableStateOf(PageTurnType.SLIDE)
+        var pageIndex by mutableIntStateOf(0)
+        compose.setContent {
+            view = LocalView.current
+            key(mode) {
+                val cur = pageIndex
+                val currentSlot: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(palette[cur])) }
+                val nextSlot: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(palette[(cur + 1).coerceAtMost(palette.lastIndex)])) }
+                val prevSlot: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(palette[(cur - 1).coerceAtLeast(0)])) }
+                val onNext = { if (pageIndex < palette.lastIndex) pageIndex++ }
+                val onPrev = { if (pageIndex > 0) pageIndex-- }
+                if (mode == PageTurnType.SIMULATE) {
+                    PageCurlReaderContainer(
+                        currentContent = currentSlot,
+                        nextContent = nextSlot,
+                        prevContent = prevSlot,
+                        onNextPage = onNext,
+                        onPrevPage = onPrev,
+                        onClickCenter = {},
+                        menuVisible = false,
+                        pageKey = cur,
+                    )
+                } else {
+                    PageTurnContainer(
+                        pageTurnMode = mode.id,
+                        currentContent = currentSlot,
+                        nextContent = nextSlot,
+                        prevContent = prevSlot,
+                        onNextPage = onNext,
+                        onPrevPage = onPrev,
+                        onClickCenter = {},
+                        onClickLeft = onPrev,
+                        onClickRight = onNext,
+                        pageKey = cur,
+                    )
+                }
+            }
+        }
+        val errors = mutableListOf<String>()
+        for (type in modes) {
+            compose.runOnIdle {
+                mode = type
+                pageIndex = 0
+            }
+            compose.waitForIdle()
+            clock.autoAdvance = false
+            try {
+                // Sequence: 0->1 (tap), 1->2 (swipe), 2->1 (tap), 1->0 (swipe)
+                val steps = listOf(
+                    Triple(true, false, 0 to 1),
+                    Triple(true, true, 1 to 2),
+                    Triple(false, false, 2 to 1),
+                    Triple(false, true, 1 to 0),
+                )
+                for ((forward, swipe, pair) in steps) {
+                    val (from, to) = pair
+                    val forbidden = palette.indices.filter { it != from && it != to }
+                    val label = "$type ${if (swipe) "swipe" else "tap"} $from->$to"
+                    val samples = mutableListOf<Int>()
+                    fun sample() {
+                        clock.advanceTimeByFrame()
+                        val band = pixels()
+                        val centerPx = band[band.size / 2]
+                        samples += centerPx
+                        // Neither the page-after-next (from+2) nor any unrelated page may ever flash.
+                        for (bad in forbidden) {
+                            val badArgb = paletteArgb[bad]
+                            if (centerPx == badArgb) {
+                                errors += "$label flashed forbidden page $bad on frame ${samples.lastIndex}"
+                            }
+                        }
+                    }
+                    val x = if (forward) .86f else .14f
+                    if (swipe) {
+                        root.performTouchInput { down(Offset(width * x, centerY)) }
+                        repeat(6) {
+                            root.performTouchInput { moveBy(Offset(width * (if (forward) -.1f else .1f), 0f), 16L) }
+                            sample()
+                        }
+                        root.performTouchInput { up() }
+                    } else {
+                        root.performTouchInput { click(Offset(width * x, centerY)) }
+                    }
+                    repeat(42) { sample() }
+                    val targetArgb = paletteArgb[to]
+                    val sourceArgb = paletteArgb[from]
+                    assertEquals("$label final page index", to, pageIndex)
+                    assertEquals("$label final pixel should be target page $to", targetArgb, samples.last())
+                    val firstTarget = samples.indexOf(targetArgb)
+                    assertTrue("$label never reached target color", firstTarget >= 0)
+                    // Once target page is shown at center, it must NEVER revert to source or flash another page.
+                    for (i in firstTarget until samples.size) {
+                        if (samples[i] == sourceArgb) {
+                            errors += "$label reverted to old page $from at frame $i after reaching $to at frame $firstTarget"
+                        } else if (samples[i] != targetArgb) {
+                            errors += "$label jumped to ${Integer.toHexString(samples[i])} at frame $i after reaching $to at frame $firstTarget"
+                        }
+                    }
+                }
+            } finally { clock.autoAdvance = true }
+        }
+        assertTrue(errors.joinToString("\n"), errors.isEmpty())
+    }
+
     @Test fun sameChapterTurns() = exercise(acrossChapters = false)
     @Test fun cachedChapterTurnsWithReducedMotion() = exercise(acrossChapters = true)
 

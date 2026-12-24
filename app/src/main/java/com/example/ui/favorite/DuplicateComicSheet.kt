@@ -2,15 +2,25 @@ package com.example.ui.favorite
 
 import com.example.i18n.tr
 
-import com.example.ui.components.PullOutButton
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import com.example.ui.components.AppActionButton
+import com.example.ui.components.AppButtonSize
+import com.example.ui.components.AppButtonVariant
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.components.pullOutClickable
+import com.example.ui.feedback.AppMotion
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.AppFonts
 import com.example.ui.wenku.BookCoverFrame
+import com.example.ui.wenku.PaperCrystal
 import com.example.data.favorite.FavoriteAddRequest
 import com.example.data.favorite.FavoriteEntity
 import com.example.source.anilist.TitleNormalizer
@@ -56,23 +67,44 @@ fun DuplicateComicSheet(
                     Spacer(Modifier.height(8.dp))
                     Text("「${request.book.title}」 · ${sourceName(request.book.sourceId)}",
                         style = MaterialTheme.typography.titleSmall, fontFamily = AppFonts.Serif)
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr("喜欢里有名称相似的作品。选一本替换并迁移阅读标记，或让两个来源并存。"),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PullOutTextButton(enabled = !request.busy, onClick = { manual = !manual; selected = null }) {
                         Text(if (manual) tr("返回相似作品") else tr("另一种译名？手动选旧收藏"))
                     }
-                    if (manual) {
-                        OutlinedTextField(value = query, onValueChange = { query = it; selected = null }, enabled = !request.busy,
-                            label = { Text(tr("搜喜欢里的书名或作者")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(8.dp))
+                    AnimatedVisibility(
+                        visible = manual,
+                        enter = expandVertically(AppMotion.settle()) + fadeIn(),
+                        exit = shrinkVertically(AppMotion.settle()) + fadeOut(),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            PaperTextField(
+                                value = query,
+                                onValueChange = { query = it; selected = null },
+                                enabled = !request.busy,
+                                label = { Text(tr("搜喜欢里的书名或作者")) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
             }
             items(shown, key = { "book:${it.sourceId}::${it.comicId}" }) { favorite ->
                 val chosen = selected == favorite
-                Surface(shape = RoundedCornerShape(16.dp),
-                    color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                val colors = MaterialTheme.colorScheme
+                val cardBg by animateColorAsState(
+                    if (chosen) colors.primaryContainer.copy(alpha = 0.72f) else colors.surfaceContainerHigh.copy(alpha = 0.42f),
+                    animationSpec = AppMotion.press(),
+                    label = "duplicateCardBg",
+                )
+                val cardBorder by animateColorAsState(
+                    if (chosen) colors.primary.copy(alpha = 0.55f) else colors.outlineVariant.copy(alpha = 0.45f),
+                    animationSpec = AppMotion.press(),
+                    label = "duplicateCardBorder",
+                )
+                Surface(shape = PaperCrystal.Inset,
+                    color = cardBg,
+                    border = BorderStroke(if (chosen) 1.dp else 0.5.dp, cardBorder),
                     modifier = Modifier.fillMaxWidth().pullOutClickable(enabled = !request.busy) {
                         selected = if (chosen) null else favorite
                     }) {
@@ -105,7 +137,7 @@ fun DuplicateComicSheet(
                     }
                     selected?.let {
                         Spacer(Modifier.height(12.dp))
-                        Text(tr("会保留旧收藏的分类，按话号 / 卷号 / 标题迁移已读和书签。页码从对应话的第一页开始；未匹配记录保留在旧来源。"),
+                        Text(tr("保留旧分类并按话号/标题迁移已读与书签；未匹配记录留在旧来源。"),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     request.error?.let { Text(it, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error) }
@@ -118,15 +150,35 @@ fun DuplicateComicSheet(
                             Text(tr("正在保存与迁移…"))
                         }
                     } else {
-                        selected?.let { favorite ->
-                            PullOutButton(onClick = { onConfirm(favorite) }, modifier = Modifier.fillMaxWidth()) { Text(tr("替换这一本并迁移阅读记录")) }
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            selected?.let { favorite ->
+                                AppActionButton(
+                                    text = tr("替换这一本并迁移阅读记录"),
+                                    onClick = { onConfirm(favorite) },
+                                    variant = AppButtonVariant.Primary,
+                                    buttonSize = AppButtonSize.Medium,
+                                    fullWidth = true,
+                                )
+                            }
+                            if (selected == null) {
+                                AppActionButton(
+                                    text = tr("依然添加 · 两本并存"),
+                                    onClick = { onConfirm(null) },
+                                    variant = AppButtonVariant.Primary,
+                                    buttonSize = AppButtonSize.Medium,
+                                    fullWidth = true,
+                                )
+                            } else {
+                                AppActionButton(
+                                    text = tr("依然添加 · 两本并存"),
+                                    onClick = { onConfirm(null) },
+                                    variant = AppButtonVariant.Secondary,
+                                    buttonSize = AppButtonSize.Medium,
+                                    fullWidth = true,
+                                )
+                            }
+                            PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss), modifier = Modifier.fillMaxWidth()) { Text(tr("取消")) }
                         }
-                        if (selected == null) {
-                            PullOutButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
-                        } else {
-                            PullOutTextButton(onClick = { onConfirm(null) }, modifier = Modifier.fillMaxWidth()) { Text(tr("依然添加 · 两本并存")) }
-                        }
-                        PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss), modifier = Modifier.fillMaxWidth()) { Text(tr("取消")) }
                     }
                     Spacer(Modifier.height(12.dp))
                 }

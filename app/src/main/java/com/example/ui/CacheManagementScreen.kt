@@ -47,7 +47,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
@@ -68,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.ShimmerBox
-import com.example.ui.theme.MintPrimary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +88,7 @@ import com.example.ui.wenku.WenkuSectionHeader
 import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.wenkuColors
 import com.example.ui.glasskit.GlassManagementPage
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuSymbol
@@ -490,7 +489,7 @@ fun CacheManagementScreen(
                                     StorageOverview(storageFrame, systemMeasured, ::formatSize)
                                     if (freeBytes > 0) {
                                         Spacer(Modifier.height(12.dp))
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                                         Spacer(Modifier.height(10.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             WenkuIcon(
@@ -588,17 +587,23 @@ fun CacheManagementScreen(
                                 },
                             ) {
                                 Row(
-                                    Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 9.dp),
+                                    Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(Modifier.weight(1f)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            if (row.key == CUSTOM_COVER_ROW && row.countLabel != null) "${row.name} · ${row.countLabel}" else row.name,
-                                            fontWeight = FontWeight.SemiBold, fontSize = 15.sp
-                                        )
-                                        Text(row.desc, fontSize = 12.sp, maxLines = 1,
+                                            row.name,
+                                            fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                                            maxLines = 1,
                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        )
+                                        row.countLabel?.let { count ->
+                                            Text(
+                                                count, fontSize = 12.sp, maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                     Text(
                                         formatSize(row.size), fontSize = 14.sp, fontWeight = FontWeight.Medium,
@@ -852,13 +857,15 @@ private fun FileSweepIndicator(
 /** 清理成功：打勾（逐笔画出）+ 释放量。 */
 @Composable
 private fun CleanSuccessBadge(freedText: String) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        shape = PaperCrystal.Floating,
+        color = colors.surface.copy(alpha = 0.96f),
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f)),
         shadowElevation = 0.dp,
         modifier = Modifier.consistentShadow(
             elevation = 12.dp,
-            shape = RoundedCornerShape(24.dp),
+            shape = PaperCrystal.Floating,
             ambientColor = Color.Black.copy(alpha = 0.12f),
             spotColor = Color.Black.copy(alpha = 0.16f)
         )
@@ -870,10 +877,10 @@ private fun CleanSuccessBadge(freedText: String) {
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .background(Color(0xFF254E4B), CircleShape),
+                    .background(colors.primary, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedCheckMark()
+                AnimatedCheckMark(color = colors.onPrimary)
             }
             Spacer(Modifier.height(12.dp))
             Text(tr("清理完成"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -881,7 +888,7 @@ private fun CleanSuccessBadge(freedText: String) {
             Text(
                 tr("已释放 %s").format(freedText),
                 fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.onSurfaceVariant
             )
         }
     }

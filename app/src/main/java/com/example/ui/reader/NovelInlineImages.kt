@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -439,7 +440,7 @@ private fun RenderInlineImage(path: String, onTap: () -> Unit, enabled: Boolean)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.04f))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f))
             // prev/next 层同屏叠放且在命中链上；非当前页彻底不安装 clickable，
             // 让点击穿透到阅读器的菜单/翻页手势宿主。
             .then(actions),
@@ -454,7 +455,7 @@ private fun RenderInlineImage(path: String, onTap: () -> Unit, enabled: Boolean)
                 contentScale = ContentScale.Fit
             )
         } else if (decodeDone) {
-            Text(tr("图片读取失败"), color = Color.Gray)
+            Text(tr("图片读取失败"), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -1,9 +1,13 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.heightIn
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.spaceActivation
+import com.example.ui.feedback.AppMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,10 +28,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,6 +51,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuSymbol
 
 /** 音色列表的一行：唯一 id、主标题（音色名/语言）、副标题（语言码/引擎音色名）。 */
@@ -93,9 +100,11 @@ internal fun VoicePickerDialog(
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
                 .clearAndSetSemantics { }
         )
-        Surface(if (wide) Modifier.padding(horizontal = 24.dp).widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(.90f) else Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
-            shape = if (wide) com.example.ui.wenku.PaperCrystal.Floating else androidx.compose.ui.graphics.RectangleShape) {
+        Surface(if (wide) Modifier.padding(horizontal = 24.dp).widthIn(max = 680.dp).fillMaxWidth().fillMaxHeight(.88f) else Modifier.fillMaxSize(),
+            color = if (wide) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background,
+            shape = if (wide) PaperCrystal.Floating else androidx.compose.ui.graphics.RectangleShape,
+            shadowElevation = if (wide) 12.dp else 0.dp,
+            border = if (wide) BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)) else null) {
             Column(
                 Modifier.fillMaxSize(),
             ) {
@@ -118,11 +127,22 @@ internal fun VoicePickerDialog(
                         wenkuSymbol = WenkuSymbol.Close,
                     )
                 }
-                OutlinedTextField(
-                    filter,
-                    { filter = it },
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                PaperTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                     label = { Text(tr("搜索语言或音色")) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = if (filter.isNotEmpty()) {
+                        {
+                            AppIconButton(
+                                Icons.Filled.Close,
+                                tr("清除搜索"),
+                                onClick = { filter = "" },
+                                wenkuSymbol = WenkuSymbol.Close,
+                            )
+                        }
+                    } else null,
                     singleLine = true,
                 )
                 if (loading) {
@@ -146,8 +166,15 @@ internal fun VoicePickerDialog(
                         if (onRetry != null) TextButton(onClick = onRetry) { Text(retryLabel) }
                     }
                 }
-                HorizontalDivider(Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                HorizontalDivider(
+                    Modifier.padding(top = 10.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
+                ) {
                     if (autoLabel != null) {
                         item("auto") {
                             VoicePickerRow(
@@ -190,14 +217,19 @@ private fun VoicePickerRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val background = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val background by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else Color.Transparent,
+        animationSpec = AppMotion.press(),
+        label = "voiceRowBg",
+    )
     Row(
         Modifier.fillMaxWidth()
-            .background(background)
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .background(background, PaperCrystal.Control)
             .heightIn(min = 48.dp)
             .spaceActivation(true, onClick)
             .selectable(selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

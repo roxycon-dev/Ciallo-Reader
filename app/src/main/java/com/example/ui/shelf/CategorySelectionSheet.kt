@@ -1,5 +1,6 @@
 package com.example.ui.shelf
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +22,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.CategoryPrompt
 import com.example.MainViewModel
 import com.example.data.*
+import com.example.ui.components.AppActionButton
+import com.example.ui.components.AppButtonSize
+import com.example.ui.components.AppButtonVariant
 import com.example.ui.components.paperDismiss
+import com.example.ui.feedback.AppMotion
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.wenku.*
 import kotlinx.coroutines.Job
@@ -95,7 +100,7 @@ internal fun CategorySelectionSheet(
         title = if (request.board == CategoryBoard.SHELF) t("书架分类", "Shelf categories")
             else t("收藏分类", "Favorite categories"),
         subtitle = if (mixed) t("半选保留各作品原有归属。", "A dash keeps each work’s current membership.")
-            else t("可多选，不选则归入「默认」。", "Select any. None means Uncategorized."),
+            else null,
         creating = creating, onNew = { creating = !creating },
         onDismiss = { request.reply.complete(accepted) },
     ) {
@@ -131,9 +136,14 @@ internal fun CategorySelectionSheet(
                         CategoryCheck.MIXED -> ToggleableState.Indeterminate
                     }
                     if (index != 0) CategoryDivider()
+                    val rowBg by animateColorAsState(
+                        if (state == ToggleableState.On) MaterialTheme.colorScheme.primary.copy(alpha = .09f)
+                        else Color.Transparent,
+                        animationSpec = AppMotion.press(),
+                        label = "categoryRowBg",
+                    )
                     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("category_choice_${group.id}")
-                        .background(if (state == ToggleableState.On) MaterialTheme.colorScheme.primary.copy(alpha = .08f)
-                            else Color.Transparent)
+                        .background(rowBg)
                         .triStateToggleable(state, enabled = enabled, role = Role.Checkbox) {
                             val next = value.next(origin)
                             if (next == origin) edits.remove(group.id) else edits[group.id] = next
@@ -158,12 +168,22 @@ internal fun CategorySelectionSheet(
             request.creating -> t("确定", "Confirm")
             else -> t("暂无更改", "No changes")
         }
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(close, Modifier.weight(1f).heightIn(min = 46.dp)) { Text(t("取消", "Cancel")) }
-            Button(onClick = { accepted = delta; close() }, Modifier.weight(1f).heightIn(min = 46.dp).testTag("category_apply"),
-                enabled = valid && (request.creating || changed > 0), contentPadding = PaddingValues(6.dp)) {
-                Text(apply)
-            }
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AppActionButton(
+                text = t("取消", "Cancel"),
+                onClick = close,
+                modifier = Modifier.weight(1f),
+                variant = AppButtonVariant.Tertiary,
+                buttonSize = AppButtonSize.Medium,
+            )
+            AppActionButton(
+                text = apply,
+                onClick = { accepted = delta; close() },
+                modifier = Modifier.weight(1f).testTag("category_apply"),
+                variant = AppButtonVariant.Primary,
+                buttonSize = AppButtonSize.Medium,
+                enabled = valid && (request.creating || changed > 0),
+            )
         }
     }
 }

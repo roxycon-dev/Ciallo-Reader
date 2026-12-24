@@ -144,11 +144,11 @@ fun ReadingTrendCard(
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
+        shape = com.example.ui.wenku.PaperCrystal.Card
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             ReadingPatternHeader(
-                title = tr("阅读趋势"), subtitle = tr("时长走势与高峰时段"), icon = WenkuSymbol.ChartTrend,
+                title = tr("阅读趋势"), icon = WenkuSymbol.ChartTrend,
                 options = listOf(0 to tr("周"), 1 to tr("月"), 2 to tr("年")), selected = tab,
                 onSelect = { tab = it }, tag = "reading_trend_period",
             )
@@ -188,7 +188,7 @@ fun ReadingTrendCard(
                             { position = it.toFloat() / series.lastIndex.coerceAtLeast(1) },
                             Modifier.fillMaxSize().testTag("reading_trend_scrub"), cursor)
                         if (maxSeconds <= 0L) {
-                            Text(tr("还没有阅读时长——去读一页，让曲线开始生长"),
+                            Text(tr("暂无阅读记录"),
                                 fontFamily = com.example.ui.theme.AppFonts.Serif,
                                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.align(Alignment.Center))
@@ -237,7 +237,7 @@ fun ReadingTrendCard(
                 }
             } else {
                 Text(
-                    text = tr("暂无时段数据（更新后开始记录每次阅读的起止时间）"),
+                    text = tr("暂无时段数据"),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp)
@@ -313,7 +313,7 @@ private fun ChartReadout(
                         val x = chartTicketLeft(cursor.value, constraints.maxWidth, axis?.intValue ?: 0, child.width)
                         child.place(x, (h - child.height) / 2)
                     }
-                }.width(ticketWidth).testTag(tag).background(ink.copy(alpha = .1f), RoundedCornerShape(10.dp))
+                }.width(ticketWidth).testTag(tag).background(ink.copy(alpha = .1f), com.example.ui.wenku.PaperCrystal.Small)
                     .padding(horizontal = 10.dp, vertical = 4.dp))
         }
     }
@@ -461,8 +461,8 @@ internal fun TrendLineChart(
             if (selectedIndex < 0) return@LaunchedEffect
             pointPulse.snapTo(0f)
             pointPulse.animateTo(1f, spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+                dampingRatio = 0.72f,
+                stiffness = 460f,
             ))
         }
         LaunchedEffect(Unit) {

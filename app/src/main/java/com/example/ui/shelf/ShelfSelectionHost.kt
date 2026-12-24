@@ -500,8 +500,8 @@ fun CategoryPickerSheet(
             )
             AnimatedVisibility(
                 visible = creating,
-                enter = if (reduce) EnterTransition.None else expandVertically(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) + fadeIn(),
-                exit = if (reduce) ExitTransition.None else shrinkVertically(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) + fadeOut(),
+                enter = if (reduce) EnterTransition.None else expandVertically(com.example.ui.feedback.AppMotion.settle()) + fadeIn(),
+                exit = if (reduce) ExitTransition.None else shrinkVertically(com.example.ui.feedback.AppMotion.settle()) + fadeOut(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val keyboard = LocalSoftwareKeyboardController.current
@@ -512,10 +512,15 @@ fun CategoryPickerSheet(
                             close()
                         }
                     }
-                    OutlinedTextField(newName, { newName = it }, Modifier.fillMaxWidth(),
-                        label = { Text(tr("分类名称")) }, singleLine = true, shape = PaperCrystal.Panel,
+                    com.example.ui.components.PaperTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(tr("分类名称")) },
+                        singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submit() }))
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                    )
                     WenkuTextButton(
                         "创建并放入", onClick = submit,
                         modifier = Modifier.fillMaxWidth(), enabled = newName.isNotBlank(),
@@ -1085,13 +1090,14 @@ private fun DragStack(
                 }
                 .testTag("shelf_lift_$index")
                 .size(width = with(density) { ghostW.toDp() }, height = with(density) { ghostH.toDp() })
-                .clip(RoundedCornerShape(12.dp))
+                .clip(PaperCrystal.BookShape)
                 .background(MaterialTheme.colorScheme.surface),
         ) {
             coverOf(key)
         }
     }
     if (list.size > 1) {
+        val colors = MaterialTheme.colorScheme
         Box(
             modifier = Modifier
                 .offset {
@@ -1102,14 +1108,14 @@ private fun DragStack(
                 }
                 .size(24.dp)
                 .clip(CircleShape)
-                .background(Color(0xFFFF4D4F)),
+                .background(colors.error),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = state.dragging.size.toString(),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = colors.onError,
             )
         }
     }
@@ -1254,7 +1260,7 @@ private fun DragFlightLayer(
                     width = with(density) { ghostW.toDp() },
                     height = with(density) { ghostH.toDp() },
                 )
-                .clip(RoundedCornerShape(12.dp))
+                .clip(PaperCrystal.Control)
                 .background(MaterialTheme.colorScheme.surface),
         ) {
             coverOf(key)

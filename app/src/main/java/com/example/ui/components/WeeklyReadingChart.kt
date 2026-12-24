@@ -9,11 +9,14 @@ import androidx.compose.ui.geometry.Offset
 import com.example.i18n.tr
 
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.example.ui.feedback.AppMotion
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -111,7 +114,7 @@ fun WeeklyReadingChart(
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
+        shape = PaperCrystal.Card
     ) {
         Column(
             modifier = Modifier
@@ -142,23 +145,24 @@ fun WeeklyReadingChart(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = if (dailyGoalMinutes > 0) tr("每日目标") + " · " + com.example.i18n.minutesValue("$dailyGoalMinutes")
-                                else tr("周一 至 周日"),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (dailyGoalMinutes > 0) {
+                            Text(
+                                text = tr("目标") + " · " + com.example.i18n.minutesValue("$dailyGoalMinutes"),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                    shape = PaperCrystal.Pill,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                 ) {
                     Text(
                         text = com.example.i18n.weekMinutes(totalMinutes),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MintPrimary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -209,6 +213,7 @@ fun WeeklyReadingChart(
                             val from = WenkuMotion.listStart(index)
                             val to = WenkuMotion.listEnd(index)
 
+                            val mutedTrack = MaterialTheme.colorScheme.outlineVariant
                             val barGradient = when {
                                 isToday || isSelected -> listOf(chartSecondary, chartPrimary)
                                 index == peakDayIdx && mins > 0 -> listOf(MintGold.copy(alpha = 0.80f), MintGold.copy(alpha = 0.50f))
@@ -216,7 +221,7 @@ fun WeeklyReadingChart(
                                     chartSecondary.copy(alpha = 0.65f),
                                     chartPrimary.copy(alpha = 0.45f)
                                 )
-                                else -> listOf(Color.LightGray.copy(alpha = 0.4f), Color.LightGray.copy(alpha = 0.2f))
+                                else -> listOf(mutedTrack.copy(alpha = 0.50f), mutedTrack.copy(alpha = 0.25f))
                             }
 
                             Column(
@@ -271,8 +276,8 @@ fun WeeklyReadingChart(
                                             .fillMaxWidth()
                                             .height(3.dp)
                                             .background(
-                                                color = Color.LightGray.copy(alpha = 0.4f),
-                                                shape = RoundedCornerShape(2.dp)
+                                                color = mutedTrack.copy(alpha = 0.50f),
+                                                shape = PaperCrystal.Pill
                                             )
                                     )
 
@@ -306,24 +311,29 @@ fun WeeklyReadingChart(
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 // 3. Day label tag at bottom
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = when {
+                                val dayChipBg by animateColorAsState(
+                                    when {
                                         isToday -> MintPrimary
-                                        isSelected -> MintSecondary.copy(alpha = 0.2f)
+                                        isSelected -> MintSecondary.copy(alpha = 0.18f)
                                         else -> Color.Transparent
-                                    }
+                                    },
+                                    animationSpec = AppMotion.press(),
+                                    label = "weekDayChipBg",
+                                )
+                                Surface(
+                                    shape = PaperCrystal.Small,
+                                    color = dayChipBg
                                 ) {
                                     Text(
                                         text = dayName,
                                         fontSize = 11.sp,
                                         fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = when {
-                                            isToday -> Color.White
+                                            isToday -> MaterialTheme.colorScheme.onPrimary
                                             isSelected -> MintSecondary
                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
@@ -338,8 +348,12 @@ fun WeeklyReadingChart(
 
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        shape = PaperCrystal.Control,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.48f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -520,8 +534,8 @@ private fun DayCoverCard(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(3.dp),
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.38f)
+                shape = PaperCrystal.Pill,
+                color = Color.Black.copy(alpha = 0.42f)
             ) {
                 Text(
                     // 2026-09-21：原来 (seconds / 60).coerceAtLeast(1) 会把 20 秒

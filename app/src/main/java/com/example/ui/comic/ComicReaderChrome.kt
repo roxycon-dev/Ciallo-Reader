@@ -143,8 +143,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
 import com.example.god.GodGold
+import com.example.ui.wenku.PaperCrystal
 import com.kashif_e.backdrop.Backdrop
 import com.kashif_e.backdrop.drawPlainBackdrop
 import com.kashif_e.backdrop.effects.blur
@@ -509,7 +509,7 @@ private fun ComicTopBar(
                 ChromeIconButton(Icons.Filled.StarOutline, "标记神回", tint = GodGold.DarkStart, onClick = onGodMoment)
             }
             if (landscape) {
-                ChromeIconButton(Icons.Filled.Translate, tr("翻译"), tint = if (config.translationEnabled) MintPrimary else TextPrimary, onClick = onTranslate)
+                ChromeIconButton(Icons.Filled.Translate, tr("翻译"), tint = if (config.translationEnabled) PanelAccent else TextPrimary, onClick = onTranslate)
                 ChromeIconButton(Icons.Filled.AutoAwesome, tr("画质增强"), onClick = onImageSettings)
                 if (canToggleMerge) ChromeIconButton(Icons.Filled.AutoStories, tr("临时合页 / 取消"), onClick = onToggleMerge)
                 ChromeIconButton(Icons.Filled.Crop, tr("手动裁边")) { onOpenPanel(ComicPanel.CROP) }
@@ -666,7 +666,7 @@ private fun ComicBottomBar(
                 WenkuReaderProgressSlider(
                     value = if (dragging) dragTarget else sliderValue,
                     label = com.example.i18n.AppLocale.t("阅读进度"),
-                    tint = MintPrimary,
+                    tint = PanelAccent,
                     onValueChange = {
                         dragging = true
                         dragTarget = it
@@ -719,7 +719,7 @@ private fun ComicBottomBar(
                          }
                     } else {
                         Text(if (autoRead) tr("自动阅读中") else "${config.mode.label} · ${config.direction.label}",
-                            color = if (autoRead) MintPrimary else TextSecondary,
+                            color = if (autoRead) PanelAccent else TextSecondary,
                             fontSize = DesignTokens.TypeCaption, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
                     }
@@ -742,7 +742,7 @@ private fun ComicBottomBar(
                     ChromeIconButton(
                         if (autoRead) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         if (autoRead) readerStringResource(R.string.reader_auto_pause) else readerStringResource(R.string.reader_auto_start),
-                        tint = if (autoRead) MintPrimary else TextPrimary, onClick = onAutoReadToggle
+                        tint = if (autoRead) PanelAccent else TextPrimary, onClick = onAutoReadToggle
                     )
                     QuickReadingMode(config, onConfigChange)
                     ComicSettingsButton(store, onOpenPanel, onConfigChange)
@@ -760,7 +760,7 @@ private fun PairControls(
     Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         PairButton("−1", earlier)
         if (onCover != null) ChromeIconButton(Icons.Filled.AutoStories, tr("首页单独显示"),
-            tint = if (cover) MintPrimary else TextSecondary, onClick = onCover)
+            tint = if (cover) PanelAccent else TextSecondary, onClick = onCover)
         else Text(tr("错页微调"), color = TextSecondary, fontSize = DesignTokens.TypeCaption,
             modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
         PairButton("+1", later)
@@ -860,7 +860,7 @@ private fun ComicSettingsButton(
             favorites.forEach { p ->
                 PullOutDropdownMenuItem(
                     text = { Text(p.name, color = TextPrimary) },
-                    leadingIcon = { Text(p.emoji, color = MintPrimary, fontSize = DesignTokens.TypeCaption) },
+                    leadingIcon = { Text(p.emoji, color = PanelAccent, fontSize = DesignTokens.TypeCaption) },
                     onClick = com.example.ui.components.paperDismiss { onConfigChange(p.config) },
                 )
             }
@@ -874,7 +874,7 @@ private fun ChapterNavButton(text: String, enabled: Boolean, modifier: Modifier 
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(DesignTokens.RadiusSm),
+        shape = PaperCrystal.Small,
         colors = ButtonDefaults.textButtonColors(
             containerColor = PanelChipBg,
             contentColor = TextPrimary,
@@ -925,8 +925,7 @@ internal fun SegmentRow(
         FlowRow(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(DesignTokens.RadiusSm))
-                .background(PanelChipBg)
+                .background(PanelChipBg, PaperCrystal.Panel)
                 .selectableGroup()
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -937,12 +936,11 @@ internal fun SegmentRow(
                 val animatedTint by animateColorAsState(if (active) panelSelectedBg() else Color.Transparent, label = "comicOptionTint")
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(animatedTint)
+                        .background(animatedTint, PaperCrystal.Small)
                         .border(
                             0.5.dp,
                             if (active) panelSelectedStroke() else Color.Transparent,
-                            RoundedCornerShape(9.dp)
+                            PaperCrystal.Small
                         )
                         .selectable(active, role = Role.RadioButton) { onSelect(id) }
                         .heightIn(min = 44.dp)
@@ -951,7 +949,7 @@ internal fun SegmentRow(
                 ) {
                     Text(
                         label,
-                        color = if (active) MintPrimary else ReadingPalette.OnGlassMuted,
+                        color = if (active) PanelAccent else ReadingPalette.OnGlassMuted,
                         fontSize = DesignTokens.TypeCaption,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         softWrap = true
@@ -978,7 +976,7 @@ internal fun SliderRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = TextSecondary, fontSize = DesignTokens.TypeCaption, modifier = Modifier.weight(1f))
             Spacer(Modifier.weight(1f))
-            Text(format(value), color = MintPrimary, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium)
+            Text(format(value), color = PanelAccent, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium)
         }
         PanelSlider(
             value = value,
@@ -1047,7 +1045,7 @@ internal fun ComicSheetContainer(
         else maxWidth - (gap.right - screenOrigin.x).toDp()
     }?.minus(DesignTokens.SpaceLg * 2) }
     val wide = edge == SheetEdge.Start || edge == SheetEdge.End
-    val sheetShape = RoundedCornerShape(DesignTokens.RadiusOverlay)
+    val sheetShape = PaperCrystal.Floating
     Column(
         Modifier
             // adaptiveSheetWidth = widthIn 必须在 fillMaxWidth 之前：先钳制最大宽度再填充——

@@ -81,7 +81,7 @@ internal fun Modifier.pixivSpringPress(
     val reduce = rememberWenkuAccessibility().reduceMotion
     val scale by animateFloatAsState(
         targetValue = if (enabled && pressed && !reduce) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 620f),
         label = "pixivPressScale",
     )
     graphicsLayer {
@@ -172,8 +172,8 @@ internal fun PixivHeartBurstButton(
     )
     val bg by animateColorAsState(
         targetValue = when {
-            darkBackdrop && bookmarked -> Color(0xD8291B24)
-            darkBackdrop -> Color(0xB81E1C22)
+            darkBackdrop && bookmarked -> Color(0xD8261B1F)
+            darkBackdrop -> Color(0xB81D1B19)
             bookmarked -> PixivHeartRose.copy(alpha = 0.14f)
             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
         },
@@ -203,7 +203,7 @@ internal fun PixivHeartBurstButton(
                             )
                             heartScale.animateTo(
                                 targetValue = 1f,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f),
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
                             )
                         }
                         if (willBookmark) {
@@ -365,7 +365,7 @@ internal fun PixivSheetActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .pixivSpringPress(interaction, enabled = enabled, pressedScale = 0.98f)
-            .clip(PaperCrystal.Panel)
+            .clip(PaperCrystal.Control)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

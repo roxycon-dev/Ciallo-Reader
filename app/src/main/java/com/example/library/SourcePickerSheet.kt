@@ -105,13 +105,13 @@ internal fun SourcePickerSheet(
                     item(key = "aggregate_heading") { SourceSectionLabel(tr("聚合搜索"), 1) }
                     item(key = "aggregate:comic") {
                         LibrarySourceOption(
-                            tr("聚合漫画（全部）"), tr("同时搜索所有已启用的漫画源"),
+                            tr("聚合漫画"), "",
                             picked == "aggregate:comic", 1, symbol = WenkuSymbol.Image,
                         ) { pick("aggregate:comic") { onSelectAggregate("comic") } }
                     }
                     item(key = "aggregate:novel") {
                         LibrarySourceOption(
-                            tr("聚合小说（全部）"), tr("同时搜索所有已启用的小说源（网文/电子书）"),
+                            tr("聚合小说"), "",
                             picked == "aggregate:novel", 2, symbol = WenkuSymbol.Book,
                         ) { pick("aggregate:novel") { onSelectAggregate("novel") } }
                     }
@@ -198,9 +198,9 @@ internal fun LibrarySourceOption(
         Modifier.fillMaxWidth().wenkuReveal(order)
             .padding(horizontal = 12.dp, vertical = 2.dp)
             .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .clip(PaperCrystal.Small).background(fill)
+            .background(fill, PaperCrystal.Small)
             .pullOutSelectable(selected, interaction, null, role = Role.RadioButton, onClick = onClick)
-            .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 9.dp),
+            .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -214,16 +214,18 @@ internal fun LibrarySourceOption(
         }
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold)
-            Text(subtitle, fontSize = if (sourceId == null) 12.sp else 11.sp,
-                fontFamily = if (sourceId == null) null else FontFamily.Monospace,
-                color = colors.onSurfaceVariant,
-                maxLines = if (sourceId == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, fontSize = if (sourceId == null) 12.sp else 11.sp,
+                    fontFamily = if (sourceId == null) null else FontFamily.Monospace,
+                    color = colors.onSurfaceVariant,
+                    maxLines = if (sourceId == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = selected,
                 enter = if (reduce) EnterTransition.None else fadeIn(tween(100)) + scaleIn(
-                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 510f), initialScale = .65f),
+                    spring(dampingRatio = 0.74f, stiffness = 540f), initialScale = .68f),
                 exit = if (reduce) ExitTransition.None else fadeOut(tween(160)) + scaleOut(tween(160), targetScale = .52f),
             ) {
                 CompletionGlyph(colors.primary, Modifier.size(21.dp).testTag("library_source_check"))

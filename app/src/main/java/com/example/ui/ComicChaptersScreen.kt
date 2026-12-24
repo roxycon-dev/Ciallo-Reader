@@ -63,6 +63,7 @@ import com.example.ui.components.CatalogAnchor
 import com.example.ui.components.LocalCatalogFlights
 import com.example.ui.components.catalogCoverMotion
 import coil.compose.AsyncImage
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -109,6 +110,7 @@ import com.example.ui.components.AppIconButton
 import com.example.library.DownloadGlyph
 import com.example.library.DownloadOrderSwitch
 import com.example.ui.components.paperDismiss
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.favorite.BookmarkRibbon
 import com.example.ui.favorite.FavoriteHeartIcon
@@ -137,8 +139,8 @@ import kotlin.math.abs
 /** 神回金色（仅神回卡片使用）。 */
 private val GodGold = Color(0xFFE8C56A)
 private val GodGoldStroke = Color(0xFFE8C56A).copy(alpha = 0.55f)
-/** 神回暗层基色 rgba(14,18,30,…) */
-private val GodScrimBase = Color(0xFF0E121E)
+/** 神回暗层基色（温润暗炭色，与宣纸深色体系协调） */
+private val GodScrimBase = Color(0xFF161412)
 
 /** 列表头部的固定 item 数：hero + 信息行 + 工具行（滚动下标补偿用）。 */
 private const val LIST_HEADER_ITEMS = 3
@@ -369,8 +371,6 @@ fun ComicChaptersScreen(
     if (confirmAll && chapterDownloads && book != null) {
         WenkuActionSheet(tr("整本下载到书架"), onDismiss = { confirmAll = false }) {
             Text(book.title, style = MaterialTheme.typography.titleMedium)
-            Text(tr("仅下载缺少的章节，跳过已下载、下载中、已暂停和站外章节。"),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val count = selectableChapters.size
             val size = String.format(java.util.Locale.US, "%.1f", count * estimatedChapterSizeMb)
             WenkuTextButton(
@@ -385,49 +385,58 @@ fun ComicChaptersScreen(
     @Composable fun readingActions() {
         val cont = continueTargetChapter()
         val siteChapter = cont?.first?.takeIf { it.external && it.externalUrl != null && onOpenExternalChapter != null }
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .then(if (split) Modifier else Modifier.navigationBarsPadding())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f),
+            )
+            Row(
                 modifier = Modifier
-                    .size(width = 48.dp, height = 48.dp)
-                    .longPressDetector(onLongPress = onFavoriteLongPress),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .then(if (split) Modifier else Modifier.navigationBarsPadding())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                FavoriteHeartIcon(
-                    favorite = favorite,
-                    enabled = favoriteEnabled,
-                    onToggle = onToggleFavorite,
+                Box(
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 48.dp)
+                        .longPressDetector(onLongPress = onFavoriteLongPress),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FavoriteHeartIcon(
+                        favorite = favorite,
+                        enabled = favoriteEnabled,
+                        onToggle = onToggleFavorite,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                WenkuPillButton(
+                    text = buildString {
+                        append(when { siteChapter != null -> tr("在源站阅读"); progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
+                        append(" · ")
+                        if (cont != null) {
+                            append(if (textMode) cont.first.title else com.example.source.ComicChapterTitle.label(cont.first.title))
+                            if (siteChapter == null && !textMode) {
+                                append(" · P")
+                                append(cont.second + 1)
+                            }
+                        } else {
+                            append(ordered.firstOrNull()?.chapter?.title?.let(com.example.source.ComicChapterTitle::label) ?: "开始阅读")
+                        }
+                    },
+                    onClick = {
+                        if (siteChapter != null) onOpenExternalChapter?.invoke(siteChapter)
+                        else if (cont != null && !cont.first.external) onReadChapterAt(cont.first, cont.second)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    primary = true,
+                    enabled = siteChapter != null || (cont != null && !cont.first.external),
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            WenkuPillButton(
-                text = buildString {
-                    append(when { siteChapter != null -> tr("在源站阅读"); progress == null -> tr("开始阅读"); else -> tr("继续阅读") })
-                    append(" · ")
-                    if (cont != null) {
-                        append(if (textMode) cont.first.title else com.example.source.ComicChapterTitle.label(cont.first.title))
-                        if (siteChapter == null && !textMode) {
-                            append(" · P")
-                            append(cont.second + 1)
-                        }
-                    } else {
-                        append(ordered.firstOrNull()?.chapter?.title?.let(com.example.source.ComicChapterTitle::label) ?: "开始阅读")
-                    }
-                },
-                onClick = {
-                    if (siteChapter != null) onOpenExternalChapter?.invoke(siteChapter)
-                    else if (cont != null && !cont.first.external) onReadChapterAt(cont.first, cont.second)
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                primary = true,
-                enabled = siteChapter != null || (cont != null && !cont.first.external),
-            )
         }
     }
 
@@ -508,15 +517,21 @@ fun ComicChaptersScreen(
             if (downloadStatus != null) {
                 WenkuTextButton(downloadStatus, onOpenDownloads, compact = true, wenkuSymbol = WenkuSymbol.Download)
             }
-            if (ordered.size > 1 && (toolsOpen || query.isNotEmpty() || filter != 0)) {
-                com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
-                    Modifier.fillMaxWidth())
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOfNotNull(tr("全部"), tr("未读"), tr("书签"), if (chapterDownloads) tr("未下载") else null).forEachIndexed { i, label ->
-                        WenkuTextButton(label, { filter = i }, compact = true, selected = filter == i)
+            AnimatedVisibility(
+                visible = ordered.size > 1 && (toolsOpen || query.isNotEmpty() || filter != 0),
+                enter = if (reduceMotion) EnterTransition.None else expandVertically(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) + fadeIn(tween(180)),
+                exit = if (reduceMotion) ExitTransition.None else shrinkVertically(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) + fadeOut(tween(130)),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.ui.wenku.WenkuSearchField(query, { query = it }, tr("搜索章名、卷名或序号"),
+                        Modifier.fillMaxWidth())
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOfNotNull(tr("全部"), tr("未读"), tr("书签"), if (chapterDownloads) tr("未下载") else null).forEachIndexed { i, label ->
+                            WenkuTextButton(label, { filter = i }, compact = true, selected = filter == i)
+                        }
                     }
+                    if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
                 }
-                if (displayChapters.isEmpty()) Text(tr("没有符合条件的章节"), style = MaterialTheme.typography.bodySmall)
             }
             if (toolsOpen && book != null && ordered.size > 1 && chapterDownloads) {
                 DownloadOrderSwitch(book.sourceId, book.id, novel = textMode)
@@ -951,12 +966,13 @@ private fun ChapterCardSpec(
 ) {
     val isCurrent = visual == com.example.ui.favorite.ChapterVisual.READING
     val isRead = visual == com.example.ui.favorite.ChapterVisual.READ
-    val shape = RoundedCornerShape(14.dp)
+    val shape = PaperCrystal.Panel
     val onSurface = MaterialTheme.colorScheme.onBackground
     val textPrimary = onSurface
     val textSecondary = onSurface.copy(alpha = if (isCurrent) 0.75f else 0.55f)
     val textMuted = MaterialTheme.colorScheme.onSurfaceVariant
     val cardBg = MaterialTheme.colorScheme.surface
+    val cardBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
 
     val emphasized = isCurrent && !selecting
     val isSelected = selecting && checked
@@ -979,27 +995,26 @@ private fun ChapterCardSpec(
             .fillMaxWidth()
             .zIndex(if (dragActive) 1f else 0f)
             .graphicsLayer { translationX = drag.value }
-            .clip(shape)
-            .background(cardBg)
+            .background(cardBg, shape)
             .then(
                 if (emphasized || isSelected) {
-                    Modifier.background(MintPrimary.copy(alpha = 0.08f))
+                    Modifier.background(MintPrimary.copy(alpha = 0.08f), shape)
                 } else {
                     Modifier
                 }
             )
             .then(
                 if (highlightAlpha > 0.01f) {
-                    Modifier.background(MintPrimary.copy(alpha = 0.10f * highlightAlpha))
+                    Modifier.background(MintPrimary.copy(alpha = 0.10f * highlightAlpha), shape)
                 } else {
                     Modifier
                 }
             )
             .then(
                 if (emphasized || isSelected || highlightAlpha > 0.01f) {
-                    Modifier.border(1.dp, MintPrimary.copy(alpha = if (emphasized || isSelected) 1f else highlightAlpha), shape)
+                    Modifier.border(1.dp, MintPrimary.copy(alpha = if (emphasized || isSelected) 0.75f else highlightAlpha), shape)
                 } else {
-                    Modifier.border(0.5.dp, SolidColor(onSurface.copy(alpha = 0.18f)), shape)
+                    Modifier.border(0.5.dp, SolidColor(cardBorder), shape)
                 }
             )
             .semantics {
@@ -1186,7 +1201,7 @@ private fun ChapterCardSpec(
         val showUserRibbon = if (dragArmed) !bookmarked else bookmarked
         val markProgress by animateFloatAsState(
             targetValue = if (showUserRibbon) 1f else 0f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
             label = "spec_ribbon",
         )
         if (markProgress > 0.01f) {
@@ -1237,7 +1252,7 @@ private fun GodCardSpec(
     modifier: Modifier = Modifier,
     canSelect: Boolean = true,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = PaperCrystal.Panel
     val view = LocalView.current
     val isSelected = selecting && checked
 
@@ -1282,7 +1297,7 @@ private fun GodCardSpec(
     ) {
         Box(
             Modifier.matchParentSize().background(
-                Brush.horizontalGradient(listOf(Color(0xFF242833), Color(0xFF3A3140))),
+                Brush.horizontalGradient(listOf(Color(0xFF282520), Color(0xFF3A3127))),
             ),
         )
         if (!god.coverPath.isNullOrBlank()) {
@@ -1472,16 +1487,17 @@ private fun ComicHeroHeader(
                             color = colors.ink,
                         )
                         val hasAuthor = book.author.isKnownComicAuthor()
-                        Text(
-                            text = if (hasAuthor) book.author else tr("源站未提供作者"),
-                            modifier = Modifier.wenkuReveal(1, axis = WenkuRevealAxis.Horizontal).then(
-                                if (hasAuthor) Modifier.comicSearchActions("作者名", book.author, onTextClick) else Modifier,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary,
-                        )
+                        if (hasAuthor) {
+                            Text(
+                                text = book.author,
+                                modifier = Modifier.wenkuReveal(1, axis = WenkuRevealAxis.Horizontal)
+                                    .comicSearchActions("作者名", book.author, onTextClick),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
                         if (!textMode) PixivAuthorFollowRow(book)
-                        Surface(shape = RoundedCornerShape(50), color = colors.raised) {
+                        Surface(shape = PaperCrystal.Pill, color = colors.raised) {
                             Text(
                                 text = if (textMode) tr("小说") else tr("漫画"),
                                 style = MaterialTheme.typography.labelSmall,
@@ -1543,21 +1559,21 @@ private fun ComicHeroHeader(
         val desc = book.description?.takeIf { it.isNotBlank() } ?: book.novelInfo?.synopsis?.takeIf(String::isNotBlank)
         if (desc != null) {
             WenkuSectionHeader("01", "SYNOPSIS", tr("简介"), Modifier.wenkuPagePart(2))
-            SelectionContainer { Text(
-                text = desc,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
-                overflow = TextOverflow.Ellipsis,
-            ) }
+            Column(Modifier.animateContentSize(com.example.ui.feedback.AppMotion.settle())) {
+                SelectionContainer { Text(
+                    text = desc,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                ) }
+            }
             if (desc.length > 60) {
                 WenkuTextButton(if (descriptionExpanded) tr("收起") else tr("展开"),
                     onClick = { descriptionExpanded = !descriptionExpanded }, compact = true,
                     wenkuSymbol = if (descriptionExpanded) WenkuSymbol.Up else WenkuSymbol.Down)
             }
-        } else {
-            Text(tr("源站暂未提供简介"), modifier = Modifier.padding(top = 12.dp),
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

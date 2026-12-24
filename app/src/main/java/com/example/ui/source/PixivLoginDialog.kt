@@ -1,14 +1,17 @@
 package com.example.ui.source
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,8 +30,10 @@ import com.example.source.LoginCredential
 import com.example.source.SourceResult
 import com.example.source.impl.PixivAuth
 import com.example.ui.components.AppToast
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.SegmentedPillSelector
 import com.example.ui.components.paperDismiss
+import com.example.ui.feedback.AppMotion
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuTextButton
@@ -68,77 +73,83 @@ fun PixivLoginDialog(
             onSelect = { if (!loading) { mode = it; error = null } },
             fontSp = 14f,
         )
-        if (mode == 0) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    tr("通过 Pixiv 官方登录页完成授权，可正常处理邮箱验证和人机验证，应用不会接触你的密码。"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                WenkuTextButton(
-                    tr("打开 Pixiv 登录页（自动完成授权）"),
-                    onClick = { error = null; webLogin = true },
-                    Modifier.fillMaxWidth(),
-                    selected = true,
-                    enabled = !loading,
-                    wenkuSymbol = WenkuSymbol.Shield,
-                )
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        AnimatedContent(
+            targetState = mode,
+            modifier = Modifier.fillMaxWidth().animateContentSize(AppMotion.settle()),
+            transitionSpec = { fadeIn(AppMotion.icon()).togetherWith(fadeOut(AppMotion.icon())) },
+            label = "pixivLoginMode",
+        ) { currentMode ->
+            if (currentMode == 0) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        tr("在 Pixiv 官方页面授权，应用不接触密码。"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    WenkuTextButton(
+                        tr("打开 Pixiv 登录页"),
+                        onClick = { error = null; webLogin = true },
+                        Modifier.fillMaxWidth(),
+                        selected = true,
+                        enabled = !loading,
+                        wenkuSymbol = WenkuSymbol.Shield,
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-            }
-        } else {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = token,
-                    onValueChange = { token = it; error = null },
-                    label = { Text(tr("Refresh Token / Access Token")) },
-                    placeholder = { Text("refresh_token=… 或 Bearer eyJ…") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
-                    enabled = !loading,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                Text(
-                    tr("优先粘贴 refresh_token（可自动续期）；仅粘贴 access_token 时约 1 小时后需要重新登录。"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                WenkuTextButton(
-                    if (loading) tr("登录中") else tr("确认登录"),
-                    onClick = {
-                        if (loading || token.isBlank()) return@WenkuTextButton
-                        loading = true
-                        error = null
-                        scope.launch {
-                            try {
-                                when (val result = source.login(LoginCredential(cookie = token.trim()))) {
-                                    is SourceResult.Success -> {
-                                        loading = false
-                                        AppToast.makeText(context, tr("登录成功"), Toast.LENGTH_SHORT).show()
-                                        closeAfterSuccess()
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PaperTextField(
+                        value = token,
+                        onValueChange = { token = it; error = null },
+                        label = { Text(tr("Refresh Token / Access Token")) },
+                        placeholder = { Text("refresh_token=… 或 Bearer eyJ…") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+                        enabled = !loading,
+                    )
+                    Text(
+                        tr("建议粘贴 refresh_token（自动续期）；access_token 约 1 小时过期。"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    WenkuTextButton(
+                        if (loading) tr("登录中") else tr("确认登录"),
+                        onClick = {
+                            if (loading || token.isBlank()) return@WenkuTextButton
+                            loading = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    when (val result = source.login(LoginCredential(cookie = token.trim()))) {
+                                        is SourceResult.Success -> {
+                                            loading = false
+                                            AppToast.makeText(context, tr("登录成功"), Toast.LENGTH_SHORT).show()
+                                            closeAfterSuccess()
+                                        }
+                                        is SourceResult.Error -> {
+                                            loading = false
+                                            error = result.exception.message ?: tr("登录失败")
+                                        }
                                     }
-                                    is SourceResult.Error -> {
-                                        loading = false
-                                        error = result.exception.message ?: tr("登录失败")
-                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    loading = false
+                                    error = e.message ?: tr("登录失败")
                                 }
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                loading = false
-                                error = e.message ?: tr("登录失败")
                             }
-                        }
-                    },
-                    Modifier.fillMaxWidth(),
-                    selected = true,
-                    enabled = !loading && token.isNotBlank(),
-                    wenkuSymbol = WenkuSymbol.Check,
-                )
+                        },
+                        Modifier.fillMaxWidth(),
+                        selected = true,
+                        enabled = !loading && token.isNotBlank(),
+                        wenkuSymbol = WenkuSymbol.Check,
+                    )
+                }
             }
         }
         WenkuTextButton(tr("取消"), onDismiss, Modifier.fillMaxWidth(), enabled = !loading, compact = true)

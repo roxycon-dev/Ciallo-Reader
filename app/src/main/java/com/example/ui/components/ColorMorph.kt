@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.onColor
 
 /**
  * Color State Morph：原样复刻 AnimationExample4 的 FAB 形变——
@@ -106,7 +107,7 @@ fun ColorStateMorph(
       ) {
         Text(
           text = label,
-          color = Color.White,
+          color = color.onColor(),
           fontSize = 32.sp,
           fontWeight = FontWeight.Bold,
         )
@@ -128,8 +129,8 @@ fun ColorMorphSwatch(
     modifier: Modifier = Modifier,
     size: androidx.compose.ui.unit.Dp = 44.dp
 ) {
-  val springStiffness = Spring.StiffnessMediumLow
-  val springDamping = Spring.DampingRatioMediumBouncy
+  val springStiffness = 420f
+  val springDamping = 0.76f
 
   val collapsedSize = size
   val expandedSize = size + 14.dp
@@ -183,7 +184,7 @@ fun ColorMorphSwatch(
     Icon(
       imageVector = Icons.Filled.Check,
       contentDescription = null,
-      tint = Color.White,
+      tint = morphColor.onColor(),
       modifier = Modifier
         .size(20.dp)
         .alpha(checkAlpha),

@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +111,6 @@ internal fun PixivRankingBar(date: String?, onDate: (String?) -> Unit, modifier:
                 Modifier
                     .weight(1f)
                     .pixivSpringPress(centerInteraction, pressedScale = 0.96f)
-                    .clip(PaperCrystal.Pill)
                     .clickable(centerInteraction, null, role = Role.Button) { showCalendar = true }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -145,12 +147,11 @@ internal fun PixivRankingBar(date: String?, onDate: (String?) -> Unit, modifier:
                     tr("最新"),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.onPrimaryContainer,
+                    color = colors.primary,
                     modifier = Modifier
                         .pixivSpringPress(latestInteraction, pressedScale = 0.94f)
-                        .clip(PaperCrystal.Pill)
-                        .background(colors.primaryContainer)
-                        .crystalRim(PaperCrystal.Pill, strength = 0.6f)
+                        .background(colors.primary.copy(alpha = 0.13f), PaperCrystal.Pill)
+                        .border(0.5.dp, colors.primary.copy(alpha = 0.28f), PaperCrystal.Pill)
                         .clickable(latestInteraction, null, role = Role.Button) { onDate(null) }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
@@ -171,7 +172,11 @@ internal fun PixivRankingBar(date: String?, onDate: (String?) -> Unit, modifier:
         )
         PullOutBottomSheet(onDismissRequest = { showCalendar = false }, shape = PaperCrystal.Sheet) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 14.dp)) {
-                DatePicker(state = picker, showModeToggle = false)
+                DatePicker(
+                    state = picker,
+                    showModeToggle = false,
+                    colors = DatePickerDefaults.colors(containerColor = Color.Transparent),
+                )
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
