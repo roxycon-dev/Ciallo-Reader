@@ -77,17 +77,19 @@ class SourceCatalogSyncCardTest {
         }
         compose.onNodeWithText("无网络连接").assertIsDisplayed()
         compose.onNodeWithText("保留本地规则与自定义书源。").assertIsDisplayed()
-        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录版本 7", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("旧目录版本 7", substring = true)
         compose.onNodeWithText("重试同步").assertIsDisplayed()
         compose.onNodeWithTag("source_catalog_sync_now").assertIsEnabled().performClick()
         compose.runOnIdle {
             assertEquals(2, invocations)
-            state = state.copy(phase = SourceCatalogSyncPhase.Updated, revision = 8, failure = null, appliedRuleCount = 2)
+            state = state.copy(phase = SourceCatalogSyncPhase.Updated, revision = 8, failure = null, appliedRuleCount = 2, displayVersion = "2026.12.24.01",
+                runtimeRevision = 7, runtimeDisplayVersion = "2026.12.24.02")
         }
         compose.onNodeWithTag("source_catalog_sync_status").assertTextContains("官方目录已同步")
-        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录版本 8", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录版本 2026.12.24.01", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("原生规则版本 2026.12.24.02", substring = true)
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录收录 3 个书源", substring = true)
-        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("已应用 2 个规则", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("2 个书源使用仓库配置", substring = true)
     }
 
     @Test fun englishAtLargeFontHasSingleAccessibleSwitchAndManualSyncDoesNotDependOnIt() {
@@ -108,7 +110,10 @@ class SourceCatalogSyncCardTest {
                                 writes++
                                 checked = it
                             })
-                            SourceCatalogSyncCard(SourceCatalogSyncUiState(phase = SourceCatalogSyncPhase.UpToDate), {
+                            SourceCatalogSyncCard(SourceCatalogSyncUiState(
+                                phase = SourceCatalogSyncPhase.UpToDate,
+                                revision = 21, displayVersion = "2026.12.24.01", runtimeRevision = 7,
+                            ), {
                                 manualInvocations++
                             })
                         }
@@ -122,6 +127,8 @@ class SourceCatalogSyncCardTest {
         compose.onNodeWithTag("source_catalog_auto_sync").assertIsOff()
         compose.onNodeWithText("Automatic sync is off. You can still sync in Manage sources.").assertIsDisplayed()
         compose.onNodeWithText("Catalog is up to date").assertIsDisplayed()
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("Catalog version 2026.12.24.01", substring = true)
+        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("Legacy native rules version 7", substring = true)
         compose.onNodeWithTag("source_catalog_sync_now").performClick()
         compose.runOnIdle {
             assertEquals(1, writes)

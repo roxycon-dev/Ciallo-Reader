@@ -25,6 +25,7 @@ internal object SourceCatalogRuntime {
 
     private fun create(context: Context): SourceCatalogSyncController {
         val settings = context.getSharedPreferences("official_source_catalog_sync", Context.MODE_PRIVATE)
+        val runtimeFetcher = GitHubSourceCatalogFetcher(runtime = true)
         val backend = ManagedRuntimeCatalogBackend(
             // Keep the last v1 cache available on first startup without hitting the old network channel.
             store = SourceCatalogStore(
@@ -34,7 +35,11 @@ internal object SourceCatalogRuntime {
                     older.pausedSourceIds.containsAll(candidate.pausedSourceIds) },
                 preservesIdentities = { previous, candidate -> candidate.preservesIdsFrom(previous) },
             ),
-            fetcher = GitHubSourceCatalogFetcher(runtime = true),
+            fetcher = runtimeFetcher,
+            versionMetadata = RuntimeCatalogVersionMetadata(
+                AndroidSourceCatalogStorage(File(context.noBackupFilesDir, "official-source-catalog-runtime-v5-version.json")),
+                SourceCatalogFetcher(runtimeFetcher::fetchRuntimeVersion),
+            ),
             legacyStore = SourceCatalogStore(
                 AndroidSourceCatalogStorage(File(context.noBackupFilesDir, "official-source-catalog-public.json")),
                 SourceCatalogVerifier(decodeSources = ManagedSourceCatalogDecoder::decode),
@@ -65,6 +70,7 @@ internal class ManagedRuntimeCatalogBackend(
     private val store: SourceCatalogStore<ManagedSourceCatalog>,
     private val fetcher: SourceCatalogFetcher,
     private val legacyStore: SourceCatalogStore<ManagedSourceCatalog>? = null,
+    private val versionMetadata: RuntimeCatalogVersionMetadata? = null,
     private val publish: suspend (ManagedSourceCatalog) -> Unit = { ManagedSourceCatalogRegistry.install(it) },
 ) : SourceCatalogSyncBackend {
     private val operations = Mutex()
@@ -74,7 +80,8 @@ internal class ManagedRuntimeCatalogBackend(
         withContext(Dispatchers.IO) {
             fun readCache(candidate: SourceCatalogStore<ManagedSourceCatalog>?): VerifiedSourceCatalog<ManagedSourceCatalog>? =
                 try { candidate?.current() } catch (_: IOException) { null }
-            (readCache(store) ?: readCache(legacyStore))?.let { activate(it) }
+            readCache(store)?.let { activate(it, versionChannel = true) }
+                ?: readCache(legacyStore)?.let { activate(it, versionChannel = false) }
         }
     }
 
@@ -95,19 +102,29 @@ internal class ManagedRuntimeCatalogBackend(
             } catch (_: IOException) {
                 throw SourceCatalogSyncException(SourceCatalogSyncFailure.Storage)
             }
-            SourceCatalogRefresh(activate(installed.catalog), installed.changed)
+            SourceCatalogRefresh(activate(installed.catalog, versionChannel = true, fetchVersion = true), installed.changed)
         }
     }
 
-    private suspend fun activate(catalog: VerifiedSourceCatalog<ManagedSourceCatalog>): SourceCatalogStatus {
+    private suspend fun activate(
+        catalog: VerifiedSourceCatalog<ManagedSourceCatalog>,
+        versionChannel: Boolean,
+        fetchVersion: Boolean = false,
+    ): SourceCatalogStatus {
         val managed = catalog.sources
         if (activatedDigest != catalog.payloadSha256Hex) {
             publish(managed)
             activatedDigest = catalog.payloadSha256Hex
         }
+        // Activate verified rules before any optional network operation. Cache restoration is
+        // network-free, and the old v1 channel never consumes v5 metadata.
+        val displayVersion = if (!versionChannel) null
+            else if (fetchVersion) versionMetadata?.refresh(catalog)
+            else versionMetadata?.cached(catalog)
         return SourceCatalogStatus(
             catalog.revision, managed.sources.size, managed.appliedRuleCount,
             managed.publicSources.count { it.id !in managed.pausedSourceIds },
+            displayVersion = displayVersion,
         )
     }
 }

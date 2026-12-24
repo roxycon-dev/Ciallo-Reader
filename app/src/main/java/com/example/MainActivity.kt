@@ -2166,8 +2166,13 @@ class MainActivity : ComponentActivity() {
                         }
 
                         paperComposable("source_management", navController, revealContent = true) {
+                            val runtimeState = sourceCatalogSync.state.collectAsStateWithLifecycle().value
+                            val unifiedState = unifiedRepoSync.state.collectAsStateWithLifecycle().value
                             com.example.ui.source.SourceManagementScreen(
-                                sourceCatalogSyncState = unifiedRepoSync.state.collectAsStateWithLifecycle().value,
+                                sourceCatalogSyncState = unifiedState.copy(
+                                    runtimeRevision = runtimeState.revision,
+                                    runtimeDisplayVersion = runtimeState.displayVersion,
+                                ),
                                 onSourceCatalogSyncNow = {
                                     sourceCatalogSync.syncNow()
                                     unifiedRepoSync.syncNow()

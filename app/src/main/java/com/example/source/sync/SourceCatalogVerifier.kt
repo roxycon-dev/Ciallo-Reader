@@ -115,6 +115,21 @@ internal fun decodeUtf8(bytes: ByteArray): String = try {
     reject(SourceCatalogRejectReason.MALFORMED)
 }
 
+/** Strict v5 sidecar: only a matching verified installed catalog may contribute its label. */
+internal fun verifiedRuntimeDisplayVersion(bytes: ByteArray, revision: Int, digest: String): String? {
+    if (bytes.size !in 1..SourceDisplayVersion.MAX_SIDECAR_BYTES) return null
+    return try {
+        val fields = StrictCatalogJson(decodeUtf8(bytes)).parseObject()
+        if (fields.keys != setOf("schema", "revision", "displayVersion", "sha256") ||
+            fields["schema"]?.string != "ciallo-source-version/v1" ||
+            fields["revision"]?.integerOrNull() != revision ||
+            !Regex("[0-9a-f]{64}").matches(digest) || fields["sha256"]?.string != digest
+        ) null else SourceDisplayVersion.parse(fields["displayVersion"]?.string)
+    } catch (_: SourceCatalogRejected) {
+        null
+    }
+}
+
 private enum class JsonKind { STRING, NUMBER, OBJECT, ARRAY, BOOLEAN, NULL }
 
 private data class JsonSpan(

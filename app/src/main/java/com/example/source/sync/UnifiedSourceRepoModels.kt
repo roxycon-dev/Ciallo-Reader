@@ -45,6 +45,7 @@ internal data class UnifiedSourceRepoManifest(
     val generatedAt: String?,
     val sources: List<UnifiedSourceEntry>,
     val directRoutes: UnifiedDirectRoutesRef? = null,
+    val displayVersion: String? = null,
 )
 
 internal data class UnifiedRepoSnapshot(
@@ -55,6 +56,7 @@ internal data class UnifiedRepoSnapshot(
     val wholeBookNovelIds: Set<String>,
     val totalEntries: Int,
     val directRoutes: DirectRouteTable? = null,
+    val displayVersion: String? = null,
 )
 
 internal object UnifiedSourceRepoCodec {
@@ -171,6 +173,7 @@ internal object UnifiedSourceRepoCodec {
             generatedAt = root.optString("generatedAt").ifBlank { null },
             sources = entries,
             directRoutes = directRoutes,
+            displayVersion = SourceDisplayVersion.parse(root.opt("displayVersion") as? String),
         )
     }
 

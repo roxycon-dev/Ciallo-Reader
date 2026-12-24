@@ -36,23 +36,45 @@ class GitHubSourceCatalogFetcher internal constructor(
         .callTimeout(20, TimeUnit.SECONDS)
         .build(), urls)
 
-    override fun fetch(): ByteArray {
+    @Volatile private var lastSuccessfulUrl: String? = null
+
+    override fun fetch(): ByteArray = fetchFrom(urls, SourceCatalogLimits.PAYLOAD, rememberUrl = true)
+
+    /** Only use the already successful, fixed v5 catalog mirror. A short metadata-only request
+     * is best effort; it never changes the validated rule catalog or its network fallback. */
+    internal fun fetchRuntimeVersion(): ByteArray {
+        val catalogUrl = lastSuccessfulUrl?.takeIf { it in RUNTIME_CATALOG_MIRROR_URLS }
+            ?: reject(SourceCatalogRejectReason.NETWORK)
+        val versionUrl = catalogUrl.removeSuffix("catalog.json") + "version.json"
+        return fetchFrom(listOf(versionUrl), SourceDisplayVersion.MAX_SIDECAR_BYTES, timeoutSeconds = 3L)
+    }
+
+    private fun fetchFrom(
+        candidates: List<String>,
+        maxBytes: Int,
+        rememberUrl: Boolean = false,
+        timeoutSeconds: Long? = null,
+    ): ByteArray {
         var lastError: SourceCatalogRejected? = null
-        for (url in urls) {
+        for (url in candidates) {
             val request = Request.Builder().url(url)
                 .header("Accept", "application/json, text/plain")
                 .header("Cache-Control", "no-cache")
                 .get().build()
             try {
-                return client.newCall(request).execute().use { response ->
+                return client.newCall(request).also { call ->
+                    timeoutSeconds?.let { call.timeout().timeout(it, TimeUnit.SECONDS) }
+                }.execute().use { response ->
                     if (response.code != 200) {
                         throw SourceCatalogRejected(SourceCatalogRejectReason.HTTP_STATUS, response.code)
                     }
                     val body = response.body ?: reject(SourceCatalogRejectReason.NETWORK)
-                    if (body.contentLength() > SourceCatalogLimits.PAYLOAD) {
+                    if (body.contentLength() > maxBytes) {
                         reject(SourceCatalogRejectReason.TOO_LARGE)
                     }
-                    body.byteStream().use { it.readCatalogBounded(SourceCatalogLimits.PAYLOAD) }
+                    val bytes = body.byteStream().use { it.readCatalogBounded(maxBytes) }
+                    if (rememberUrl) lastSuccessfulUrl = url
+                    bytes
                 }
             } catch (e: SourceCatalogRejected) {
                 if (e.reason == SourceCatalogRejectReason.TOO_LARGE) throw e
