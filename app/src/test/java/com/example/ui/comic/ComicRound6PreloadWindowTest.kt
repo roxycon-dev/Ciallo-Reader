@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -35,6 +36,25 @@ import java.io.File
 class ComicRound6PreloadWindowTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val ownedLoaders = mutableListOf<ComicPageLoader>()
+    private val fixtureFiles = mutableListOf<File>()
+
+    private fun testLoader() = ComicPageLoader(context).also { ownedLoaders += it }
+
+    @After
+    fun tearDown() = runBlocking {
+        // Cache publication can precede the last native work and a window shift
+        // removes canceled jobs from the preload map before they finish. Join the
+        // entire loader scope before Robolectric resets its Android native sandbox.
+        ownedLoaders.forEach { it.shutdown() }
+        withTimeout(15_000) {
+            ownedLoaders.forEach {
+                it.awaitShutdown()
+                it.clearProcessedCache()
+            }
+        }
+        fixtureFiles.forEach { it.delete() }
+    }
 
     private fun tone(enhance: ComicEnhanceMode = ComicEnhanceMode.OFF) =
         ComicImagePipeline.Toning(enhanceMode = enhance)
@@ -48,9 +68,14 @@ class ComicRound6PreloadWindowTest {
 
     private fun realJpeg(id: String, w: Int = 40, h: Int = 60): String {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        Canvas(bmp).drawColor(Color.WHITE)
-        val f = File.createTempFile("pwin_$id", ".jpg")
-        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        val f = File.createTempFile("pwin_$id", ".jpg").also { fixtureFiles += it }
+        try {
+            Canvas(bmp).drawColor(Color.WHITE)
+            f.outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+        } finally {
+            // This fixture bitmap is never handed to the loader or UI.
+            bmp.recycle()
+        }
         return f.absolutePath
     }
 
@@ -58,16 +83,16 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `估算-OFF档不加2x且解码上限生效`() {
-        assertEquals(1200L * 1600L * 4, ComicPageLoader(context).estimateProcessedBytes(1200, 1600, ComicEnhanceMode.OFF))
+        assertEquals(1200L * 1600L * 4, testLoader().estimateProcessedBytes(1200, 1600, ComicEnhanceMode.OFF))
         // 4000×3000 → 解码等比钳 2800 → 2800×2100
-        assertEquals(2800L * 2100L * 4, ComicPageLoader(context).estimateProcessedBytes(4000, 3000, ComicEnhanceMode.OFF))
+        assertEquals(2800L * 2100L * 4, testLoader().estimateProcessedBytes(4000, 3000, ComicEnhanceMode.OFF))
         // CAS 同尺寸处理，无 2x
-        assertEquals(1200L * 1600L * 4, ComicPageLoader(context).estimateProcessedBytes(1200, 1600, ComicEnhanceMode.CAS))
+        assertEquals(1200L * 1600L * 4, testLoader().estimateProcessedBytes(1200, 1600, ComicEnhanceMode.CAS))
     }
 
     @Test
     fun `估算-各档与实际输出预算一致且不低估大图`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         for (mode in ComicEnhanceMode.entries) for ((w, h) in listOf(600 to 900, 1200 to 1600, 1200 to 1800, 1801 to 1200, 2800 to 2000)) {
             val (tw, th) = if (mode.isJaNai) MangaJaNai.outputSize(w, h)
             else if (mode == ComicEnhanceMode.WAIFU2X || mode == ComicEnhanceMode.SUPER_RES)
@@ -81,15 +106,15 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `估算-尺寸未知按档位保守缺省`() {
-        assertEquals(2800L * 2000L * 4, ComicPageLoader(context).estimateProcessedBytes(0, 0, ComicEnhanceMode.OFF))
-        assertEquals(3200L * 2286L * 4, ComicPageLoader(context).estimateProcessedBytes(0, 0, ComicEnhanceMode.WAIFU2X))
+        assertEquals(2800L * 2000L * 4, testLoader().estimateProcessedBytes(0, 0, ComicEnhanceMode.OFF))
+        assertEquals(3200L * 2286L * 4, testLoader().estimateProcessedBytes(0, 0, ComicEnhanceMode.WAIFU2X))
     }
 
     /* ═══════════ 窗口容量扩容（根因 2）═══════════ */
 
     @Test
     fun `窗口容量-整窗字节超过基础上限时扩容到可容纳整窗`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val base = loader.cacheLimitForTest()
         val ceil = maxOf(base, (Runtime.getRuntime().maxMemory() / 3).toInt().coerceAtMost(128 shl 20))
         // 4 个未知尺寸 WAIFU2X 页 = 4 × 29.3MB ≈ 117.4MB
@@ -104,7 +129,7 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `窗口容量-实测字节优先且窗口缩小时回落不低于基础值`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val base = loader.cacheLimitForTest()
         // 先扩到大窗口
         loader.ensureWindowCapacity(
@@ -119,7 +144,7 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `窗口驻留-扩容后窗口页在字节压力下不被逐出`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val base = loader.cacheLimitForTest()
         // 4 页 × 28MB = 112MB；只有扩容后才可能全部驻留（基础上限典型 24-96MB）
         val perPage = 2000L * 3584L * 4L   // ≈ 28.6MB
@@ -143,8 +168,9 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `整窗预载-窗口内全部槽位真实入队加载`() = runBlocking {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val paths = (0 until 3).map { realJpeg("all$it") }
+        warmNativeComicDecode(File(paths.first()), 40, 60)
         val window = paths.mapIndexed { i, p -> entry("all$i", p) }
         loader.preloadWindow(window, tone())
         // 回归契约：旧实现逐槽调用时每次都会取消其它槽位任务，只有最后一个槽位
@@ -157,28 +183,30 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `整窗预载-窗口平移只取消离开窗口的任务`() = runBlocking {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val p = (0 until 4).map { realJpeg("shift$it") }
+        warmNativeComicDecode(File(p.first()), 40, 60)
         val w1 = listOf(entry("shift0", p[0]), entry("shift1", p[1]), entry("shift2", p[2]))
         loader.preloadWindow(w1, tone())
-        val w2Keys = setOf(entry("shift1").cacheKey, entry("shift2").cacheKey, entry("shift3", p[3]).cacheKey)
-        loader.preloadWindow(
-            listOf(entry("shift1", p[1]), entry("shift2", p[2]), entry("shift3", p[3])),
-            tone(),
-        )
+        val w2 = listOf(entry("shift1", p[1]), entry("shift2", p[2]), entry("shift3", p[3]))
+        val w2Keys = w2.map { it.cacheKey }.toSet()
+        loader.preloadWindow(w2, tone())
         // 平移后：离开窗口的 shift0 任务必须被取消（节流契约保持），
         // 留在窗口的 shift1/shift2 不受影响，新页 shift3 正常入队
         val active = loader.activePreloadKeysForTest()
         assertTrue("批次外任务应被取消：active=$active", active.all { it in w2Keys })
         withTimeout(15_000) {
-            while (loader.peekProcessed(entry("shift3", p[3]).cacheKey) == null) delay(50)
+            while (w2.any { loader.peekProcessed(it.cacheKey) == null }) delay(50)
         }
         assertNotNull("新窗口页必须完成预载", loader.peekProcessed(entry("shift3", p[3]).cacheKey))
+        w2.forEach {
+            assertNotNull("留在新窗口的页 ${it.ref.id} 必须完成真实预载", loader.peekProcessed(it.cacheKey))
+        }
     }
 
     @Test
     fun `整窗预载-空窗口与重复键安全`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         loader.preloadWindow(emptyList(), tone())   // 不抛
         val e = entry("dup")
         loader.preloadWindow(listOf(e, e.copyLike()), tone())
@@ -186,7 +214,7 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `窗口驻留-LRU压力下窗口页免疫逐出（驻留表契约）`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         // 窗口 3 页（小位图）驻留；随后灌入大量窗口外大位图把 LRU 挤爆——
         // 纯 LRU 方案（仅扩容+探针 bump）在组合期 lookahead put 竞态下会被逐出
         // （模拟器逐出日志实证），驻留表必须对 LRU 逐出免疫。
@@ -212,7 +240,7 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `窗口驻留-离窗解除与配置清空`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         val k0 = "w0|FULL|fp|r0"
         val k1 = "w1|FULL|fp|r0"
         fun win(vararg ks: String) = loader.preloadWindow(
@@ -230,7 +258,7 @@ class ComicRound6PreloadWindowTest {
 
     @Test
     fun `窗口驻留-驻留序等于窗口优先级序`() {
-        val loader = ComicPageLoader(context)
+        val loader = testLoader()
         fun win(vararg ks: String) = loader.preloadWindow(
             ks.map { ComicPageLoader.WindowEntry(ComicPageRef.Local(it.substringBefore('|'), "/nonexistent"), it, ComicImagePipeline.Geometry()) },
             tone(),

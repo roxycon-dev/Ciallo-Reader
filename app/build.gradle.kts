@@ -221,8 +221,52 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
-        // 64MB+ 流式导入回归（MobiFileImportTest）需要比默认 512MB 更大的测试堆。
+        // MOBI regression fixtures need more heap than Gradle's default test worker.
         it.maxHeapSize = "2g"
+        if (project.providers.gradleProperty("ciUnitTestDiagnostics").orNull == "true") {
+          // Keep Robolectric's JVM provider consistent; real TLS assertions still execute.
+          it.systemProperty("robolectric.conscryptMode", "OFF")
+          project.providers.gradleProperty("ciRobolectricSdkDirectory").orNull?.let { sdkDirectory ->
+            // All shards consume the same Maven Central artifacts prepared before testing.
+            it.systemProperty("robolectric.dependency.dir", sdkDirectory)
+          }
+          // Each test class gets a clean process: no leaked Compose scheduler, cached
+          // OkHttp platform, Android Keystore provider, or static application registry.
+          it.forkEvery = 1L
+          // The graphics-heavy comic shard has had a native SIGABRT with two concurrent
+          // Robolectric workers. Serialize this shard; all test classes still run.
+          it.maxParallelForks = if (project.providers.gradleProperty("ciUnitTestShard").orNull == "ui-comic") 1 else 2
+          it.testLogging {
+            events("started", "failed", "skipped")
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          }
+        }
+        if (project.providers.gradleProperty("ciUnitTestShard").isPresent) {
+          // Truly live external service diagnostics are a separate manual suite.
+          // Run locally with :app:testDebugUnitTest -PexternalSourceDiagnostics=true.
+          it.useJUnit { excludeCategories("com.example.source.zlibrary.ExternalZLibrary") }
+        }
+        if (project.providers.gradleProperty("externalSourceDiagnostics").orNull == "true") {
+          check(!project.providers.gradleProperty("ciUnitTestShard").isPresent)
+          it.useJUnit { includeCategories("com.example.source.zlibrary.ExternalZLibrary") }
+        }
+        // CI shards are disjoint and exhaustive; local testDebugUnitTest still runs all tests.
+        when (val shard = project.providers.gradleProperty("ciUnitTestShard").orNull) {
+          null -> Unit
+          "core" -> it.filter {
+            excludeTestsMatching("com.example.source.*")
+            excludeTestsMatching("com.example.ui.*")
+          }
+          "source" -> it.filter { includeTestsMatching("com.example.source.*") }
+          "ui-comic" -> it.filter { includeTestsMatching("com.example.ui.comic.*") }
+          "ui-components" -> it.filter { includeTestsMatching("com.example.ui.components.*") }
+          "ui-other" -> it.filter {
+            includeTestsMatching("com.example.ui.*")
+            excludeTestsMatching("com.example.ui.comic.*")
+            excludeTestsMatching("com.example.ui.components.*")
+          }
+          else -> error("Unknown CI test shard: $shard")
+        }
         // JBR 21.0.10 的 C2 在编译 SQLiteStatement.executeInsert 时会 EXCEPTION_ACCESS_VIOLATION，
         // 整个测试 JVM 被杀掉（表现为"只跑了 183 个用例"而不是 600 个）。
         // 只把这个方法排除出 C2 编译，比整体降到 C1 更划算：Compose 测试不会因为解释执行变慢而超时。
@@ -233,6 +277,39 @@ android {
           "-XX:+UseSerialGC",
         )
       }
+    }
+  }
+}
+
+// A CI-only dependency preparation task. Robolectric normally downloads these large
+// Android jars from Maven Central inside every test worker. Resolve once, before
+// running tests, instead of allowing transient HTTP 429 to fail hundreds of cases.
+tasks.register("prepareCiTestDependencies") {
+  group = "verification"
+  description = "Resolve Android unit-test dependencies and pre-instrumented SDKs"
+  doLast {
+    // Match Robolectric 4.14.1 DefaultSdkProvider, for the SDKs exercised by the suite.
+    val sdkVersions = listOf(
+      "7.0.0_r1-robolectric-r1-i7", "7.1.0_r7-robolectric-r1-i7",
+      "8.0.0_r4-robolectric-r1-i7", "8.1.0-robolectric-4611349-i7",
+      "9-robolectric-4913185-2-i7", "11-robolectric-6757853-i7",
+      "12.1-robolectric-8229987-i7", "13-robolectric-9030017-i7",
+      "14-robolectric-10818077-i7", "15-robolectric-12650502-i7"
+    )
+    val directory = file(requireNotNull(project.providers.gradleProperty("ciRobolectricSdkDirectory").orNull))
+    directory.mkdirs()
+    // Only external artifacts need warming; Android project variants are built by the real test tasks.
+    // A raw classpath file lookup is ambiguous for local Android libraries (AAR vs runtime classes).
+    val externalArtifacts = configurations.getByName("debugUnitTestRuntimeClasspath").incoming.artifactView {
+      componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+    }.files.files
+    logger.lifecycle("Prepared ${externalArtifacts.size} external test artifacts")
+    // Keep SDK requests serial and each artifact separately resolved/cached.
+    for (version in sdkVersions) {
+      val sdk = configurations.detachedConfiguration(
+        dependencies.create("org.robolectric:android-all-instrumented:$version")
+      ).apply { isTransitive = false }.singleFile
+      sdk.copyTo(directory.resolve(sdk.name), overwrite = true)
     }
   }
 }

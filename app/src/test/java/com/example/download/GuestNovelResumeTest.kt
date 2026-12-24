@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.source.SourceException
 import com.example.source.impl.PublicNovelSite
+import com.example.source.impl.FanqieFixture.signedDhResponse
 import com.example.source.impl.PublicNovelSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -39,6 +40,8 @@ class GuestNovelResumeTest {
             val request = chain.request()
             val endpoint = request.url
             val body = when {
+                endpoint.host == "fanqienovel.com" && endpoint.encodedPath == "/page/$bookId" ->
+                    """<html><head><script>window.__INITIAL_STATE__={"page":{"bookName":"Fixture","author":"作者"}};</script></head><body></body></html>"""
                 endpoint.encodedPath.contains("directory") -> {
                     if (directoryRequests.incrementAndGet() >= 3 && failFinalDirectory) throw IOException("network switched during final check")
                     val chapters = if (reversed) ids.reversed() else ids
@@ -51,7 +54,7 @@ class GuestNovelResumeTest {
                     val id = endpoint.queryParameter("item_id") ?: error("Unexpected request: $endpoint")
                     requests.merge(id, 1, Int::plus)
                     if (id == failChapter) throw IOException("network switched")
-                    """{"code":0,"content":"<p>章节$id 的完整中文正文。</p>"}"""
+                    return@addInterceptor signedDhResponse(request, """<article><p>章节$id 的完整中文正文。</p></article>""")
                 }
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -110,7 +113,11 @@ class GuestNovelResumeTest {
     @Test fun manualPauseResumesWithoutFetchingCompletedChaptersAgain() = runBlocking {
         withTarget { target ->
             try {
-                GuestNovelEpub.write(source(), url, target) { done, _ -> if (done == 1) throw CancellationException("pause") }
+                GuestNovelEpub.write(source(), url, target) { done, _ -> if (done == 1) {
+                        val next = File(target.parentFile, "${target.nameWithoutExtension}.chapters/chapter1.json")
+                        kotlinx.coroutines.withTimeout(5_000) { while (!next.isFile) kotlinx.coroutines.delay(10) }
+                        throw CancellationException("pause")
+                    } }
                 fail("Expected pause")
             } catch (_: CancellationException) { }
             GuestNovelEpub.write(source(), url, target) { _, _ -> }

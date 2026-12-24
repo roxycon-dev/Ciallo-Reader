@@ -16,41 +16,40 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@org.junit.experimental.categories.Category(ExternalZLibrary::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class ZLibrarySourceTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private lateinit var fixture: ZLibraryOfflineFixture
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        fixture = ZLibraryOfflineFixture(ApplicationProvider.getApplicationContext())
     }
 
     @After
     fun tearDown() {
+        if (::fixture.isInitialized) fixture.close()
         Dispatchers.resetMain()
     }
 
     @Test
     fun testUnloggedInSearchDoesNotRequireLogin() = runTest {
 
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val zlibSource = ZLibrarySource(context)
+        val zlibSource = fixture.source
         zlibSource.logout()
 
         val searchResult = zlibSource.search("三体")
-        // It should attempt search and not return LoginRequired error
-        if (searchResult is SourceResult.Error) {
-            assertNotEquals(SourceException.LoginRequired, searchResult.exception)
-        }
+        assertTrue("$searchResult", searchResult is SourceResult.Success)
+        assertEquals(fixture.bookPath.removePrefix("/"), (searchResult as SourceResult.Success).data.single().id)
+        assertEquals(1, fixture.requests.size)
     }
 
     @Test
     fun testUnloggedInDownloadRequiresLogin() = runTest {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val zlibSource = ZLibrarySource(context)
+        val zlibSource = fixture.source
         zlibSource.logout()
 
         val downloadResult = zlibSource.getDownloadInfo("123")
@@ -61,8 +60,7 @@ class ZLibrarySourceTest {
 
     @Test
     fun testLoginWithCookieAndLogout() = runTest {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val zlibSource = ZLibrarySource(context)
+        val zlibSource = fixture.source
         zlibSource.logout()
 
         assertFalse(zlibSource.isLoggedIn())
@@ -70,8 +68,10 @@ class ZLibrarySourceTest {
         val cookieStr = "remix_userid=1234567; remix_userkey=abcdef1234567890"
         val credential = LoginCredential(cookie = cookieStr, extraData = mapOf("domain" to "1lib.cz"))
 
+        assertTrue(fixture.requests.isEmpty())
         val loginRes = zlibSource.login(credential)
         assertTrue(loginRes is SourceResult.Success)
+        assertEquals(listOf("/"), fixture.requests)
         assertTrue(zlibSource.isLoggedIn())
         assertEquals("1lib.cz", zlibSource.credentialStorage.getDomain())
 

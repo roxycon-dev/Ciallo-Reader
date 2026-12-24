@@ -1,6 +1,7 @@
 package com.example.source.impl
 
 import android.content.Context
+import com.example.source.impl.FanqieFixture.signedDhResponse
 import androidx.test.core.app.ApplicationProvider
 import com.example.download.GuestNovelEpub
 import com.example.source.*
@@ -29,16 +30,8 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
-class FanqieGatewayTest {
-    private val bookId = "7600000000000000001"
-    private val chapterId = "7600000000000000002"
-    private val directory get() = """{"allItemIds":["$chapterId"],"chapterListWithVolume":[[{"itemId":"$chapterId","title":"第一章","volume_name":"正文","needPay":0,"isChapterLock":false,"isPaidPublication":false,"isPaidStory":false}]]}"""
-    private fun <T> value(result: SourceResult<T>): T = when (result) {
-        is SourceResult.Success -> result.data
-        is SourceResult.Error -> throw result.exception
-    }
+/** Existing synthetic response encoder shared with offline EPUB tests. Never contacts a remote service. */
+internal object FanqieFixture {
     private val dhPrime = BigInteger(
         "2410312426921032588552076022197566074856950548502459942654116941958108831682612228890093858261341614673227141477904012196503648957050582631942730706805009223062734745341073406696246014589361659774041027169249453200378729434170325843778659198143763193776859869524088940195577346119843545301547043747207749969763750084308926339295559968882457872412993810129130294592999947926365264059284647209730384947211681434464714438488520940127459844288859336526896320919633919",
     )
@@ -48,7 +41,7 @@ class FanqieGatewayTest {
         return data.copyOfRange(0, data.size - pad)
     }
 
-    private fun signedDhResponse(request: okhttp3.Request, html: String, gzipped: Boolean = false): Response {
+    fun signedDhResponse(request: okhttp3.Request, html: String, gzipped: Boolean = false): Response {
         val y = request.header("y") ?: error("Missing DH y header")
         assertNotNull(request.header("x-argus"))
         assertNotNull(request.header("x-ladon"))
@@ -82,6 +75,18 @@ class FanqieGatewayTest {
             .header("y", serverYB64).header("c", c).body("""{"code":0,"data":{}}""".toResponseBody()).build()
     }
 
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class FanqieGatewayTest {
+    private val bookId = "7600000000000000001"
+    private val chapterId = "7600000000000000002"
+    private val directory get() = """{"allItemIds":["$chapterId"],"chapterListWithVolume":[[{"itemId":"$chapterId","title":"第一章","volume_name":"正文","needPay":0,"isChapterLock":false,"isPaidPublication":false,"isPaidStory":false}]]}"""
+    private fun <T> value(result: SourceResult<T>): T = when (result) {
+        is SourceResult.Success -> result.data
+        is SourceResult.Error -> throw result.exception
+    }
     @Test fun searchDetailTextAndWholeBookExportUseProductionAdapterWithoutCookies() = runBlocking {
         val registry = ManagedSourceCatalogRegistry
         val previous = registry.current()

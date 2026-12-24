@@ -85,9 +85,11 @@ internal class KeywordRepository(
             if (!onlineAllowed()) return@withLock
             val entry = cachedEntry(input)
             var concepts = KeywordConcepts.merge(known + entry?.concepts.orEmpty())
-            val states = entry?.states.orEmpty().associateBy { it.provider }.toMutableMap()
+            // A manual refresh starts a new attempt set. Keep cached names, but do not
+            // report old failures for providers cancelled after a complete result.
+            val states = (if (forceRefresh) emptyList() else entry?.states.orEmpty()).associateBy { it.provider }.toMutableMap()
             val skip = states.values.filter { !forceRefresh && it.retryAt > System.currentTimeMillis() }.map { it.provider }.toSet()
-            if (entry != null) emit(OnlineKeywordResult(entry.concepts, entry.states, cached = true))
+            if (entry != null) emit(OnlineKeywordResult(entry.concepts, states.values.toList(), cached = true))
             if (!forceRefresh && entry?.fresh == true && KeywordConcepts.complete(concepts)) return@withLock
             // Snapshot maintenance has its own job; it cannot consume the per-query deadline.
             if (updateJob?.isActive != true) updateJob = maintenanceScope.launch {

@@ -416,6 +416,15 @@ class ComicPageLoader(
         regionCache.evictAll()
     }
 
+    /** Asynchronous shutdown is correct for a Compose disposal, but a caller
+     * that owns a shorter-lived sandbox must await even canceled native decodes.
+     * The parent job tracks children removed from preloadJobs during a window shift. */
+    internal suspend fun awaitShutdown() {
+        val owner = checkNotNull(scope.coroutineContext[Job])
+        check(!owner.isActive) { "Call shutdown before awaiting loader termination" }
+        owner.join()
+    }
+
     /**
      * 加载并处理一页。cacheKey 相同的请求共享一次处理。
      * 逐像素增强（Anime4K/CAS 等重管线）经并发闸门串行化，防并行峰值内存翻倍。
