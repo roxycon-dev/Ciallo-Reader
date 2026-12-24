@@ -1,0 +1,44 @@
+name: Source date-version focused verification
+
+on:
+  push:
+    branches: [test/date-source-version-20261224]
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+      - name: Run date-version unit tests and sync UI tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace \
+            --tests 'com.example.source.sync.GitHubSourceCatalogFetcherTest' \
+            --tests 'com.example.source.sync.SourceCatalogSyncBehaviorTest' \
+            --tests 'com.example.source.sync.SourceDisplayVersionTest' \
+            --tests 'com.example.source.sync.UnifiedSourceRepoTest' \
+            --tests 'com.example.ui.source.SourceCatalogSyncCardTest'
+      - name: Report test counts
+        if: always()
+        run: |
+          python - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for p in sorted(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")):
+              root = ET.parse(p).getroot()
+              print(root.attrib.get("name"), {k: root.attrib.get(k) for k in ("tests", "failures", "errors", "skipped")})
+          PY
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
