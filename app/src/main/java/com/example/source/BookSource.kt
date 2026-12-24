@@ -2,6 +2,11 @@ package com.example.source
 
 import com.example.i18n.tr
 
+data class CoverRequest(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
 interface BookSource {
     val id: String
     val name: String
@@ -20,6 +25,13 @@ interface BookSource {
     suspend fun getDetail(bookId: String): SourceResult<SearchBook>
     /** Cover requests are shared by ebook and chapter sources. */
     suspend fun getCoverHeaders(url: String): Map<String, String> = emptyMap()
+    /** Non-blocking cache lookup for a pre-resolved cover URL and headers. */
+    fun peekCoverRequest(url: String): CoverRequest? = null
+    /** Resolves rewritten cover URL (when a source transforms thumbnail hosts) and headers. */
+    suspend fun resolveCoverRequest(url: String): CoverRequest {
+        val normalized = normalizeCoverUrl(url)
+        return CoverRequest(normalized, getCoverHeaders(normalized))
+    }
     /** Public work detail page; never a chapter, image, or download endpoint. */
     suspend fun getShareUrl(bookId: String): String? = DetailLink.valid(bookId)
     suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo>
@@ -61,5 +73,13 @@ interface BookSource {
         } else {
             AuthenticationState.NotRequired
         }
+    }
+}
+
+internal fun normalizeCoverUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        else -> trimmed
     }
 }

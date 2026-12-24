@@ -16,6 +16,7 @@ import androidx.work.WorkerParameters
 import androidx.work.WorkInfo
 import com.example.data.AppDatabase
 import com.example.data.BookRepository
+import com.example.source.ensureDirectRouteLast
 import com.example.source.executeCancellable
 import com.example.source.zlibrary.DiamWallInterceptor
 import com.example.source.zlibrary.EncryptedCookieJar
@@ -97,7 +98,8 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         val jar = EncryptedCookieJar(ZLibraryCredentialStorage(applicationContext))
         com.example.source.SharedHttpTransport.builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
             .dns(ZLibraryDns.INSTANCE).cookieJar(jar).addInterceptor(DiamWallInterceptor(jar))
-            .apply { SystemProxyResolver.resolve(applicationContext)?.let { proxy(it) } }.build()
+            .apply { SystemProxyResolver.resolve(applicationContext)?.let { proxy(it) } }
+            .ensureDirectRouteLast().build()
     }
 
     private val publicClient by lazy {

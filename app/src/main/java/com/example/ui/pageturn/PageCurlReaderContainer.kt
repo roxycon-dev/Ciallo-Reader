@@ -165,16 +165,22 @@ fun PageCurlReaderContainer(
         val latestOnLongPressCenter by androidx.compose.runtime.rememberUpdatedState(onLongPressCenter)
         val latestMenuVisible by androidx.compose.runtime.rememberUpdatedState(menuVisible)
 
-        LaunchedEffect(state.current) {
-            when (state.current) {
-                2 -> { latestOnNextPage(); state.snapTo(1) }
-                0 -> { latestOnPrevPage(); state.snapTo(1) }
+        // 原子三页窗口提交：翻页动画结束时，在同一 Compose 快照中同步推进页码并复位卷页边线，
+        // 保持 state.current 始终停在中心槽 1（避免 1→2→1 两次重建槽位与单帧剧烈跳变）。
+        androidx.compose.runtime.SideEffect {
+            state.onAtomicTurnCommit = { delta ->
+                if (delta > 0) latestOnNextPage() else if (delta < 0) latestOnPrevPage()
             }
         }
+        androidx.compose.runtime.DisposableEffect(state) {
+            onDispose { state.onAtomicTurnCommit = null }
+        }
+        LaunchedEffect(state.current) {
+            if (state.current != 1) state.snapTo(1)
+        }
 
-        // 点按翻页：动画进行中（连点）→ 取消在飞动画并即时翻页；
-        // 空闲 → 交给库的 next()/prev() 播放完整卷页动画。
-        // cancel+join 确保僵尸 finally 先落定，再由重置 LaunchedEffect 收敛回 1。
+        // 点按翻页：动画进行中（连点）→ 取消在飞动画（其 finally 原子提交当次翻页），
+        // 再直接提交本次点按；空闲 → 交给库的 next()/prev() 播放完整卷页动画。
         fun tapTurn(forward: Boolean) {
             scope.launch {
                 val job = state.internalState?.animateJob
@@ -182,7 +188,6 @@ fun PageCurlReaderContainer(
                     job.cancel()
                     job.join()
                     if (forward) latestOnNextPage() else latestOnPrevPage()
-                    state.snapTo(1)
                 } else {
                     if (forward) state.next() else state.prev()
                 }
@@ -300,6 +305,7 @@ fun PageCurlReaderContainer(
                 count = 3,
                 state = state,
                 config = config,
+                contentKey = pageKey,
                 modifier = Modifier.fillMaxSize()
             ) { idx ->
                 Box(modifier = Modifier.fillMaxSize()) {

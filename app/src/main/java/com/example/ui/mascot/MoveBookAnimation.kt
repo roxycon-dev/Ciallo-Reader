@@ -7,21 +7,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.crystalRim
 
 @Composable
 fun MoveBookAnimation(onComplete: () -> Unit) {
@@ -77,6 +77,10 @@ fun MoveBookAnimation(onComplete: () -> Unit) {
         else -> MascotSpriteSheet.moveDrawable
     }
 
+    val cs = MaterialTheme.colorScheme
+    val accent = cs.secondary
+    val shape = PaperCrystal.Floating
+
     Box(
         modifier = Modifier
             .graphicsLayer {
@@ -84,27 +88,12 @@ fun MoveBookAnimation(onComplete: () -> Unit) {
                 scaleY = popupScale
                 alpha = popupAlpha
             }
-            .shadow(24.dp, RoundedCornerShape(24.dp), spotColor = Color(0xFF5CB8E4))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xF216222A),
-                        Color(0xF2101820)
-                    )
-                )
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF5CB8E4).copy(alpha = 0.8f),
-                        Color(0xFF03A9F4).copy(alpha = 0.3f)
-                    )
-                ),
-                shape = RoundedCornerShape(24.dp)
-            )
-            .padding(horizontal = 28.dp, vertical = 20.dp),
+            .shadow(14.dp, shape, ambientColor = PaperCrystal.WarmShadow.copy(alpha = 0.14f), spotColor = PaperCrystal.WarmShadow.copy(alpha = 0.22f))
+            .clip(shape)
+            .background(cs.surface.copy(alpha = 0.96f))
+            .border(0.75.dp, accent.copy(alpha = 0.30f), shape)
+            .crystalRim(shape)
+            .padding(horizontal = 26.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -113,7 +102,7 @@ fun MoveBookAnimation(onComplete: () -> Unit) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(110.dp)
+                    .size(104.dp)
                     .graphicsLayer {
                         scaleX = transform.scaleX
                         scaleY = transform.scaleY
@@ -134,8 +123,8 @@ fun MoveBookAnimation(onComplete: () -> Unit) {
             Text(
                 text = tr("📦 已移动到新书架"),
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF5CB8E4),
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
                 textAlign = TextAlign.Center
             )
 
@@ -144,7 +133,7 @@ fun MoveBookAnimation(onComplete: () -> Unit) {
             Text(
                 text = tr("藏书整理得整整齐齐啦~"),
                 fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.7f),
+                color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }

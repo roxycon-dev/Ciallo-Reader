@@ -88,7 +88,7 @@ fun ReadingCalendarCard(
 
     GlassCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
+        shape = com.example.ui.wenku.PaperCrystal.Card
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             ReadingPatternHeader(
@@ -328,7 +328,7 @@ private fun DayCell(
     modifier: Modifier = Modifier
 ) {
     val alpha = heatAlpha(seconds)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = com.example.ui.wenku.PaperCrystal.Small
     val ink = calendarHeatInk(MintPrimary, MaterialTheme.colorScheme.surface, seconds)
     Box(
         modifier = modifier
@@ -342,17 +342,17 @@ private fun DayCell(
                 val slot = child.measure(constraints.copy(minHeight = height, maxHeight = height))
                 layout(slot.width, slot.height) { slot.placeRelative(0, 0) }
             }
-            .clip(shape)
             .background(
                 if (seconds > 0) {
                     MintPrimary.copy(alpha = alpha)
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                }
+                },
+                shape,
             )
             .then(
                 if (isToday) {
-                    Modifier.border(1.5.dp, MintPrimary, shape)
+                    Modifier.border(1.2.dp, MintPrimary, shape)
                 } else {
                     Modifier
                 }
@@ -479,7 +479,6 @@ private fun YearHeatmap(
                             verticalArrangement = Arrangement.spacedBy(cellGap)) {
                             Box(Modifier.fillMaxWidth().height(monthLabelHeight)
                                 .testTag("year_month_${month + 1}")
-                                .clip(RoundedCornerShape(10.dp))
                                 .semantics { contentDescription = caption }
                                 .clickable(role = androidx.compose.ui.semantics.Role.Button) {
                                     val info = months.layoutInfo

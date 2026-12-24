@@ -14,8 +14,8 @@ val MintSecondary: Color
     @Composable
     get() = MaterialTheme.colorScheme.secondary
 
-internal val BronzeGold = Color(0xFF885811)
-internal val ChampagneGold = Color(0xFFE0C07A)
+internal val BronzeGold = Color(0xFF8A5E1A)
+internal val ChampagneGold = Color(0xFFDFBE7A)
 
 val MintGold: Color
     @Composable
@@ -32,9 +32,9 @@ internal fun goldOnPaper(paper: Color): Color {
     }
 }
 
-val DarkCharcoal = Color(0xFF18191C)
-val MediumGray = Color(0xFF61666D)
-val DividerGray = Color(0xFFE3E5E7)
+val DarkCharcoal = Color(0xFF1A1916)
+val MediumGray = Color(0xFF6A655D)
+val DividerGray = Color(0xFFE2DDD3)
 val LightBg = Color(0xFFFFFFFF) // Pure white background
 val PureWhite = Color(0xFFFFFFFF)
 
@@ -56,7 +56,7 @@ val OledText = Color(0xFFE0E0E0)
  * 先保证正文 4.5:1。中灰附近，近黑不足以满足对比时使用纯黑。
  */
 fun Color.onColor(): Color {
-    val charcoal = Color(0xFF1A1A1E)
+    val charcoal = Color(0xFF1A1916)
     if (themeTextContrast(charcoal, this) >= 4.5f) return charcoal
     return if (themeTextContrast(Color.Black, this) > themeTextContrast(Color.White, this))
         Color.Black else Color.White
@@ -72,5 +72,5 @@ fun glassTitleColor(): Color {
     val bgTone = com.example.ui.LocalBackgroundTone.current
     val surfaceLum = MaterialTheme.colorScheme.surface.luminance()
     val effective = bgTone * 0.30f + surfaceLum * 0.70f
-    return if (effective > 0.4f) Color(0xFF1A1A1E) else Color.White
+    return if (effective > 0.4f) Color(0xFF1A1916) else Color(0xFFF2EFE8)
 }

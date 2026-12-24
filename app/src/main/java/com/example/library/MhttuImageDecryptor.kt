@@ -17,6 +17,13 @@ object MhttuImageDecryptor {
     fun isEncryptedHost(host: String): Boolean =
         host == "tu.mhttu.cc" || host == "mhttu.cc" || host.endsWith(".mhttu.cc")
 
+    /**
+     * 漫蛙吧正页在 tu.mhttu.cc，封面则在直连 IP 图床的 `/en_images/` 路径下，两者共用同一
+     * AES-256-CBC 加密格式。
+     */
+    fun isEncryptedUrl(host: String, path: String): Boolean =
+        isEncryptedHost(host) || path.contains("/en_images/", ignoreCase = true)
+
     fun decryptIfNeeded(data: ByteArray): ByteArray {
         if (data.size <= 16 || isImageBytes(data)) return data
         return try {
@@ -26,7 +33,8 @@ object MhttuImageDecryptor {
                 SecretKeySpec(keyBytes, "AES"),
                 IvParameterSpec(data.copyOfRange(0, 16))
             )
-            cipher.doFinal(data.copyOfRange(16, data.size))
+            val decrypted = cipher.doFinal(data.copyOfRange(16, data.size))
+            if (isImageBytes(decrypted)) decrypted else data
         } catch (e: Exception) {
             data
         }

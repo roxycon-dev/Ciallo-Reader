@@ -125,7 +125,7 @@ fun CialloCrystalSlider(
     )
     Row(accessible, verticalAlignment = Alignment.CenterVertically) {
         val swapLabels = reverse != (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Rtl)
-        EndpointLabel(if (swapLabels) endLabel else startLabel)
+        EndpointLabel(if (swapLabels) endLabel else startLabel, alignEnd = false)
         // Changing quality replaces only the artwork, never the active pointer owner.
         val input = remember(state) { Modifier.crystalInput(state) }
         val artwork = remember(state, style, ink, dark, tier) {
@@ -142,15 +142,22 @@ fun CialloCrystalSlider(
             }
             if (showThumbCallout && contact >= 0 && interactive) ThumbCallout(state, contact, formatLabel)
         }
-        EndpointLabel(if (swapLabels) startLabel else endLabel)
+        EndpointLabel(if (swapLabels) startLabel else endLabel, alignEnd = true)
     }
 }
 
 @Composable
-private fun EndpointLabel(label: String?) {
+private fun EndpointLabel(label: String?, alignEnd: Boolean) {
     if (label.isNullOrEmpty()) return
-    Text(label, Modifier.widthIn(max = 66.dp), style = MaterialTheme.typography.labelMedium,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(
+        text = label,
+        modifier = Modifier.widthIn(min = 40.dp, max = 66.dp),
+        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "'tnum','lnum'"),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = if (alignEnd) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 private fun Modifier.crystalActions(

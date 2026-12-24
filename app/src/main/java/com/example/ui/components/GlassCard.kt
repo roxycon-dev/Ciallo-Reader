@@ -195,7 +195,7 @@ fun GlassCard(
     if (LocalRenderQuality.current.minimal || access.highContrast) {
         val flatTint = if (access.highContrast) MaterialTheme.colorScheme.surface
             else lerp(MaterialTheme.colorScheme.surface, primary, tweaks.tintMix).copy(alpha = tweaks.cardAlpha)
-        Column(anchoredModifier.clip(effectiveShape).background(flatTint)
+        Column(anchoredModifier.background(flatTint, effectiveShape)
             .then(if (onClick != null) Modifier.clickable(onClick = paperAction) else Modifier)
             .padding(contentPadding), content = content)
         return

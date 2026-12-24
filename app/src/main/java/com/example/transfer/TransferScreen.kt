@@ -82,6 +82,7 @@ import com.example.ui.components.paperDismiss
 import com.example.ui.components.paperOverscroll
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.LocalWenkuMainSurface
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuIcon
 import com.example.ui.wenku.WenkuLoadedContentSequence
 import com.example.ui.wenku.WenkuMorphText
@@ -390,15 +391,13 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 item(key = "availability", span = { GridItemSpan(maxLineSpan) }, contentType = "availability") {GlassCard(Modifier.fillMaxWidth().wenkuPagePart(4)) {
                     Row(Modifier.padding(D.SpaceLg),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {Text(tr("允许接收"),style=MaterialTheme.typography.bodyMedium)
-                            Text("${manager.deviceName} · ${if(enabled)tr("正在等待接收") else tr("尚未开启")}",style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)}
+                            Text(if(enabled)"${manager.deviceName} · ${tr("等待接收")}" else manager.deviceName,style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)}
                         AppSwitch(checked=enabled,onCheckedChange={if(it && !TransferDiscovery.allowed(context))permissions.launch(permissionRequests())else manager.enable(it)})
                     }
                 } }
                 if(discoveryMessage.isNotBlank())item(key = "discovery_message", span = { GridItemSpan(maxLineSpan) }, contentType = "message") {Text(discoveryMessage,color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)}
                 item(key="backup",contentType="backup") {GlassCard(Modifier.fillMaxWidth().wenkuPagePart(5)) {Column(Modifier.padding(D.SpaceLg),verticalArrangement=Arrangement.spacedBy(D.SpaceSm)) {
                     Text(tr("备份与分享文件"), style = MaterialTheme.typography.titleMedium)
-                    Text(tr("将所选书籍、阅读记录和偏好保存为 Ciallo 备份。打开已有文件后可先查看内容。"),
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     WenkuTextButton(tr("分享数据包"), modifier=Modifier.fillMaxWidth(), wenkuSymbol=WenkuSymbol.Share, enabled=selected.categories.isNotEmpty(), onClick={scope.launch {
                         try {localProgress=TransferProgress(TransferPhase.PREPARING);val file=prepare()
                             val preview=backup.inspectArchive(file)
@@ -415,15 +414,15 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(tr("自动备份"),style=MaterialTheme.typography.titleMedium)
-                            Text(
-                                when {
-                                    !autoEnabled -> tr("关闭后不会自动备份；卸载重装会丢掉书源和下载的书")
-                                    autoFolder==null -> tr("已开启，还需要选择一个备份目录")
-                                    autoLast>0L -> tr("已开启 · %s · %s").format(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(autoLast)), autoFolder)
-                                    else -> tr("已开启，尚未备份 · %s").format(autoFolder)
-                                },
-                                style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant
-                            )
+                            val autoStatus = when {
+                                !autoEnabled -> null
+                                autoFolder==null -> tr("请选择备份目录")
+                                autoLast>0L -> "${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(autoLast))} · $autoFolder"
+                                else -> autoFolder
+                            }
+                            if (autoStatus != null) {
+                                Text(autoStatus, style=MaterialTheme.typography.labelMedium, color=colors.onSurfaceVariant)
+                            }
                         }
                         AppSwitch(checked=autoEnabled,onCheckedChange={autoEnabled=it;autoStore.enabled=it})
                     }
@@ -437,7 +436,6 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                             }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
                         }}) {Text(tr("立即备份"))}
                     }
-                    Text(tr("备份内容与「保存本地备份」相同，保留最近 3 份。"),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
                 } } }
             }
             if(state.busy && state.phase!=TransferPhase.AWAITING_CONFIRMATION)item(key = "cancel", span = { GridItemSpan(maxLineSpan) }, contentType = "cancel") {
@@ -461,7 +459,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     if (replaceConfirm) {
         val target = remember { state }
         TransferSheet(tr("确认整机迁移"), onDismiss = { replaceConfirm = false }) {
-            Text(tr("将替换所选类别的本机内容，并暂停下载。替换书籍时也会替换其关联的标注与阅读记录。迁移前会保存回退快照。"))
+            Text(tr("将替换所选类别数据并暂停下载；迁移前会自动保存回退快照。"))
             WenkuTextButton(
                 tr("确认迁移"),
                 onClick = paperDismiss {
@@ -526,7 +524,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
         ) {
             Text(if (unlock) tr("验证本机 6 位 PIN 后，受保护内容才会加入本次发送。")
                 else tr("受保护内容需要本机独立的 6 位 PIN。发送机的 PIN 不会迁移。"))
-            OutlinedTextField(
+            com.example.ui.components.PaperTextField(
                 value = pin,
                 onValueChange = { pin = it.filter(Char::isDigit).take(6); pinError = null },
                 modifier = Modifier.fillMaxWidth(),
@@ -534,9 +532,9 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 label = { Text(tr("6 位 PIN")) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 visualTransformation = PasswordVisualTransformation(),
-                singleLine = true
+                singleLine = true,
             )
-            if (!unlock) OutlinedTextField(
+            if (!unlock) com.example.ui.components.PaperTextField(
                 value = pinAgain,
                 onValueChange = { pinAgain = it.filter(Char::isDigit).take(6); pinError = null },
                 modifier = Modifier.fillMaxWidth(),
@@ -544,7 +542,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                 label = { Text(tr("再次输入 PIN")) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 visualTransformation = PasswordVisualTransformation(),
-                singleLine = true
+                singleLine = true,
             )
             pinError?.let { Text(it, color = colors.error) }
             val closeAfterSuccess = paperDismiss {}

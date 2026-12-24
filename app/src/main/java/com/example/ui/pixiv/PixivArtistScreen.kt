@@ -133,9 +133,12 @@ internal fun PixivArtistScreen(
     var toast by remember { mutableStateOf<String?>(null) }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.widthIn(max = 1080.dp).fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -324,19 +327,19 @@ private fun PixivArtistPage(
     }
 
     val profile = profileResult
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         when (profile) {
-            null -> ArtistStatusCard(tr("正在加载画师资料"), Modifier.padding(16.dp), loading = true)
+            null -> ArtistStatusCard(tr("正在加载画师资料"), Modifier.widthIn(max = 680.dp).padding(16.dp), loading = true)
             is SourceResult.Error -> ArtistStatusCard(
                 artistLoadError(profile.exception),
-                Modifier.padding(16.dp),
+                Modifier.widthIn(max = 680.dp).padding(16.dp),
                 onRetry = { profileAttempt++ },
                 onOpenOfficial = openOfficial,
             )
             is SourceResult.Success -> {
                 val fallbackBanner = panes[ArtistTab.ILLUSTRATIONS]?.works?.firstOrNull()?.book?.cover
                 GlassCard(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.widthIn(max = 1080.dp).fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                     shape = PaperCrystal.Pill,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
                 ) {
@@ -363,7 +366,7 @@ private fun PixivArtistPage(
                                 state.artists.filterNot { it.id in mutes.artistIds }
                             }
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.widthIn(max = 1080.dp).fillMaxSize(),
                                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 18.dp + safeBottom),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {

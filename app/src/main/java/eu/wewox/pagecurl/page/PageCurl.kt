@@ -3,6 +3,8 @@ package eu.wewox.pagecurl.page
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -31,9 +33,19 @@ public fun PageCurl(
     modifier: Modifier = Modifier,
     state: PageCurlState = rememberPageCurlState(),
     config: PageCurlConfig = rememberPageCurlConfig(),
+    contentKey: Any = Unit,
     content: @Composable (Int) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val composedContentKey = contentKey
+    SideEffect { state.latestContentKey = composedContentKey }
+    val settledAfterCommit = state.committedFromContentKey != null &&
+        state.committedFromContentKey != composedContentKey
+    LaunchedEffect(composedContentKey, state.commitNonce) {
+        if (state.committedFromContentKey != null) {
+            state.finishCommittedReset()
+        }
+    }
 
     BoxWithConstraints(modifier) {
         state.setup(count, constraints)
@@ -54,7 +66,9 @@ public fun PageCurl(
                         scope = scope,
                         startAllowed = updatedConfig.dragStartAllowed,
                         release = updatedConfig.dragRelease,
-                        onChange = { state.landOn(updatedCurrent + it) }
+                        onChange = { delta, edge, rest ->
+                            state.commitTurnAndReset(delta) { edge.snapTo(rest) }
+                        }
                     )
 
             is PageCurlConfig.StartEndDragInteraction ->
@@ -67,7 +81,9 @@ public fun PageCurl(
                         scope = scope,
                         startAllowed = updatedConfig.dragStartAllowed,
                         release = updatedConfig.dragRelease,
-                        onChange = { state.landOn(updatedCurrent + it) }
+                        onChange = { delta, edge, rest ->
+                            state.commitTurnAndReset(delta) { edge.snapTo(rest) }
+                        }
                     )
         }
 
@@ -90,8 +106,11 @@ public fun PageCurl(
 
                 if (drawn < state.max) {
                     Box(Modifier.drawCurl(updatedConfig) {
-                        if (state.turnedFrom == drawn && state.current > drawn) internalState.leftEdge
-                        else internalState.forward.value
+                        when {
+                            settledAfterCommit -> internalState.rightEdge
+                            state.turnedFrom == drawn && state.current > drawn -> internalState.leftEdge
+                            else -> internalState.forward.value
+                        }
                     }) {
                         content(drawn)
                     }
@@ -99,8 +118,11 @@ public fun PageCurl(
 
                 if (drawn > 0) {
                     Box(Modifier.drawCurl(updatedConfig) {
-                        if (state.turnedFrom == drawn && state.current < drawn) internalState.rightEdge
-                        else internalState.backward.value
+                        when {
+                            settledAfterCommit -> internalState.leftEdge
+                            state.turnedFrom == drawn && state.current < drawn -> internalState.rightEdge
+                            else -> internalState.backward.value
+                        }
                     }) {
                         content(drawn - 1)
                     }

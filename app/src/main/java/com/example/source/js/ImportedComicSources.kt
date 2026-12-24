@@ -230,7 +230,9 @@ internal object ImportedComicSources {
     })"""
 }
 
-internal fun okhttp3.OkHttpClient.Builder.restrictImportedComicNetwork() = addInterceptor { chain ->
+internal fun okhttp3.OkHttpClient.Builder.restrictImportedComicNetwork() = apply {
+    interceptors().remove(com.example.source.network.DirectRouteInterceptor)
+}.addInterceptor { chain ->
     val request = chain.request()
     require(ImportedComicSources.mediaUrl(request.url.toString()) != null)
     chain.proceed(request)

@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import com.example.ui.components.PlayPauseMorphButton
 import com.example.ui.components.LocalRenderQuality
 import androidx.compose.material3.MaterialTheme
@@ -294,13 +296,21 @@ internal fun ListeningPillContent(
                     sizeDp = 48, motion = animate,
                 )
             }
+            val smoothFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = if (animate) tween(220, easing = FastOutSlowInEasing) else snap(),
+                label = "listeningMiniProgress",
+            )
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 30.dp)
-                    .height(2.dp).background(colors.primary.copy(alpha = .15f))
+                    .height(2.dp).clip(CircleShape).background(colors.primary.copy(alpha = .15f))
                     .testTag("listening_mini_progress")
                     .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
             ) {
-                Spacer(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(colors.primary))
+                Spacer(
+                    Modifier.fillMaxWidth(smoothFraction).fillMaxHeight()
+                        .clip(CircleShape).background(colors.primary),
+                )
             }
         }
     }

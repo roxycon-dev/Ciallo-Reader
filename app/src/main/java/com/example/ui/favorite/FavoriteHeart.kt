@@ -131,6 +131,18 @@ fun FavoriteHeartButton(
 
     val tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
     val containerAlpha = if (enabled) 1f else 0.4f
+    val pillBg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (favorite) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.58f),
+        animationSpec = tween(160),
+        label = "fav_pill_bg",
+    )
+    val pillBorder by androidx.compose.animation.animateColorAsState(
+        targetValue = if (favorite) MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+        animationSpec = tween(160),
+        label = "fav_pill_border",
+    )
 
     Box(
         modifier = modifier
@@ -142,17 +154,8 @@ fun FavoriteHeartButton(
             }
             .then(
                 if (showLabel) Modifier
-                    .background(
-                        if (favorite) MintPrimary.copy(alpha = 0.14f)
-                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                        RoundedCornerShape(24.dp)
-                    )
-                    .border(
-                        1.dp,
-                        if (favorite) MintPrimary.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-                        RoundedCornerShape(24.dp)
-                    )
+                    .background(pillBg, com.example.ui.wenku.PaperCrystal.Pill)
+                    .border(0.5.dp, pillBorder, com.example.ui.wenku.PaperCrystal.Pill)
                 else Modifier
             )
             .semantics {

@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -27,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.ui.mascot.MascotSpriteSheet
 import com.example.ui.components.RoxyPaperStage
+import com.example.ui.components.pullOutClickable
 import com.example.ui.theme.AppFonts
 import com.example.ui.wenku.WenkuPillButton
 import com.example.ui.wenku.WenkuIconButton
@@ -59,29 +62,29 @@ private data class OnboardingPage(
 
 private val onboardingPages = listOf(
     OnboardingPage(
-        "欢迎来到 Ciallo Reader",
-        "把喜欢的小说和漫画收进书架，按自己的节奏阅读。",
+        "Ciallo Reader",
+        "小说与漫画，收进一处书架。",
         MascotSpriteSheet.idleDrawable,
         "阅读空间",
         "WELCOME",
     ),
     OnboardingPage(
-        "书库与自定义书源",
-        "通过书库搜索在线作品，也可以导入自定义书源，或将本地文件加入书架。",
+        "独立书源",
+        "首次启动自动拉取，也支持本地导入。",
         MascotSpriteSheet.moveDrawable,
         "找书与导入",
         "LIBRARY",
     ),
     OnboardingPage(
-        "按你的方式阅读",
-        "选择仿真翻页或连续滚动，调整配色、夜间模式和护眼设置。",
+        "自由排版",
+        "仿真翻页或滚动阅读，日夜与配色随心切换。",
         MascotSpriteSheet.readingDrawable,
         "阅读外观",
         "READING",
     ),
     OnboardingPage(
-        "和 Roxy 一起阅读",
-        "添加书签或整理书架时，Roxy 会用不同的动作回应你。",
+        "和 Roxy 一起",
+        "轻盈、克制，专注阅读本身。",
         MascotSpriteSheet.happyDrawable,
         "书架伙伴",
         "ROXY",
@@ -89,7 +92,11 @@ private val onboardingPages = listOf(
 )
 
 @Composable
-fun OnboardingScreen(onFinished: () -> Unit) {
+fun OnboardingScreen(
+    sourceSyncState: com.example.source.sync.SourceCatalogSyncUiState? = null,
+    onRetrySourceSync: () -> Unit = {},
+    onFinished: () -> Unit,
+) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var finishing by remember { mutableStateOf(false) }
     val steps = remember { onboardingPages.indices.toList() }
@@ -117,15 +124,23 @@ fun OnboardingScreen(onFinished: () -> Unit) {
             Modifier.widthIn(max = 1060.dp).fillMaxSize().padding(horizontal = 22.dp),
         ) {
             Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-                if (page > 0) {
-                    WenkuIconButton(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        "上一步",
-                        onClick = { if (!finishing && page > 0) page-- },
-                        modifier = Modifier.align(Alignment.CenterStart),
-                        enabled = !finishing,
-                        wenkuSymbol = WenkuSymbol.Back,
-                    )
+                Row(
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (page > 0) {
+                        WenkuIconButton(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            "上一步",
+                            onClick = { if (!finishing && page > 0) page-- },
+                            enabled = !finishing,
+                            wenkuSymbol = WenkuSymbol.Back,
+                        )
+                    }
+                    sourceSyncState?.let { sync ->
+                        OnboardingSourceSyncPill(sync, onRetrySourceSync)
+                    }
                 }
                 WenkuTextButton(
                     "跳过",
@@ -171,11 +186,7 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                 }
                 val last = page == onboardingPages.lastIndex
                 WenkuPillButton(
-                    text = when {
-                        !last -> tr("下一步")
-                        LocalDensity.current.fontScale > 1.35f -> tr("开始阅读")
-                        else -> tr("立即开启阅读之旅")
-                    },
+                    text = if (!last) tr("下一步") else tr("开始阅读"),
                     onClick = { if (!finishing) { if (last) finish() else page++ } },
                     modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().testTag("onboarding_action_button"),
                     primary = true,
@@ -224,8 +235,8 @@ private fun OnboardingStory(page: OnboardingPage, index: Int) {
             Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .heightIn(min = viewportHeight)
-                .padding(horizontal = 2.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+                .padding(horizontal = 2.dp, vertical = 12.dp),
+            verticalArrangement = if (wide) Arrangement.spacedBy(14.dp, Alignment.CenterVertically) else Arrangement.SpaceBetween,
         ) {
             if (wide) {
                 Row(
@@ -235,19 +246,98 @@ private fun OnboardingStory(page: OnboardingPage, index: Int) {
                 ) {
                     Box(Modifier.weight(1f)) { art() }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            WenkuSectionHeader(
-                "0${index + 1}", page.code, page.label,
-            )
+                        WenkuSectionHeader(
+                            "0${index + 1}", page.code, page.label,
+                        )
                         description()
                     }
                 }
             } else {
-            WenkuSectionHeader(
-                "0${index + 1}", page.code, page.label,
-            )
-                art()
-                description()
+                WenkuSectionHeader(
+                    "0${index + 1}", page.code, page.label,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    art()
+                    description()
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun OnboardingSourceSyncPill(
+    state: com.example.source.sync.SourceCatalogSyncUiState,
+    onRetry: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val checking = state.phase == com.example.source.sync.SourceCatalogSyncPhase.Checking ||
+        (state.phase == com.example.source.sync.SourceCatalogSyncPhase.Idle && state.revision == null)
+    val failed = state.phase == com.example.source.sync.SourceCatalogSyncPhase.Failed
+    val ready = state.revision != null && !checking && !failed
+    if (!checking && !failed && !ready) return
+
+    val accent = when {
+        failed -> colors.error
+        ready -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    val label = when {
+        checking -> tr("正在拉取独立书源…")
+        failed -> tr("书源拉取失败 · 重试")
+        else -> {
+            val count = state.managedSourceCount ?: 0
+            if (count > 0) tr("独立书源已就绪 · %d").format(count) else tr("独立书源已就绪")
+        }
+    }
+    Row(
+        modifier = Modifier
+            .testTag("onboarding_source_sync_pill")
+            .clip(CircleShape)
+            .background(
+                if (ready) colors.primary.copy(alpha = 0.09f)
+                else if (failed) colors.error.copy(alpha = 0.10f)
+                else colors.surfaceVariant.copy(alpha = 0.55f),
+                CircleShape,
+            )
+            .border(
+                0.5.dp,
+                if (ready) colors.primary.copy(alpha = 0.24f)
+                else if (failed) colors.error.copy(alpha = 0.28f)
+                else colors.outlineVariant.copy(alpha = 0.35f),
+                CircleShape,
+            )
+            .then(
+                if (failed) Modifier.pullOutClickable(onClick = onRetry) else Modifier
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (checking) {
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.6.dp,
+                color = colors.primary,
+            )
+        } else {
+            com.example.ui.wenku.WenkuIcon(
+                symbol = if (failed) WenkuSymbol.Warning else WenkuSymbol.CheckCircle,
+                tint = accent,
+                size = 14.dp,
+                entrance = false,
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = accent,
+        )
     }
 }

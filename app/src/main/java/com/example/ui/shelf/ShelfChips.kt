@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import com.example.i18n.tr
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -106,11 +107,11 @@ fun CategoryPill(
     }
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else if (dropHighlight) 1.08f else 1f,
+        targetValue = if (pressed) 0.95f else if (dropHighlight) 1.06f else 1f,
         animationSpec = if (reduceMotion) {
             tween(0)
         } else {
-            spring(dampingRatio = 0.60f, stiffness = 500f, visibilityThreshold = 0.001f)
+            spring(dampingRatio = 0.82f, stiffness = 620f, visibilityThreshold = 0.001f)
         },
         label = "chip_press",
     )
@@ -124,8 +125,12 @@ fun CategoryPill(
         animationSpec = tween(if (reduceMotion) 0 else 170),
         label = "chip_border",
     )
-    val contentColor = if (selected || dropHighlight) accent.onColor()
-    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+    val contentColor by animateColorAsState(
+        targetValue = if (selected || dropHighlight) accent.onColor()
+        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+        animationSpec = tween(if (reduceMotion) 0 else 170),
+        label = "chip_content",
+    )
 
     Row(
         modifier = modifier
@@ -166,7 +171,7 @@ fun CategoryPill(
                 scaleX = scale * ratio
                 scaleY = scale / ratio
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(com.example.ui.wenku.PaperCrystal.Pill)
             .background(
                 if (selected || dropHighlight) accent.copy(alpha = bgAlpha)
                 else MaterialTheme.colorScheme.onSurface.copy(alpha = bgAlpha)
@@ -175,7 +180,7 @@ fun CategoryPill(
                 if (dropHighlight) 1.5.dp else 0.5.dp,
                 if (dropHighlight) accent.copy(alpha = borderAlpha)
                 else MaterialTheme.colorScheme.onSurface.copy(alpha = borderAlpha),
-                RoundedCornerShape(16.dp),
+                com.example.ui.wenku.PaperCrystal.Pill,
             )
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -201,9 +206,9 @@ fun CategoryPill(
             Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(com.example.ui.wenku.PaperCrystal.Pill)
                     .background(
-                        if (selected) Color.White.copy(alpha = 0.24f)
+                        if (selected) contentColor.copy(alpha = 0.20f)
                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                     )
                     .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -239,7 +244,7 @@ fun Modifier.pressScale(
         animationSpec = if (reduceMotion) {
             tween(0)
         } else {
-            spring(dampingRatio = 0.60f, stiffness = 500f, visibilityThreshold = 0.001f)
+            spring(dampingRatio = 0.82f, stiffness = 620f, visibilityThreshold = 0.001f)
         },
         label = "press_scale",
     )
@@ -264,36 +269,21 @@ fun AddCategoryPill(
     val hapticEnabled = LocalHapticsEnabled.current
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = if (reduceMotion) {
             tween(0)
         } else {
-            spring(dampingRatio = 0.60f, stiffness = 500f, visibilityThreshold = 0.001f)
+            spring(dampingRatio = 0.82f, stiffness = 620f, visibilityThreshold = 0.001f)
         },
         label = "add_chip_press",
     )
-    val dashOn = 6.dp
-    val dashOff = 5.dp
-    val dashColor = accent.copy(alpha = 0.55f)
-    val dashWidth = 1.2.dp
+    val dashOn = 5.dp
+    val dashOff = 4.dp
+    val dashColor = accent.copy(alpha = 0.45f)
+    val dashWidth = 0.8.dp
 
     Row(
         modifier = modifier
-            .height(48.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .drawBehind {
-                drawRoundRect(
-                    color = dashColor,
-                    style = Stroke(
-                        width = dashWidth.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(
-                            floatArrayOf(dashOn.toPx(), dashOff.toPx()),
-                            0f,
-                        ),
-                    ),
-                    cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-                )
-            }
             .pointerInput(onClick) {
                 detectTapGestures(
                     onPress = {
@@ -308,6 +298,23 @@ fun AddCategoryPill(
                         if (hapticEnabled) haptics.perform(HapticKind.SELECTION)
                         onClick()
                     },
+                )
+            }
+            .padding(vertical = 8.dp)
+            .height(32.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .drawBehind {
+                val r = size.height / 2f
+                drawRoundRect(
+                    color = dashColor,
+                    style = Stroke(
+                        width = dashWidth.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(dashOn.toPx(), dashOff.toPx()),
+                            0f,
+                        ),
+                    ),
+                    cornerRadius = CornerRadius(r, r),
                 )
             }
             .padding(horizontal = 12.dp),

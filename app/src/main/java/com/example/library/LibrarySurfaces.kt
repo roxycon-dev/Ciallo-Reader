@@ -65,7 +65,7 @@ fun LibraryWelcomeScreen(
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.primary, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text(tr("在这里，您可以轻松导入本地电子书，或开启云端在线书源自由搜索。"),
+            Text(tr("导入本地书，或在线搜索书源"),
                 modifier = Modifier.wenkuReveal(1).widthIn(max = 420.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
@@ -73,21 +73,21 @@ fun LibraryWelcomeScreen(
         @Composable fun localImport() {
             Spacer(Modifier.height(28.dp))
             WelcomeAction(
-                "welcome_import_local_card", 2, WenkuSymbol.Folder, colors.primaryContainer, colors.onPrimaryContainer,
-                tr("本地阅读"), tr("直接导入手机中的 EPUB / TXT 电子书开始阅读"), onImportLocal
+                "welcome_import_local_card", 2, WenkuSymbol.Folder, colors.primary.copy(alpha = 0.12f), colors.primary,
+                tr("本地阅读"), tr("导入 EPUB / TXT 电子书"), onImportLocal
             )
         }
         @Composable fun onlineTools() {
             Spacer(Modifier.height(14.dp))
             WelcomeAction(
-                "welcome_online_search_card", 3, WenkuSymbol.Search, colors.secondaryContainer, colors.onSecondaryContainer,
-                tr("在线搜索"), if (hasOnlineSource) tr("开启云端搜索，检索图书资源")
-                else tr("连接 Z-Library 云端书源检索图书"), onOnlineSearch
+                "welcome_online_search_card", 3, WenkuSymbol.Search, colors.surfaceVariant, colors.onSurfaceVariant,
+                tr("在线搜索"), if (hasOnlineSource) tr("检索在线书源")
+                else tr("拉取并检索在线书源"), onOnlineSearch
             )
             Spacer(Modifier.height(14.dp))
             WelcomeAction(
-                "welcome_source_manage_card", 4, WenkuSymbol.Sliders, colors.tertiaryContainer, colors.onTertiaryContainer,
-                tr("高级设置"), tr("管理书源或导入自定义 JSON 配置"), onSourceManage
+                "welcome_source_manage_card", 4, WenkuSymbol.Sliders, colors.surfaceVariant, colors.onSurfaceVariant,
+                tr("书源管理"), tr("同步或导入自定义书源"), onSourceManage
             )
         }
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -124,8 +124,8 @@ private fun WelcomeAction(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(Modifier.size(46.dp).background(surface, PaperCrystal.Panel), contentAlignment = Alignment.Center) {
-                WenkuIcon(symbol, size = 23.dp, tint = ink, entrance = false)
+            Box(Modifier.size(44.dp).background(surface, PaperCrystal.Small), contentAlignment = Alignment.Center) {
+                WenkuIcon(symbol, size = 22.dp, tint = ink, entrance = false)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)

@@ -67,6 +67,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -400,9 +401,9 @@ private fun GodEditor(
             ) {
                 Box(
                     Modifier
-                        .size(width = 44.dp, height = 5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)),
+                        .size(width = 36.dp, height = 3.5.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
                 )
             }
 
@@ -461,7 +462,7 @@ private fun GodEditor(
                 @Composable fun formEditor() {
                     // ③ 评分
                     GodSheetBlock(index = 2, reduce = reduce) {
-                        GodFormSection(number = "01", title = tr("为这一话打分"), caption = tr("半星也能准确表达喜欢的程度")) {
+                        GodFormSection(number = "01", title = tr("为这一话打分")) {
                             GodStarRating(
                                 rating = rating,
                                 onRatingChange = { if (!saving) rating = it },
@@ -474,7 +475,7 @@ private fun GodEditor(
                     Spacer(Modifier.height(18.dp))
                     // ④ 名称
                     GodSheetBlock(index = 3, reduce = reduce) {
-                        GodFormSection(number = "02", title = tr("留下它的名字"), caption = tr("留空时自动使用书名和章节号")) {
+                        GodFormSection(number = "02", title = tr("留下它的名字")) {
                             GodTitleField(
                                 value = if (titleCustom) titleText else "",
                                 placeholder = defaultTitle,
@@ -498,7 +499,7 @@ private fun GodEditor(
                     Spacer(Modifier.height(18.dp))
                     // ⑤ 随笔
                     GodSheetBlock(index = 4, reduce = reduce) {
-                        GodFormSection(number = "03", title = tr("这一刻的想法"), caption = tr("写给下次重读的自己")) {
+                        GodFormSection(number = "03", title = tr("这一刻的想法")) {
                             GodNoteField(
                                 value = note,
                                 onValueChange = { if (!saving) note = it.take(NOTE_MAX) },
@@ -804,15 +805,15 @@ private fun GodTiltCover(
                 scaleX = press.value
                 scaleY = press.value
             }
-            .shadow(elevation = 14.dp, shape = RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .shadow(elevation = 14.dp, shape = PaperCrystal.Panel)
+            .clip(PaperCrystal.Panel)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             // 金调细描边：神回封面是"被装裱的高光时刻"，一圈金边把它从面板上
             // 抬起来，同时与下方星标/标题的金色呼应（用低 alpha，不喧宾夺主）
             .border(
-                width = 1.2.dp,
+                width = 0.8.dp,
                 brush = Brush.linearGradient(GodGold.goldGradient(godIsDark())),
-                shape = RoundedCornerShape(16.dp),
+                shape = PaperCrystal.Panel,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -898,13 +899,13 @@ private fun GodPageThumb(
     Box(
         modifier = Modifier
             .size(width = 52.dp, height = 70.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(PaperCrystal.Small)
             // 底色原为 surfaceVariant@55%：在浅色面板上几乎与背景同色，缩略图未就绪时
             // 整排只剩几个黑色数字徽章浮着（看着像渲染坏了）。改成可见的中性底 + 常态描边。
             .background(
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (dark) 0.45f else 0.85f),
             )
-            .border(if (selected) 2.dp else 1.dp, borderColor, RoundedCornerShape(8.dp))
+            .border(if (selected) 1.5.dp else 0.5.dp, borderColor, PaperCrystal.Small)
             .semantics {
                 this.selected = selected
                 role = androidx.compose.ui.semantics.Role.Button
@@ -967,19 +968,19 @@ private fun SectionLabel(text: String) {
 private fun GodFormSection(
     number: String,
     title: String,
-    caption: String,
+    caption: String? = null,
     content: @Composable () -> Unit,
 ) {
     val dark = godIsDark()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(PaperCrystal.Panel)
             .background(if (dark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.48f))
             .border(
-                1.dp,
-                GodGold.LightMid.copy(alpha = if (dark) 0.25f else 0.19f),
-                RoundedCornerShape(20.dp),
+                0.5.dp,
+                GodGold.LightMid.copy(alpha = if (dark) 0.28f else 0.22f),
+                PaperCrystal.Panel,
             )
             .padding(16.dp),
     ) {
@@ -994,12 +995,14 @@ private fun GodFormSection(
             Spacer(Modifier.width(9.dp))
             SectionLabel(title)
         }
-        Text(
-            caption,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(start = 30.dp, top = 2.dp),
-        )
+        if (!caption.isNullOrBlank()) {
+            Text(
+                caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(start = 30.dp, top = 2.dp),
+            )
+        }
         Spacer(Modifier.height(12.dp))
         content()
     }
@@ -1017,17 +1020,15 @@ private fun GodTitleField(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        com.example.ui.components.PaperTextField(
             value = value,
             onValueChange = onValueChange,
             placeholder = { Text(placeholder, fontSize = 14.sp) },
             singleLine = true,
             modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(14.dp),
             textStyle = TextStyle(fontFamily = AppFonts.Default, fontSize = 15.sp),
-            colors = OutlinedTextFieldDefaults.colors(
+            colors = com.example.ui.components.paperTextFieldColors(
                 focusedBorderColor = GodGold.LightMid,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
             ),
             trailingIcon = {
                 if (custom) {
@@ -1056,13 +1057,17 @@ private fun GodNoteField(
     onValueChange: (String) -> Unit,
     dark: Boolean,
 ) {
-    val paper = if (dark) Color(0xFF26282E) else Color(0xFFFBF6E9)
-    val line = if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFFD9CDB4)
+    val paper = if (dark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow
+    val line = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.32f else 0.52f)
     val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
     val ink = MaterialTheme.colorScheme.onSurface
     val noteStyle = TextStyle(fontFamily = AppFonts.Default, color = ink, fontSize = 14.sp, lineHeight = 22.sp)
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(paper).padding(4.dp)
+        Modifier.fillMaxWidth()
+            .clip(PaperCrystal.Panel)
+            .background(paper)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f), PaperCrystal.Panel)
+            .padding(4.dp)
     ) {
         // Scroll the text and its measured rules together. Keep the counter outside that viewport.
         BasicTextField(
@@ -1246,14 +1251,14 @@ private fun GodChipButton(
 ) {
     val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val dark = godIsDark()
-    val shape = RoundedCornerShape(50)
+    val shape = PaperCrystal.Pill
     Surface(
         onClick = onClick,
         shape = shape,
         color = MaterialTheme.colorScheme.surface.copy(alpha = if (dark) 0.30f else 0.62f),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         ),
         modifier = Modifier.godPress(press),
         interactionSource = press,
@@ -1327,7 +1332,7 @@ private fun GodBurstOverlay(preview: Bitmap?, reduce: Boolean) {
                         translationY = -p * 220f
                         alpha = (1f - p).coerceIn(0f, 1f)
                     }
-                    .clip(RoundedCornerShape(16.dp)),
+                    .clip(PaperCrystal.Panel),
                 contentScale = ContentScale.Crop,
             )
         }
@@ -1344,6 +1349,6 @@ private fun GodConfirmCloseDialog(onKeep: () -> Unit, onDiscard: () -> Unit) {
             PullOutTextButton(onClick = onDiscard) { Text(tr("放弃"), color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { PullOutTextButton(onClick = onKeep) { Text(tr("继续编辑")) } },
-        shape = RoundedCornerShape(24.dp),
+        shape = PaperCrystal.Floating,
     )
 }

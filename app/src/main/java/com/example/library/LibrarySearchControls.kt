@@ -132,30 +132,56 @@ internal fun LibrarySearchNotice(
 ) {
     GlassCard(
         Modifier.fillMaxWidth().testTag(tag),
-        shape = MaterialTheme.shapes.large,
-        tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        contentPadding = PaddingValues(14.dp),
+        shape = PaperCrystal.Panel,
+        tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Image(
-                painterResource(com.example.ui.mascot.MascotSpriteSheet.readingDrawable),
-                contentDescription = null,
-                modifier = Modifier.size(54.dp),
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 460.dp
+            if (wide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Image(
+                        painterResource(com.example.ui.mascot.MascotSpriteSheet.readingDrawable),
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    WenkuTextButton(
+                        action, onAction,
+                        compact = true, wenkuSymbol = symbol,
+                    )
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Image(
+                            painterResource(com.example.ui.mascot.MascotSpriteSheet.readingDrawable),
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    WenkuTextButton(
+                        action, onAction,
+                        modifier = Modifier.align(Alignment.End),
+                        compact = true, wenkuSymbol = symbol,
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        WenkuTextButton(
-            action, onAction,
-            modifier = Modifier.align(Alignment.End),
-            compact = true, wenkuSymbol = symbol,
-        )
     }
 }
 
@@ -243,7 +269,7 @@ internal fun UnifiedSearchField(
             }
             if (split) Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) { field() }
-                HorizontalDivider(color = colors.outlineVariant)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     SearchSourceRoller(sourceLabel, sourceSheetOpen, onSourceClick, Modifier.weight(1f))
                     splitActions()
@@ -253,7 +279,7 @@ internal fun UnifiedSearchField(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SearchSourceRoller(sourceLabel, sourceSheetOpen, onSourceClick, Modifier.width(sourceWidth))
-                Box(Modifier.width(1.dp).height(24.dp).background(colors.outlineVariant))
+                Box(Modifier.width(0.5.dp).height(22.dp).background(colors.outlineVariant.copy(alpha = 0.45f)))
                 field()
 
             }
@@ -323,7 +349,6 @@ internal fun SearchHistoryPanel(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(PaperCrystal.Pill)
                         .pullOutClickable { confirmClear = true }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {

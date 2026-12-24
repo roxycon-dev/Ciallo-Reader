@@ -101,27 +101,8 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                     WenkuTextButton(source, onSource, Modifier.weight(1.15f), compact = true, wenkuSymbol = WenkuSymbol.Folder)
                     categoryButton(Modifier.weight(1f))
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Keep a long source chart scrolled while a choice loads, but don't
-                    // carry its offset to another source or another list of choices.
-                    val sortScroll = key(source, tabs.indexOfFirst { it.second }, sorts.map { it.first }) {
-                        rememberScrollState()
-                    }
-                    Row(Modifier.weight(1f).horizontalScroll(sortScroll),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        // A sole feed named after the source is not a second choice.
-                        if (sorts.size != 1 || sorts.single() != (source to true)) {
-                            DiscoverMotionRail(DiscoverRail.Sort, sorts.map { it.first }, sorts.indexOfFirst { it.second },
-                                onSelect = onSort)
-                        }
-                    }
-                    if (!stacked) {
-                        categoryButton(Modifier)
-                        refreshButton()
-                    }
-                }
-                if (statuses.isNotEmpty()) {
+                val hasSorts = sorts.isNotEmpty() && (sorts.size != 1 || sorts.single() != (source to true))
+                val statusStrip: @Composable () -> Unit = {
                     Box(Modifier.testTag("discover_status_filters").horizontalScroll(rememberScrollState()).drawBehind {
                         val h = 32.dp.toPx().coerceAtMost(size.height)
                         drawRoundRect(colors.surfaceVariant.copy(alpha = .35f),
@@ -133,6 +114,37 @@ internal fun DiscoverFilters(tabs: List<Pair<String, Boolean>>, onTab: (Int) -> 
                             statuses.indexOf(status),
                         ) { onStatus(statuses[it]) }
                     }
+                }
+                val inlineStatuses = !stacked && !hasSorts && statuses.isNotEmpty()
+                if (hasSorts || !stacked) {
+                    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (hasSorts) {
+                            // Keep a long source chart scrolled while a choice loads, but don't
+                            // carry its offset to another source or another list of choices.
+                            val sortScroll = key(source, tabs.indexOfFirst { it.second }, sorts.map { it.first }) {
+                                rememberScrollState()
+                            }
+                            Row(Modifier.weight(1f).horizontalScroll(sortScroll),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DiscoverMotionRail(DiscoverRail.Sort, sorts.map { it.first }, sorts.indexOfFirst { it.second },
+                                    onSelect = onSort)
+                            }
+                        } else if (inlineStatuses) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                statusStrip()
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (!stacked) {
+                            categoryButton(Modifier)
+                            refreshButton()
+                        }
+                    }
+                }
+                if (statuses.isNotEmpty() && !inlineStatuses) {
+                    statusStrip()
                 }
             }
         }

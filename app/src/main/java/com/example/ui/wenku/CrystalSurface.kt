@@ -74,9 +74,9 @@ internal fun rememberCrystalSurface(
     val access = rememberWenkuAccessibility()
     if (access.highContrast) {
         val colors = wenkuColors()
-        return Modifier.clip(shape).background(colors.panel).border(1.dp, colors.ink, shape)
+        return Modifier.background(colors.panel, shape).border(1.dp, colors.ink, shape)
     }
-    if (LocalRenderQuality.current.minimal) return Modifier.clip(shape).background(fallback)
+    if (LocalRenderQuality.current.minimal) return Modifier.background(fallback, shape)
     val radius = with(LocalDensity.current) { blur.toPx() }
     val wallpaper = LocalWallpaperGlass.current?.takeIf { it.source === source && it.radiusPx == radius }
     val sample = if (access.blurEnabled && radius > 0f) wallpaper?.filtered ?: source else null
@@ -88,7 +88,7 @@ internal fun rememberCrystalSurface(
         ) else Modifier
         if (rimEnabled) raised.crystalRim(shape) else raised
     }
-    if (sample == null) return edge.clip(shape).background(fallback)
+    if (sample == null) return edge.background(fallback, shape)
 
     val currentTint = rememberUpdatedState(tint)
     val refract = !lightweight && shape is CornerBasedShape && lensAmount > 0.dp && Build.VERSION.SDK_INT >= 33

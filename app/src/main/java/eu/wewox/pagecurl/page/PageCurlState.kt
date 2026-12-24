@@ -8,6 +8,7 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -138,9 +139,45 @@ public class PageCurlState(
     internal var turnedFrom: Int? by mutableStateOf(null)
         private set
 
+    /**
+     * Optional atomic cyclic-window commit hook. When set, completing a forward (+1) or
+     * backward (-1) turn keeps the completed curl edge pinned while the old content key is still
+     * composed, switches to rest edges on the exact composition of the new content key, and
+     * rebases the edge Animatables afterwards.
+     */
+    internal var onAtomicTurnCommit: ((Int) -> Unit)? = null
+
+    internal var committedFromContentKey: Any? by mutableStateOf(null)
+        private set
+
+    internal var commitNonce: Int by mutableIntStateOf(0)
+        private set
+
+    internal var latestContentKey: Any = Unit
+
     internal fun landOn(index: Int) {
         turnedFrom = current
         current = index.coerceIn(0, max - 1)
+    }
+
+    internal suspend fun commitTurnAndReset(delta: Int, resetEdges: suspend () -> Unit) {
+        val hook = onAtomicTurnCommit
+        if (hook != null) {
+            val originKey = latestContentKey
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                committedFromContentKey = originKey
+                hook(delta)
+                commitNonce++
+            }
+        } else {
+            landOn(current + delta)
+            resetEdges()
+        }
+    }
+
+    internal suspend fun finishCommittedReset() {
+        internalState?.reset()
+        committedFromContentKey = null
     }
 
     /**
@@ -235,6 +272,7 @@ public class PageCurlState(
         suspend fun reset() {
             forward.snapTo(rightEdge)
             backward.snapTo(leftEdge)
+            committedFromContentKey = null
         }
 
         suspend fun animateTo(
@@ -243,10 +281,12 @@ public class PageCurlState(
         ) {
             animateJob?.cancel()
 
+            val startIndex = current
             val targetIndex = target()
             if (targetIndex < 0 || targetIndex >= max) {
                 return
             }
+            val delta = targetIndex - startIndex
 
             coroutineScope {
                 animateJob = launch {
@@ -255,12 +295,14 @@ public class PageCurlState(
                         animate(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()))
                     } finally {
                         withContext(NonCancellable) {
-                            // 落点必须用调用时捕获的值：原实现 finally 里重新求值 target()，
-                            // 动画期间 current 被外部（三页窗口重置逻辑）改写后，
-                            // 取消态的"僵尸 finally"会把 current 顶到错误页（max 边界钳制/±1 漂移），
-                            // 造成快速连点后 prev() 有动画无翻页、next() 越界早退的卡死状态。
-                            landOn(targetIndex)
-                            reset()
+                            // 落点必须用调用时捕获的值，并在同一快照内完成翻页提交与边线归位，
+                            // 消除翻页动画结束后的单帧剧烈跳变与快速连点漂移。
+                            if (onAtomicTurnCommit != null) {
+                                commitTurnAndReset(delta) { reset() }
+                            } else {
+                                landOn(targetIndex)
+                                reset()
+                            }
                         }
                     }
                 }

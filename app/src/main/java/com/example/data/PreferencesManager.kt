@@ -365,7 +365,7 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit().putFloat("card_ripple_a", value.coerceIn(0.1f, 0.8f)).apply()
 
     var cardTintMix: Float
-        get() = prefs.getFloat("card_tint_mix", 0.08f)
+        get() = prefs.getFloat("card_tint_mix", 0.025f)
         set(value) = prefs.edit().putFloat("card_tint_mix", value.coerceIn(0f, 0.3f)).apply()
 
     var cardPressStrength: Float
@@ -394,6 +394,17 @@ class PreferencesManager(context: Context) {
             .putFloat("card_press_r", 1.1f)
             .putBoolean("card_tweaks_migrated_v2", true)
             .apply()
+    }
+
+    /** 一次性迁移 v3：将旧版偏重的 8% 卡片主题色洗底收敛到 2.5% 矿物微釉感。 */
+    fun migrateCardTweaksDefaultsV3() {
+        if (prefs.getBoolean("card_tweaks_migrated_v3", false)) return
+        val current = prefs.getFloat("card_tint_mix", 0.08f)
+        val editor = prefs.edit().putBoolean("card_tweaks_migrated_v3", true)
+        if (kotlin.math.abs(current - 0.08f) < 0.005f) {
+            editor.putFloat("card_tint_mix", 0.025f)
+        }
+        editor.apply()
     }
 
     var hasSeenOnboarding: Boolean

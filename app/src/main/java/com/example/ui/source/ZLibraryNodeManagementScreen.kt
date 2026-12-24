@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -38,11 +37,13 @@ import com.example.source.zlibrary.ZLibraryWebViewHelper
 import com.example.source.zlibrary.network.ZLibraryHttpClient
 import com.example.source.zlibrary.parser.ZLibraryParserManager
 import com.example.ui.components.AppIconButton
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.paperDismiss
 import com.example.ui.glasskit.GlassKitCard
 import com.example.ui.glasskit.GlassKitHost
 import com.example.ui.glasskit.GlassManagementTopBar
 import com.example.ui.glasskit.GlassTopBarStrip
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.WenkuTextButton
@@ -207,12 +208,6 @@ fun ZLibraryNodeManagementScreen(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                "从 zlib.wwkejishe.top 抓取全部官方入口（优先尝试/备用/中文），检测后点“使用”切换，立即生效。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -292,13 +287,12 @@ fun ZLibraryNodeManagementScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OutlinedTextField(
+                        PaperTextField(
                             value = customInput,
                             onValueChange = { customInput = it },
                             placeholder = { Text(tr("自定义节点域名")) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
                         )
                         WenkuTextButton(
                             text = tr("添加"),
@@ -440,15 +434,15 @@ private fun NodeCard(
                         if (isSelected) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
-                                color = colors.primary.copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(8.dp)
+                                color = colors.primary.copy(alpha = 0.12f),
+                                shape = PaperCrystal.Pill
                             ) {
                                 Text(
                                     "当前使用",
                                     color = colors.primary,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                         }

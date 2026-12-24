@@ -6,20 +6,23 @@ import com.example.ui.design.DesignTokens
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutFilledTonalButton
 import com.example.ui.components.PullOutIconButton
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -171,7 +174,7 @@ fun TouchZoneEditor(
                             color = Color.White, fontSize = DesignTokens.TypeCaption, textAlign = TextAlign.Center,
                             modifier = Modifier.offset { IntOffset((((l+r)*.5f*viewport.width)-labelWidth*.5f).coerceIn(0f, viewport.width-labelWidth).roundToInt(),
                                 (((t+b)*.5f*viewport.height)-80f*pixelDensity).coerceAtLeast(t*viewport.height+12f*pixelDensity).roundToInt()) }
-                                .width(with(density) { labelWidth.toDp() }).clip(RoundedCornerShape(DesignTokens.RadiusXs))
+                                .width(with(density) { labelWidth.toDp() }).clip(PaperCrystal.Micro)
                                 .background(colors.scrim.copy(alpha = .5f)).padding(DesignTokens.SpaceCompact))
                     }
                 } }
@@ -257,7 +260,7 @@ fun TouchZoneEditor(
             modifier = Modifier.align(Alignment.CenterEnd).safeDrawingPadding().padding(end = DesignTokens.SpaceSm),
             enter = if (reduceMotion) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150)),
             exit = if (reduceMotion) androidx.compose.animation.ExitTransition.None else fadeOut(tween(120))) {
-            Column(Modifier.acrylicPanel(RoundedCornerShape(DesignTokens.RadiusLg), surfaceAlpha = .97f)
+            Column(Modifier.acrylicPanel(PaperCrystal.Card, surfaceAlpha = .97f)
                 .padding(horizontal = DesignTokens.SpaceCompact), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (trying) Text(tr("正在真实试读"), color = colors.onSurfaceVariant, fontSize = DesignTokens.TypeCaption,
                     modifier = Modifier.padding(top = DesignTokens.SpaceCompact))
@@ -274,7 +277,7 @@ fun TouchZoneEditor(
             exit = if (reduceMotion) androidx.compose.animation.ExitTransition.None else fadeOut(tween(110))) {
         Column(Modifier
             .safeDrawingPadding().padding(DesignTokens.SpaceSm).widthIn(max = com.example.ui.adaptive.AdaptiveSpec.sheetMaxWidth).fillMaxWidth()
-            .acrylicPanel(RoundedCornerShape(DesignTokens.RadiusLg), surfaceAlpha = .97f)
+            .acrylicPanel(PaperCrystal.Card, surfaceAlpha = .97f)
             .padding(horizontal = DesignTokens.SpaceMd), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PullOutIconButton(
@@ -284,9 +287,15 @@ fun TouchZoneEditor(
                 )
                 Column(Modifier.weight(1f).padding(vertical = DesignTokens.SpaceSm)) {
                     Text(tr("自定义触控分区"), style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                    Text(if (calibrating) tr("试着用自己最舒适的方式滑动一页")
-                        else if (completed) tr("✓ 已记住你的手势 · 可继续微调") else modeLabel ?: tr("原尺寸阅读画面 · 拖动移动 / 四角缩放"),
-                        color = colors.primary, fontSize = DesignTokens.TypeCaption)
+                    val headerHint = when {
+                        calibrating -> tr("滑动一页以校准距离")
+                        completed -> tr("✓ 已校准")
+                        modeLabel != null -> modeLabel
+                        else -> null
+                    }
+                    if (headerHint != null) {
+                        Text(headerHint, color = colors.primary, fontSize = DesignTokens.TypeCaption)
+                    }
                 }
                 PullOutTextButton(onClick = { onPreview(null, false); if (resetRequested) onRestoreDefault(); onSave(draft); onDismiss() }) {
                     Text(tr("保存"))
@@ -352,8 +361,6 @@ fun TouchZoneEditor(
                             }
                         }
                     }
-                    Text(tr("拖动分区移动，拉动边或角缩放。空白处沿用当前模式的手势。"),
-                        fontSize = DesignTokens.TypeCaption, color = colors.onSurfaceVariant)
                     PullOutTextButton(onClick = { draft = null; resetRequested = true; selectedId = resetZones.firstOrNull()?.id; calibrating = false; completed = false }) { Text(tr("重置当前模式")) }
                 }
             }
@@ -372,14 +379,43 @@ fun TouchZoneEditor(
 @Composable
 private fun <T> ActionChoices(items: List<T>, selected: T, label: (T) -> String, choose: (T) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact),
+    ) {
         items.forEach { item ->
-            FilterChip(selected = selected == item, onClick = { choose(item) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.primary.copy(alpha = .14f),
-                    selectedLabelColor = colors.primary,
-                ),
-                label = { Text(label(item), fontSize = DesignTokens.TypeCaption) })
+            val isSelected = selected == item
+            val bg by animateColorAsState(
+                targetValue = if (isSelected) colors.primary.copy(alpha = .14f) else colors.surfaceVariant.copy(alpha = .35f),
+                label = "touchActionBg",
+            )
+            val border by animateColorAsState(
+                targetValue = if (isSelected) colors.primary.copy(alpha = .52f) else colors.outlineVariant.copy(alpha = .38f),
+                label = "touchActionBorder",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                label = "touchActionFg",
+            )
+            Surface(
+                shape = PaperCrystal.Pill,
+                color = bg,
+                border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, border),
+                modifier = Modifier
+                    .selectable(
+                        selected = isSelected,
+                        role = androidx.compose.ui.semantics.Role.RadioButton,
+                        onClick = { choose(item) },
+                    ),
+            ) {
+                Text(
+                    text = label(item),
+                    fontSize = DesignTokens.TypeCaption,
+                    fontWeight = if (isSelected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
+                    color = fg,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
         }
     }
 }

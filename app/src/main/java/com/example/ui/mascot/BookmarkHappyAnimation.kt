@@ -7,21 +7,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.crystalRim
 
 @Composable
 fun BookmarkHappyAnimation(onComplete: () -> Unit) {
@@ -78,6 +78,10 @@ fun BookmarkHappyAnimation(onComplete: () -> Unit) {
         else -> MascotSpriteSheet.happyDrawable
     }
 
+    val cs = MaterialTheme.colorScheme
+    val accent = cs.primary
+    val shape = PaperCrystal.Floating
+
     Box(
         modifier = Modifier
             .graphicsLayer {
@@ -85,27 +89,12 @@ fun BookmarkHappyAnimation(onComplete: () -> Unit) {
                 scaleY = popupScale
                 alpha = popupAlpha
             }
-            .shadow(24.dp, RoundedCornerShape(24.dp), spotColor = Color(0xFF52D1AC))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xF21C2230),
-                        Color(0xF2131622)
-                    )
-                )
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF52D1AC).copy(alpha = 0.8f),
-                        Color(0xFF4DB6AC).copy(alpha = 0.3f)
-                    )
-                ),
-                shape = RoundedCornerShape(24.dp)
-            )
-            .padding(horizontal = 28.dp, vertical = 20.dp),
+            .shadow(14.dp, shape, ambientColor = PaperCrystal.WarmShadow.copy(alpha = 0.14f), spotColor = PaperCrystal.WarmShadow.copy(alpha = 0.22f))
+            .clip(shape)
+            .background(cs.surface.copy(alpha = 0.96f))
+            .border(0.75.dp, accent.copy(alpha = 0.30f), shape)
+            .crystalRim(shape)
+            .padding(horizontal = 26.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -114,7 +103,7 @@ fun BookmarkHappyAnimation(onComplete: () -> Unit) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(110.dp)
+                    .size(104.dp)
                     .graphicsLayer {
                         scaleX = transform.scaleX
                         scaleY = transform.scaleY
@@ -135,8 +124,8 @@ fun BookmarkHappyAnimation(onComplete: () -> Unit) {
             Text(
                 text = tr("✨ 书签已保存"),
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF52D1AC),
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
                 textAlign = TextAlign.Center
             )
 
@@ -145,7 +134,7 @@ fun BookmarkHappyAnimation(onComplete: () -> Unit) {
             Text(
                 text = "Ciallo～(∠・ω< )⌒★",
                 fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.85f),
+                color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }

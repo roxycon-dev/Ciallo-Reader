@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ReadingSession
 import com.example.library.ImageBytes
 import com.example.library.MhttuImageDecryptor
+import com.example.source.ensureDirectRouteLast
 import com.example.source.js.JsCookieJar
 import com.example.source.js.JsImageProcessor
 import com.example.ui.components.AppLiquidButton
@@ -129,7 +130,7 @@ fun OnlineComicReaderScreen(
                             color = androidx.compose.material3.MaterialTheme.colorScheme.secondary,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text(tr("正在加载图片…"), color = Color.White, fontSize = 14.sp)
+                        Text(tr("正在加载图片…"), color = Color(0xFFF2EFE8), fontSize = 14.sp)
                     }
                 }
             }
@@ -139,8 +140,10 @@ fun OnlineComicReaderScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = error,
-                            color = Color(0xFFFF8A8A),
+                            color = Color(0xFFF28B82),
                             fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 32.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -153,7 +156,7 @@ fun OnlineComicReaderScreen(
 
             imageUrls.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(tr("没有可显示的图片"), color = Color.White)
+                    Text(tr("没有可显示的图片"), color = Color(0xFFF2EFE8))
                 }
             }
 
@@ -386,7 +389,7 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
             val buffer = okio.Buffer()
             val previewStarted = System.nanoTime()
             val streamPreview = chain.request().tag(ComicStreamPreview::class.java)?.takeIf {
-                !MhttuImageDecryptor.isEncryptedHost(finalResponse.request.url.host) &&
+                !MhttuImageDecryptor.isEncryptedUrl(finalResponse.request.url.host, finalResponse.request.url.encodedPath) &&
                     !ImageBytes.isIqtaoImageHost(finalResponse.request.url.host) &&
                     !JsImageProcessor.hasTransform(progressUrl, imageScope) &&
                     !JsImageProcessor.hasTransform(finalResponse.request.url.toString(), imageScope)
@@ -429,13 +432,13 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                     }
                 }
             }
-            processed = if (MhttuImageDecryptor.isEncryptedHost(host)) {
+            processed = if (MhttuImageDecryptor.isEncryptedUrl(host, response.request.url.encodedPath)) {
                 MhttuImageDecryptor.decryptIfNeeded(processed)
             } else {
                 processed
             }
             processed = JsImageProcessor.transform(response.request.url.toString(), processed, imageScope)
-                ?: if (imageScope != null && response.request.url != original.url) {
+                ?: if (response.request.url != original.url) {
                     JsImageProcessor.transform(original.url.toString(), processed, imageScope) ?: processed
                 } else processed
             finalResponse.newBuilder()
@@ -445,6 +448,7 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                 .build()
         }
         .addInterceptor(com.example.source.PufeiImageCacheRetry)
+        .ensureDirectRouteLast()
         .build()
     synchronized(ComicLoaderLock) {
         sharedComicAppContext = context

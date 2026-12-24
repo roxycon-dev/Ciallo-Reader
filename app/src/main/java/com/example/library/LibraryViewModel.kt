@@ -311,21 +311,8 @@ class LibraryViewModel private constructor(
                 sourceManager.initialize()
             }
             com.example.data.diagnosedStartupTask(application, "source-registration") {
-                sourceManager.registerSource(ZLibrarySource(application))
-                sourceManager.registerSource(com.example.source.impl.AutoNovelSource(application))
-                sourceManager.registerSource(com.example.source.impl.Wenku8LibrarySource(application))
-                sourceManager.registerSource(com.example.source.impl.IxdzsSource(application))
-                com.example.source.impl.PublicNovelSources.all(application).forEach { sourceManager.registerSource(it) }
-                com.example.source.impl.additionalNovelSources(application).forEach { sourceManager.registerSource(it) }
-                sourceManager.registerSource(MangaDexSource(context = application))
-                sourceManager.registerSource(com.example.source.impl.PixivSource(application))
-                // 书阁（po18 系成人小说）：始终注册，不跟随成人源开关
-                sourceManager.registerSource(com.example.source.impl.XbookcnSource(application))
-                // 爱丽丝书屋（alicesw）：多线路自动切换，同样始终注册
-                sourceManager.registerSource(com.example.source.impl.AliceSwSource(application))
-                sourceManager.registerSource(com.example.source.impl.CopyMangaNovelSource(application))
-
-                // 一次性清理上一版内置的社区漫画源（comic_* 自定义书源）
+                // 不再内嵌任何默认书源：仅加载用户自定义/本地已缓存书源，
+                // 官方书源全部独立由远端 v6 仓库在首次进入时拉取并校验落盘。
                 if (prefs.hasImportedCommunityComics) {
                     sourceManager.availableSources.value
                         .filter { it.id.startsWith("comic_") }
@@ -333,24 +320,25 @@ class LibraryViewModel private constructor(
                     prefs.hasImportedCommunityComics = false
                 }
 
-                // Venera 兼容 JS 源：优先本地缓存，无缓存时从远程仓库安装
                 com.example.source.js.ImportedComicSources.load(application).forEach { source ->
                     if (sourceManager.getSource(source.id) == null) sourceManager.registerSource(source)
                 }
-                // Preserve existing locally installed Venera sources without blocking startup
-                // on their independent legacy network channel. That channel still has its own
-                // explicit user action on the management screen.
                 sourceManager.syncComicRepository(
                     loadCached = { JsSourceRepo.loadCached(application, prefs.showAdultSources) }
                 ) { emptyList() }
             }
-            com.example.source.sync.UnifiedSourceRepoRuntime.get(application).restoreCached()
+            val unifiedRuntime = com.example.source.sync.UnifiedSourceRepoRuntime.get(application)
+            unifiedRuntime.restoreCached()
             val unifiedRegistry = com.example.source.sync.UnifiedSourceRepoRegistry
-            unifiedRegistry.current()?.let { unified ->
-                com.example.source.WholeBookNovelSources.updateDynamicIds(unified.wholeBookNovelIds)
+            val initialUnified = unifiedRegistry.current()
+            if (initialUnified != null) {
+                com.example.source.WholeBookNovelSources.updateDynamicIds(initialUnified.wholeBookNovelIds)
                 sourceManager.installUnifiedRepoSources(
-                    unified.activeSources, unified.pausedIds, unified.removedIds,
+                    initialUnified.activeSources, initialUnified.pausedIds, initialUnified.removedIds,
                 )
+            } else {
+                // 首次进入且本地无已拉取书源仓库：立即从远端拉取独立书源包。
+                unifiedRuntime.ensureInitialSync()
             }
             viewModelScope.launch {
                 unifiedRegistry.updates.collect { unified ->

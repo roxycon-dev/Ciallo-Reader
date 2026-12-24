@@ -9,10 +9,10 @@ import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -43,10 +43,13 @@ import com.example.source.SourceResult
 import com.example.source.zlibrary.ZLibrarySource
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.AppToast
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.SegmentedPillSelector
 import com.example.ui.components.paperDismiss
 import com.example.ui.components.rememberAsyncState
+import com.example.ui.feedback.AppMotion
 import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuActionSheet
 import com.example.ui.wenku.WenkuSymbol
@@ -262,25 +265,24 @@ fun ZLibraryLoginDialog(
             ) { mode ->
                 if (mode == 0) {
                     Text(
-                        tr("在内置浏览器中完成站点验证。如果网站要求登录，请在网页里登录或注册。打开书阁内容页后，应用会保存会话并返回。"),
+                        tr("在内置浏览器完成验证或登录，打开内容页后自动保存并返回。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    OutlinedTextField(
+                    PaperTextField(
                         value = cookie,
                         onValueChange = { cookie = it },
                         label = { Text("cf_clearance Cookie") },
                         placeholder = { Text("cf_clearance=…; cf_chl_rc_ni=…") },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
                         enabled = !loading,
-                        shape = RoundedCornerShape(16.dp),
                     )
                 }
             }
         } else if (siteVerification) {
             Text(
-                "在应用内完成站点验证后会自动返回，浏览凭据由应用保存。",
+                "完成站点验证后自动保存并返回。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -288,14 +290,15 @@ fun ZLibraryLoginDialog(
             val reduceMotion = LocalReduceMotion.current
             AnimatedContent(
                 targetState = loginMode,
+                modifier = Modifier.fillMaxWidth().animateContentSize(AppMotion.settle()),
                 transitionSpec = {
                     if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
                     else {
                         val direction = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(tween(WenkuMotion.ENTER_MS, easing = WenkuMotion.ease)) { direction * it / 8 } +
-                            fadeIn(tween(WenkuMotion.ENTER_MS))) togetherWith
-                            (slideOutHorizontally(tween(WenkuMotion.EXIT_MS, easing = WenkuMotion.ease)) { -direction * it / 8 } +
-                                fadeOut(tween(WenkuMotion.EXIT_MS)))
+                        (slideInHorizontally(tween(240, easing = WenkuMotion.ease)) { direction * it / 10 } +
+                            fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(180, easing = WenkuMotion.ease)) { -direction * it / 10 } +
+                                fadeOut(tween(160)))
                     }
                 },
                 label = "sourceLoginMethod",
@@ -325,7 +328,7 @@ fun ZLibraryLoginDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                OutlinedTextField(
+                                PaperTextField(
                                     value = captchaAnswer,
                                     onValueChange = { raw ->
                                         val cleaned = raw.filter { !it.isWhitespace() }.take(maxLen)
@@ -337,7 +340,6 @@ fun ZLibraryLoginDialog(
                                     singleLine = true,
                                     enabled = !loading,
                                     modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(16.dp),
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Ascii,
                                         imeAction = ImeAction.Done,
@@ -347,12 +349,12 @@ fun ZLibraryLoginDialog(
                                 Box(
                                     modifier = Modifier
                                         .width(132.dp)
-                                        .height(52.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .height(54.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), PaperCrystal.Control)
                                         .border(
-                                            width = 1.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(14.dp),
+                                            width = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                                            shape = PaperCrystal.Control,
                                         )
                                         .clickable(enabled = !loading && !captchaLoading) { refreshCaptcha() },
                                     contentAlignment = Alignment.Center,
@@ -385,7 +387,7 @@ fun ZLibraryLoginDialog(
                     }
                 } else {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        PaperTextField(
                             value = cookie,
                             onValueChange = { cookie = it; error = null },
                             label = {
@@ -399,11 +401,10 @@ fun ZLibraryLoginDialog(
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
                             enabled = !loading,
-                            shape = RoundedCornerShape(16.dp),
                         )
                         if (usesBearerToken) {
                             Text(
-                                text = tr("该站点使用 localStorage 中的 JWT（Authorization: Bearer）鉴权，不使用 Cookie；access_token 有效期仅 2 小时，建议同时粘贴 refresh_token 或直接使用账号密码 + 验证码登录以自动续期。"),
+                                text = tr("该站点使用 Bearer Token 鉴权；建议同时粘贴 refresh_token，或改用账号密码自动续期。"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -415,22 +416,21 @@ fun ZLibraryLoginDialog(
                 username == savedCredential.username && password == savedCredential.password
             ) {
                 Text(
-                    tr("已从密码箱自动填入账号；登录成功后会自动更新密码箱"),
+                    tr("已从密码箱自动填入"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (loginMode == 0) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !loading) { saveToVault = !saveToVault }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it }, enabled = !loading)
-                    Column(Modifier.weight(1f)) {
-                        Text(tr("保存到密码箱"), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            tr("加密保存在本机，升级 App 不会丢"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(tr("保存到密码箱"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -453,7 +453,7 @@ fun ZLibraryLoginDialog(
         )
         if (webFallbackAvailable && !loading) {
             WenkuTextButton(
-                tr("改用内置网页登录（可过人机验证）"),
+                tr("内置网页登录"),
                 { error = null; webLogin = true },
                 Modifier.fillMaxWidth(),
                 enabled = true,
@@ -576,17 +576,16 @@ private fun SourceCredentialFieldsContent(
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(
+        PaperTextField(
             value = username,
             onValueChange = onUsernameChange,
             label = { Text(tr("邮箱 / 账号")) },
             singleLine = true,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
         )
-        OutlinedTextField(
+        PaperTextField(
             value = password,
             onValueChange = onPasswordChange,
             label = { Text(tr("密码")) },
@@ -594,7 +593,6 @@ private fun SourceCredentialFieldsContent(
             enabled = enabled,
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = passwordImeAction),
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             trailingIcon = {

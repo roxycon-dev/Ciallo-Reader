@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
@@ -235,6 +236,25 @@ fun StatisticsScreen(
             // 改 LazyColumn 后屏幕外的卡片/图表不再组合与绘制，布局顺序间距完全一致。
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             val columns = if (maxWidth >= 720.dp && LocalDensity.current.fontScale < 1.3f) 2 else 1
+            if (totalReadTimeSeconds == 0L) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = DesignTokens.SpacePage)
+                        .padding(bottom = LocalAppBottomInset.current),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    com.example.ui.components.MascotEmptyState(
+                        mascotResId = com.example.ui.mascot.MascotSpriteSheet.sadDrawable,
+                        title = com.example.i18n.AppLocale.t("暂无阅读记录"),
+                        description = tr("阅读一章即可生成统计"),
+                        actionLabel = com.example.i18n.AppLocale.t("去书架"),
+                        onActionClick = onGoToShelf,
+                        testTagPrefix = "stats_empty_state"
+                    )
+                }
+            } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 state = statisticsListState,
@@ -250,18 +270,6 @@ fun StatisticsScreen(
                 // A2：原 120.dp magic number → 统一避让值
                 contentPadding = PaddingValues(top = 12.dp, bottom = LocalAppBottomInset.current)
             ) {
-                if (totalReadTimeSeconds == 0L) {
-                    item(key = "stats_empty", span = { GridItemSpan(maxLineSpan) }) {
-                        com.example.ui.components.MascotEmptyState(
-                            mascotResId = com.example.ui.mascot.MascotSpriteSheet.sadDrawable,
-                            title = com.example.i18n.AppLocale.t("「暂无阅读统计记录」"),
-                            description = tr("您最近还没有在本软件中阅读过小说哦。Roxy 已经乖乖为您备好了专属书签，快去读一章，开启您的阅读旅程并点亮统计图表吧！"),
-                            actionLabel = com.example.i18n.AppLocale.t("立即前往书架阅读"),
-                            onActionClick = onGoToShelf,
-                            testTagPrefix = "stats_empty_state"
-                        )
-                    }
-                } else {
                     // ---------- 周期总览 ----------
                     item(key = "stats_period", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.fillMaxWidth().wenkuPagePart(1)) {
@@ -383,7 +391,7 @@ fun StatisticsScreen(
                             onOpenBook = onOpenBook
                         )
                     }
-                }
+            }
             }
             }
         }
@@ -503,7 +511,7 @@ private fun PeriodOverviewCard(
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp)
+        shape = PaperCrystal.Card
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth >= 672.dp && LocalDensity.current.fontScale <= 1.3f &&
@@ -580,13 +588,13 @@ private fun PeriodOverviewCard(
                 ) {
                     MiniStatCard(
                         icon = { WenkuIcon(WenkuSymbol.Book, size = 18.dp, tint = MintSecondary, entrance = false) },
-                        label = if (period == 0) com.example.i18n.AppLocale.t("本周阅读天数") else com.example.i18n.AppLocale.t("周期阅读天数"),
+                        label = com.example.i18n.AppLocale.t("阅读天数"),
                         value = com.example.i18n.daysCount(daysRead),
                         modifier = Modifier.weight(1f)
                     )
                     MiniStatCard(
                         icon = { WenkuIcon(WenkuSymbol.CheckCircle, size = 18.dp, tint = MintGold, entrance = false) },
-                        label = com.example.i18n.AppLocale.t("当前连续"),
+                        label = com.example.i18n.AppLocale.t("连续天数"),
                         value = com.example.i18n.daysCount(streak),
                         modifier = Modifier.weight(1f)
                     )
@@ -606,20 +614,16 @@ private fun PeriodOverviewCard(
                                 modifier = Modifier
                                     .padding(horizontal = 2.dp)
                                     .size(16.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .then(
-                                        if (lit) Modifier.background(
-                                            Brush.linearGradient(listOf(MintPrimary, MintSecondary))
-                                        ) else Modifier
-                                    )
+                                    .clip(PaperCrystal.Micro)
                                     .background(
-                                        if (!lit) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else Color.Transparent
+                                        if (lit) MintPrimary
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
                                     )
                                     .then(
                                         if (!lit) Modifier.border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                            RoundedCornerShape(5.dp)
+                                            0.5.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                            PaperCrystal.Micro
                                         ) else Modifier
                                     )
                             )
@@ -646,8 +650,9 @@ private fun PeriodOverviewCard(
                 if (periodTotal in 1 until 300) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MintPrimary.copy(alpha = 0.08f)
+                        shape = PaperCrystal.Control,
+                        color = MintPrimary.copy(alpha = 0.08f),
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MintPrimary.copy(alpha = 0.18f))
                     ) {
                         Row(
                             modifier = Modifier
@@ -698,7 +703,7 @@ private fun MiniStatCard(
 ) {
     GlassCard(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp)
+        shape = PaperCrystal.Panel
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
@@ -707,8 +712,8 @@ private fun MiniStatCard(
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                    .clip(PaperCrystal.Small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
             ) {
                 Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) { icon() }

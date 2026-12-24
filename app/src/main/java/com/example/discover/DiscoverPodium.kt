@@ -132,7 +132,7 @@ private fun DiscoverMedallist(
     val color = rememberCoverAtmosphere(work.key, pixels, Color(coverCloth(book.title)))
     val medal = DiscoverMedals[rank - 1]
     val haptics = rememberAppHaptics()
-    val shape = RoundedCornerShape(9.dp) // GodFoil.Jacket's outer edge
+    val shape = PaperCrystal.BookShape // GodFoil.Jacket's outer edge
     val metal = remember(medal) {
         Brush.linearGradient(listOf(medal, PaperCrystal.WarmWhite, medal, PaperCrystal.coverShadow(medal)))
     }
@@ -174,7 +174,7 @@ private fun DiscoverMedallist(
             val artwork = if (wide) {
                 Modifier.align(Alignment.Center).aspectRatio(artworkRatio, matchHeightConstraintsFirst = true)
             } else Modifier.fillMaxSize()
-            Cover(book, artwork.clip(RoundedCornerShape(7.dp)), null, false,
+            Cover(book, artwork.clip(PaperCrystal.concentric(9.dp, 2.dp)), null, false,
                 null, null, source, requests, resumeCount, coverAnchor = face, onPixels = { pixels = it },
                 contentScale = if (wide) ContentScale.Fit else ContentScale.Crop)
             FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) {

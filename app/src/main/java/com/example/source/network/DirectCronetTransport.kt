@@ -41,7 +41,10 @@ internal object DirectCronetTransport {
     private const val MAX_SLOTS = 4
     private const val MAX_REDIRECTS = 10
     private const val MAX_BODY_BYTES = 64L * 1024L * 1024L
-    private const val REQUEST_TIMEOUT_MS = 12_000L
+    private const val REQUEST_TIMEOUT_MS = 8_000L
+    private const val TOTAL_TIMEOUT_MS = 16_000L
+    private const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private const val STICKY_TTL_MS = 5 * 60_000L
     private const val SHUTDOWN_GRACE_SECONDS = 30L
 
@@ -161,11 +164,13 @@ internal object DirectCronetTransport {
                     .put("HostResolverRules", JSONObject().put("host_resolver_rules", rules.joinToString(", ")))
                     .toString()
                 val quicBuilder = QuicOptions.builder()
-                for (hint in hints) quicBuilder.addAllowedQuicHost(hint)
+                // Do NOT restrict allowedQuicHosts: DirectCronetTransport only handles QUIC-enabled
+                // direct routes, and restricting allowedQuicHosts blocks QUIC on wildcard subdomains
+                // and same-route redirect targets.
                 quicBuilder.retryWithoutAltSvcOnQuicErrors(true)
                 quicBuilder.enableTlsZeroRtt(false)
-                quicBuilder.setCryptoHandshakeTimeoutSeconds(6)
-                quicBuilder.setPreCryptoHandshakeIdleTimeoutSeconds(6)
+                quicBuilder.setCryptoHandshakeTimeoutSeconds(5)
+                quicBuilder.setPreCryptoHandshakeIdleTimeoutSeconds(5)
                 quicBuilder.setIdleConnectionTimeoutSeconds(60)
                 val dns = DnsOptions.builder().useBuiltInDnsResolver(true).build()
                 val builder = ExperimentalCronetEngine.Builder(context)
@@ -173,7 +178,7 @@ internal object DirectCronetTransport {
                 builder.enableQuic(true)
                 builder.enableHttp2(true)
                 builder.enableBrotli(true)
-                builder.setUserAgent("CialloReader/DirectTransport")
+                builder.setUserAgent(DEFAULT_USER_AGENT)
                 builder.setQuicOptions(quicBuilder.build())
                 builder.setDnsOptions(dns)
                 for (hint in hints) builder.addQuicHint(hint, 443, 443)
@@ -203,12 +208,24 @@ internal object DirectCronetTransport {
         if (pool.maxSlots <= 0) throw IOException("No QUIC direct routes configured")
 
         val slotOrder = buildSlotOrder(route, pool.maxSlots)
+        val overallDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TOTAL_TIMEOUT_MS)
         var lastError: Exception? = null
         for (slot in slotOrder) {
             if (isCanceled()) throw IOException("cancelled")
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(overallDeadline - System.nanoTime())
+            if (remainingMs <= 500L) break
             val cronet = engine(pool, slot) ?: continue
             try {
-                val result = executeOnce(cronet, route, url, method, headers, body, isCanceled)
+                val result = executeOnce(
+                    cronet,
+                    route,
+                    url,
+                    method,
+                    headers,
+                    body,
+                    isCanceled,
+                    minOf(REQUEST_TIMEOUT_MS, remainingMs),
+                )
                 stickyEdges[route.id] = StickyEdge(slot, System.currentTimeMillis() + STICKY_TTL_MS)
                 return result
             } catch (e: IOException) {
@@ -239,6 +256,7 @@ internal object DirectCronetTransport {
         headers: List<Pair<String, String>>,
         body: ByteArray?,
         isCanceled: () -> Boolean,
+        timeoutMs: Long = REQUEST_TIMEOUT_MS,
     ): Result {
         val originalHost = url.toHttpUrlOrNull()?.host?.let(DirectRouteRegistry::normalizeHost)
             ?: throw IOException("Invalid URL host")
@@ -355,7 +373,7 @@ internal object DirectCronetTransport {
         val request = builder.build()
         request.start()
 
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_TIMEOUT_MS)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (!latch.await(200, TimeUnit.MILLISECONDS)) {
             if (isCanceled()) {
                 runCatching { request.cancel() }

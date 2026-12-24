@@ -154,12 +154,20 @@ internal fun PageTurnContainer(
     val hold = com.example.ui.reader.LocalReaderHold.current
     val haptic = LocalHapticFeedback.current
 
-    // Commit page text and the layer reset in the same composition. A draw callback
-    // can still see the previous slot during the final frame of the animation.
+    // Keep the completed turn offset pinned while the old pageKey is still composed,
+    // and switch to rest (0f) inside the exact composition that swaps in the new pageKey.
+    // This eliminates both single-frame flash modes:
+    // 1) resetting dragOffset before recomposition (flashes old page), and
+    // 2) recomposing new slots while still drawing at -width/+width (flashes next+1/prev-1).
     val dragOffset = remember { Animatable(0f) }
     val dragOffsetY = remember { Animatable(0f) }
-    var landing by remember { mutableIntStateOf(0) }
+    var committedFromKey by remember { mutableStateOf<Any?>(null) }
+    var commitNonce by remember { mutableIntStateOf(0) }
     var touchDownY by remember { mutableFloatStateOf(0f) }
+    var turnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var activeTurn by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    val latestPageKey by rememberUpdatedState(pageKey)
 
     // Always keep latest references to callbacks for pointerInput gesture loop
     val latestOnNextPage by rememberUpdatedState(onNextPage)
@@ -173,32 +181,61 @@ internal fun PageTurnContainer(
     val latestOnImageTapAt by rememberUpdatedState(onImageTapAt)
     var containerOffsetInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
-    // The committed page may be unchanged at a book boundary. Rebase once the
-    // reader has supplied the new slots, even if the key did not change. Cancelled
-    // animations must not rebase the next gesture that took ownership of the offset.
-    LaunchedEffect(pageKey, pageTurnMode, landing) {
+    LaunchedEffect(pageTurnMode) {
+        turnJob?.cancel()
+        activeTurn = false
         dragOffset.snapTo(0f)
         dragOffsetY.snapTo(0f)
+        committedFromKey = null
+    }
+    // Rebase Animatable back to 0 only AFTER composition has observed the new pageKey
+    // (or after commitNonce ticks at an unchanged boundary key). Never clobber an active drag.
+    LaunchedEffect(pageKey, commitNonce) {
+        if (committedFromKey != null || (!isDragging && !activeTurn &&
+                (dragOffset.value != 0f || dragOffsetY.value != 0f))) {
+            dragOffset.snapTo(0f)
+            dragOffsetY.snapTo(0f)
+            committedFromKey = null
+        }
     }
     fun commitTurn(forward: Boolean) {
-        if (forward) latestOnNextPage() else latestOnPrevPage()
-        landing++
+        val originKey = latestPageKey
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            committedFromKey = originKey
+            if (forward) latestOnNextPage() else latestOnPrevPage()
+            commitNonce++
+        }
     }
     suspend fun finishTurn(target: Float, velocity: Float? = null) {
-        val spec = if (velocity == null) tween<Float>(turnDurationMs)
-            else releasePageSpec(target - dragOffset.value, abs(target), velocity, turnDurationMs)
-        dragOffset.animateTo(target, spec, initialVelocity = velocity ?: 0f)
-        commitTurn(target < 0f)
+        activeTurn = true
+        try {
+            if (committedFromKey != null) {
+                dragOffset.snapTo(0f)
+                dragOffsetY.snapTo(0f)
+                committedFromKey = null
+            }
+            val spec = if (velocity == null) tween<Float>(turnDurationMs)
+                else releasePageSpec(target - dragOffset.value, abs(target), velocity, turnDurationMs)
+            dragOffset.animateTo(target, spec, initialVelocity = velocity ?: 0f)
+            commitTurn(target < 0f)
+        } finally {
+            activeTurn = false
+        }
     }
 
-    var zoneTurnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var zoneWidth by remember { mutableFloatStateOf(1f) }
     val animatedZoneModifier = Modifier.onGloballyPositioned { zoneWidth = it.size.width.toFloat(); touchOrigin = it.positionInWindow(); touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
         .touchZoneGestures(touchBinding.zones, { it * .15f }, { action ->
             if (action == TouchAction.NEXT || action == TouchAction.PREVIOUS) {
-                zoneTurnJob?.cancel()
-                zoneTurnJob = coroutineScope.launch {
-                    finishTurn(if (action == TouchAction.NEXT) -zoneWidth else zoneWidth)
+                val forward = action == TouchAction.NEXT
+                if (activeTurn && turnJob?.isActive == true) {
+                    turnJob?.cancel()
+                    commitTurn(forward)
+                } else {
+                    turnJob?.cancel()
+                    turnJob = coroutineScope.launch {
+                        finishTurn(if (forward) -zoneWidth else zoneWidth)
+                    }
                 }
             } else touchBinding.onAction(action)
         }, enabled = pageTurnMode != PageTurnType.SCROLL.id, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true }, onLongPress = onLongPressCenter, nativePageDrag = true,
@@ -212,17 +249,12 @@ internal fun PageTurnContainer(
             .fillMaxSize()
             .clipToBounds()
             .onGloballyPositioned { containerOffsetInWindow = it.positionInWindow() }
-            .pointerInput(hold, pageTurnMode, touchBinding.zones, pageKey) {
+            .pointerInput(hold, pageTurnMode, touchBinding.zones) {
                 // 滚动阅读模式：手势完全交给阅读器自身的滚动容器处理，
                 // 这里不再拦截点击/拖拽，避免“下滑误触菜单/误切章节”。
                 if (mode == PageTurnType.SCROLL) {
                     return@pointerInput
                 }
-                // 在飞的翻页动画协程（点按/拖拽共用）：快速连点时旧协程被取消、
-                // 新协程直接即时翻页——两个协程并发驱动同一 dragOffset 会互相
-                // 抢占 Animatable，落败协程死在半路且永远不执行 snapTo(0)，
-                // 页面停在非零偏移（屏幕显示滞后一页、点左无响应只能点右）。
-                var turnJob: kotlinx.coroutines.Job? = null
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val customZones = touchBinding.zones
@@ -303,14 +335,24 @@ internal fun PageTurnContainer(
                         if (isDrag) {
                             currentChange.consume()
                             if (horizontal) {
+                                isDragging = true
+                                turnJob?.cancel()
+                                val dx = dragAmount.x
+                                val dy = dragAmount.y
                                 coroutineScope.launch {
-                                    dragOffset.snapTo(dragOffset.value + dragAmount.x)
-                                    dragOffsetY.snapTo(dragOffsetY.value + dragAmount.y)
+                                    if (committedFromKey != null) {
+                                        dragOffset.snapTo(0f)
+                                        dragOffsetY.snapTo(0f)
+                                        committedFromKey = null
+                                    }
+                                    dragOffset.snapTo(dragOffset.value + dx)
+                                    dragOffsetY.snapTo(dragOffsetY.value + dy)
                                 }
                             }
                         }
                     }
 
+                    isDragging = false
                     if (isDrag) {
                         if (horizontal && mode != PageTurnType.SCROLL) {
                             coroutineScope.launch {
@@ -329,12 +371,14 @@ internal fun PageTurnContainer(
                             val commit = !cancelled && fastPageCommit(zone?.distanceDp, delta, release, touchDensity, nativeCommit)
                             if (commit) {
                                 val forward = delta.x < 0f
+                                turnJob?.cancel()
                                 turnJob = coroutineScope.launch {
                                     finishTurn(if (forward) -screenWidth else screenWidth,
                                         release.x.takeIf { it.isFinite() } ?: 0f)
                                 }
                             } else {
-                                coroutineScope.launch {
+                                turnJob?.cancel()
+                                turnJob = coroutineScope.launch {
                                     dragOffset.animateTo(0f, com.example.ui.wenku.WenkuMotion.spring(),
                                         initialVelocity = if (cancelled) 0f else release.x.coerceIn(-screenWidth * 4, screenWidth * 4))
                                 }
@@ -357,11 +401,12 @@ internal fun PageTurnContainer(
                             tapX < leftZone -> {
                                 if (mode == PageTurnType.SCROLL) {
                                     latestOnClickLeft()
-                                } else if (turnJob?.isActive == true) {
-                                    // 上一次翻页动画未结束的快速连点：取消旧动画、即时翻页
+                                } else if (activeTurn && turnJob?.isActive == true) {
+                                    // 上一次翻页动画未结束的快速连点：取消旧动画、无闪跳即时翻页
                                     turnJob?.cancel()
                                     commitTurn(forward = false)
                                 } else {
+                                    turnJob?.cancel()
                                     turnJob = coroutineScope.launch {
                                         finishTurn(screenWidth)
                                     }
@@ -370,10 +415,11 @@ internal fun PageTurnContainer(
                             tapX > rightZone -> {
                                 if (mode == PageTurnType.SCROLL) {
                                     latestOnClickRight()
-                                } else if (turnJob?.isActive == true) {
+                                } else if (activeTurn && turnJob?.isActive == true) {
                                     turnJob?.cancel()
                                     commitTurn(forward = true)
                                 } else {
+                                    turnJob?.cancel()
                                     turnJob = coroutineScope.launch {
                                         finishTurn(-screenWidth)
                                     }
@@ -387,10 +433,14 @@ internal fun PageTurnContainer(
             }
     ) {
         val widthPx = constraints.maxWidth.toFloat()
+        val composedKey = pageKey
+        val settledAfterCommit = committedFromKey != null && committedFromKey != composedKey
         // A first large drag can reach the graphics layer before its neighbour has
         // been composed. Only move into an existing slot, including reversals.
-        val direction = remember { derivedStateOf { dragOffset.value.compareTo(0f) } }.value
-        fun offsetPx() = when {
+        val direction = remember(settledAfterCommit) {
+            derivedStateOf { if (settledAfterCommit) 0 else dragOffset.value.compareTo(0f) }
+        }.value
+        fun offsetPx() = if (settledAfterCommit) 0f else when {
             direction < 0 -> dragOffset.value.coerceIn(-widthPx, 0f)
             direction > 0 -> dragOffset.value.coerceIn(0f, widthPx)
             else -> 0f

@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.input.pointer.pointerInput
@@ -829,7 +830,7 @@ fun HomeScreen(
     }
     renameShelf?.let { original ->
         var text by remember(original.id) { mutableStateOf(original.name) }
-        CategoryNameSheet(str.t("重命名分类"), tr("书籍和其他分类会保留。"), text, { text = it },
+        CategoryNameSheet(str.t("重命名分类"), null, text, { text = it },
             onDismiss = { renameShelf = null }, confirmLabel = str.t("保存")) { name ->
             coordinator?.action { rename(CategoryBoard.SHELF, original.item(), name) }
         }
@@ -910,7 +911,7 @@ fun HomeScreen(
         val dropKeys = newShelfCategoryDropKeys
         CategoryNameSheet(
             title = str.t("新建书架分类"),
-            description = tr("用于「我的书架」里的本地书籍。"),
+            description = null,
             name = newCategoryText,
             onNameChange = { newCategoryText = it },
             onDismiss = {
@@ -934,7 +935,7 @@ fun HomeScreen(
         val dropKeys = newFavoriteDropKeys
         CategoryNameSheet(
             title = str.t("新建收藏分类"),
-            description = tr("只用于「我喜欢的」，不会出现在书架的分类里。"),
+            description = null,
             name = newFavoriteCategoryText,
             onNameChange = { newFavoriteCategoryText = it },
             onDismiss = { showAddFavoriteCategoryDialog = false; newFavoriteDropKeys = emptyList() },
@@ -982,7 +983,7 @@ fun HomeScreen(
     if (!favoritesLocked) favCategoryRenameFor?.let { original ->
         var text by remember(original) { mutableStateOf(original) }
         CategoryNameSheet(
-            title = str.t("重命名分类"), description = tr("「我喜欢的」中的收藏会保留。"),
+            title = str.t("重命名分类"), description = null,
             name = text, onNameChange = { text = it },
             confirmLabel = str.t("保存"),
             onDismiss = { favCategoryRenameFor = null },
@@ -1430,7 +1431,7 @@ fun HomeScreen(
                             favoriteGroups.none { !it.system }) {
                             Text(
                                 str.t("我的书架"),
-                                modifier = Modifier.padding(horizontal = shelfSidePadding).semantics { heading() },
+                                modifier = Modifier.padding(horizontal = maxOf(shelfSidePadding, 20.dp), vertical = 4.dp).semantics { heading() },
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             var isVisible by remember { mutableStateOf(false) }
@@ -1460,25 +1461,35 @@ fun HomeScreen(
                             ) {
                                 com.example.ui.components.MascotEmptyState(
                                     mascotResId = com.example.ui.mascot.MascotSpriteSheet.sadDrawable,
-                                    title = str.t("「书架空空如也」"),
-                                    description = tr("您的书架还没有任何书哦！Roxy 觉得有点寂寞。您可以点击下方按钮导入本地电子书，或者直接去在线书库挑选精彩的小说！"),
-                                    actionLabel = str.t("立即前往在线书库"),
+                                    title = str.t("书架暂无书籍"),
+                                    description = tr("去书库找书，或导入本地文件"),
+                                    actionLabel = str.t("前往书库"),
                                     onActionClick = onNavigateToShelf,
                                     testTagPrefix = "books_empty_state"
                                 )
-                    
-                                Spacer(modifier = Modifier.height(8.dp))
-                    
-                                PullOutTextButton(
-                                    onClick = { onImportClick(com.example.data.DEFAULT_CATEGORY) },
-                                    modifier = Modifier.wenkuTabTitle(2, strength = .7f).testTag("empty_bookshelf_import_button")
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.wenkuTabTitle(2, strength = .7f),
                                 ) {
-                                    Text(str.t("或者 导入本地 TXT / EPUB / Comic 文件"), color = MintPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                if (coordinator != null) {
-                                    HomeActionChip(Icons.Filled.Category,
-                                        if (str.isEnglish) "Manage categories" else "分类管理", false,
-                                        WenkuSymbol.CategoryTags) { manager = CategoryBoard.SHELF }
+                                    com.example.ui.components.AppActionButton(
+                                        text = str.t("导入本地"),
+                                        onClick = { onImportClick(com.example.data.DEFAULT_CATEGORY) },
+                                        variant = com.example.ui.components.AppButtonVariant.Secondary,
+                                        buttonSize = com.example.ui.components.AppButtonSize.Small,
+                                        modifier = Modifier.testTag("empty_bookshelf_import_button"),
+                                    )
+                                    if (coordinator != null) {
+                                        com.example.ui.components.AppActionButton(
+                                            text = if (str.isEnglish) "Categories" else "分类管理",
+                                            onClick = { manager = CategoryBoard.SHELF },
+                                            variant = com.example.ui.components.AppButtonVariant.Secondary,
+                                            buttonSize = com.example.ui.components.AppButtonSize.Small,
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -1591,7 +1602,7 @@ fun HomeScreen(
                                                         onClick(label = str.t("继续阅读"), action = null)
                                                     }
                                                 },
-                                            shape = RoundedCornerShape(20.dp),
+                                            shape = PaperCrystal.Card,
                                             onClick = openHero.takeUnless { selectionVisible },
                                             contentPadding = PaddingValues(0.dp)
                                         ) {
@@ -1649,7 +1660,7 @@ fun HomeScreen(
                                                                 .height(6.dp)
                                                                 .clip(CircleShape),
                                                             color = MintPrimary,
-                                                            trackColor = Color.Black.copy(alpha = 0.05f),
+                                                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                                                         )
                                                         Spacer(modifier = Modifier.width(10.dp))
                                                         Text(
@@ -1681,7 +1692,7 @@ fun HomeScreen(
                                             heroContent(Modifier.weight(if (landscapeShelf) .62f else .7f))
                                             GlassCard(
                                                 modifier = Modifier.weight(if (landscapeShelf) .38f else .3f),
-                                                shape = RoundedCornerShape(20.dp),
+                                                shape = PaperCrystal.Card,
                                                 onClick = onNavigateToStats,
                                                 contentPadding = PaddingValues(16.dp)
                                             ) {
@@ -1859,12 +1870,11 @@ fun HomeScreen(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(18.dp))
-                                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.42f))
+                                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.62f), PaperCrystal.Panel)
                                                         .border(
                                                             0.5.dp,
-                                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-                                                            RoundedCornerShape(18.dp)
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                                            PaperCrystal.Panel
                                                         )
                                                         .padding(horizontal = 16.dp, vertical = 12.dp),
                                                     verticalAlignment = Alignment.CenterVertically
@@ -1876,27 +1886,20 @@ fun HomeScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(12.dp))
-                                                    Column(Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = com.example.i18n.categoryLocked(selectedCategory),
-                                                            fontSize = 14.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = adaptiveTitleColor()
-                                                        )
-                                                        Text(
-                                                            text = tr("验证隐私密码后即可查看其中的书籍"),
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = com.example.i18n.categoryLocked(selectedCategory),
+                                                        modifier = Modifier.weight(1f),
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = adaptiveTitleColor()
+                                                    )
                                                     Box(
                                                         modifier = Modifier
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .background(MintPrimary.copy(alpha = 0.14f))
+                                                            .background(MintPrimary.copy(alpha = 0.12f), PaperCrystal.Pill)
                                                             .border(
                                                                 0.5.dp,
-                                                                MintPrimary.copy(alpha = 0.45f),
-                                                                RoundedCornerShape(14.dp)
+                                                                MintPrimary.copy(alpha = 0.36f),
+                                                                PaperCrystal.Pill
                                                             )
                                                             .clickableWithFeedback { lockedCat?.let { pinVerifyFor = it } }
                                                             .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -2292,21 +2295,17 @@ fun HomeScreen(
                             if (favoritesLocked) {
                                 // 锁定：只留一句引导，不泄露任何收藏标题/封面
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "fav_locked", contentType = "fullspan") {
-                                    Box(
+                                    GlassCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.42f))
-                                            .border(
-                                                0.5.dp,
-                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-                                                RoundedCornerShape(18.dp),
-                                            )
-                                            .clickableWithFeedback { favoritesPinFor = true }
-                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                                        shape = com.example.ui.wenku.PaperCrystal.Panel,
+                                        onClick = { favoritesPinFor = true },
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
                                             Icon(
                                                 Icons.Filled.Lock,
                                                 contentDescription = null,
@@ -2314,19 +2313,19 @@ fun HomeScreen(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = str.t("「我喜欢的」已锁定"),
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                                Text(
-                                                    text = str.t("点击验证密码后查看"),
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                                )
-                                            }
+                                            Text(
+                                                text = str.t("已锁定"),
+                                                modifier = Modifier.weight(1f),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = str.t("解锁"),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MintPrimary,
+                                            )
                                         }
                                     }
                                 }
@@ -2334,9 +2333,9 @@ fun HomeScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "fav_empty_state", contentType = "fullspan") {
                                     com.example.ui.components.MascotEmptyState(
                                         mascotResId = com.example.ui.mascot.MascotSpriteSheet.idleDrawable,
-                                        title = str.t("「还没有喜欢的漫画」"),
-                                        description = tr("在漫画页点一下 ♡，喜欢的漫画都在这里 —— 不下载、不占空间，随时在线接着看。"),
-                                        actionLabel = str.t("去书库逛逛"),
+                                        title = str.t("还没有喜欢的漫画"),
+                                        description = tr("在漫画页点 ♡ 即可收藏"),
+                                        actionLabel = str.t("去书库"),
                                         onActionClick = onNavigateToShelf,
                                         testTagPrefix = "favorites_empty_state",
                                     )
@@ -2422,7 +2421,7 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickableWithFeedback { onNavigateToStats() },
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = PaperCrystal.Panel,
                                             contentPadding = PaddingValues(16.dp)
                                         ) {
                                             Row(
@@ -2430,20 +2429,12 @@ fun HomeScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Column {
-                                                    TodayReadTimeText(todayReadSecondsFlow)
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Text(
-                                                        text = str.t("保持阅读，遇见更好的自己。"),
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                                    )
-                                                }
+                                                TodayReadTimeText(todayReadSecondsFlow)
 
                                                 Box(
                                                     modifier = Modifier
-                                                        .background(MintGold.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                                                        .border(1.dp, MintGold.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                                        .background(MintGold.copy(alpha = 0.12f), PaperCrystal.Pill)
+                                                        .border(0.5.dp, MintGold.copy(alpha = 0.28f), PaperCrystal.Pill)
                                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                                 ) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2844,7 +2835,7 @@ private fun TodayReadTimeText(todaySecondsFlow: kotlinx.coroutines.flow.StateFlo
 @Composable
 private fun CategoryNameSheet(
     title: String,
-    description: String,
+    description: String?,
     name: String,
     onNameChange: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -2861,10 +2852,12 @@ private fun CategoryNameSheet(
                 close()
             }
         }
-        Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(
+        if (!description.isNullOrBlank()) {
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        com.example.ui.components.PaperTextField(
             value = name, onValueChange = onNameChange, modifier = Modifier.fillMaxWidth(),
-            label = { Text(str.t("名称")) }, singleLine = true, shape = RoundedCornerShape(16.dp),
+            label = { Text(str.t("名称")) }, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
         )
@@ -2900,7 +2893,7 @@ private fun ShelfRegionHeading(
 ) {
     GlassCard(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = PaperCrystal.Inset,
         tint = MaterialTheme.colorScheme.surface.copy(alpha = .88f),
         contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 8.dp, bottom = 4.dp),
     ) {
@@ -2971,11 +2964,14 @@ private fun HomeCategoryChip(
         targetValue = if (selected) 0.50f else 0.13f,
         animationSpec = tween(160), label = "catChipBorder"
     )
+    val fgColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+        animationSpec = tween(160), label = "catChipFg"
+    )
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(17.dp))
-            .background(baseColor.copy(alpha = bgAlpha))
-            .border(0.5.dp, baseColor.copy(alpha = borderAlpha), RoundedCornerShape(17.dp))
+            .background(baseColor.copy(alpha = bgAlpha), PaperCrystal.Pill)
+            .border(0.5.dp, baseColor.copy(alpha = borderAlpha), PaperCrystal.Pill)
             .pullOutCombinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2989,14 +2985,14 @@ private fun HomeCategoryChip(
             name,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+            color = fgColor
         )
         if (locked) {
             Spacer(modifier = Modifier.width(5.dp))
             Icon(
                 Icons.Filled.Lock,
                 contentDescription = str.t("已加密"),
-                tint = if (selected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                tint = if (selected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.48f),
                 modifier = Modifier.size(12.dp)
             )
         }

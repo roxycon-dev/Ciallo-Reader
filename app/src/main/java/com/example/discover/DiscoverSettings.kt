@@ -5,6 +5,11 @@ import androidx.lifecycle.lifecycleScope
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutTextButton
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -30,36 +35,48 @@ fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () 
     var blockedOpen by remember { mutableStateOf(false) }
     AcrylicDialog(onDismissRequest = onDismissRequest, title = { Text(tr("发现设置"), style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (partition == null) {
-                    SegmentedPillSelector(
-                        DiscoverPartition.entries.map { it.ordinal to it.label }, selected.ordinal,
-                        { selected = DiscoverPartition.entries[it] }
-                    )
-                }
-                GlassCard(contentPadding = PaddingValues(16.dp)) {
-                    Text(tr("浏览布局"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(12.dp))
-                    SegmentedPillSelector(DiscoverLayout.entries.map { it.ordinal to it.label },
-                        layout.ordinal,
-                        { store.put("layout", DiscoverLayout.entries[it].name) })
-                }
-                GlassCard(contentPadding = PaddingValues(16.dp)) {
-                    DiscoverSettingToggle(tr("个性化推荐"), tr("结合喜欢的作品与阅读记录"), store.flag("personalization")) { store.put("personalization", it) }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .4f))
-                    DiscoverSettingToggle(tr("绿涨红跌"), tr("关闭时为红涨绿跌"), store.flag("green_rise", false)) { store.put("green_rise", it) }
-                }
-                GlassCard(contentPadding = PaddingValues(16.dp)) {
-                    DiscoverSettingToggle(tr("离线缓存"), tr("下次打开立即显示上次内容"), store.flag("cache")) { store.put("cache", it); if (!it) clearCache() }
-                    if (store.flag("cache")) {
-                        Spacer(Modifier.height(12.dp))
-                        SegmentedPillSelector(listOf(6 to tr("6小时"), 24 to tr("24小时"), 72 to tr("72小时")),
-                            store.string("cache_hours", "24").toIntOrNull() ?: 24, { store.put("cache_hours", it.toString()) })
+            Column(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (partition == null) {
+                        SegmentedPillSelector(
+                            DiscoverPartition.entries.map { it.ordinal to it.label }, selected.ordinal,
+                            { selected = DiscoverPartition.entries[it] }
+                        )
                     }
-                    PullOutTextButton(onClick = { clearCache() }) { Text(tr("清除离线缓存")) }
+                    DiscoverSettingsGroup {
+                        Text(tr("浏览布局"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Spacer(Modifier.height(10.dp))
+                        SegmentedPillSelector(DiscoverLayout.entries.map { it.ordinal to it.label },
+                            layout.ordinal,
+                            { store.put("layout", DiscoverLayout.entries[it].name) })
+                    }
+                    DiscoverSettingsGroup {
+                        DiscoverSettingToggle(tr("个性化推荐"), store.flag("personalization")) { store.put("personalization", it) }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+                        DiscoverSettingToggle(tr("绿涨红跌"), store.flag("green_rise", false)) { store.put("green_rise", it) }
+                    }
+                    DiscoverSettingsGroup {
+                        DiscoverSettingToggle(tr("离线缓存"), store.flag("cache")) { store.put("cache", it); if (!it) clearCache() }
+                        AnimatedVisibility(
+                            visible = store.flag("cache"),
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column {
+                                Spacer(Modifier.height(10.dp))
+                                SegmentedPillSelector(listOf(6 to tr("6小时"), 24 to tr("24小时"), 72 to tr("72小时")),
+                                    store.string("cache_hours", "24").toIntOrNull() ?: 24, { store.put("cache_hours", it.toString()) })
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        PullOutTextButton(onClick = { clearCache() }) { Text(tr("清除缓存")) }
+                    }
+                    AppActionButton(tr("屏蔽管理"), { blockedOpen = true }, variant = AppButtonVariant.Secondary, fullWidth = true)
                 }
-                AppActionButton(tr("屏蔽管理"), { blockedOpen = true }, variant = AppButtonVariant.Secondary, fullWidth = true)
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             }
         }, confirmButton = { val close = LocalOverlayClose.current
             AppActionButton(tr("完成"), { close {} }, variant = AppButtonVariant.Primary) })
@@ -67,7 +84,12 @@ fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () 
         text = {
             val blocked = store.blockedWorks()
             Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                if (blocked.isEmpty()) Text(tr("还没有屏蔽作品"))
+                if (blocked.isEmpty()) Text(
+                    tr("暂无屏蔽"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
                 blocked.forEach { (key, title) ->
                     PullOutTextButton(onClick = { store.unblock(key) }) {
                         Text("解除 · $title")
@@ -79,13 +101,23 @@ fun DiscoverSettings(partition: DiscoverPartition? = null, onDismissRequest: () 
 }
 
 @Composable
-private fun DiscoverSettingToggle(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
+private fun DiscoverSettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceVariant.copy(alpha = 0.36f), com.example.ui.wenku.PaperCrystal.Control)
+            .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.42f), com.example.ui.wenku.PaperCrystal.Control)
+            .padding(14.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun DiscoverSettingToggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         AppSwitch(checked, onChange)
     }
 }

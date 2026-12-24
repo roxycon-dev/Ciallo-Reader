@@ -9,6 +9,7 @@ import com.example.ui.wenku.BookCoverFrame
 import com.example.ui.theme.AppFonts
 import com.example.i18n.tr
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -186,42 +187,52 @@ fun FavoritesPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FavoriteSort.entries.forEach { mode ->
+                val isCurrent = sortMode == mode
+                val chipBg by animateColorAsState(
+                    targetValue = if (isCurrent) MintPrimary.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                    label = "favSortBg",
+                )
+                val chipBorder by animateColorAsState(
+                    targetValue = if (isCurrent) MintPrimary.copy(alpha = 0.42f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    label = "favSortBorder",
+                )
+                val chipFg by animateColorAsState(
+                    targetValue = if (isCurrent) MintPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    label = "favSortFg",
+                )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (sortMode == mode) MintPrimary.copy(alpha = 0.16f)
-                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f)
-                        )
-                        .border(
-                            0.5.dp,
-                            if (sortMode == mode) MintPrimary.copy(alpha = 0.45f)
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                            RoundedCornerShape(14.dp),
-                        )
-                        .pressScale(scale = 0.94f) { onSortChange(mode) }
+                        .background(chipBg, com.example.ui.wenku.PaperCrystal.Pill)
+                        .border(0.5.dp, chipBorder, com.example.ui.wenku.PaperCrystal.Pill)
+                        .pressScale(scale = 0.95f) { onSortChange(mode) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
                         text = mode.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (sortMode == mode) FontWeight.Bold else FontWeight.Medium,
-                        color = if (sortMode == mode) MintPrimary
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        color = chipFg,
                     )
                 }
             }
             Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f), com.example.ui.wenku.PaperCrystal.Pill)
+                    .border(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        com.example.ui.wenku.PaperCrystal.Pill,
+                    )
                     .pressScale(scale = 0.94f) { onRefresh() }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = if (refreshing) tr("检查中…") else tr("检查更新"),
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = MintPrimary,
                 )
@@ -232,9 +243,9 @@ fun FavoritesPanel(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 MascotEmptyState(
                     mascotResId = MascotSpriteSheet.idleDrawable,
-                    title = tr("「还没有喜欢的漫画」"),
-                    description = tr("在漫画页点一下 ♡，喜欢的漫画都在这里 —— 不下载、不占空间，随时在线接着看。"),
-                    actionLabel = "去书库逛逛",
+                    title = tr("还没有喜欢的漫画"),
+                    description = tr("在漫画页点 ♡ 即可收藏"),
+                    actionLabel = "去书库",
                     onActionClick = onGoLibrary,
                     testTagPrefix = "favorites_empty_state",
                 )
@@ -328,9 +339,7 @@ fun FavoriteCard(
         label = "fav_card_press",
     )
     val latestNum = ComicReadingLogic.chapterNumber(fav.latestChapterTitle.orEmpty())
-    val latestLabel = fav.latestChapterTitle?.takeIf { it.isNotBlank() }?.let { title ->
-        com.example.source.ComicChapterTitle.numberText(title)?.let { "更新至第 $it 话" } ?: "最新：$title"
-    }
+    val latestRaw = fav.latestChapterTitle?.takeIf { it.isNotBlank() }
     val readNum = (item.progress?.lastChapterIndex ?: -1).let { if (it >= 0) it + 1 else 0 }
     // 「有更新」= 快照 id 与已见快照不同。⚠️ 要再加一道话数兜底：
     // 有的源每次拉取 chapterId 都不同（URL 带时间戳/hash），裸 id 比较会让
@@ -372,16 +381,17 @@ fun FavoriteCard(
                 onImage = { anchor.image = it; onCoverImage?.invoke(it) },
                 modifier = Modifier.fillMaxSize(),
             )
+            val badgeScrim = Color(0xB8181715)
             // 更新角标
             if (hasUpdate && !multiSelecting) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                        .background(Color(0xFFFF4D4F), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .background(MaterialTheme.colorScheme.error, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text(tr("更新"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(tr("更新"), fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onError)
                 }
             }
             // 未读话数
@@ -390,10 +400,10 @@ fun FavoriteCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .background(badgeScrim, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("未读 $unread 话", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("+$unread", fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
             // 来源小标签
@@ -401,10 +411,10 @@ fun FavoriteCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 6.dp, end = 6.dp, bottom = if (item.downloadedChapters > 0) 26.dp else 6.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                    .background(badgeScrim, CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Text(fav.sourceId, fontSize = 9.sp, color = Color.White, maxLines = 1)
+                Text(fav.sourceId, fontSize = 9.sp, color = Color.White.copy(alpha = 0.92f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // 已下载 N 话
             if (item.downloadedChapters > 0) {
@@ -412,10 +422,10 @@ fun FavoriteCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(6.dp)
-                        .background(MintPrimary.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                        .background(MintPrimary.copy(alpha = 0.90f), CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("已下载 ${item.downloadedChapters} 话", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("${item.downloadedChapters} 话", fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
             // 多选态：左上角圆形勾选框 + 主题色遮罩
@@ -441,10 +451,10 @@ fun FavoriteCard(
                         .align(Alignment.Center)
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .background(Color(0xB8181715)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.Warning, contentDescription = com.example.i18n.AppLocale.t("来源失效"), tint = Color(0xFFFFD166), modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Warning, contentDescription = com.example.i18n.AppLocale.t("来源失效"), tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -459,18 +469,24 @@ fun FavoriteCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = buildString {
-                if (latestLabel != null) append(latestLabel)
-                if (readNum > 0) append(if (latestLabel != null) " · 读到目录第 ${readNum} 项" else "读到目录第 ${readNum} 项")
-                if (isEmpty()) append(if (dead) tr("来源暂不可用") else tr("尚未开始阅读"))
-            },
-            fontSize = if (tablet) 11.sp else 10.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val metaLine = when {
+            dead -> tr("来源不可用")
+            readNum > 0 && latestNum != null && latestNum > 0 -> "$readNum / $latestNum 话"
+            readNum > 0 -> "第 $readNum 话"
+            latestNum != null && latestNum > 0 -> "全 $latestNum 话"
+            latestRaw != null -> latestRaw
+            else -> null
+        }
+        if (metaLine != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = metaLine,
+                fontSize = if (tablet) 11.sp else 10.sp,
+                color = if (dead) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (readNum > 0 && latestNum != null && latestNum > 0) {
             val ratio = (readNum.toFloat() / latestNum.toFloat()).coerceIn(0f, 1f)
             Spacer(modifier = Modifier.height(4.dp))
@@ -512,9 +528,9 @@ fun FavoritesEmptyState(onGoLibrary: () -> Unit, modifier: Modifier = Modifier) 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         MascotEmptyState(
             mascotResId = MascotSpriteSheet.idleDrawable,
-            title = tr("「还没有喜欢的漫画」"),
-            description = tr("在漫画页点一下 ♡，喜欢的漫画都在这里。"),
-            actionLabel = "去书库逛逛",
+            title = tr("还没有喜欢的漫画"),
+            description = tr("在漫画页点 ♡ 即可收藏"),
+            actionLabel = "去书库",
             onActionClick = onGoLibrary,
             testTagPrefix = "favorites_empty_state",
         )

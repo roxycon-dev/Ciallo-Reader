@@ -70,6 +70,8 @@ internal object UnifiedSourceMaterializer {
                     repoScriptDigest = sha,
                     supportDownloadOverride = entry.supportsDownload,
                 )
+            } else if (entry.runtime == UnifiedSourceRuntime.NATIVE) {
+                createNativeSource(appContext, entry.id)?.let { activeSources += it }
             }
         }
         return UnifiedRepoSnapshot(
@@ -82,5 +84,23 @@ internal object UnifiedSourceMaterializer {
             directRoutes = verified.directRoutes,
             displayVersion = verified.manifest.displayVersion,
         )
+    }
+
+    /**
+     * Instantiates native adapters only when declared active/paused by the verified remote `v6`
+     * manifest, so a fresh install starts completely source-free until first remote sync.
+     */
+    private fun createNativeSource(context: Context, id: String): BookSource? = when (id) {
+        "zlibrary" -> com.example.source.zlibrary.ZLibrarySource(context)
+        "auto_novel" -> com.example.source.impl.AutoNovelSource(context)
+        "wenku8_library" -> com.example.source.impl.Wenku8LibrarySource(context)
+        "ixdzs8" -> com.example.source.impl.IxdzsSource(context)
+        "mangadex" -> com.example.source.impl.MangaDexSource(context = context)
+        "pixiv" -> com.example.source.impl.PixivSource(context)
+        "xbookcn" -> com.example.source.impl.XbookcnSource(context)
+        "alicesw" -> com.example.source.impl.AliceSwSource(context)
+        "copymanga_novel" -> com.example.source.impl.CopyMangaNovelSource(context)
+        else -> com.example.source.impl.PublicNovelSources.create(context, id)
+            ?: com.example.source.impl.WebNovelSources.create(context, id)
     }
 }

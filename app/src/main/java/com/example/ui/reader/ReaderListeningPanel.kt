@@ -19,10 +19,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -57,6 +57,7 @@ import com.example.ui.components.AppIconButton
 import com.example.ui.components.CialloCrystalSlider
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.WenkuMotion
 import com.example.ui.wenku.WenkuReaderProgressSlider
@@ -131,7 +132,11 @@ internal fun ReaderListeningPanel(
                 AppIconButton(Icons.Filled.Close, tr("关闭"), { close = true })
             }
             Spacer(Modifier.height(12.dp))
-            Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceVariant.copy(alpha = .68f)) {
+            Surface(
+                shape = PaperCrystal.Panel,
+                color = colors.surfaceVariant.copy(alpha = 0.36f),
+                border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+            ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(target?.title.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
@@ -207,7 +212,7 @@ internal fun ReaderListeningPanel(
                 }
                 PullOutTextButton(onClick = manager::stop, enabled = state.chapter != null) { Text(tr("停止听书")) }
             }
-            HorizontalDivider(color = colors.outlineVariant)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 PullOutTextButton(onClick = { settings = !settings; if (!settings) voicePicker = false }) {
                     Text(tr(if (settings) "收起播放设置" else "播放设置"))
@@ -373,9 +378,9 @@ private fun ListeningOption(
     // 单行显示：窄面板里宁可省略号，也不要把第二行裁成半截字（会像乱码）。
     PullOutTextButton(onClick = onClick, modifier = modifier.semantics { selected = active }) {
         Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+            modifier = Modifier.clip(PaperCrystal.Small)
             .background(tint)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
             color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
     }
@@ -388,17 +393,30 @@ private fun CustomVoiceSettings(initial: CustomVoiceService, onSave: (CustomVoic
     var model by remember(initial) { mutableStateOf(initial.model) }
     var voice by remember(initial) { mutableStateOf(initial.voice) }
     val value = CustomVoiceService(url.trim(), key.trim(), model.trim(), voice.trim())
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(url, { url = it.take(2048) }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text(tr("语音接口地址")) }, placeholder = { Text("https://example.org/v1/audio/speech") })
-        OutlinedTextField(key, { key = it.take(1024) }, Modifier.fillMaxWidth(), singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), label = { Text(tr("访问密钥（可选）")) })
-        OutlinedTextField(model, { model = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text(tr("语音模型")) })
-        OutlinedTextField(voice, { voice = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text(tr("音色名称")) })
-        Text(tr("接口接受 JSON 格式的朗读请求，并返回音频。"),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PullOutTextButton(onClick = { onSave(value) }, enabled = value.valid()) { Text(tr("保存")) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        com.example.ui.components.PaperTextField(
+            value = url, onValueChange = { url = it.take(2048) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(tr("语音接口地址")) }, placeholder = { Text("https://example.org/v1/audio/speech") },
+        )
+        com.example.ui.components.PaperTextField(
+            value = key, onValueChange = { key = it.take(1024) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), label = { Text(tr("访问密钥（可选）")) },
+        )
+        com.example.ui.components.PaperTextField(
+            value = model, onValueChange = { model = it.take(120) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(tr("语音模型")) },
+        )
+        com.example.ui.components.PaperTextField(
+            value = voice, onValueChange = { voice = it.take(120) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(tr("音色名称")) },
+        )
+        com.example.ui.components.AppActionButton(
+            text = tr("保存"),
+            onClick = { onSave(value) },
+            variant = com.example.ui.components.AppButtonVariant.Primary,
+            buttonSize = com.example.ui.components.AppButtonSize.Small,
+            enabled = value.valid(),
+            fullWidth = true,
+        )
     }
 }

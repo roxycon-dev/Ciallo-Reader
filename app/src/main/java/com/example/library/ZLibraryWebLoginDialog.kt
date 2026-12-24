@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -186,12 +187,16 @@ fun ZLibraryWebLoginDialog(
                 }
                 Text(
                     status,
-                    modifier = Modifier.padding(horizontal = 18.dp),
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
                 Column(
-                    Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp),
+                    Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     AndroidView(

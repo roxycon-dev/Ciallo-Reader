@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
@@ -112,13 +111,12 @@ internal fun AggregateSourceHeader(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(PaperCrystal.Pill)
+            .background(MaterialTheme.colorScheme.surface, PaperCrystal.Pill)
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
                 shape = PaperCrystal.Pill
             )
-            .background(MaterialTheme.colorScheme.surface)
             .then(if (onClick != null) Modifier.pullOutClickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
@@ -201,13 +199,12 @@ internal fun AggregateExpandButton(
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .clip(PaperCrystal.Pill)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), PaperCrystal.Pill)
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                width = 0.5.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
                 shape = PaperCrystal.Pill
             )
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
             .pullOutClickable(
                 interactionSource = interaction,
                 indication = null,
@@ -303,22 +300,20 @@ internal fun AggregateJumpSheet(
 ) {
     PullOutBottomSheet(
         onDismissRequest = onDismiss,
-        dragHandle = null, wideMaxWidth = 840.dp,
+        dragHandle = null, wideMaxWidth = 560.dp,
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxHeight(0.6f)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(24.dp)
+        shape = PaperCrystal.Sheet
     ) {
         val close = com.example.ui.components.LocalOverlayClose.current
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                    .background(MaterialTheme.colorScheme.surface)
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize().padding(horizontal = DesignTokens.SpacePage),
@@ -328,7 +323,7 @@ internal fun AggregateJumpSheet(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         com.example.i18n.AppLocale.t("跳转到源组"),
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 17.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -342,15 +337,23 @@ internal fun AggregateJumpSheet(
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 item(key = "jump_top") {
                     Surface(
-                        modifier = Modifier.fillMaxWidth().pullOutClickable { close { onJump(-1) } },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaperCrystal.Control)
+                            .pullOutClickable { close { onJump(-1) } },
+                        shape = PaperCrystal.Control,
                         color = Color.Transparent
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -365,14 +368,19 @@ internal fun AggregateJumpSheet(
                     }
                 }
                 itemsIndexed(groups, key = { _, g -> "jump_${g.sourceId}" }) { idx, group ->
+                    val isActive = idx == activeGroupIdx
                     Surface(
-                        modifier = Modifier.fillMaxWidth().pullOutClickable { close { onJump(idx) } },
-                        color = Color.Transparent
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PaperCrystal.Control)
+                            .pullOutClickable { close { onJump(idx) } },
+                        shape = PaperCrystal.Control,
+                        color = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -385,8 +393,8 @@ internal fun AggregateJumpSheet(
                             Text(
                                 group.sourceName,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -394,7 +402,7 @@ internal fun AggregateJumpSheet(
                             when {
                                 group.loading -> ChasingDots(size = 14.dp, color = MaterialTheme.colorScheme.primary)
                                 group.books.isNotEmpty() -> Surface(
-                                    shape = PaperCrystal.Small,
+                                    shape = PaperCrystal.Pill,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                                 ) {
                                     Text(
@@ -402,7 +410,7 @@ internal fun AggregateJumpSheet(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                                 else -> Icon(
@@ -413,7 +421,7 @@ internal fun AggregateJumpSheet(
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
-                            if (idx == activeGroupIdx) {
+                            if (isActive) {
                                 Icon(Icons.Filled.CheckCircle, com.example.i18n.AppLocale.t("当前位置"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             } else {
                                 Spacer(Modifier.width(18.dp))
@@ -422,7 +430,6 @@ internal fun AggregateJumpSheet(
                     }
                 }
             }
-        }
         }
     }
 }
@@ -449,7 +456,11 @@ internal fun AggregateSourceError(
     val message = aggregateErrorLabel(error)
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = PaperCrystal.Small,
+        shape = PaperCrystal.Inset,
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+        ),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         )

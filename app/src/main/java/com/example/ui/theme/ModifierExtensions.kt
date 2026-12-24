@@ -110,12 +110,12 @@ fun Modifier.clickableRowFeedback(
         }
     }
 
+    val touchInk = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
     this
         .drawBehind {
             if (highlightAlpha.value > 0f) {
-                // 中性灰，深浅主题下都成立；不用白色（深色卡片上会发白）
                 drawRect(
-                    color = Color.Gray.copy(alpha = 0.16f * highlightAlpha.value),
+                    color = touchInk.copy(alpha = 0.08f * highlightAlpha.value),
                     size = size
                 )
             }

@@ -652,6 +652,9 @@ class PixivSource(context: Context? = null) : ComicSource {
 
     override suspend fun getCoverHeaders(url: String): Map<String, String> = pixivImageHeaders(url)
 
+    override fun peekCoverRequest(url: String): com.example.source.CoverRequest =
+        com.example.source.CoverRequest(url, pixivImageHeaders(url))
+
     override suspend fun getDownloadInfo(bookId: String): SourceResult<DownloadInfo> =
         SourceResult.Error(SourceException.ParseError(tr("漫画源按章节在线阅读/下载，不支持单文件下载")))
 

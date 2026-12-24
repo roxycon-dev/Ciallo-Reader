@@ -5,11 +5,16 @@ import com.example.i18n.tr
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
@@ -76,7 +81,7 @@ internal fun AppUpdateDialogHost() {
             installer.launch(platform.installationIntent(manager.apkFile))
             manager.installing()
         }.onFailure {
-            manager.installationFailed(com.example.i18n.tr("无法打开系统安装页面。可以导出安装包，用文件管理器安装，或使用浏览器下载。"))
+            manager.installationFailed(com.example.i18n.tr("无法打开安装器，请导出或浏览器下载"))
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -84,7 +89,7 @@ internal fun AppUpdateDialogHost() {
             manager.awaitInitialization()
             if (manager.state.value.hasPackage) {
                 if (platform.canInstall()) install()
-                else manager.permissionNeeded("未获得安装权限。安装包已保留，可再次授权、导出后用文件管理器安装，或通过浏览器下载。")
+                else manager.permissionNeeded("未获安装权限，请授权或导出安装")
             }
         }
     }
@@ -207,42 +212,71 @@ internal fun AppUpdateDialog(
                     modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Ciallo Reader ${release.version}", style = MaterialTheme.typography.titleMedium)
+                    val colors = MaterialTheme.colorScheme
+                    Text(
+                        "Ciallo Reader ${release.version}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                        modifier = Modifier
+                            .clip(PaperCrystal.Pill)
+                            .background(colors.primaryContainer.copy(alpha = 0.62f))
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
                     if (state.transferring) {
                         if (state.stage == AppUpdateStage.DOWNLOADING && state.total != null && state.total > 0) {
                             val progress = (state.downloaded.toFloat() / state.total).coerceIn(0f, 1f)
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().testTag("update_progress"))
-                            Text("${(progress * 100).toInt()}% · ${updateBytes(state.downloaded)} / ${updateBytes(state.total)}")
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(PaperCrystal.Pill).testTag("update_progress"),
+                            )
+                            Text("${(progress * 100).toInt()}% · ${updateBytes(state.downloaded)} / ${updateBytes(state.total)}",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         } else {
-                            LinearProgressIndicator(Modifier.fillMaxWidth().testTag("update_progress"))
-                            Text(if (state.stage == AppUpdateStage.VERIFYING) tr("校验完整性、版本和签名…") else "已下载 ${updateBytes(state.downloaded)}")
+                            LinearProgressIndicator(
+                                Modifier.fillMaxWidth().height(6.dp).clip(PaperCrystal.Pill).testTag("update_progress")
+                            )
+                            Text(if (state.stage == AppUpdateStage.VERIFYING) tr("校验完整性、版本和签名…") else "已下载 ${updateBytes(state.downloaded)}",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
                         Text(
                             if (state.source == AppUpdateSource.MIRROR)
-                                tr("正在通过 gh-proxy.com 镜像下载官方安装包；完成后仍校验大小、SHA-256、版本与签名。")
-                            else tr("可收起窗口继续使用。下载完成后，在前台自动打开安装页面。"),
+                                tr("镜像下载中，完成后自动校验")
+                            else tr("可收起后台下载，完成后自动安装"),
                             style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
                         )
                     } else {
-                        release.apk?.size?.let { Text("安装包 ${updateBytes(it)}", style = MaterialTheme.typography.bodySmall) }
-                        state.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        release.apk?.size?.let {
+                            Text("安装包 ${updateBytes(it)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
+                        state.message?.let { Text(it, color = colors.onSurfaceVariant) }
                         if (release.apk != null) {
                             if (!downloadable) {
-                                Text(tr("官方发布未提供可验证的 SHA-256，应用内下载已禁用。请使用浏览器下载。"),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                Text(tr("缺少 SHA-256 校验，请用浏览器下载"),
+                                    style = MaterialTheme.typography.bodySmall, color = colors.error)
                             } else if (mirrorUrl == null) {
-                                Text("官方发布未提供可验证的 SHA-256，HTTPS 镜像下载已禁用。请使用 GitHub 下载。",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            } else {
-                                Text("镜像仅加速官方安装包（gh-proxy.com），不提供版本信息；版本、大小、SHA-256、包名与签名仍以 GitHub 官方为准。",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("镜像不可用，请用 GitHub 下载",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.error)
                             }
                         }
                         if (state.stage == AppUpdateStage.AVAILABLE || state.stage == AppUpdateStage.FAILED) {
-                            Text(release.notes.ifBlank { "更新说明可在 GitHub 发布页查看。" }, style = MaterialTheme.typography.bodyMedium)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(PaperCrystal.Inset)
+                                    .background(colors.surfaceContainerHigh.copy(alpha = 0.42f))
+                                    .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.50f), PaperCrystal.Inset)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    release.notes.ifBlank { "更新说明见 GitHub 发布页" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurface,
+                                )
+                            }
                         }
                         if (state.hasPackage) {
-                            Text(tr("系统仍需你确认安装。升级成功后自动清理应用内安装包；导出的副本由你保留。"), style = MaterialTheme.typography.bodySmall)
                             WenkuTextButton(if (exporting) tr("导出中…") else tr("导出安装包"), onExport, enabled = !exporting, wenkuSymbol = WenkuSymbol.Share)
                         }
                         if (downloadable || release.apk == null) {

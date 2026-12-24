@@ -94,14 +94,19 @@ internal fun PixivMasonryFeed(
     cover: @Composable (SearchBook, Modifier, CatalogAnchor) -> Unit = { book, bounds, anchor ->
         PixivGalleryThumbnail(book, bounds, anchor)
     },
+    layout: com.example.discover.DiscoverLayout = com.example.discover.DiscoverLayout.GRID,
     onOpenAnchored: ((SearchBook, CatalogAnchor) -> Unit)? = null,
 ) {
     val entries = remember(books) { books.filter { it.sourceId == PIXIV_SOURCE_ID }.distinctBy { it.id } }
     BoxWithConstraints(modifier) {
-        val columns = when {
-            maxWidth >= 840.dp -> 4
-            maxWidth >= 600.dp -> 3
-            else -> 2
+        val columns = when (layout) {
+            com.example.discover.DiscoverLayout.LIST -> if (maxWidth >= 720.dp) 2 else 1
+            com.example.discover.DiscoverLayout.LARGE -> if (maxWidth >= 720.dp) 2 else 1
+            com.example.discover.DiscoverLayout.GRID -> when {
+                maxWidth >= 840.dp -> 4
+                maxWidth >= 600.dp -> 3
+                else -> 2
+            }
         }
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(columns),
@@ -115,14 +120,26 @@ internal fun PixivMasonryFeed(
             items(entries, key = { "pixiv_item:" + it.id }) { book ->
                 val work = metadata(book)
                 val anchor = remember(book.id, book.cover) { CatalogAnchor() }
-                PixivMasonryCard(
-                    book = book, work = work, rank = ranks[book.id],
-                    bookmarked = bookmarks[book.id] ?: work?.bookmarked ?: false,
-                    onOpen = { onOpenAnchored?.invoke(book, anchor) ?: onOpen(book) },
-                    onBookmark = onBookmark?.let { callback -> { next -> callback(book, next) } },
-                    onBookmarkOptions = onBookmarkOptions?.let { callback -> { callback(book) } },
-                    cover = { bounds -> cover(book, bounds, anchor) },
-                )
+                if (layout == com.example.discover.DiscoverLayout.LIST) {
+                    PixivListCard(
+                        book = book, work = work, rank = ranks[book.id],
+                        bookmarked = bookmarks[book.id] ?: work?.bookmarked ?: false,
+                        onOpen = { onOpenAnchored?.invoke(book, anchor) ?: onOpen(book) },
+                        onBookmark = onBookmark?.let { callback -> { next -> callback(book, next) } },
+                        onBookmarkOptions = onBookmarkOptions?.let { callback -> { callback(book) } },
+                        cover = { bounds -> cover(book, bounds, anchor) },
+                    )
+                } else {
+                    PixivMasonryCard(
+                        book = book, work = work, rank = ranks[book.id],
+                        bookmarked = bookmarks[book.id] ?: work?.bookmarked ?: false,
+                        large = layout == com.example.discover.DiscoverLayout.LARGE,
+                        onOpen = { onOpenAnchored?.invoke(book, anchor) ?: onOpen(book) },
+                        onBookmark = onBookmark?.let { callback -> { next -> callback(book, next) } },
+                        onBookmarkOptions = onBookmarkOptions?.let { callback -> { callback(book) } },
+                        cover = { bounds -> cover(book, bounds, anchor) },
+                    )
+                }
             }
             footer?.let { content -> item(key = "pixiv_gallery_footer", span = StaggeredGridItemSpan.FullLine) { content() } }
         }
@@ -130,7 +147,7 @@ internal fun PixivMasonryFeed(
 }
 
 @Composable
-private fun PixivMasonryCard(
+private fun PixivListCard(
     book: SearchBook,
     work: PixivWork?,
     rank: Int?,
@@ -141,6 +158,129 @@ private fun PixivMasonryCard(
     cover: @Composable (Modifier) -> Unit,
 ) {
     val shape = PaperCrystal.Panel
+    val interaction = remember { MutableInteractionSource() }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .pixivSpringPress(interaction, pressedScale = 0.98f)
+            .background(colors.surface.copy(alpha = 0.92f), shape)
+            .crystalRim(shape, strength = 0.72f)
+            .pullOutClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onOpen,
+            )
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(width = 96.dp, height = 112.dp)
+                .clip(PaperCrystal.Small)
+                .background(colors.surfaceVariant.copy(alpha = 0.50f)),
+        ) {
+            cover(Modifier.fillMaxSize())
+            rank?.let {
+                PixivImagePill("#$it", Modifier.align(Alignment.TopStart).padding(5.dp), rank = it)
+            }
+        }
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                book.title,
+                fontFamily = AppFonts.Serif,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val showAuthor = book.author.isNotBlank() && book.author != book.title
+            if (showAuthor) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    PixivArtistAvatar(book.author, work?.artistAvatar, Modifier.size(16.dp))
+                    Text(
+                        book.author,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                work?.let { item ->
+                    when {
+                        item.type == "ugoira" -> PixivImagePill(tr("动图"), icon = Icons.Rounded.PlayArrow)
+                        item.pageCount > 1 -> PixivImagePill("${item.pageCount}P", icon = Icons.Rounded.Collections)
+                    }
+                    if (item.isAi) PixivImagePill("AI", icon = Icons.Rounded.AutoAwesome)
+                    if (item.restricted) PixivImagePill("R-18", accent = Color(0xCC9E1E38))
+                }
+                work?.bookmarks?.let { bookmarkCount ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = if (bookmarked) PixivHeartRose else colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            formatPixivCount(bookmarkCount),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (onBookmark != null || onBookmarkOptions != null) {
+            val label = if (onBookmark == null) tr("在 Pixiv 管理收藏")
+            else if (bookmarked) tr("取消收藏") else tr("收藏")
+            PixivHeartBurstButton(
+                bookmarked = bookmarked,
+                contentDescription = label,
+                containerSize = 36.dp,
+                iconSize = 18.dp,
+                touchTargetSize = 48.dp,
+                darkBackdrop = false,
+                onClick = {
+                    if (onBookmark != null) onBookmark(!bookmarked)
+                    else onBookmarkOptions?.invoke()
+                },
+                onLongClick = onBookmarkOptions,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PixivMasonryCard(
+    book: SearchBook,
+    work: PixivWork?,
+    rank: Int?,
+    bookmarked: Boolean,
+    large: Boolean = false,
+    onOpen: () -> Unit,
+    onBookmark: ((Boolean) -> Unit)?,
+    onBookmarkOptions: (() -> Unit)?,
+    cover: @Composable (Modifier) -> Unit,
+) {
+    val shape = if (large) PaperCrystal.Floating else PaperCrystal.Panel
     val interaction = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
     Column(
@@ -160,7 +300,10 @@ private fun PixivMasonryCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(pixivMasonryAspectRatio(work?.width, work?.height))
+                .aspectRatio(
+                    if (large) pixivMasonryAspectRatio(work?.width, work?.height).coerceIn(0.8f, 1.55f)
+                    else pixivMasonryAspectRatio(work?.width, work?.height)
+                )
                 .background(colors.surfaceVariant.copy(alpha = 0.50f)),
         ) {
             cover(Modifier.fillMaxSize())
@@ -171,7 +314,7 @@ private fun PixivMasonryCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(54.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x5A16141B)))),
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x5A161412)))),
                 )
             }
             rank?.let {
@@ -278,9 +421,9 @@ internal fun PixivImagePill(
 ) {
     val (bg, ink) = when (rank) {
         1 -> Color(0xDC3A2C12) to Color(0xFFFFE09E)
-        2 -> Color(0xDC242933) to Color(0xFFEDF2FA)
+        2 -> Color(0xDC2B2A28) to Color(0xFFF0EFEA)
         3 -> Color(0xDC3B241A) to Color(0xFFF7C6AD)
-        else -> (accent ?: Color(0xBA1E1C22)) to Color.White
+        else -> (accent ?: Color(0xBA1D1B19)) to Color.White
     }
     Row(
         modifier = modifier

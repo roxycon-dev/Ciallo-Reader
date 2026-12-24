@@ -20,7 +20,7 @@ internal fun Modifier.dragStartEnd(
     scope: CoroutineScope,
     startAllowed: ((androidx.compose.ui.geometry.Offset, androidx.compose.ui.unit.IntSize) -> Boolean)? = null,
     release: ((androidx.compose.ui.geometry.Offset, androidx.compose.ui.geometry.Offset, androidx.compose.ui.geometry.Offset, androidx.compose.ui.unit.IntSize, Boolean) -> Boolean)? = null,
-    onChange: (Int) -> Unit,
+    onChange: suspend (Int, androidx.compose.animation.core.Animatable<Edge, androidx.compose.animation.core.AnimationVector4D>, Edge) -> Unit,
 ): Modifier = this.composed {
     val isEnabledForward = rememberUpdatedState(enabledForward)
     val isEnabledBackward = rememberUpdatedState(enabledBackward)
@@ -39,7 +39,7 @@ internal fun Modifier.dragStartEnd(
             end = state.leftEdge,
             isEnabled = { isEnabledForward.value },
             isDragSucceed = { _, end -> forwardEndRect.contains(end) },
-            onChange = { onChange(+1) },
+            onChange = { onChange(+1, state.forward, state.rightEdge) },
             release = { start, end, velocity, native -> releasePolicy.value?.invoke(start, end, velocity, size, native) ?: native }
         )
         val backwardConfig = DragConfig(
@@ -48,7 +48,7 @@ internal fun Modifier.dragStartEnd(
             end = state.rightEdge,
             isEnabled = { isEnabledBackward.value },
             isDragSucceed = { _, end -> backwardEndRect.contains(end) },
-            onChange = { onChange(-1) },
+            onChange = { onChange(-1, state.backward, state.leftEdge) },
             release = { start, end, velocity, native -> releasePolicy.value?.invoke(start, end, velocity, size, native) ?: native }
         )
 

@@ -3,11 +3,12 @@ package com.example.ui
 import com.example.i18n.tr
 
 import com.example.ui.components.PullOutTextButton
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -15,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import com.example.source.SearchBook
+import com.example.ui.feedback.AppMotion
+import com.example.ui.wenku.PaperCrystal
 
 /** Plain taps search; SelectionContainer owns long press and native copying. */
 internal fun Modifier.comicSearchActions(
@@ -51,8 +54,13 @@ internal fun ComicMetadataBlock(book: SearchBook, onSearch: (String) -> Unit = {
     if (rows.isEmpty() && aliases.isEmpty() && tags.isEmpty()) return
     Spacer(Modifier.height(12.dp))
     SelectionContainer {
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+            shape = PaperCrystal.Inset,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.animateContentSize(AppMotion.settle()),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 rows.forEach { (label, value) ->
                     Text("$label：$value", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -60,8 +68,6 @@ internal fun ComicMetadataBlock(book: SearchBook, onSearch: (String) -> Unit = {
                 if (aliases.isNotEmpty()) Text("别名：${(if (expanded) aliases else aliases.take(3)).joinToString(" / ")}",
                     style = MaterialTheme.typography.bodySmall)
                 if (tags.isNotEmpty()) {
-                    Text(tr("标签"), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -69,13 +75,13 @@ internal fun ComicMetadataBlock(book: SearchBook, onSearch: (String) -> Unit = {
                         (if (expanded) tags else tags.take(6)).forEach { tag ->
                             val tagName = tag.substringAfter('：', tag).trim().ifBlank { tag }
                             Surface(
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                    .comicSearchActions("标签", tagName, onSearch),
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.comicSearchActions("标签", tagName, onSearch),
+                                shape = PaperCrystal.Small,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                             ) {
-                                Text(tag, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                Text(tag, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }

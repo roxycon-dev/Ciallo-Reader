@@ -77,9 +77,12 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
     Box(Modifier.fillMaxWidth().wenkuReveal(entryIndex).discoverFocus(menuActive, shape, tone)
         .onGloballyPositioned { anchor[0] = it }) {
         val cardModifier = Modifier.fillMaxWidth()
-            .then(if (rank == 1 && medal != null) Modifier.shadow(8.dp, shape, ambientColor = medal.copy(alpha = .16f), spotColor = medal.copy(alpha = .24f)) else Modifier)
-            .then(if (medal != null) Modifier.border(if (rank == 1) 1.5.dp else 1.dp, Brush.linearGradient(listOf(medal.copy(alpha = .40f), medal, medal.copy(alpha = .56f))), shape) else Modifier)
-            .clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f))
+            .then(if (rank == 1 && medal != null) Modifier.shadow(8.dp, shape, clip = false, ambientColor = medal.copy(alpha = .16f), spotColor = medal.copy(alpha = .24f)) else Modifier)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = .92f), shape)
+            .then(
+                if (medal != null) Modifier.border(if (rank == 1) 1.5.dp else 1.dp, Brush.linearGradient(listOf(medal.copy(alpha = .40f), medal, medal.copy(alpha = .56f))), shape)
+                else Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .42f), shape)
+            )
             .pullOutCombinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = { anchor[0]?.takeIf { it.isAttached }?.let { onMenu(it.boundsInWindow()); haptics.perform(HapticKind.MEDIUM) } })
             // The catalogue owns horizontal navigation; combinedClickable still owns taps and long presses.
         val tablet = com.example.ui.adaptive.rememberWindowPosture().isTablet
@@ -98,15 +101,15 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                     val compact = rank != null && rank > 3 && !largeText
                     // A scaled chapter, date and attribution may need more space than the jacket.
                     // Keep the artwork's 3:4 crop and let the text determine the final row height.
-                    val jacketHeight = if (compact) 124.dp else 160.dp
-                    Row(Modifier.fillMaxWidth().heightIn(min = jacketHeight),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.size(if (compact) 93.dp else 120.dp, jacketHeight)) {
+                    val jacketHeight = if (compact) 118.dp else 148.dp
+                    Row(Modifier.fillMaxWidth().heightIn(min = jacketHeight).padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(if (compact) 88.dp else 110.dp, jacketHeight).clip(PaperCrystal.Small)) {
                             Cover(work.book, Modifier.fillMaxSize(), work.updatedAt, false, null, null, coverSource, coverRequests, coverResumeCount, coverAnchor = coverAnchor)
                             if (displayRank != null) SourceBadge("No.$displayRank", Modifier.align(Alignment.BottomCenter).padding(4.dp))
                         }
-                        Column(Modifier.weight(1f).padding(end = 8.dp, bottom = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
+                        Column(Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Text(work.book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
@@ -129,15 +132,15 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                         if (tablet) overflow(Modifier.align(Alignment.TopStart))
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.45f).align(Alignment.BottomCenter)
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .85f)))))
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF141311).copy(alpha = .78f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
                             Text(work.book.title, fontFamily = AppFonts.Serif, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (work.book.author.isNotBlank()) Text(work.book.author, fontSize = 11.sp, color = Color.White.copy(alpha = .7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (work.book.author.isNotBlank()) Text(work.book.author, fontSize = 11.sp, color = Color.White.copy(alpha = .76f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(metric(work, dimension), Modifier.weight(1f), fontSize = 12.sp, fontFamily = AppFonts.Default, fontWeight = FontWeight.Medium, color = discoverInk(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(metric(work, dimension), Modifier.weight(1f), fontSize = 11.5.sp, fontFamily = AppFonts.Default, fontWeight = FontWeight.Medium, color = discoverInk(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (dimension != DiscoverDimension.UPDATES) Trend(work, dimension, reverseColors)
                         }
                         TagRow(work.tags.take(2))
@@ -162,7 +165,7 @@ internal fun DiscoverCard(work: DiscoverWork, dimension: DiscoverDimension, layo
                             coverRequests, coverResumeCount, source, coverAnchor, artwork = depth, hasCoverMenu = tablet)
                         if (tablet) overflow(Modifier.align(Alignment.TopStart))
                         FollowButton(followed, true, Modifier.align(Alignment.TopEnd)) { onFollow(!followed) }
-                        Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .90f)))))
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(.50f).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF141311).copy(alpha = .82f)))))
                         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                             Text(work.book.title, fontFamily = AppFonts.Serif, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,19 +217,20 @@ internal fun Cover(
     LaunchedEffect(cacheKey, source, generation, paneLifecycle) {
         if (url == null || cacheKey == null || (generation == 0 && request != null)) return@LaunchedEffect
         paneLifecycle.awaitPaneSelection()
-        val headers = try {
-            withTimeoutOrNull(5_000) { source?.getCoverHeaders(url).orEmpty() }.orEmpty()
+        val resolved = try {
+            withTimeoutOrNull(5_000) { source?.resolveCoverRequest(url) }
+                ?: com.example.source.CoverRequest(com.example.source.normalizeCoverUrl(url))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            emptyMap()
+            com.example.source.CoverRequest(com.example.source.normalizeCoverUrl(url))
         }
         request = ImageRequest.Builder(context)
-            .data(url)
+            .data(resolved.url)
             .memoryCacheKey(cacheKey)
             .diskCacheKey(cacheKey)
             .setParameter("discoverCoverAttempt", generation)
-            .apply { headers.forEach { (name, value) -> addHeader(name, value) } }
+            .apply { resolved.headers.forEach { (name, value) -> addHeader(name, value) } }
             .build()
     }
     LaunchedEffect(failed) {
@@ -298,8 +302,8 @@ internal fun Cover(
         if (sourceLabel != null || today || numbered) Row(
             Modifier.align(Alignment.TopStart).padding(start = if (hasCoverMenu) 48.dp else 8.dp,
                 top = 8.dp, end = 48.dp)
-                .background(Color.Black.copy(alpha = .66f), CircleShape)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .background(Color(0xB8181715), CircleShape)
+                .padding(horizontal = 7.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
         ) {
             if (numbered) Text("No.$rank", color = Color.White, fontSize = 10.sp,
@@ -317,7 +321,7 @@ internal fun Cover(
 }
 @Composable
 private fun SourceBadge(label: String, modifier: Modifier) {
-    Text(label, modifier.widthIn(max = 112.dp).background(Color.Black.copy(alpha = .72f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+    Text(label, modifier.widthIn(max = 112.dp).background(Color(0xB8181715), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
         color = Color.White, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 @Composable
@@ -431,10 +435,10 @@ internal fun DiscoverSkeleton(layout: DiscoverLayout) {
     }
     Column(Modifier.fillMaxWidth().padding(10.dp)) {
         if (layout == DiscoverLayout.LIST) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(72.dp, 96.dp).clip(RoundedCornerShape(12.dp)).background(discoverInk().copy(alpha = alpha * .12f)))
+            Box(Modifier.size(72.dp, 96.dp).clip(PaperCrystal.BookShape).background(discoverInk().copy(alpha = alpha * .12f)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { Box(Modifier.fillMaxWidth().height(16.dp).background(discoverInk().copy(alpha = alpha * .12f), CircleShape)) } }
         } else {
-            Box(Modifier.fillMaxWidth().aspectRatio(if (layout == DiscoverLayout.GRID) 3f / 4f else 4f / 3f).background(discoverInk().copy(alpha = alpha * .12f), RoundedCornerShape(16.dp)))
+            Box(Modifier.fillMaxWidth().aspectRatio(if (layout == DiscoverLayout.GRID) 3f / 4f else 4f / 3f).background(discoverInk().copy(alpha = alpha * .12f), PaperCrystal.Panel))
             Spacer(Modifier.height(8.dp)); Box(Modifier.fillMaxWidth().height(16.dp).background(discoverInk().copy(alpha = alpha * .12f), CircleShape))
         }
     }

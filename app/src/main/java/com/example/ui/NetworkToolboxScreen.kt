@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -69,6 +68,7 @@ import com.example.ui.components.AppIconButton
 import com.example.ui.components.AppSwitch
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LocalRenderQuality
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.SegmentedPillSelector
 import com.example.ui.components.paperDismiss
 import com.example.ui.components.paperOverscroll
@@ -200,19 +200,19 @@ internal fun NetworkToolboxPage(
                             }
                             NetworkFold(custom) {
                                 val hostField: @Composable () -> Unit = {
-                                OutlinedTextField(
-                                    host, { invalidate(); host = it }, label = { Text(str.t("代理地址")) },
+                                PaperTextField(
+                                    value = host, onValueChange = { invalidate(); host = it }, label = { Text(str.t("代理地址")) },
                                     modifier = Modifier.fillMaxWidth().testTag("network_host"),
-                                    singleLine = true, shape = PaperCrystal.Small,
+                                    singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                 )
                                 }
                                 val portField: @Composable () -> Unit = {
-                                OutlinedTextField(
-                                    port, { invalidate(); port = it.filter(Char::isDigit).take(5) },
+                                PaperTextField(
+                                    value = port, onValueChange = { invalidate(); port = it.filter(Char::isDigit).take(5) },
                                     label = { Text(str.t("端口")) },
                                     modifier = Modifier.fillMaxWidth().testTag("network_port"),
-                                    singleLine = true, shape = PaperCrystal.Small,
+                                    singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 )
                                 }
@@ -220,13 +220,13 @@ internal fun NetworkToolboxPage(
                                     Box(Modifier.weight(2f)) { hostField() }
                                     Box(Modifier.weight(1f)) { portField() }
                                 } else { hostField(); portField() }
-                                OutlinedTextField(
-                                    username, { invalidate(); username = it }, label = { Text(str.t("用户名（可选）")) },
-                                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = PaperCrystal.Small,
+                                PaperTextField(
+                                    value = username, onValueChange = { invalidate(); username = it }, label = { Text(str.t("用户名（可选）")) },
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true,
                                 )
-                                OutlinedTextField(
-                                    password, { invalidate(); password = it }, label = { Text(str.t("密码（加密保存）")) },
-                                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = PaperCrystal.Small,
+                                PaperTextField(
+                                    value = password, onValueChange = { invalidate(); password = it }, label = { Text(str.t("密码（加密保存）")) },
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     visualTransformation = PasswordVisualTransformation(),
                                 )
@@ -269,14 +269,13 @@ internal fun NetworkToolboxPage(
                     GlassCard(Modifier.fillMaxWidth().wenkuPagePart(2), shape = PaperCrystal.Panel) {
                         Column(Modifier.padding(16.dp)) {
                             NetworkToggle(
-                                str.t("DNS over HTTPS"), str.t("改善污染与解析失败；新建客户端时生效"),
+                                str.t("DNS over HTTPS"),
                                 settings.dohEnabled, "network_doh",
                             ) { enabled ->
                                 invalidate()
                                 update { it.copy(dohEnabled = enabled) }
                             }
                             NetworkFold(settings.dohEnabled) {
-                                Text(str.t("DoH 服务"), style = MaterialTheme.typography.titleSmall)
                                 NetworkSelector(
                                     DohProvider.entries.map { provider ->
                                         provider.ordinal to if (!str.isEnglish) provider.label else when (provider) {
@@ -298,7 +297,7 @@ internal fun NetworkToolboxPage(
                     GlassCard(Modifier.fillMaxWidth().wenkuPagePart(3), shape = PaperCrystal.Panel) {
                         Box(Modifier.padding(16.dp)) {
                             NetworkToggle(
-                                str.t("IPv4 优先"), str.t("避免无 IPv6 路由时反复连接超时"),
+                                str.t("IPv4 优先"),
                                 settings.preferIpv4, "network_ipv4",
                             ) { enabled ->
                                 invalidate()
@@ -306,13 +305,6 @@ internal fun NetworkToolboxPage(
                             }
                         }
                     }
-                }
-                item("network_note") {
-                    Text(
-                        str.t("更改会清理 DNS 缓存，并应用于之后新建的网络客户端；重启应用可让已有客户端全部采用新设置。"),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    )
                 }
             }
             }
@@ -404,16 +396,13 @@ private fun NetworkProxyActions(testing: Boolean, save: (Boolean) -> Unit) {
 
 @Composable
 private fun NetworkToggle(
-    title: String, detail: String, checked: Boolean, tag: String, change: (Boolean) -> Unit,
+    title: String, checked: Boolean, tag: String, change: (Boolean) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         AppSwitch(checked, change, Modifier.testTag(tag))
     }
 }
@@ -558,8 +547,8 @@ internal fun NetworkLinkChart(via: String, testing: Boolean, reading: LinkReadba
 @Composable
 private fun HelpBullet(text: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("•", style = MaterialTheme.typography.bodyMedium)
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        Text("•", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

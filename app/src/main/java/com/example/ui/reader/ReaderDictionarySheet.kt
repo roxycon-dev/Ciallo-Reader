@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -43,8 +44,11 @@ import com.example.data.UnsupportedMdxException
 import com.example.data.ReaderDictionaryStore
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.PullOutTextButton
+import com.example.ui.feedback.AppMotion
 import com.example.ui.wenku.LocalWenkuDecorativeMotion
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.WenkuPillButton
 import com.example.ui.wenku.WenkuSheetDialog
@@ -145,20 +149,26 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                 targetState = pane,
                 transitionSpec = {
                     if (motion) {
-                        fadeIn() togetherWith fadeOut()
+                        fadeIn(AppMotion.icon()) togetherWith fadeOut(AppMotion.icon())
                     } else {
                         (EnterTransition.None togetherWith ExitTransition.None) using null
                     }
                 },
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f, fill = false).animateContentSize(AppMotion.settle()),
                 label = "readerDictionaryPane"
             ) { current ->
                 when (current) {
                     DictionaryPane.Lookup -> Column(Modifier.fillMaxWidth()) {
-                        OutlinedTextField(query, { query = it.readerTextWindow(120); error = null }, Modifier.fillMaxWidth(),
-                            singleLine = true, label = { Text(tr("输入单词或短语")) },
+                        PaperTextField(
+                            value = query,
+                            onValueChange = { query = it.readerTextWindow(120); error = null },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text(tr("输入单词或短语")) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }))
+                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             PullOutTextButton(onClick = {
                                 keyboard?.hide()
@@ -179,7 +189,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                                 results?.isEmpty() == true -> Text(tr("离线词典未找到这个词"),
                                     color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                                 else -> results.orEmpty().forEach { result ->
-                                    HorizontalDivider(color = colors.outlineVariant)
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
                                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                                         Text(result.dictionary, color = colors.primary, style = MaterialTheme.typography.labelMedium)
                                         Text(result.word, style = MaterialTheme.typography.titleMedium)
@@ -199,10 +209,13 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                         }
                     }
                     DictionaryPane.Select -> Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        Text(tr("长按文字，拖动选区手柄选择单词或短语。"),
-                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(selectedText, { selectedText = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            readOnly = true, maxLines = 10)
+                        PaperTextField(
+                            value = selectedText,
+                            onValueChange = { selectedText = it },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            readOnly = true,
+                            maxLines = 10,
+                        )
                         WenkuPillButton(tr("查询选中文字"), {
                             val stops = SelectionStops(selectedText.text)
                             val start = stops.floor(selectedText.selection.min)
@@ -213,7 +226,7 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                         }, enabled = !selectedText.selection.collapsed, icon = Icons.Filled.Search)
                     }
                     DictionaryPane.Manage -> Column(Modifier.fillMaxWidth()) {
-                        Text(tr("可选 MDX、MOBI、PRC 或 ZIP；StarDict 请同时选择同名的 .ifo、.idx 和 .dict。MDX 可和配套 MDD 同选，但只导入文字释义。"),
+                        Text(tr("支持 MDX / MOBI / PRC / ZIP；StarDict 需同选 .ifo / .idx / .dict。"),
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 8.dp))
                         PullOutTextButton(onClick = {
@@ -221,18 +234,27 @@ internal fun ReaderDictionarySheet(passage: String, initialQuery: String = "", o
                         }, enabled = !busy) { Text(tr("导入词典")) }
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                             dictionaries.forEach { dictionary ->
-                                HorizontalDivider(color = colors.outlineVariant)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     Text(dictionary.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                     PullOutTextButton(onClick = {
                                         mutate("无法更新词典") { store.enable(dictionary.id, !dictionary.enabled) }
-                                    }, enabled = !busy) { Text(tr(if (dictionary.enabled) "已启用" else "已停用")) }
+                                    }, enabled = !busy) {
+                                        Text(
+                                            tr(if (dictionary.enabled) "已启用" else "已停用"),
+                                            color = if (dictionary.enabled) colors.primary else colors.onSurfaceVariant,
+                                        )
+                                    }
                                     var confirm by remember(dictionary.id) { mutableStateOf(false) }
                                     AppIconButton(Icons.Filled.DeleteOutline, tr("删除"), { confirm = !confirm }, enabled = !busy)
                                     if (confirm) PullOutTextButton(onClick = {
                                         confirm = false
                                         mutate("无法删除词典") { store.remove(dictionary.id) }
-                                    }, enabled = !busy) { Text(tr("确认删除")) }
+                                    }, enabled = !busy) { Text(tr("确认删除"), color = colors.error) }
                                 }
                             }
                         }

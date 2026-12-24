@@ -29,7 +29,7 @@ internal data class DragConfig(
     val end: Edge,
     val isEnabled: () -> Boolean,
     val isDragSucceed: (Offset, Offset) -> Boolean,
-    val onChange: () -> Unit,
+    val onChange: suspend () -> Unit,
     val release: ((Offset, Offset, Offset, Boolean) -> Boolean)? = null,
 )
 
@@ -76,14 +76,17 @@ internal suspend fun PointerInputScope.detectCurlGestures(
                         try {
                             edge.animateTo(end)
                         } finally {
-                            onChange()
-                            edge.snapTo(start)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                onChange()
+                            }
                         }
                     } else {
                         try {
                             edge.animateTo(start)
                         } finally {
-                            edge.snapTo(start)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                edge.snapTo(start)
+                            }
                         }
                     }
                 }

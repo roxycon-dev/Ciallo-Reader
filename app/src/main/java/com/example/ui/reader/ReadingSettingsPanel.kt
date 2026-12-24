@@ -4,7 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,7 +22,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.example.ui.components.LocalOverlayClose
 import com.example.ui.components.overlayTouchShield
-import com.example.ui.design.DesignTokens
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.LocalViewportSheetHandle
 import com.example.ui.wenku.LocalViewportSheetSurface
 import com.example.ui.wenku.WenkuSheetHost
@@ -62,7 +62,7 @@ internal fun ReadingSettingsPanel(
         ) {
             val close = LocalOverlayClose.current
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
-                val shape = RoundedCornerShape(DesignTokens.RadiusOverlay)
+                val shape = PaperCrystal.Floating
                 // Lift the whole phone sheet, not just its top edge. Keep a live sample
                 // above it and let the existing independent controls scroll below the header.
                 val compact = maxHeight < 460.dp
@@ -105,14 +105,14 @@ internal fun ReadingSettingsPanel(
                             themeColor.copy(alpha = if (wide) .965f else if (backdrop != null) .78f else .97f),
                             themeColor.copy(alpha = if (wide) .99f else if (backdrop != null) .91f else 1f),
                         )))
-                        .border(.8.dp, contentColor.copy(alpha = .14f), shape)
+                        .border(0.5.dp, contentColor.copy(alpha = .16f), shape)
                         // The rail already owns taps; consuming UP here would cancel horizontal dismiss.
                         .then(if (wide) Modifier else Modifier.overlayTouchShield()),
                 ) {
                     Box(Modifier.fillMaxWidth().height(28.dp).then(LocalViewportSheetHandle.current)
                         .testTag("reading-settings-handle"), contentAlignment = Alignment.Center) {
-                        Spacer(Modifier.width(40.dp).height(4.dp)
-                            .background(contentColor.copy(alpha = .34f), RoundedCornerShape(2.dp)))
+                        Spacer(Modifier.width(36.dp).height(3.5.dp)
+                            .background(contentColor.copy(alpha = .28f), CircleShape))
                     }
                     CompositionLocalProvider(
                         LocalHapticFeedback provides haptic,

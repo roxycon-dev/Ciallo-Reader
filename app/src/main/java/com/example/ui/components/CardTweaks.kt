@@ -19,7 +19,7 @@ data class CardTweaks(
      * GlassCard 不再消费此值。字段保留仅为兼容既有持久化数据，请勿在新代码中引用。
      */
     val rippleAlpha: Float = 0.42f,
-    val tintMix: Float = 0.08f,           // 主题色调叠加比例
+    val tintMix: Float = 0.025f,          // 主题色调叠加比例（克制矿物釉感，避免整页泛绿/发灰）
     val pressStrength: Float = 1.25f,     // 压力形变光效强度
     val pressRadius: Float = 1.1f,        // 压力形变光效半径倍率
     val cardAlpha: Float = 1f             // 卡片本体透明度

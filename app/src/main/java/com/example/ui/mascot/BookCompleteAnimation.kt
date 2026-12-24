@@ -7,21 +7,22 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.crystalRim
 
 /**
  * 读完一本书的庆祝动画：Roxy 欢呼（celebrate 素材）+ 金色庆祝主题。
@@ -87,6 +88,10 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
     /* 金色庆祝彩带粒子（简单圆点，按进度向外飘散） */
     val confetti = remember { List(10) { androidx.compose.ui.geometry.Offset(Math.random().toFloat(), Math.random().toFloat()) } }
 
+    val cs = MaterialTheme.colorScheme
+    val accent = cs.tertiary
+    val shape = PaperCrystal.Floating
+
     Box(
         modifier = Modifier
             .graphicsLayer {
@@ -94,27 +99,12 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
                 scaleY = popupScale
                 alpha = popupAlpha
             }
-            .shadow(24.dp, RoundedCornerShape(24.dp), spotColor = Color(0xFFF0B95E))
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xF22A2418),
-                        Color(0xF21E1A10)
-                    )
-                )
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFFF0B95E).copy(alpha = 0.9f),
-                        Color(0xFFD9A441).copy(alpha = 0.35f)
-                    )
-                ),
-                shape = RoundedCornerShape(24.dp)
-            )
-            .padding(horizontal = 28.dp, vertical = 20.dp),
+            .shadow(14.dp, shape, ambientColor = PaperCrystal.WarmShadow.copy(alpha = 0.14f), spotColor = PaperCrystal.WarmShadow.copy(alpha = 0.22f))
+            .clip(shape)
+            .background(cs.surface.copy(alpha = 0.96f))
+            .border(0.75.dp, accent.copy(alpha = 0.34f), shape)
+            .crystalRim(shape)
+            .padding(horizontal = 26.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         /* 彩带粒子层 */
@@ -125,15 +115,15 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
                 modifier = Modifier
                     .offset(x = (dir * (30 + seed.y * 60) * t).dp, y = (-t * 90 + seed.x * 40).dp)
                     .size(if (i % 3 == 0) 5.dp else 3.dp)
-                    .graphicsLayer { alpha = (1f - t) * 0.9f }
+                    .graphicsLayer { alpha = (1f - t) * 0.85f }
                     .background(
                         when (i % 4) {
-                            0 -> Color(0xFFF0B95E)
-                            1 -> Color(0xFF52D1AC)
-                            2 -> Color.White
-                            else -> Color(0xFFE17055)
+                            0 -> accent
+                            1 -> cs.primary
+                            2 -> cs.secondary
+                            else -> cs.onSurfaceVariant.copy(alpha = 0.65f)
                         },
-                        androidx.compose.foundation.shape.CircleShape
+                        CircleShape
                     )
             )
         }
@@ -144,7 +134,7 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(110.dp)
+                    .size(104.dp)
                     .graphicsLayer {
                         scaleX = transform.scaleX
                         scaleY = transform.scaleY
@@ -165,8 +155,8 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
             Text(
                 text = tr("🎉 恭喜读完这本书！"),
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFFF0B95E),
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
                 textAlign = TextAlign.Center
             )
 
@@ -175,7 +165,7 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
             Text(
                 text = tr("Roxy 为你欢呼 ～✨"),
                 fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.85f),
+                color = cs.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }

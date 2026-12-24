@@ -74,7 +74,7 @@ import com.example.ui.wenku.WenkuSymbol
 import com.example.ui.wenku.rememberWenkuAccessibility
 import com.example.ui.wenku.wenkuPagePart
 
-private val paletteLabels = listOf("蓝", "紫", "绿", "粉", "橙")
+private val paletteLabels = listOf("青岚", "暮堇", "松墨", "胭脂", "陶赭")
 
 @Composable
 internal fun ThemePaletteScreen(
@@ -141,40 +141,46 @@ private fun ThemePalettePreview(colors: ColorScheme, primaryIndex: Int, secondar
     )
     fun Modifier.sample(index: Int, color: Color) = testTag("theme_palette_preview_$index")
         .semantics { stateDescription = "#%06X".format(color.toArgb() and 0xFFFFFF) }
-    val paper = lerp(colors.surface, colors.primary, .055f)
-    WenkuContentPanel(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().sample(2, paper).background(paper, PaperCrystal.Panel)
-            .crystalRim(PaperCrystal.Panel).padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(tr("Ciallo 阅览室"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
-                        fontWeight = FontWeight.SemiBold)
-                    Canvas(Modifier.fillMaxWidth().height(4.dp).sample(1, colors.secondary)) {
-                        drawRoundRect(colors.secondary, size = Size(size.width * accent.value, size.height),
-                            cornerRadius = CornerRadius(size.height / 2f))
-                    }
-                }
-                Box(Modifier.size(width = 52.dp, height = 34.dp).sample(0, colors.primary)
-                    .background(colors.primary, PaperCrystal.Pill), contentAlignment = Alignment.Center) {
-                    WenkuIcon(WenkuSymbol.Book, size = 19.dp, tint = colors.onPrimary, entrance = false)
+    val paper = lerp(colors.surface, colors.primary, .045f)
+    Column(
+        Modifier.fillMaxWidth().sample(2, paper)
+            .clip(PaperCrystal.Panel)
+            .background(paper)
+            .crystalRim(PaperCrystal.Panel)
+            .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.45f), PaperCrystal.Panel)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(tr("Ciallo 阅览室"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
+                    fontWeight = FontWeight.SemiBold)
+                Canvas(Modifier.fillMaxWidth().height(4.dp).sample(1, colors.secondary)) {
+                    drawRoundRect(colors.secondary, size = Size(size.width * accent.value, size.height),
+                        cornerRadius = CornerRadius(size.height / 2f))
                 }
             }
-            Text(tr("配色会即时应用到页面、玻璃卡片和控件。"), style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant, modifier = Modifier.sample(3, colors.onSurfaceVariant))
-            Canvas(Modifier.fillMaxWidth().height(18.dp).sample(4, colors.surfaceContainerHighest)) {
-                val x = size.width * position.value.coerceIn(.1f, .9f)
-                val h = 4.dp.toPx()
-                val start = 2.dp.toPx()
-                val centerY = center.y
-                drawRoundRect(colors.onSurface.copy(alpha = .12f), Offset(0f, centerY - start),
-                    Size(size.width, h), CornerRadius(start))
-                drawRoundRect(colors.primary, Offset(0f, centerY - start), Size(x, h), CornerRadius(start))
-                val w = minOf(28.dp.toPx(), size.width * .18f)
-                drawRoundRect(colors.primary, Offset(x - w * .5f, 0f), Size(w, size.height),
-                    CornerRadius(centerY))
-                drawCircle(colors.onPrimary, radius = 2.4.dp.toPx(), center = Offset(x, centerY))
+            Box(Modifier.size(width = 52.dp, height = 34.dp).sample(0, colors.primary)
+                .background(colors.primary, PaperCrystal.Pill), contentAlignment = Alignment.Center) {
+                WenkuIcon(WenkuSymbol.Book, size = 19.dp, tint = colors.onPrimary, entrance = false)
             }
+        }
+        val primaryName = tr(paletteLabels[primaryIndex.coerceIn(0, paletteLabels.lastIndex)])
+        val secondaryName = tr(paletteLabels[secondaryIndex.coerceIn(0, paletteLabels.lastIndex)])
+        Text("$primaryName · $secondaryName", style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant, modifier = Modifier.sample(3, colors.onSurfaceVariant))
+        Canvas(Modifier.fillMaxWidth().height(18.dp).sample(4, colors.surfaceContainerHighest)) {
+            val x = size.width * position.value.coerceIn(.1f, .9f)
+            val h = 4.dp.toPx()
+            val start = 2.dp.toPx()
+            val centerY = center.y
+            drawRoundRect(colors.onSurface.copy(alpha = .12f), Offset(0f, centerY - start),
+                Size(size.width, h), CornerRadius(start))
+            drawRoundRect(colors.primary, Offset(0f, centerY - start), Size(x, h), CornerRadius(start))
+            val w = minOf(28.dp.toPx(), size.width * .18f)
+            drawRoundRect(colors.primary, Offset(x - w * .5f, 0f), Size(w, size.height),
+                CornerRadius(centerY))
+            drawCircle(colors.onPrimary, radius = 2.4.dp.toPx(), center = Offset(x, centerY))
         }
     }
 }
@@ -301,8 +307,8 @@ private fun PaletteSwatch(
     ) {
         Box(
             Modifier.fillMaxWidth().height(42.dp)
-                .border(.7.dp, colors.outlineVariant, PaperCrystal.Small)
-                .padding(3.dp).clip(PaperCrystal.Small),
+                .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.55f), PaperCrystal.Micro)
+                .padding(2.dp).clip(PaperCrystal.Micro),
         ) {
             Row(Modifier.fillMaxSize()) {
                 listOf(color, lerp(colors.surface, color, .48f), lerp(colors.surface, color, .22f)).forEach { tone ->

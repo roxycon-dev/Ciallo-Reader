@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.10.0 更新说明（321）](docs/release-1.10.0-2026-12-24.md)：修复小说翻页跳闪与单帧错帧（#21、#22）；新增 WebDAV 云同步与云端完整备份、首次启动书源同步横幅；所有书源统一改为远端仓库拉取（不再内置）；增强无 VPN 漫画直连路由与封面预解析加载；全站统一 PaperCrystal 视觉与 Pixiv 页面升级。
+
 [1.9.15 更新说明（320）](docs/release-1.9.15-2026-12-23.md)：爱丽丝书屋线路改为资源仓库热更新并自动从 alicesw.net 发布页发现新地址；新增节点管理，可检测、切换线路及添加自定义地址。
 
 [1.9.14.2 更新说明（319）](CHANGELOG.md)：聚合搜索不再混入突兀的 Pixiv 画师卡片；Pixiv 详情页底栏重构为图标 + 短标签（区分「存相册」与「下书架」）并补齐加入书架下载提示；修复相关作品封面显示为占位文字。

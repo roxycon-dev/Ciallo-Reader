@@ -34,6 +34,7 @@ import com.example.ui.reader.readingGlass
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.design.DesignTokens
 import com.example.ui.design.ReadingPalette
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuSymbol
 
 import com.example.ui.components.overlayTouchShield
@@ -191,13 +192,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.MintPrimary
 import com.kashif_e.backdrop.Backdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.shape.CircleShape
 import kotlinx.coroutines.launch
 
 /* ══════════════ 设置面板（第二层：分组展示） ══════════════ */
@@ -270,7 +269,7 @@ internal fun ComicSettingsSheet(
         val reflow = compact && maxHeight / androidx.compose.ui.platform.LocalDensity.current.fontScale < 260.dp
         val rail = wide && !reflow && maxWidth < 800.dp
         val reduceMotion = LocalReduceMotion.current
-        val sheetShape = RoundedCornerShape(DesignTokens.RadiusOverlay)
+        val sheetShape = PaperCrystal.Floating
         Column(
             Modifier
                 .align(if (wide) Alignment.CenterEnd else Alignment.BottomCenter)
@@ -283,14 +282,14 @@ internal fun ComicSettingsSheet(
                 .paperSurface()
                 .clip(sheetShape)
                 .comicPanelGlass(glassBackdrop, sheetShape)
-                .border(1.dp, StrokeColor, sheetShape)
+                .border(0.5.dp, StrokeColor, sheetShape)
                 .then(if (wide) Modifier else Modifier.overlayTouchShield())
                 .semantics { paneTitle = tr("漫画阅读设置") }
         ) {
             ComicDragHeader {
                 Row(Modifier.fillMaxWidth().padding(start = DesignTokens.SpaceXl, end = DesignTokens.SpaceSm, top = DesignTokens.SpaceTight, bottom = DesignTokens.SpaceCompact),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Tune, null, tint = MintPrimary,
+                    Icon(Icons.Filled.Tune, null, tint = PanelAccent,
                         modifier = Modifier.readingGlass(CircleShape).padding(DesignTokens.SpaceTight).size(DesignTokens.SpaceXl))
                     Spacer(Modifier.width(DesignTokens.SpaceMd))
                     Column(Modifier.weight(1f)) {
@@ -355,14 +354,14 @@ internal fun ComicSettingsSheet(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
+                    .readingGlass(PaperCrystal.Small)
                     .clickableNoRipple(onOpenPreset)
                     .padding(horizontal = DesignTokens.SpaceComfortable, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PanelDecorativeIcon(
                     Icons.Filled.Tune,
-                    tint = MintPrimary.copy(alpha = 0.9f),
+                    tint = PanelAccent.copy(alpha = 0.9f),
                     modifier = Modifier.size(DesignTokens.SpaceLg)
                 )
                 Spacer(Modifier.width(DesignTokens.SpaceSm))
@@ -376,7 +375,6 @@ internal fun ComicSettingsSheet(
             Spacer(Modifier.height(DesignTokens.SpaceXs))
             SwitchRow(
                 title = tr("本漫画独立设置"),
-                subtitle = if (perBookConfig) tr("仅当前漫画生效") else tr("跟随全局设置"),
                 checked = perBookConfig,
                 onChange = onPerBookConfigChange
             )
@@ -395,16 +393,15 @@ private fun CompactPresetBar(
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceCompact),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceMd)) {
-        Row(Modifier.weight(0.8f).readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
+        Row(Modifier.weight(0.8f).readingGlass(PaperCrystal.Small)
             .clickableNoRipple(onOpenPreset).padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceComfortable),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Tune, null, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLoose))
+            Icon(Icons.Filled.Tune, null, tint = PanelAccent, modifier = Modifier.size(DesignTokens.SpaceLoose))
             Spacer(Modifier.width(DesignTokens.SpaceSm))
             Text(tr("预设管理"), color = TextPrimary, fontSize = DesignTokens.TypeLabel)
         }
         Box(Modifier.weight(1f)) {
-            SwitchRow(tr("独立设置"), if (perBookConfig) tr("仅当前漫画生效") else tr("跟随全局设置"),
-                perBookConfig, onPerBookConfigChange)
+            SwitchRow(tr("独立设置"), null, perBookConfig, onPerBookConfigChange)
         }
     }
 }
@@ -523,15 +520,14 @@ private fun TranslationTab(
         PanelSectionCard(tr("自定义 AI 接口"), Icons.Filled.Cloud) {
             PanelRow(tr("返回引擎列表"), Icons.AutoMirrored.Filled.ArrowBack) { engineSubPage = null }
             Spacer(Modifier.height(DesignTokens.SpaceCompact))
-            PanelHint(tr("仅发送识别文字；额度由服务商决定"))
             if (loadedConfig == null) {
                 PanelHint(aiTestResult ?: tr("加载中…"))
                 return@PanelSectionCard
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceCompact)) {
-                PullOutTextButton(onClick = { useProvider("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct") }) { Text(tr("硅基流动"), color = MintPrimary) }
-                PullOutTextButton(onClick = { useProvider("https://api.deepseek.com/v1", "deepseek-chat") }) { Text("DeepSeek", color = MintPrimary) }
-                PullOutTextButton(onClick = { useProvider(LlmBubbleTranslator.DEFAULT_ENDPOINT, LlmBubbleTranslator.DEFAULT_MODEL) }) { Text(tr("阿里百炼"), color = MintPrimary) }
+                PullOutTextButton(onClick = { useProvider("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct") }) { Text(tr("硅基流动"), color = PanelAccent) }
+                PullOutTextButton(onClick = { useProvider("https://api.deepseek.com/v1", "deepseek-chat") }) { Text("DeepSeek", color = PanelAccent) }
+                PullOutTextButton(onClick = { useProvider(LlmBubbleTranslator.DEFAULT_ENDPOINT, LlmBubbleTranslator.DEFAULT_MODEL) }) { Text(tr("阿里百炼"), color = PanelAccent) }
             }
             PanelHint(tr("阿里百炼 Qwen Flash 需要中国内地地区的 API Key"))
             PanelTextField(tr("API 地址（支持完整 chat/completions 地址）"), llmUrl) {
@@ -546,7 +542,7 @@ private fun TranslationTab(
             }
             SwitchRow(
                 title = tr("Gemini 接口格式"),
-                subtitle = if (llmGemini) tr("Gemini 接口") else tr("OpenAI 兼容接口"),
+                subtitle = if (llmGemini) null else tr("OpenAI 兼容"),
                 checked = llmGemini,
             ) { v -> saveLlm(llmUrl, llmKey, llmModel, v) }
             if (config.translationEngine != "ai") {
@@ -564,7 +560,7 @@ private fun TranslationTab(
                             }
                         }
                     },
-                ) { Text(tr("使用自定义 AI 接口"), color = MintPrimary) }
+                ) { Text(tr("使用自定义 AI 接口"), color = PanelAccent) }
             }
             PullOutTextButton(enabled = !aiTesting && LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini).isValid(), onClick = {
                 aiTesting = true
@@ -579,7 +575,7 @@ private fun TranslationTab(
                         aiTestResult = tr("配置未保存：系统安全存储不可用，请重新打开应用后再试")
                     } finally { aiTesting = false }
                 }
-            }) { Text(if (aiTesting) tr("正在检查…") else tr("测试 AI 翻译"), color = MintPrimary) }
+            }) { Text(if (aiTesting) tr("正在检查…") else tr("测试 AI 翻译"), color = PanelAccent) }
             aiTestResult?.let { PanelHint(it) }
         }
     } else if (engineSubPage == "online") {
@@ -597,7 +593,6 @@ private fun TranslationTab(
                 update { it.copy(translationLang = lang) }
             }
             Spacer(Modifier.height(DesignTokens.SpaceSm))
-            PanelHint(tr("仅将识别到的对白发送给在线翻译服务。"))
             PullOutTextButton(enabled = !onlineTesting, onClick = {
                 onlineTesting = true
                 onlineTestResult = null
@@ -610,17 +605,17 @@ private fun TranslationTab(
                             ?: "连接成功 · ${android.os.SystemClock.elapsedRealtime() - start} ms · ${result.texts.joinToString(" ")}"
                     } finally { onlineTesting = false }
                 }
-            }) { Text(if (onlineTesting) tr("正在检查…") else tr("测试在线翻译"), color = MintPrimary) }
+            }) { Text(if (onlineTesting) tr("正在检查…") else tr("测试在线翻译"), color = PanelAccent) }
             onlineTestResult?.let { Text(it, color = TextSecondary, fontSize = DesignTokens.TypeCaption, lineHeight = DesignTokens.TypeCaptionLineHeight) }
         }
     } else {
         /* ── 一级页：引擎选择卡片 ── */
-        PanelSectionCard(tr("翻译引擎（点击选择）"), Icons.Filled.Bolt) {
+        PanelSectionCard(tr("翻译引擎"), Icons.Filled.Bolt) {
             val aiConfigured = LlmBubbleTranslator.LlmConfig(llmUrl, llmKey, llmModel, llmGemini).isValid()
             EngineCard(
                 title = tr("免 Key 翻译"),
-                desc = tr("开启整页自动翻译即可使用"),
-                state = if (config.translationEngine == "online") tr("当前使用") else tr("点击选用"),
+                desc = null,
+                state = null,
                 selected = config.translationEngine == "online",
             ) {
                 update { it.copy(translationEngine = "online") }
@@ -629,12 +624,8 @@ private fun TranslationTab(
             Spacer(Modifier.height(DesignTokens.SpaceSm))
             EngineCard(
                 title = tr("自定义 AI 接口"),
-                desc = tr("上下文翻译"),
-                state = when {
-                    config.translationEngine == "ai" && aiConfigured -> tr("当前使用 · 已配置")
-                    aiConfigured -> tr("已配置 · 点击选用并配置")
-                    else -> tr("未配置 · 点击设置")
-                },
+                desc = null,
+                state = if (aiConfigured) tr("已配置") else tr("未配置"),
                 selected = config.translationEngine == "ai",
             ) {
                 if (aiConfigured) update { it.copy(translationEngine = "ai") }
@@ -678,7 +669,7 @@ private fun TranslationTab(
                             .fillMaxWidth(downloading.coerceIn(0.01f, 1f))
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .background(MintPrimary)
+                            .background(PanelAccent)
                     )
                 }
             }
@@ -692,12 +683,12 @@ private fun TranslationTab(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
+                        .readingGlass(PaperCrystal.Small)
                         .clickableNoRipple { startDownload() }
                         .padding(horizontal = DesignTokens.SpaceComfortable, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PanelDecorativeIcon(Icons.Filled.Download, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLg))
+                    PanelDecorativeIcon(Icons.Filled.Download, tint = PanelAccent, modifier = Modifier.size(DesignTokens.SpaceLg))
                     Spacer(Modifier.width(DesignTokens.SpaceSm))
                     Text(
                         if (downloadError == null) tr("下载模型") else tr("重试下载"),
@@ -727,7 +718,7 @@ private fun TranslationTab(
         Row(
             Modifier
                 .fillMaxWidth()
-                .readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
+                .readingGlass(PaperCrystal.Small)
                 .clickableNoRipple {
                     scope.launch {
                         onRefresh(true)
@@ -750,14 +741,6 @@ private fun TranslationTab(
 private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit) {
     PanelSectionCard(tr("阅读模式"), Icons.Filled.AutoStories) {
         ModeGrid(config.mode) { m -> update { c -> c.selectMode(m) } }
-        PanelHint(when (config.mode) {
-            ComicMode.SMART -> tr("竖屏单页，横屏自动双页。")
-            ComicMode.SINGLE -> tr("每次显示一页，轻触或滑动翻页。")
-            ComicMode.DOUBLE -> tr("横向配对显示；跨页扫描图保持独占，封面可单独显示。")
-            ComicMode.WEBTOON -> tr("纵向阅读长图，可保留页间距并选择磁吸。")
-            ComicMode.CONTINUOUS -> tr("纵向无缝拼接，保持自由滚动。")
-            ComicMode.MAGNETIC -> tr("拖动跟手，松手按距离与速度吸附到相邻页。")
-        })
     }
     PanelSectionCard(tr("阅读方向"), Icons.Filled.SwapHoriz) {
         DirectionGrid(config.direction) { d -> update { c -> c.copy(direction = d) } }
@@ -776,22 +759,16 @@ private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
         if (!curlEngineActive(config.pageAnim, config.direction, config.mode) && config.pageAnim == ComicPageAnim.CURL)
             PanelHint(tr("仿真翻页需横向分页"))
         if (config.mode == ComicMode.SINGLE || config.mode == ComicMode.MAGNETIC) {
-            SwitchRow(tr("长图分屏翻页"), tr("选择“适应宽度”或“铺满”时，长图逐屏翻动，相邻两屏略有重叠。"), config.paginateLongImages) { enabled ->
+            SwitchRow(tr("长图分屏翻页"), null, config.paginateLongImages) { enabled ->
                 update { it.copy(paginateLongImages = enabled) }
             }
-        } else if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) {
-            PanelHint(tr("连续阅读可上下滑动。使用翻页动画时，请切到单页并开启长图分屏翻页。"))
         }
     }
     // 第 6/7 条：条漫模式磁吸到页边界（可关闭）；无缝滚动恒无磁吸且强制 0 间距
-    if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) {
+    if (config.mode == ComicMode.WEBTOON) {
         PanelSectionCard(tr("垂直滚动"), Icons.Filled.SwipeVertical) {
-            if (config.mode == ComicMode.WEBTOON) {
-                SwitchRow(tr("磁吸到页边界"), null, config.webtoonSnap) { v ->
-                    update { it.copy(webtoonSnap = v) }
-                }
-            } else {
-                PanelHint(tr("无缝滚动 · 零间距"))
+            SwitchRow(tr("磁吸到页边界"), null, config.webtoonSnap) { v ->
+                update { it.copy(webtoonSnap = v) }
             }
         }
     }
@@ -813,12 +790,12 @@ internal fun ModeGrid(selected: ComicMode, onSelect: (ComicMode) -> Unit) {
             Box(
                 Modifier
                     .weight(1f)
-                    .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+                    .readingGlass(PaperCrystal.Small)
                     .background(tint)
                     .border(
                         0.5.dp,
-                        if (active) MintPrimary.copy(alpha = 0.6f) else Color.Transparent,
-                        RoundedCornerShape(DesignTokens.RadiusSm)
+                        if (active) PanelAccent.copy(alpha = 0.6f) else Color.Transparent,
+                        PaperCrystal.Small
                     )
                     .selectable(active, role = Role.RadioButton) { onSelect(m) }
                     .heightIn(min = 48.dp).padding(vertical = DesignTokens.SpaceTight, horizontal = DesignTokens.SpaceXs),
@@ -826,7 +803,7 @@ internal fun ModeGrid(selected: ComicMode, onSelect: (ComicMode) -> Unit) {
             ) {
                 Text(
                     m.label,
-                    color = if (active) MintPrimary else ReadingPalette.OnGlassMuted,
+                    color = if (active) PanelAccent else ReadingPalette.OnGlassMuted,
                     fontSize = DesignTokens.TypeCaption, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     // 极端 fontScale 下放不下时换行而非截断（weight 定宽 + 换行 = 任何缩放零截断）
                     maxLines = 2, softWrap = true,
@@ -852,8 +829,13 @@ internal fun DirectionGrid(selected: ComicDirection, onSelect: (ComicDirection) 
             Box(
                 Modifier
                     .weight(1f)
-                    .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+                    .readingGlass(PaperCrystal.Small)
                     .background(tint)
+                    .border(
+                        0.5.dp,
+                        if (active) PanelAccent.copy(alpha = 0.6f) else Color.Transparent,
+                        PaperCrystal.Small
+                    )
                     .selectable(active, role = Role.RadioButton) { onSelect(d) }
                     .heightIn(min = 48.dp)
                     .padding(vertical = DesignTokens.SpaceTight, horizontal = DesignTokens.SpaceXs),
@@ -861,7 +843,7 @@ internal fun DirectionGrid(selected: ComicDirection, onSelect: (ComicDirection) 
             ) {
                 Text(
                     d.label,
-                    color = if (active) MintPrimary else ReadingPalette.OnGlassMuted,
+                    color = if (active) PanelAccent else ReadingPalette.OnGlassMuted,
                     fontSize = DesignTokens.TypeCaption, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 2, softWrap = true,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -894,7 +876,7 @@ private fun PageTab(
     store: ComicSettingsStore? = null,
 ) {
     PanelSectionCard(tr("缩放方式"), Icons.Filled.AspectRatio) {
-        SwitchRow(tr("自动适配"), tr("横屏平板或双页优先完整显示"), config.automaticFit) { auto ->
+        SwitchRow(tr("自动适配"), null, config.automaticFit) { auto ->
             update { it.copy(automaticFit = auto) }
         }
         SegmentRow(
@@ -902,15 +884,6 @@ private fun PageTab(
             FitOptions.mapIndexed { i, (_, label) -> i to label },
             FitOptions.indexOfFirst { it.first == config.fit }.coerceAtLeast(0),
         ) { i -> update { it.copy(fit = FitOptions[i].first, automaticFit = false) } }
-        PanelHint(when (config.fit) {
-            ComicFit.FIT_PAGE -> tr("完整显示页面，保留比例与留白。")
-            ComicFit.FIT_WIDTH -> tr("填满宽度，超出高度的内容可拖动查看。")
-            ComicFit.FIT_HEIGHT -> tr("填满高度，超出宽度的内容可左右拖动查看。")
-            ComicFit.ORIGINAL -> tr("按图像像素显示，大图可平移查看。")
-            ComicFit.FILL -> tr("保持比例铺满，多余部分居中裁切。")
-            ComicFit.STRETCH -> tr("铺满显示区域，图像比例会改变。")
-            ComicFit.CUSTOM -> tr("在基础适配上叠加缩放系数，可保存常用档位。")
-        })
         if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS)
             PanelHint(tr("滚动模式固定适应宽度"))
         if (config.mode == ComicMode.WEBTOON || config.mode == ComicMode.CONTINUOUS) SliderRow(
@@ -955,7 +928,7 @@ private fun PageTab(
                             color = TextPrimary, fontSize = DesignTokens.TypeCaption,
                             modifier = Modifier
                                 .weight(1f)
-                                .readingGlass(RoundedCornerShape(DesignTokens.RadiusXs))
+                                .readingGlass(PaperCrystal.Small)
                                 .clickableNoRipple {
                                     update {
                                         it.copy(
@@ -1077,11 +1050,6 @@ private fun ImageTab(
                 format = { if (it < .5f) tr("关闭") else "${kotlin.math.round(it).toInt()} ${tr("张")}" },
             ) { count -> update { it.copy(imagePreloadCount = kotlin.math.round(count).toInt()) } }
         }
-        Text(
-            "翻页和滚动共用。关闭后只加载当前图片，预加载仍受设备内存限制。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
     PanelSectionCard(tr("裁边"), Icons.Filled.Crop) {
         SegmentRow(
@@ -1098,7 +1066,7 @@ private fun ImageTab(
             Modifier
                 .fillMaxWidth()
                 .padding(top = DesignTokens.SpaceCompact)
-                .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+                .readingGlass(PaperCrystal.Small)
                 .clickableNoRipple(onOpenCrop)
                 .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceTight),
             verticalAlignment = Alignment.CenterVertically
@@ -1122,8 +1090,6 @@ private fun ImageTab(
     }
 
     PanelSectionCard(tr("大图拆分"), Icons.Filled.VerticalSplit) {
-        PanelHint(if (config.splitWide) tr("自动识别跨页")
-            else tr("拆分后生效"))
         SwitchRow(tr("宽页自动拆分"), null, config.splitWide) { v ->
             update { it.copy(splitWide = v) }
         }
@@ -1206,7 +1172,7 @@ private fun ImageTab(
                     val pin = scroll.viewportSize >= height + 144.dp.roundToPx()
                     IntOffset(0, if (pin) (scroll.value - top).coerceAtLeast(0) else 0)
                 }
-                .background(ReadingPalette.DialogSurface, RoundedCornerShape(DesignTokens.RadiusXl))
+                .background(ReadingPalette.DialogSurface, PaperCrystal.Panel)
                 .padding(horizontal = DesignTokens.SpaceMd)
         ) {
             FilterPreview(page, loader, config, bookState.pageRotations[page.id] ?: 0)
@@ -1250,7 +1216,7 @@ private fun ImageTab(
 private fun ActionChip(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier
-            .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+            .readingGlass(PaperCrystal.Small)
             .then(if (enabled) Modifier.clickableNoRipple(onClick) else Modifier.semantics { disabled() })
             .heightIn(min = 48.dp).padding(vertical = DesignTokens.SpaceTight, horizontal = DesignTokens.SpaceMd),
         contentAlignment = Alignment.Center
@@ -1314,7 +1280,7 @@ internal fun FilterPreview(page: ComicPageRef?, loader: ComicPageLoader, config:
         Box(
             Modifier
                 .fillMaxWidth().height(previewHeight)
-                .clip(RoundedCornerShape(DesignTokens.RadiusXs))
+                .clip(PaperCrystal.Small)
                 .background(ReadingPalette.InputStroke),
             contentAlignment = Alignment.Center
         ) {
@@ -1324,7 +1290,7 @@ internal fun FilterPreview(page: ComicPageRef?, loader: ComicPageLoader, config:
                 is PageBitmapState.Failed -> PullOutTextButton(onClick = { retry++ }) {
                     Text(tr("预览失败 · 重试"), color = TextSecondary)
                 }
-                PageBitmapState.Loading -> com.example.ui.components.ChasingDots(size = DesignTokens.SpaceLoose, color = MintPrimary)
+                PageBitmapState.Loading -> com.example.ui.components.ChasingDots(size = DesignTokens.SpaceLoose, color = PanelAccent)
             }
         }
         Text(label, color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall, modifier = Modifier.padding(top = DesignTokens.SpaceXs))
@@ -1351,9 +1317,9 @@ private fun BgSwatchRow(selected: ComicBgType, onSelect: (ComicBgType) -> Unit) 
         )
         swatches.forEach { (type, label, fill) ->
             val active = type == selected
-            val ring by animateColorAsState(if (active) MintPrimary else Color(0x40FFFFFF), label = "backgroundRing")
+            val ring by animateColorAsState(if (active) PanelAccent else Color(0x40FFFFFF), label = "backgroundRing")
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(DesignTokens.RadiusSm))
+                Modifier.weight(1f)
                     .selectable(active, role = Role.RadioButton) { onSelect(type) }
                     .heightIn(min = 64.dp).padding(vertical = DesignTokens.SpaceCompact),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1375,7 +1341,7 @@ private fun BgSwatchRow(selected: ComicBgType, onSelect: (ComicBgType) -> Unit) 
                         PanelDecorativeIcon(
                             Icons.Filled.Check,
                             tint = if (type == ComicBgType.BLACK || type == ComicBgType.GRAY || type == ComicBgType.DYNAMIC) {
-                                MintPrimary
+                                PanelAccent
                             } else Color(0xFF44403A),
                             modifier = Modifier.size(DesignTokens.SpaceLg)
                         )
@@ -1391,7 +1357,7 @@ private fun BgSwatchRow(selected: ComicBgType, onSelect: (ComicBgType) -> Unit) 
                 Spacer(Modifier.height(DesignTokens.SpaceXs))
                 Text(
                     label,
-                    color = if (active) MintPrimary else TextSecondary,
+                    color = if (active) PanelAccent else TextSecondary,
                     fontSize = DesignTokens.TypeCaptionSmall,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
@@ -1427,12 +1393,12 @@ private fun SceneOptionFlow(selected: ComicScene, onSelect: (ComicScene) -> Unit
             Column(
                 Modifier
                     .weight(1f)
-                    .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+                    .readingGlass(PaperCrystal.Small)
                     .background(tint)
                     .border(
                         0.5.dp,
                         if (active) panelSelectedStroke() else Color.Transparent,
-                        RoundedCornerShape(DesignTokens.RadiusSm)
+                        PaperCrystal.Small
                     )
                     .selectable(active, role = Role.RadioButton) { onSelect(s) }
                     .heightIn(min = 64.dp)
@@ -1441,13 +1407,13 @@ private fun SceneOptionFlow(selected: ComicScene, onSelect: (ComicScene) -> Unit
             ) {
                 PanelDecorativeIcon(
                     icon,
-                    tint = if (active) MintPrimary else Color(0x99FFFFFF),
+                    tint = if (active) PanelAccent else Color(0x99FFFFFF),
                     modifier = Modifier.size(17.dp)
                 )
                 Spacer(Modifier.height(DesignTokens.SpaceXs))
                 Text(
                     label,
-                    color = if (active) MintPrimary else ReadingPalette.OnGlassMuted,
+                    color = if (active) PanelAccent else ReadingPalette.OnGlassMuted,
                     fontSize = DesignTokens.TypeCaptionSmall,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 2,
@@ -1462,21 +1428,21 @@ private fun SceneOptionFlow(selected: ComicScene, onSelect: (ComicScene) -> Unit
 @Composable
 internal fun EngineCard(
     title: String,
-    desc: String,
-    state: String,
+    desc: String? = null,
+    state: String? = null,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val tint by animateColorAsState(if (selected) MintPrimary.copy(alpha = 0.14f) else Color.Transparent, label = "engineTint")
+    val tint by animateColorAsState(if (selected) PanelAccent.copy(alpha = 0.14f) else Color.Transparent, label = "engineTint")
     Row(
         Modifier
             .fillMaxWidth()
-            .readingGlass(RoundedCornerShape(DesignTokens.RadiusControl))
-            .background(tint)
+            .readingGlass(PaperCrystal.Panel)
+            .background(tint, PaperCrystal.Panel)
             .border(
-                1.dp,
-                if (selected) MintPrimary.copy(alpha = 0.6f) else Color.Transparent,
-                RoundedCornerShape(DesignTokens.RadiusControl)
+                0.5.dp,
+                if (selected) PanelAccent.copy(alpha = 0.6f) else Color.Transparent,
+                PaperCrystal.Panel
             )
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceMd),
@@ -1484,19 +1450,23 @@ internal fun EngineCard(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = TextPrimary, fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(desc, color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall)
-            Spacer(Modifier.height(DesignTokens.SpaceXs))
-            Text(
-                state,
-                color = if (selected) MintPrimary else TextSecondary,
-                fontSize = DesignTokens.TypeCaptionSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            )
+            if (!desc.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(desc, color = TextSecondary, fontSize = DesignTokens.TypeCaptionSmall)
+            }
+            if (!state.isNullOrBlank()) {
+                Spacer(Modifier.height(DesignTokens.SpaceXs))
+                Text(
+                    state,
+                    color = if (selected) PanelAccent else TextSecondary,
+                    fontSize = DesignTokens.TypeCaptionSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
         }
         if (selected) {
             PanelDecorativeIcon(
-                Icons.Filled.Check, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceXl)
+                Icons.Filled.Check, tint = PanelAccent, modifier = Modifier.size(DesignTokens.SpaceXl)
             )
         }
     }
@@ -1508,12 +1478,12 @@ internal fun PanelRow(label: String, icon: androidx.compose.ui.graphics.vector.I
     Row(
         Modifier
             .fillMaxWidth()
-            .readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+            .readingGlass(PaperCrystal.Small)
             .clickableNoRipple(onClick)
             .padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceTight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PanelDecorativeIcon(icon, tint = MintPrimary, modifier = Modifier.size(DesignTokens.SpaceLg))
+        PanelDecorativeIcon(icon, tint = PanelAccent, modifier = Modifier.size(DesignTokens.SpaceLg))
         Spacer(Modifier.width(DesignTokens.SpaceSm))
         Text(label, color = TextPrimary, fontSize = DesignTokens.TypeLabel)
     }
@@ -1534,17 +1504,18 @@ internal fun PanelTextField(
     ) {
         Text(label, color = TextSecondary, fontSize = DesignTokens.TypeMicro)
         Spacer(Modifier.height(2.dp))
-        androidx.compose.material3.OutlinedTextField(
+        com.example.ui.components.PaperTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
             visualTransformation = if (obscured) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = androidx.compose.ui.text.TextStyle(color = TextPrimary, fontSize = DesignTokens.TypeLabel),
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MintPrimary.copy(alpha = 0.6f),
+                focusedBorderColor = PanelAccent.copy(alpha = 0.72f),
                 unfocusedBorderColor = ReadingPalette.InputStroke,
-                focusedContainerColor = Color.Transparent,
-                unfocusedContainerColor = Color.Transparent,
+                focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                unfocusedContainerColor = Color.White.copy(alpha = 0.03f),
+                cursorColor = PanelAccent,
             ),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1593,7 +1564,6 @@ private fun EffectTab(config: ComicReaderConfig, update: ((ComicReaderConfig) ->
 
 @Composable
 private fun AutoTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit) {
-    PanelHint(tr("底栏启停；后台自动暂停"))
     PanelSectionCard(tr("自动翻页"), Icons.Filled.Schedule) {
         SliderRow(
             "翻页间隔", config.autoPageIntervalSec, 1f..120f, steps = 118,
@@ -1614,11 +1584,10 @@ private fun AutoTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
 @Composable
 private fun GestureTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> ComicReaderConfig) -> Unit, onEditTouchZones: () -> Unit) {
     PanelSectionCard(tr("触控功能分区"), Icons.Filled.PanTool) {
-        PanelHint(tr("在当前漫画上直接调整分区，画面保持原尺寸。点击与滑动独立配置，双指缩放与放大后拖图优先。"))
         PullOutFilledTonalButton(onClick = com.example.ui.components.paperDismiss(onEditTouchZones), modifier = Modifier.fillMaxWidth()) { Text(tr("可视化编辑功能分区")) }
     }
     PanelSectionCard(tr("手势开关"), Icons.Filled.TouchApp) {
-        SwitchRow(tr("平板双手握持"), tr("侧边翻页，底部两角打开控制栏，避免手势误退出"), config.tabletGrip) { v ->
+        SwitchRow(tr("平板双手握持"), null, config.tabletGrip) { v ->
             update { it.copy(tabletGrip = v) }
         }
         SwitchRow(tr("单指滑动翻页"), null, config.gestureSwipe) { v -> update { it.copy(gestureSwipe = v) } }
@@ -1669,8 +1638,7 @@ internal fun ComicTocSheet(
                         Modifier
                             .animateItemPlacement()
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(DesignTokens.RadiusInner))
-                            .background(if (active) PanelChipActiveBg else Color.Transparent)
+                            .background(if (active) PanelChipActiveBg else Color.Transparent, PaperCrystal.Small)
                             .clickableNoRipple { onJumpToChapter?.invoke(i) }
                             .padding(horizontal = DesignTokens.SpaceMd, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1679,18 +1647,18 @@ internal fun ComicTocSheet(
                             Modifier
                                 .size(width = 3.dp, height = DesignTokens.SpaceLoose)
                                 .clip(CircleShape)
-                                .background(if (active) MintPrimary else Color.Transparent)
+                                .background(if (active) PanelAccent else Color.Transparent)
                         )
                         Spacer(Modifier.width(DesignTokens.SpaceTight))
                         Text(
                             entry.title,
-                            color = if (active) MintPrimary else ReadingPalette.OnGlassStrong,
+                            color = if (active) PanelAccent else ReadingPalette.OnGlassStrong,
                             fontSize = DesignTokens.TypeLabel,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (active) {
-                            Icon(Icons.Filled.Check, null, tint = MintPrimary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Filled.Check, null, tint = PanelAccent, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
@@ -1725,12 +1693,11 @@ private fun PageThumbCell(
     }
     Column(
         Modifier
-            .clip(RoundedCornerShape(DesignTokens.RadiusInner))
-            .background(if (active) PanelChipActiveBg else ReadingPalette.SubtleFill)
+            .background(if (active) PanelChipActiveBg else ReadingPalette.SubtleFill, PaperCrystal.Small)
             .border(
                 0.5.dp,
-                if (active) MintPrimary.copy(alpha = 0.7f) else Color.Transparent,
-                RoundedCornerShape(DesignTokens.RadiusInner)
+                if (active) PanelAccent.copy(alpha = 0.7f) else Color.Transparent,
+                PaperCrystal.Small
             )
             .clickableNoRipple(onClick)
             .padding(DesignTokens.SpaceXs),
@@ -1740,17 +1707,17 @@ private fun PageThumbCell(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.72f)
-                .clip(RoundedCornerShape(7.dp))
+                .clip(PaperCrystal.Micro)
                 .background(ReadingPalette.GlassStroke),
             contentAlignment = Alignment.Center
         ) {
             bitmap?.let {
                 Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            } ?: com.example.ui.components.ChasingDots(size = DesignTokens.SpaceComfortable, color = MintPrimary, circleRatio = 0.3f)
+            } ?: com.example.ui.components.ChasingDots(size = DesignTokens.SpaceComfortable, color = PanelAccent, circleRatio = 0.3f)
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            "${index + 1}", color = if (active) MintPrimary else TextSecondary, fontSize = DesignTokens.TypeCaptionSmall
+            "${index + 1}", color = if (active) PanelAccent else TextSecondary, fontSize = DesignTokens.TypeCaptionSmall
         )
     }
 }
@@ -1788,7 +1755,7 @@ internal fun ComicPresetSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(DesignTokens.RadiusSm))
+                        .clip(PaperCrystal.Panel)
                         .background(if (preset.favorite) PanelChipActiveBg else PanelChipBg)
                         .padding(horizontal = DesignTokens.SpaceMd, vertical = DesignTokens.SpaceSm)
                 ) {
@@ -1797,11 +1764,11 @@ internal fun ComicPresetSheet(
                         Box(
                             Modifier
                                 .size(48.dp)
-                                .clip(RoundedCornerShape(DesignTokens.RadiusInner))
-                                .background(Color(0x2AF0D9C0)),
+                                .clip(PaperCrystal.Small)
+                                .background(PanelAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(preset.emoji, color = MintPrimary, fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.Bold)
+                            Text(preset.emoji, color = PanelAccent, fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.width(DesignTokens.SpaceTight))
                         Column(Modifier.weight(1f)) {
@@ -1818,11 +1785,11 @@ internal fun ComicPresetSheet(
                                 if (preset.id == defaultId) {
                                     Spacer(Modifier.width(DesignTokens.SpaceCompact))
                                     Text(
-                                        "默认", color = MintPrimary, fontSize = DesignTokens.TypeMicro,
+                                        "默认", color = PanelAccent, fontSize = DesignTokens.TypeMicro,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(DesignTokens.SpaceXs))
+                                            .clip(PaperCrystal.Pill)
                                             .background(ReadingPalette.GlassStroke)
-                                            .padding(horizontal = DesignTokens.SpaceXs, vertical = 1.dp)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
                                     )
                                 }
                                 if (preset.builtIn) {
@@ -1830,9 +1797,9 @@ internal fun ComicPresetSheet(
                                     Text(
                                         "内置", color = TextSecondary, fontSize = DesignTokens.TypeMicro,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(DesignTokens.SpaceXs))
+                                            .clip(PaperCrystal.Pill)
                                             .background(ReadingPalette.GlassStroke)
-                                            .padding(horizontal = DesignTokens.SpaceXs, vertical = 1.dp))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp))
                                 }
                             }
                             Text(
@@ -1843,13 +1810,12 @@ internal fun ComicPresetSheet(
                         // 应用
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(ReadingPalette.WarmAccent)
+                                .background(ReadingPalette.WarmAccent, PaperCrystal.Pill)
                                 .clickableNoRipple { onApply(preset.config) }
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 44.dp)
                                 .padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceSm),
                             contentAlignment = Alignment.Center
-                        ) { Text(tr("应用"), color = Color(0xFF0E1512), fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.SemiBold) }
+                        ) { Text(tr("应用"), color = Color(0xFF1A1916), fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.SemiBold) }
                     }
                     // Keep actions on their own wrapping row so names retain their width
                     // on small screens and when the system font size is increased.
@@ -1886,7 +1852,7 @@ internal fun ComicPresetSheet(
                             Icon(
                                 Icons.Outlined.PushPin,
                                 "设为默认",
-                                tint = if (preset.id == defaultId) MintPrimary else TextSecondary,
+                                tint = if (preset.id == defaultId) PanelAccent else TextSecondary,
                                 modifier = Modifier.size(DesignTokens.SpaceLg)
                             )
                         }
@@ -1944,17 +1910,16 @@ internal fun ComicPresetSheet(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(DesignTokens.RadiusSm))
-                        .background(PanelChipActiveBg)
+                        .background(PanelChipActiveBg, PaperCrystal.Small)
                         .clickableNoRipple { createDialog = true }
                         .heightIn(min = 48.dp)
                         .padding(vertical = DesignTokens.SpaceMd),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Add, null, tint = MintPrimary, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Filled.Add, null, tint = PanelAccent, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(DesignTokens.SpaceCompact))
-                    Text(tr("从当前设置新建预设"), color = MintPrimary, fontSize = DesignTokens.TypeLabel)
+                    Text(tr("从当前设置新建预设"), color = PanelAccent, fontSize = DesignTokens.TypeLabel)
                 }
                 Spacer(Modifier.height(DesignTokens.SpaceMd))
             }
@@ -2010,7 +1975,7 @@ private fun PresetNameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, color = TextPrimary) },
         text = {
-            OutlinedTextField(
+            com.example.ui.components.PaperTextField(
                 value = name,
                 onValueChange = { name = it.take(12) },
                 singleLine = true,
@@ -2018,13 +1983,15 @@ private fun PresetNameDialog(
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                     focusedTextColor = TextPrimary,
                     unfocusedTextColor = TextPrimary,
-                    focusedBorderColor = MintPrimary,
+                    focusedBorderColor = PanelAccent,
                     unfocusedBorderColor = ReadingPalette.SwitchTrack,
-                    cursorColor = MintPrimary
+                    focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.03f),
+                    cursorColor = PanelAccent
                 )
             )
         },
-        confirmButton = { PullOutTextButton(onClick = { onConfirm(name) }) { Text(tr("确定"), color = MintPrimary) } },
+        confirmButton = { PullOutTextButton(onClick = { onConfirm(name) }) { Text(tr("确定"), color = PanelAccent) } },
         dismissButton = { PullOutTextButton(onClick = com.example.ui.components.paperDismiss(onDismiss)) { Text(tr("取消"), color = TextSecondary) } },
         containerColor = ReadingPalette.DialogSurface
     )
@@ -2132,14 +2099,14 @@ internal fun ComicCropSheet(
             Box(Modifier.align(Alignment.Center).cinemaCapsule(StrokeColor).padding(12.dp)) {
                 if (source is PageBitmapState.Failed) {
                     PullOutTextButton(onClick = { retry++ }) { Text(tr("点击重试"), color = TextPrimary) }
-                } else com.example.ui.components.ChasingDots(size = 32.dp, color = MintPrimary)
+                } else com.example.ui.components.ChasingDots(size = 32.dp, color = PanelAccent)
             }
         }
-        val compact = maxHeight < 420.dp
         Column(
             Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(horizontal = 8.dp, vertical = 4.dp)
                 .widthIn(max = 580.dp).fillMaxWidth().onSizeChanged { barHeight = it.height }
-                .clip(RoundedCornerShape(DesignTokens.RadiusOverlay)).background(ReadingPalette.ChromeSurface)
+                .clip(PaperCrystal.Floating).background(ReadingPalette.ChromeSurface)
+                .border(0.5.dp, StrokeColor, PaperCrystal.Floating)
         ) {
             ComicDragHeader {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2155,12 +2122,7 @@ internal fun ComicCropSheet(
                     PullOutTextButton(enabled = frame != null, onClick = {
                         val raw = comicCropRotate(crop, -rotation)
                         onApply(raw[0], raw[1], raw[2], raw[3])
-                    }) { Text(tr("保存"), color = MintPrimary, fontWeight = FontWeight.SemiBold) }
-                }
-                if (!compact) {
-                    Text(tr("拖动角与边调整范围，拖动框内移动选区。"), color = TextSecondary,
-                        fontSize = DesignTokens.TypeCaptionSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp))
+                    }) { Text(tr("保存"), color = PanelAccent, fontWeight = FontWeight.SemiBold) }
                 }
                 Text(
                     "L %.0f%% · T %.0f%% · R %.0f%% · B %.0f%%".format(

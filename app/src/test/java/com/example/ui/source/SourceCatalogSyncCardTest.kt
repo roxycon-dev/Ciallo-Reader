@@ -76,7 +76,7 @@ class SourceCatalogSyncCardTest {
             state = state.copy(phase = SourceCatalogSyncPhase.Failed, failure = SourceCatalogSyncFailure.Offline)
         }
         compose.onNodeWithText("无网络连接").assertIsDisplayed()
-        compose.onNodeWithText("保留本地规则与自定义书源。").assertIsDisplayed()
+        compose.onNodeWithText("已保留本地书源").assertIsDisplayed()
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("旧目录版本 7", substring = true)
         compose.onNodeWithText("重试同步").assertIsDisplayed()
         compose.onNodeWithTag("source_catalog_sync_now").assertIsEnabled().performClick()
@@ -89,7 +89,7 @@ class SourceCatalogSyncCardTest {
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录版本 2026.12.24.01", substring = true)
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("原生规则版本 2026.12.24.02", substring = true)
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("目录收录 3 个书源", substring = true)
-        compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("2 个书源使用仓库配置", substring = true)
+        compose.onNodeWithText("2 个书源使用仓库配置", substring = true).assertDoesNotExist()
     }
 
     @Test fun englishAtLargeFontHasSingleAccessibleSwitchAndManualSyncDoesNotDependOnIt() {
@@ -125,7 +125,7 @@ class SourceCatalogSyncCardTest {
         compose.onNodeWithText("Sync sources on launch").assertIsDisplayed()
         compose.onNodeWithTag("source_catalog_auto_sync").assertIsOn().performClick()
         compose.onNodeWithTag("source_catalog_auto_sync").assertIsOff()
-        compose.onNodeWithText("Automatic sync is off. You can still sync in Manage sources.").assertIsDisplayed()
+        compose.onNodeWithText("Manual sync only").assertIsDisplayed()
         compose.onNodeWithText("Catalog is up to date").assertIsDisplayed()
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("Catalog version 2026.12.24.01", substring = true)
         compose.onNodeWithTag("source_catalog_sync_metadata").assertTextContains("Legacy native rules version 7", substring = true)

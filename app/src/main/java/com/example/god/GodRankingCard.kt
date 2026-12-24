@@ -3,6 +3,7 @@ package com.example.god
 import com.example.ui.glasskit.GlassManagementPage
 import com.example.ui.theme.AppFonts
 import androidx.compose.ui.platform.LocalContext
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.rememberCoverArtwork
 import com.example.ui.wenku.coverWash
 import com.example.i18n.tr
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
@@ -53,7 +55,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -104,7 +105,7 @@ fun GodRankingCard(
     val still = reduceMotion || !LocalRenderQuality.current.decorativeEffects ||
         !rememberWenkuAccessibility().decorativeMotion
 
-    GlassCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    GlassCard(modifier = modifier.fillMaxWidth(), shape = PaperCrystal.Card) {
         Column(modifier = Modifier.padding(16.dp)) {
             /* ── 头部 ── */
             Layout(modifier = Modifier.fillMaxWidth(), content = {
@@ -181,7 +182,7 @@ fun GodRankingCard(
 @Composable
 private fun GodCountPill(count: Int) {
     val dark = godIsDark()
-    val shape = RoundedCornerShape(50)
+    val shape = PaperCrystal.Pill
     Box(
         modifier = Modifier
             .clip(shape)
@@ -197,8 +198,8 @@ private fun GodCountPill(count: Int) {
                 )
             }
             .border(
-                width = 1.dp,
-                color = Color.White.copy(alpha = if (dark) 0.18f else 0.32f),
+                width = 0.5.dp,
+                color = Color.White.copy(alpha = if (dark) 0.22f else 0.36f),
                 shape = shape,
             )
             .padding(horizontal = 9.dp, vertical = 3.dp),
@@ -266,17 +267,8 @@ fun GodRankingScreen(
                 }
             }
             item(key = "style") {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth().wenkuPagePart(2),
-                    shape = RoundedCornerShape(18.dp),
-                    tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Column {
-                        Text(tr("陈列方式"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                        Spacer(Modifier.height(6.dp))
-                        GodStyleChooser(style, reduce, onStyleChange)
-                    }
+                Box(Modifier.fillMaxWidth().wenkuPagePart(2)) {
+                    GodStyleChooser(style, reduce, onStyleChange)
                 }
             }
             item(key = "body") {
@@ -342,8 +334,8 @@ private fun GodStyleChooser(
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("god_style_choice")) {
         val stacked = maxWidth < need * options.size
         val rail = Modifier.fillMaxWidth().selectableGroup()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .5f))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f), PaperCrystal.Panel)
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f), PaperCrystal.Panel)
             .drawBehind {
                 val slot = (position?.value ?: selected.ordinal.toFloat()).coerceIn(0f, options.lastIndex.toFloat())
                 val w = if (stacked) size.width else size.width / options.size
@@ -360,8 +352,11 @@ private fun GodStyleChooser(
             Box(modifier.testTag("god_style_" + item.code)
                 .selectable(selected = active, role = Role.RadioButton) { if (!active) onSelect(item) }
                 .padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                Text(labels[item.ordinal], style = textStyle,
-                    color = if (active) ink else MaterialTheme.colorScheme.onSurface)
+                Text(
+                    labels[item.ordinal],
+                    style = textStyle,
+                    color = if (active) ink else MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
         if (stacked) Column(rail) {
@@ -395,10 +390,10 @@ private fun GodRankingHero(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 192.dp)
-            .clip(RoundedCornerShape(28.dp))
+            .clip(PaperCrystal.Floating)
             .background(Brush.linearGradient(listOf(ink, ink.copy(red = 0.23f, green = 0.20f, blue = 0.13f))))
             .coverWash(atmosphere.color, strength = .22f)
-            .border(1.dp, gold[0].copy(alpha = 0.38f), RoundedCornerShape(28.dp)),
+            .border(0.5.dp, gold[0].copy(alpha = 0.38f), PaperCrystal.Floating),
     ) {
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val cx = size.width * 0.90f

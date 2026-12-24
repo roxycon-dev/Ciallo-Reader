@@ -3,6 +3,7 @@ package com.example.ui.pixiv
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -262,11 +263,6 @@ internal fun PixivSearchFilterBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    tr("当前结果标签"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 suggestions.forEach { tag -> PixivFilterPill("#$tag", false, onClick = { onSuggestion(tag) }) }
             }
         }
@@ -293,20 +289,23 @@ private fun PixivFilterPill(
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
-        if (selected) colors.secondaryContainer else colors.surface.copy(alpha = 0.72f),
+        if (selected) colors.primary.copy(alpha = 0.13f) else colors.surface.copy(alpha = 0.72f),
         tween(160), label = "filterPillBg",
     )
     val fg by animateColorAsState(
-        if (selected) colors.onSecondaryContainer else colors.onSurface,
+        if (selected) colors.primary else colors.onSurface,
         tween(160), label = "filterPillFg",
+    )
+    val borderColor by animateColorAsState(
+        if (selected) colors.primary.copy(alpha = 0.34f) else colors.outlineVariant.copy(alpha = 0.36f),
+        tween(160), label = "filterPillBorder",
     )
     Row(
         modifier = modifier
             .pixivSpringPress(interaction, pressedScale = 0.94f)
             .heightIn(min = 34.dp)
-            .clip(PaperCrystal.Pill)
-            .background(bg)
-            .crystalRim(PaperCrystal.Pill, strength = if (selected) 0.85f else 0.50f)
+            .background(bg, PaperCrystal.Pill)
+            .border(0.5.dp, borderColor, PaperCrystal.Pill)
             .semantics { this.selected = selected }
             .clickable(interaction, null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -342,11 +341,6 @@ private fun PixivSearchFilterSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(tr("高级筛选"), style = MaterialTheme.typography.titleLarge, fontFamily = AppFonts.Serif)
-            Text(
-                tr("只筛选本次已加载的作品，不改变原站搜索或会员权限。"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             FilterOptions(
                 tr("收藏数门槛"),
                 listOf(0, 500, 1000, 5000, 10000),
@@ -420,11 +414,6 @@ private fun PixivMuteManagementSheet(mutes: PixivMuteState, muteStore: PixivMute
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(tr("本地屏蔽"), style = MaterialTheme.typography.titleLarge, fontFamily = AppFonts.Serif)
-            Text(
-                tr("仅在本机隐藏，不会更改 Pixiv 账号。"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             if (mutes.tags.isEmpty() && mutes.artistIds.isEmpty() && mutes.workIds.isEmpty()) {
                 Text(
                     tr("没有已屏蔽的内容"),

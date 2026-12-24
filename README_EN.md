@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.10.0 release notes (321)](docs/release-1.10.0-2026-12-24.md) · Fixes single-frame page-turn flash and adjacent-page ghosting (#21, #22) across all four animated turn modes; adds WebDAV cloud sync & full backups, first-run source sync banner, fully remote-fetched sources (no bundled sources), expanded no-VPN comic direct routes & pre-resolved cover loading, and unified PaperCrystal UI polish.
+
 [1.9.15 release notes (320)](docs/release-1.9.15-2026-12-23.md) · Alice's Library routes are now hot-updatable from the source repository, discovered automatically from the alicesw.net publish page, and editable through the new node manager with custom addresses.
 
 [1.9.14.2 release notes (319)](CHANGELOG.md) · Removes awkward Pixiv artist cards from aggregate search, redesigns the Pixiv artwork bottom dock with distinct icons, short labels (`存相册` vs `下书架`), and bookshelf download feedback, and fixes missing covers on related artworks.

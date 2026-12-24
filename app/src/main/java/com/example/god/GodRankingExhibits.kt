@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.key
 import com.example.ui.components.LocalRenderQuality
+import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuMorphText
 import com.example.ui.wenku.rememberWenkuAccessibility
 import androidx.compose.ui.draw.shadow
@@ -85,8 +86,13 @@ internal fun GodPodiumStyle(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                                    .clip(PaperCrystal.Control)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f))
+                                    .border(
+                                        0.5.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                                        PaperCrystal.Control,
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -156,9 +162,9 @@ private fun GodPodiumTopThree(
                     else -> Color(0xFFC49A7A)
                 }
                 val stone = when (item.rank) {
-                    1 -> if (dark) Color(0xFF4E412E) else Color(0xFFEBDFC5)
-                    2 -> if (dark) Color(0xFF3C4148) else Color(0xFFE0E4E8)
-                    else -> if (dark) Color(0xFF4B3D36) else Color(0xFFE8D9CE)
+                    1 -> if (dark) Color(0xFF4A3E2D) else Color(0xFFECE1C9)
+                    2 -> if (dark) Color(0xFF3E3D3A) else Color(0xFFE5E4DF)
+                    else -> if (dark) Color(0xFF493C34) else Color(0xFFE8DAD0)
                 }
                 GodItemCard(
                     moment = item.entity,
@@ -175,8 +181,8 @@ private fun GodPodiumTopThree(
                                 .graphicsLayer {
                                     translationX = if (reduceMotion) 0f else tilt.x * (if (winner) .34.dp else .17.dp).toPx()
                                 }
-                                .shadow(8.dp, RoundedCornerShape(9.dp))
-                                .clip(RoundedCornerShape(9.dp))
+                                .shadow(6.dp, PaperCrystal.BookShape)
+                                .clip(PaperCrystal.BookShape)
                                 .then(if (winner) Modifier.godFoil(tilt, FoilSurface.Jacket, reduceMotion) else Modifier),
                         ) {
                             GodCoverImage(item.entity, Modifier.fillMaxSize())
@@ -211,16 +217,16 @@ private fun GodPodiumTopThree(
                                         else -> if (compact) 38.dp else 52.dp
                                     },
                                 )
-                                .clip(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp))
+                                .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(stone, stone.copy(alpha = 0.76f)),
+                                        listOf(stone, stone.copy(alpha = 0.78f)),
                                     ),
                                 )
                                 .border(
-                                    1.dp,
-                                    accent.copy(alpha = if (dark) 0.48f else 0.64f),
-                                    RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp),
+                                    0.5.dp,
+                                    accent.copy(alpha = if (dark) 0.45f else 0.58f),
+                                    RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
                                 )
                                 .then(if (winner) Modifier.godFoil(tilt, FoilSurface.Pedestal, reduceMotion) else Modifier)
                                 // Let the number grow with font scale without flattening the podium.
@@ -243,6 +249,7 @@ private fun GodPodiumTopThree(
             }
         }
         items.firstOrNull()?.entity?.takeIf { it.note.isNotBlank() }?.let { leader ->
+            Spacer(Modifier.height(8.dp))
             Text(
                 leader.note,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -251,9 +258,14 @@ private fun GodPodiumTopThree(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f), PaperCrystal.Control)
+                    .border(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        PaperCrystal.Control,
+                    )
                     .pullOutClickable { interactions.noteFor = leader }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
     }
@@ -349,7 +361,7 @@ internal fun GodVinylStyle(
                                 .testTag("god_vinyl_sleeve_$page")
                                 .width(sleeveWidth)
                                 .aspectRatio(GodCoverEngine.COVER_RATIO)
-                                .shadow(10.dp, RoundedCornerShape(11.dp)),
+                                .shadow(8.dp, PaperCrystal.Control, clip = false),
                             onTap = {
                                 if (page == pager.currentPage) onItemClick(item.entity)
                                 else scope.launch {
@@ -360,7 +372,7 @@ internal fun GodVinylStyle(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(11.dp))
+                                    .clip(PaperCrystal.Control)
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                             ) {
                                 GodCoverImage(item.entity, Modifier.fillMaxSize())
@@ -369,7 +381,7 @@ internal fun GodVinylStyle(
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
                                         .padding(9.dp)
-                                        .background(Color(0xC11C1B1A), RoundedCornerShape(5.dp))
+                                        .background(Color(0xC11C1B1A), PaperCrystal.Micro)
                                         .padding(horizontal = 7.dp, vertical = 3.dp),
                                     color = Color.White,
                                     fontSize = 11.sp,
@@ -444,8 +456,13 @@ internal fun GodPolaroidStyle(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(PaperCrystal.Card)
                 .background(wall)
+                .border(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.25f else 0.35f),
+                    PaperCrystal.Card,
+                )
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(13.dp),
         ) {
@@ -477,12 +494,12 @@ internal fun GodPolaroidStyle(
                                 .graphicsLayer {
                                     translationX = if (reduceMotion) 0f else tilt.x * .2.dp.toPx()
                                 }
-                                .shadow(5.dp, RoundedCornerShape(4.dp)),
+                                .shadow(4.dp, PaperCrystal.concentric(8.dp, 4.dp), clip = false),
                         ) { _ ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(PaperCrystal.concentric(8.dp, 4.dp))
                                     .background(paper)
                                     .godFoil(tilt, FoilSurface.Photograph, reduceMotion)
                                     .padding(7.dp),
@@ -491,7 +508,7 @@ internal fun GodPolaroidStyle(
                                     Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(GodCoverEngine.COVER_RATIO)
-                                        .clip(RoundedCornerShape(2.dp)),
+                                        .clip(PaperCrystal.concentric(6.dp, 4.dp)),
                                 ) {
                                     GodCoverImage(item.entity, Modifier.fillMaxSize())
                                     Text(
@@ -499,7 +516,7 @@ internal fun GodPolaroidStyle(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(6.dp)
-                                            .background(Color(0xB922201E), RoundedCornerShape(3.dp))
+                                            .background(Color(0xB922201E), PaperCrystal.concentric(8.dp, 4.dp))
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                         color = Color.White,
                                         fontSize = 10.sp,

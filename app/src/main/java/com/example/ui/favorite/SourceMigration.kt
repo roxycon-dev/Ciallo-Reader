@@ -199,11 +199,12 @@ private fun SourceCandidateRow(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = com.example.ui.wenku.PaperCrystal.Inset,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f),
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(com.example.ui.wenku.PaperCrystal.Inset)
             .pullOutClickable(onClick = onClick),
     ) {
         Row(

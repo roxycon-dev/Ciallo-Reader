@@ -100,18 +100,18 @@ fun PageTurnSelectorRow(
         label = "pageTurnSelection",
     )
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !still) 0.97f else 1f,
+        targetValue = if (pressed && !still) 0.975f else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = 0.86f,
+            stiffness = 620f
         ),
         label = "rowScale"
     )
     val checkScale by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = if (still) snap() else spring(
-            dampingRatio = Spring.DampingRatioHighBouncy,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = 0.72f,
+            stiffness = 500f
         ),
         label = "rowCheck"
     )
@@ -125,12 +125,10 @@ fun PageTurnSelectorRow(
             .semantics { this.selected = selected }
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
-            .background(Brush.horizontalGradient(listOf(
-                primary.copy(alpha = .16f * amount), secondary.copy(alpha = .10f * amount)
-            )))
-            .border((1f + amount * .5f).dp, lerp(
+            .background(primary.copy(alpha = .11f * amount))
+            .border((0.8f + amount * .4f).dp, lerp(
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f),
-                primary.copy(alpha = .55f),
+                primary.copy(alpha = .42f),
                 amount
             ), shape)
             .pullOutClickable(interactionSource = interaction, indication = null) {
@@ -166,17 +164,17 @@ fun PageTurnSelectorRow(
             }
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(24.dp)
                     .graphicsLayer {
                         scaleX = checkScale.coerceAtLeast(0f)
                         scaleY = scaleX
                     }
                     .clip(CircleShape)
-                    .background(Brush.horizontalGradient(listOf(primary, secondary))),
+                    .background(primary),
                 contentAlignment = Alignment.Center
             ) {
                 WenkuIcon(WenkuSymbol.Check, tint = MaterialTheme.colorScheme.onPrimary,
-                    size = 16.dp, entrance = false)
+                    size = 15.dp, entrance = false)
             }
         }
     }
@@ -206,7 +204,7 @@ fun CustomMinutesDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                OutlinedTextField(
+                PaperTextField(
                     value = text,
                     onValueChange = { input ->
                         val digits = input.filter { it.isDigit() }.take(3)
@@ -219,12 +217,6 @@ fun CustomMinutesDialog(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("minutes_input"),
-                    shape = PaperCrystal.Small,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = primary,
-                        unfocusedBorderColor = primary.copy(alpha = 0.35f),
-                        focusedLabelColor = primary
-                    )
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -263,9 +255,9 @@ fun CustomMinutesDialog(
                             fontWeight = FontWeight.Bold,
                             color = primary,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(PaperCrystal.Small)
                                 .background(primary.copy(alpha = 0.08f))
-                                .padding(horizontal = 5.dp, vertical = 8.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
                     AppActionButton(
@@ -325,7 +317,7 @@ fun CustomUpdateMuteDaysDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                OutlinedTextField(
+                PaperTextField(
                     value = text,
                     onValueChange = { input ->
                         val digits = input.filter { it.isDigit() }.take(3)
@@ -338,12 +330,6 @@ fun CustomUpdateMuteDaysDialog(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("mute_days_input"),
-                    shape = PaperCrystal.Small,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = primary,
-                        unfocusedBorderColor = primary.copy(alpha = 0.35f),
-                        focusedLabelColor = primary
-                    )
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -385,9 +371,9 @@ fun CustomUpdateMuteDaysDialog(
                             fontWeight = FontWeight.Bold,
                             color = primary,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(PaperCrystal.Small)
                                 .background(primary.copy(alpha = 0.08f))
-                                .padding(horizontal = 5.dp, vertical = 8.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
                     AppActionButton(

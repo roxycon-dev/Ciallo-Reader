@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -204,8 +203,8 @@ internal fun Modifier.categoryLift(reorder: CategoryReorder, id: Int): Modifier 
         scaleX = 1f + .02f * amount
         scaleY = scaleX
         shadowElevation = 8.dp.toPx() * amount.coerceAtLeast(0f)
-        shape = RoundedCornerShape(12.dp)
-    }.background(fill.copy(alpha = .96f * amount.coerceIn(0f, 1f)), RoundedCornerShape(12.dp))
+        shape = PaperCrystal.Control
+    }.background(fill.copy(alpha = .96f * amount.coerceIn(0f, 1f)), PaperCrystal.Control)
 }
 
 /** One continuous glass panel behind independently lazy, keyed rows. The outer

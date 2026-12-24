@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import coil.ImageLoader
 import com.example.source.zlibrary.network.SystemProxyResolver
 import com.example.source.zlibrary.network.ZLibraryDns
+import com.example.source.ensureDirectRouteLast
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
@@ -52,9 +53,22 @@ object ZLibraryCoverLoader {
                 chain.proceed(builder.build())
             }
         SystemProxyResolver.resolve(context)?.let { clientBuilder.proxy(it) }
+        clientBuilder.ensureDirectRouteLast()
         return ImageLoader.Builder(context)
             .okHttpClient(clientBuilder.build())
-            .crossfade(true)
+            .respectCacheHeaders(false)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(context)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(java.io.File(context.cacheDir, "image_cache"))
+                    .maxSizeBytes(200L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(160)
             .build()
     }
 }

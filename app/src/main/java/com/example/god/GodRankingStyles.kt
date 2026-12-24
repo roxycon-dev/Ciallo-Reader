@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.ui.feedback.HapticsGate
+import com.example.ui.wenku.PaperCrystal
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -176,7 +177,7 @@ fun GodRankingBody(
                 dismissButton = {
                     PullOutTextButton(onClick = { interactions.deleteFor = null }) { Text(tr("取消")) }
                 },
-                shape = RoundedCornerShape(24.dp),
+                shape = PaperCrystal.Floating,
             )
         }
 
@@ -201,7 +202,7 @@ fun GodRankingBody(
                     }
                 },
                 confirmButton = {},
-                shape = RoundedCornerShape(24.dp),
+                shape = PaperCrystal.Floating,
             )
         }
     }

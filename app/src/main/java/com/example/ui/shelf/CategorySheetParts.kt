@@ -6,7 +6,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,7 +28,9 @@ import androidx.compose.ui.unit.sp
 import com.example.i18n.LocalStrings
 import com.example.i18n.tr
 import com.example.ui.components.AppIconButton
+import com.example.ui.components.PaperTextField
 import com.example.ui.components.paperDismiss
+import com.example.ui.feedback.AppMotion
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.wenku.*
 import kotlinx.coroutines.Job
@@ -90,9 +91,13 @@ internal fun CategoryButton(
         selected -> c.primary
         else -> wenkuColors().ink
     }
-    val fill = if (selected || danger) ink.copy(alpha = .12f) else c.onSurface.copy(alpha = .055f)
+    val fill by animateColorAsState(
+        if (selected || danger) ink.copy(alpha = .12f) else c.onSurface.copy(alpha = .055f),
+        animationSpec = AppMotion.press(),
+        label = "categoryBtnFill",
+    )
     Box(modifier.heightIn(min = 42.dp).pressScale(.95f, enabled, click), contentAlignment = Alignment.Center) {
-        Row(Modifier.heightIn(min = 32.dp).background(fill, RoundedCornerShape(18.dp))
+        Row(Modifier.heightIn(min = 32.dp).background(fill, PaperCrystal.Pill)
             .padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (icon != null) WenkuIcon(icon, size = 15.dp, tint = ink, entrance = false)
@@ -117,7 +122,7 @@ internal fun CategoryArrow(up: Boolean, icon: WenkuSymbol = WenkuSymbol.Down, mo
 @Composable
 internal fun CategoryCount(count: Int) {
     Text(count.toString(), Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = .07f),
-        RoundedCornerShape(7.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        PaperCrystal.Pill).padding(horizontal = 6.dp, vertical = 2.dp),
         color = wenkuColors().inkSecondary, fontSize = 11.sp, lineHeight = 14.sp)
 }
 
@@ -164,12 +169,16 @@ internal fun CategoryInlineEditor(
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        OutlinedTextField(value, change, singleLine = true, readOnly = busy,
+        PaperTextField(
+            value = value,
+            onValueChange = change,
+            singleLine = true,
+            readOnly = busy,
             modifier = Modifier.weight(1f).focusRequester(focus).testTag(tag),
             label = { Text(t("分类名称", "Category name"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            shape = RoundedCornerShape(12.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { save() }))
+            keyboardActions = KeyboardActions(onDone = { save() }),
+        )
         CategoryButton(if (original == null) t("创建", "Create") else t("保存", "Save"),
             modifier = Modifier.testTag("${tag}_save"), selected = true, enabled = valid, click = save)
         if (onCancel != null) AppIconButton(Icons.Filled.Close, t("取消改名", "Cancel rename"),

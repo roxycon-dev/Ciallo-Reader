@@ -73,28 +73,26 @@ internal fun CardAppearanceScreen(
                             onClick = if (pressPreview) ({}) else null,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val compact = maxHeight < 270.dp || LocalDensity.current.fontScale > 1.3f
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        WenkuIcon(WenkuSymbol.Layers, size = 20.dp, tint = colors.primary, entrance = false)
-                                        Text(tr("实时预览"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    if (!compact) Text(
-                                        if (pressPreview) tr("按住卡片边缘，查看倾斜与压力反馈") else tr("圆角、色调与不透明度即时更新"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "R%.0f · α%.2f · %.1f°".format(java.util.Locale.ROOT, tw.cornerRadiusDp, tw.cardAlpha, tw.tiltMaxDeg),
-                                        modifier = Modifier.align(Alignment.End)
-                                            .background(colors.primary.copy(alpha = .09f), PaperCrystal.Pill)
-                                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                                        color = colors.onSurface,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "'tnum','lnum'"),
-                                    )
-                                }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WenkuIcon(WenkuSymbol.Layers, size = 20.dp, tint = colors.primary, entrance = false)
+                                Text(
+                                    tr("实时预览"),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "R%.0f · α%.2f · %.1f°".format(java.util.Locale.ROOT, tw.cornerRadiusDp, tw.cardAlpha, tw.tiltMaxDeg),
+                                    modifier = Modifier
+                                        .background(colors.primary.copy(alpha = .09f), PaperCrystal.Pill)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                    color = colors.onSurface,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "'tnum','lnum'"),
+                                )
                             }
                         }
                     }
@@ -111,7 +109,7 @@ internal fun CardAppearanceScreen(
                             Text(tr("表面与色调"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(12.dp))
                             CardTweakSlider(
-                                label = tr("壁纸玻璃模糊（自定义壁纸＋高或极致画质）"),
+                                label = tr("壁纸模糊"),
                                 format = { "${(8f + it * 32f).roundToInt()}dp" },
                                 position = (tw.blurRadiusDp - 8f) / 32f,
                                 startText = "8dp",
@@ -153,7 +151,7 @@ internal fun CardAppearanceScreen(
                                 endText = "15°",
                             ) { v -> updateCardTweaks { it.copy(tiltMaxDeg = v * v * 15f) } }
                             CardTweakSlider(
-                                label = tr("立体透视强度（越大越立体）"),
+                                label = tr("透视强度"),
                                 onDragging = { contact.drag(CardControl.Perspective, it) },
                                 format = { "${(it * 100f).roundToInt()}%" },
                                 position = (12f - tw.cameraDistMult) / 9f,

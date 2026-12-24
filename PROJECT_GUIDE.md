@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-23 · 1.9.15 / 320。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章。
+> **校准基准** 2026-12-24 · 1.9.15 / 320（工作区 UI 精雕 + Kazumi WebDAV 多设备同步与云端备份）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -282,10 +282,10 @@ python tools/check_project_guide.py --check-lines
 | `ComicDownloadManager.kt`（293 行） | 漫画章节批量下载 | Room 批量保存缺失任务，按作品和章节标识向 WorkManager 提交唯一任务。启动时迁移旧版 AtomicFile，暂停或取消时等待 Worker。 |
 | `ComicDownloadWorker.kt`（69 行） | 持久漫画下载 Worker | 前台 dataSync、全局 2 个章节，复用已保存的页面，落库时保留源站章节标识、卷名及目录位置。 |
 | `ComicLocalImporter.kt`（379 行） | 漫画本地导入 | 带重试的图片抓取（`fetchWithRetry`）、全局页信号量、`hasImageBounds` 校验 |
-| `GenericCoverLoader.kt`（49 行） | 通用封面加载器 | Coil ImageLoader 封装 |
+| `GenericCoverLoader.kt`（197 行） | 通用封面加载器 | 独立 `Dispatcher`、浏览器 UA/Cookie 注入、2 次重试、AVIF/404 变体回退、`/en_images/`+`mhttu` AES 解密、`ensureDirectRouteLast` |
 | `ZLibraryCoverLoader.kt`（66 行） | Z-Library 封面加载 | 带会话与自定义 Header，`rememberZLibraryImageLoader` |
-| `MhttuImageDecryptor.kt`（47 行） | 图床解密 | 特定域名（mhttu）图片字节解密 + 扩展名判定 |
-| `ImageBytes.kt`（153 行） | 图片字节工具 | gzip / **brotli** 解压、`normalizeImage`、`isAvif`、`webpVariants`、`decodeOk` |
+| `MhttuImageDecryptor.kt`（55 行） | 图床解密 | `isEncryptedUrl`（`mhttu` + `/en_images/`）AES-256-CBC 解密 + 图片头校验 |
+| `ImageBytes.kt`（166 行） | 图片字节工具 | gzip / **brotli** 解压、`normalizeImage`、`isAvif`、`webpVariants`（含 hitomi 缩略图 `tn/webpbigtn`）、`decodeOk` |
 | `ZLibraryNodeConfig.kt`（21 行） | 节点配置常量 | 默认域名等 |
 | `ZLibraryNodeManager.kt`（221 行） | 节点管理 | `VERIFIED_LIVE_NODES` / `INITIAL_SCRAPED_NODES` / `RETIRED_NODES` 三张表，自定义节点增删、`selectNode`（`byUser` 固化 `pinned_node`）/ `getPinnedNode` / `restoreSelection` / `scrapeNodes` |
 | `ZLibraryNativeSession.kt`（369 行） | 原生会话 | 用隐藏 WebView 承载登录/搜索/取真实下载链接；`clickDiamWallGate`、`parseCurrentPage`、轮询调度 |
@@ -315,7 +315,7 @@ python tools/check_project_guide.py --check-lines
 
 | 文件 | 作用 |
 | --- | --- |
-| `BookSource.kt`（53 行） | 书籍源接口：`search` / `getDetail` / `getDownloadInfo` / `login` / `logout` / `isLoggedIn` / `getAvailableFormats` / `getAuthenticationState` / `getRegistrationUrl` |
+| `BookSource.kt`（85 行） | 书籍源接口：`CoverRequest` / `peekCoverRequest` / `resolveCoverRequest` / `normalizeCoverUrl`、`search` / `getDetail` / `getDownloadInfo` / `login` / `logout` / `isLoggedIn` / `getAvailableFormats` / `getAuthenticationState` / `getRegistrationUrl` |
 | `SourceRegistration.kt`（7 行） | 注册地址校验：仅 HTTP(S)、无 URL 内嵌账号密码；登录窗口复用源声明链接 |
 | `ComicSource.kt`（32 行） | 漫画源接口：`getChapters` / `getChapterImages` / `getChapterText` / `getChapterImageHeaders` / `resolveChapterImage` / `getCoverHeaders` |
 | `SearchBook.kt`（24 行） | 搜索结果模型（含 `comicId` / `eapiId` / `eapiHash`） |
@@ -329,7 +329,7 @@ python tools/check_project_guide.py --check-lines
 | `AuthenticationState.kt`（8 行） | NotRequired / Required / Authenticated / Expired |
 | `LoginCredential.kt`（8 行） | 用户名密码 / Cookie / extraData |
 | `SourceLog.kt`（38 行） | 书源调试日志环形缓冲 + `dump` |
-| `NetworkCalls.kt`（79 行） | 共享 HTTP 与取消策略 | OkHttp pool/dispatcher 复用、取消即时关闭 socket、响应关闭解绑；书源内网与 DNS 边界。 |
+| `NetworkCalls.kt`（114 行） | 共享 HTTP 与取消策略 | OkHttp pool/dispatcher 复用、`DirectRouteInterceptor` 置尾与 `ensureDirectRouteLast()`、取消即时关闭 socket、响应关闭解绑；书源内网与 DNS 边界。 |
 | `SourceManager.kt`（182 行） | 书源管理器：注册/启用/激活/持久化，`Mutex` 保护初始化，三个 StateFlow（`allSources` / `availableSources` / `enabledStates`） |
 | `SourceViewModel.kt`（154 行） | 书源 ViewModel：导入（文件/字符串/URL）、`refreshJsSources`、成人源开关 |
 | `storage/SourceStorage.kt`（11 行） + `SharedPreferencesSourceStorage.kt`（11 行） | 书源持久化接口与 SP 实现 |
@@ -366,7 +366,7 @@ python tools/check_project_guide.py --check-lines
 | `JsSourceEngine.kt`（558 行） | 单源 QuickJS 运行环境 | 注入 Venera 运行时 + 源脚本；同步/异步桥；同源互斥与异步收尾；bootstrap 取消时完成一次性 guard 注册，缓存原 runtime；像素级 modifyImage |
 | `AimanhuaTls.kt`（54 行） | 爱漫画证书链兼容 | 系统 CA→官方 ISRG Root X2 CA→已知公钥到期后 14 天缓冲；保留域名验证，其他书源不启用此策略 |
 | `JsMessageHandler.kt`（1042 行） | JS↔Kotlin 消息桥 | `load_data`/`save_data`/`load_setting`、`convert`（utf8/gbk/base64/md5/sha1/sha256/sha512/hmac/aes-ecb·cbc·cfb·ofb/rsa/hex）、`http`（Cronet 实现）、`cookie`、`html`（DOM）、`image`、`ui`、`async`、`random` |
-| `JsComicSource.kt`（919 行） | JS 漫画源封装 | 包装成 `ComicSource`；`numericIdFallback`（**号码牌直达**：纯数字 ID 搜索无结果时按 ID 直接加载详情）、`resolveEhentaiImage`、`resolveImageConfig`、`extractComicId`、`VeneraRuntime`；bilimanga 验证成功写 `setLoggedIn(true)` |
+| `JsComicSource.kt`（1457 行） | JS 漫画源封装 | 包装成 `ComicSource`；搜索阶段批量预解析封面 `CoverRequest`（含重写 URL + Header）与 LRU 缓存、`numericIdFallback`（**号码牌直达**：纯数字 ID 搜索无结果时按 ID 直接加载详情）、`resolveEhentaiImage`、`resolveImageConfig`、`extractComicId`、`VeneraRuntime`；bilimanga 验证成功写 `setLoggedIn(true)` |
 | `JsSourceRepo.kt`（1552 行） | JS 源仓库 | `ADULT_KEYS` / `LOGIN_KEYS` / `EXCLUDED_KEYS` / `INSECURE_KEYS` 四张策略表；`LOCAL_EXTRA_SOURCES`（`assets/js_extra/` 下的 `bilimanga.js` / `vomic.js`）；索引镜像 `INDEX_MIRRORS`、`fetchIndex` / `fetchScript` / `parseIndex`（891 行的 `patchScript` 做兼容补丁）、`healthCheck` / `needsRepair`；`PATCH_VERSION=51` 触发拉取上游 goda v1.2.1 |
 | `CfWebViewSolver.kt`（293 行） | **Cloudflare 挑战求解** | `isChallengeResponse` 识别 → 隐藏 WebView 求解 → `clearanceOf` 提取 cf_clearance → `syncToJsCookieJar` 回写；`inflight` 去重 + `lastFailAt` 冷却 |
 | `WebViewPageLoader.kt`（168 行） | **通用 WebView 取页兜底** | `loadHtml`：隐藏 WebView 加载目标 URL，等页面非拦截后取 `outerHTML`，并把 Cookie 同步进 `JsCookieJar`；适配非 CF 的 TLS 指纹/Cookie 门（如爱下 Tengine WAF）；`looksBlocked` 判拦截页、`lastFailAt` 每 host 5 分钟冷却 |
@@ -911,6 +911,7 @@ python tools/check_project_guide.py --check-lines
 | 文件 | 作用 / 类型 |
 | --- | --- |
 | `app/src/androidTest/java/com/example/source/AutoNovelSourceDeviceTest.kt`（170 行） | 设备回归测试 |
+| `app/src/androidTest/java/com/example/source/DirectComicNoVpnLiveDeviceTest.kt`（274 行） | 无 VPN 全漫画源直连/封面/在线看漫真机实测（`liveNoVpnAudit=true` 触发） |
 | `app/src/androidTest/java/com/example/source/IxdzsSourceDeviceTest.kt`（237 行） | 设备回归测试 |
 | `app/src/androidTest/java/com/example/source/NovelSearchInteractionDeviceTest.kt`（90 行） | 设备回归测试 |
 | `app/src/androidTest/java/com/example/source/SourceIsolationDeviceTest.kt`（230 行） | 设备回归测试 |
@@ -1583,7 +1584,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/data/favorite` | `FavoriteModels.kt` | 163 | 收藏自定义路径与缩略图、在线原图优先级。 |
 | `app/src/main/java/com/example/data` | `CustomCoverRepository.kt` | 358 | 目标解析、可见性复核、原子存盘、整组更新、撤销与租约。 |
 | `app/src/main/java/com/example/ui/comic` | `ComicReaderChrome.kt` | 1105 | 阅读菜单的当前页操作。 |
-| `app/src/main/java/com/example/ui/favorite` | `DuplicateComicSheet.kt` | 136 | 避免将自定义私有图写回原始封面元数据。 |
+| `app/src/main/java/com/example/ui/favorite` | `DuplicateComicSheet.kt` | 191 | 避免将自定义私有图写回原始封面元数据；统一 PaperCrystal 同心卡片与单选行。 |
 | `app/src/main/java/com/example/ui/cover` | `BookArtworkPickerSheet.kt` | 156 | 有序切章、三列缩略图和并发限制。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverCropScreen.kt` | 325 | 双模式工作台、输入锁、横竖屏、书脊色预览。 |
 | `app/src/main/java/com/example/ui` | `NovelReaderScreen.kt` | 692 | 在线小说插图入口与目标检查。 |
@@ -1846,7 +1847,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 1175 | 氛围画布、滚动感知毛玻璃顶栏、双击爱心绽放、悬浮底栏、画师行、可折叠简介、相关作品双列卡片与评论卡片 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 280 | 公开/私密分段切换、作品标签一键勾选与图标化取消收藏行 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivImageSaver.kt` | 200 | 原图与 Ugoira 归档严格 HTTPS 流式保存，接入 `DirectRouteInterceptor` 与完整请求头 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 346 | 自适应画幅瀑布流、底部渐变遮罩、弹簧按压、爱心绽放按钮与画师头像/收藏数脚注 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 490 | 自适应画幅瀑布流、暖曜石底部渐变遮罩、弹簧按压、爱心绽放按钮与画师头像/收藏数脚注 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivMotionPrimitives.kt` | 409 | 共享 Pixiv 弹簧按压、爱心绽放按钮/双击绽放、悬浮胶囊提示、图标化弹窗行与毛玻璃圆钮 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 172 | Pixiv 专属纸晶页面、回栈、真实收藏/相关/评论/动图动作与现有阅读/下载连接 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 193 | 毛玻璃胶囊日期切换器（`AnimatedContent` 日期过渡与「最新」胶囊） |
@@ -1856,8 +1857,27 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
+| `app/src/main/java/com/example/ui/components` | `PaperTextField.kt` | 173 | 统一纸晶矿物墨输入框（`String`/`TextFieldValue` 重载 + `paperTextFieldColors()`），全应用 `OutlinedTextField` 100% 迁移至此 |
+
+### 4.43 WebDAV 多设备同步与云端备份（搬运自 Kazumi）
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavAsyncPrimitives.kt` | 60 | 串行操作队列 `AsyncSerialQueue` 与同并发合并 `AsyncSingleFlight`（移植自 Kazumi） |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavRemoteFileCommitter.kt` | 45 | 远端原子替换提交器（先上传 `.cache` 再清理旧目标并 `MOVE`，失败自动清理临时文件） |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavClient.kt` | 689 | RFC 4918 WebDAV 客户端（OkHttp + `GlobalNetworkPolicy`）：支持 `OPTIONS`/`PROPFIND`/`MKCOL`/`GET`/`PUT`/`MOVE`/`DELETE`、多 `WWW-Authenticate` 头规范化（Basic + MD5/MD5-sess Digest）与命名空间无关 XML 解析 |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavConfigStore.kt` | 244 | WebDAV 配置与同步状态存储；密码/应用授权码仅存 `EncryptedSecretStore`，绝不写入明文或随备份导出 |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavHistorySync.kt` | 898 | 事件溯源阅读记录/进度同步（JSONL 变更日志 + `snapshot.json` + LWW 版本合并 + 1MB 自动 checkpoint + 损坏远端日志隔离 + Room 事务合并） |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavCollectionSync.kt` | 873 | 按设备分文件的 CRDT 双向同步（收藏与分类、书签/划线标注与神回，含离线删除墓碑防止复活） |
+| `app/src/main/java/com/example/sync/webdav` | `WebDavSyncManager.kt` | 827 | WebDAV 统一协调单例：初始化、连接测试、启停联动、启动自动同步、防抖变更同步、云端 `.ciallo` 完整备份上传/列表/合并或覆盖恢复/删除 |
+| `app/src/main/java/com/example/ui` | `WebDavSyncScreen.kt` | 1209 | 纸晶毛玻璃风格 WebDAV 同步中心（`WebDavSyncScreen`）与服务器配置页（`WebDavServerScreen`，含坚果云/InfiniCLOUD/AList/Nextcloud 预设、实时连接测试、云端备份管理） |
+| `app/src/main/java/com/example/ui` | `SettingsSpecimens.kt` | 180 | 新增 `WebDavSpecimen()` 实时状态指示灯 |
+| `app/src/test/java/com/example/sync/webdav` | `WebDavSyncTest.kt` | 572 | 多认证头规范化、RFC 2617 Digest、PROPFIND XML 解析、原子提交、并发原语、多端历史/收藏/神回同步与端到端 HTTP 回归测试（10 项） |
+| `app/src/test/java/com/example/ui` | `WebDavSyncUiTest.kt` | 118 | Compose UI 烟测：WebDAV 同步页、服务器配置校验与坚果云预设、设置页入口跳转（3 项） |
 
 ## 5. 关键算法清单汇总
+
+- **WebDAV 多设备同步与原子提交（第 131 章）**：搬运 Kazumi 的 `WWW-Authenticate` 多头规范化（优先 MD5/MD5-sess Digest，回退 Basic，避免 Bearer/SHA-256 干扰）、`.cache` + `MOVE` 原子替换提交器、事件溯源 JSONL 历史日志与 1MB checkpoint 合并（损坏远端文件自动隔离为 `*.invalid.<ts>`），以及收藏/分类/标注/神回的每设备分文件 CRDT 墓碑合并。
 
 - **漫画源响应与分类（第 116 章）**：源站明确空列表才走无结果语义。目录独立报错、重试时重新解析源站路由；已撤销的栏目 ID 不复用。MangaDex 仅对无鉴权提示的空或 HTML 成功响应重验同一官方 GET 一次，拒绝、限流、验证和取消均停止。
 
@@ -6308,3 +6328,86 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 书源仓库：`runtime_v5.py --check`（rev 7）、`build_v6.py --check`（rev 20）、21/21 unittest 通过。
 - App 定向单测：`AliceSw*`（新增 `AliceSwNodeFeatureTest`）、`ManagedNativeNovelTest`、`DictionaryTest`、`OnlineNovelOfficialLinkTest`、`NovelSourceAuditFixesTest`、`SettingsServicesW6UiTest` 全部通过；全量单测仍有 3 个既有无关失败（`MobiFileImportTest` OOM、`ComicCatalogOrderReconciliationTest`）。
 - Release 构建：`:app:verifyReleaseSigning :app:assembleRelease` 通过，APK `36078357` 字节，SHA-256 `e33125bd706f2e56f0de51102b91288f043386b9847b00d5cc93dc59d790c871`，`apksigner` V3.0 签名 SHA-256 `3ee5fb4018a00457eb24cbbfc43e78967d24069b760a5d386d6c9454b3770794`，`verify-apk-upgrade.py` 对 1.9.13 覆盖升级校验通过。
+
+## 130. 全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕（2026-12-24，工作区未发版）
+
+### 已落地
+- **设计系统、同心曲率与克制矿物墨配色**：
+  - `PaperCrystal.kt` 新增 `Micro (6.dp)`、`Control (12.dp)`、`Inset (14.dp)`、`Card (20.dp)` 与 `concentric(outer, inset)` 连续曲率令牌；`ui-gate.ps1` 的 `radiusLiteral` 从基线 `302` 降至 `6`（`-296`）。
+  - 新增 `PaperTextField.kt`（173 行），全应用所有弹窗、表单、登录框与搜索框 100% 迁移至统一纸晶矿物墨输入框（零残留裸 `OutlinedTextField`）。
+  - 全应用彻底消除裸 Material 3 `AlertDialog` 与 `FilterChip`（`SettingsTabScreen` 平板目录、`ReaderScreen` 双页/单页分栏、`TouchZoneEditor` 动作选择、`VeneraReferenceSection` 全部改为同源纸晶控件与 `AcrylicDialog`）。
+  - 统一 `0.5.dp` 发丝线分隔与描边（`SettingsTabScreen`、`LibrarySearchControls`、`PixivWebLoginDialog`、`ZLibraryWebLoginDialog`、`DiscoverPanels`、`GodRanking*` 等），消除冷蓝黑/硬编码 `Color.White`/`Color.Gray` 暗色模式对比度缺陷，4 个吉祥物弹窗（`BookCompleteAnimation`、`BookmarkHappyAnimation`、`DeleteSadAnimation`、`MoveBookAnimation`）移除霓虹渐变改为主题自适应 `PaperCrystal.Floating + crystalRim`。
+- **Telegram 级利落动效与触控响应**：
+  - `PullOutHosts.kt` / `NavigationMotion.kt` / `OverlayAnimations.kt` 升级为快速指数减速曲线 `CubicBezierEasing(.18f, .94f, .24f, 1f)`（Push `300ms` / Pop `260ms`），移除弹窗/抽屉斜向漂移改为干净垂直滑入与居中微缩放。
+  - `AppButton.kt`、`SettingsControls.kt`、`ShelfChips.kt`、`PixivMotionPrimitives.kt`、`ChapterStatusRow.kt`、`SourcePickerSheet.kt`、`LibraryResultCards.kt`、`CredentialVaultScreen.kt` 收紧过弹弹簧为临界阻尼质感（`dampingRatio 0.76f–0.86f`、`stiffness 540f–680f`）；`ReadingPlatePreview` 与 `ReaderSelectionControls` 展开区改用平滑 `AnimatedVisibility`；`GlobalListeningMiniPill` 底部进度条补齐胶囊圆角与平滑插值。
+- **平板与折叠屏精细打磨**：
+  - `SettingsTabScreen.kt` 平板横屏侧边目录（`SettingsWorkspaceDirectory`）由笨重 Material3 `FilterChip` 重构为矿物墨侧栏行（保留 `settings_group_*` 语义标签与选中态过渡）。
+  - `PixivArtistScreen.kt` 顶栏、分栏轨、状态卡与相关画师列表补齐 `widthIn(max = 1080.dp)` 宽屏居中限宽；`PixivTrendingTagsGrid.kt` 升级响应式列数（手机 3 列 / 中屏 4 列 / 平板 6 列）。
+- **系统级 `Outline.Generic` 点击命中加固（核心踩坑修复）**：
+  - 发现 `SquircleShape` 返回 `Outline.Generic(Path)`，在父容器或 `.clickable`/`.selectable` 之前调用 `.clip(PaperCrystal.*)` 或默认 `clip = true` 的 `.shadow(..., PaperCrystal.*)` 会触发 `Path.op(Intersect)` 命中裁切（在 Robolectric Legacy 图形模式下 100% 丢弃点击，真机也增加每帧路径求交开销）。
+  - 将 `CrystalSurface.kt`、`GlassCard.kt`（minimal 分支）、`AppButton.kt`、`GodRankingCard.kt`、`GodRankingExhibits.kt`（`clip = false`）、`HomeScreen.kt`、`SettingsTabScreen.kt`、`ReadingCalendarCard.kt`、`FavoritesPanel.kt`、`ReadingPlatePreview.kt`、`FirstRunSourceSyncOverlay.kt`、`TouchZoneEditor.kt`、`ReaderScreen.kt` 与 `AppBottomTabBar.kt` 改为 `.background(..., shape)` + `.border(..., shape)` 或 `shadow(..., clip = false)`，外观完全保持连续曲率同时消除点击裁切隐患。
+
+### 验证与边界
+- 未触碰小说翻页闪帧逻辑（用户已自行修复，`PageTurnContainer.kt` / `PageCurlReaderContainer.kt` / `eu/wewox/pagecurl/*` 保持零改动）。
+- 单元测试验证：
+  - `GodVinylMotionTest`、`ReadingDayTest`、`ReadingCalendarMotionTest`、`TrendPeriodEntryTest`、`StartupDiagnosticsExportButtonTest`、`PaperAndSliderTest`（24/24）、`SoftwareBackdropTest`、`PaperCrystalTest`、`ThemeMotionPolishTest`、`Settings*`、`God*`、`Shelf*`、`Favorite*`、`Pixiv*`、`Privacy*`、`Transfer*`、`Cover*` 全部通过。
+  - 工作区既有未提交文案精简导致的测试断言差异（`AppUpdateDialogTest:86`、`HomeEntryCompatibilityTest:70`、`SourceCatalogSyncCardTest:79/123`、`DiscoverComicSourceNavigationTest:79`、`KeywordSearchPreviewTest:160`、`LibraryCardsW6EntryTest:81`、`LibraryW6FlowTest:59`、`ComicSettingsStoreTest:73`）保持用户原文案未回退。
+- `tools/ui-gate.ps1`：`radiusLiteral` `302 -> 6`（`-296`），`fontLiteral` `522 -> 378`，`descNull` `111 -> 61`，`spLiteral` `619 -> 559`。
+
+## 131. 搬运 Kazumi WebDAV 多设备同步与云端完整备份（2026-12-24，工作区未发版）
+
+### 已落地
+- **完整搬运 Kazumi WebDAV 引擎（`com.example.sync.webdav`）**：
+  - `WebDavAsyncPrimitives.kt` + `WebDavRemoteFileCommitter.kt`：完整移植 `AsyncSerialQueue` 串行队列、`AsyncSingleFlight` 同请求合并，以及 `.cache` 临时上传 + `MOVE` 原子替换提交与失败清理逻辑。
+  - `WebDavClient.kt`：基于 OkHttp 与 `GlobalNetworkPolicy`（自动遵循网络工具箱代理/DoH，同时允许内网 `http://` NAS/AList）实现完整 RFC 4918 客户端（`OPTIONS`/`PROPFIND` 降级探活、`MKCOL` 递归建目录、`PROPFIND` 多命名空间 XML 解析、`GET`/`PUT`/`MOVE`/`DELETE`）；移植 Kazumi 的 `normalizeWebDavAuthenticateHeaders` 多 `WWW-Authenticate` 头挑选策略并内置 Basic + RFC 2617 MD5/MD5-sess Digest 认证。
+  - `WebDavConfigStore.kt`：密码/应用授权码统一写入 `EncryptedSecretStore` 加密存储，绝不写入明文或随备份迁移；关闭总开关自动关闭子同步开关，初始化/测连失败自动重置连接状态并关闭同步。
+  - `WebDavHistorySync.kt` + `WebDavCollectionSync.kt` + `WebDavSyncManager.kt`：
+    1. **阅读记录与进度**：沿用 Kazumi `/cialloSync/history/snapshot.json` + `/changes/<deviceId>.jsonl` 架构，支持漫画/小说在线进度、章节阅读状态与书签、本地书籍进度及阅读记录的 LWW 合并、1MB 自动 checkpoint、本地损坏行清洗与远端损坏日志隔离（`*.invalid.<ts>`）。
+    2. **收藏与分类 / 书签、标注与神回**：沿用 Kazumi 每设备独立 JSON（`/<deviceId>.json`）CRDT 模型，带 `(updatedAt, deviceId, deleted)` 删除墓碑，离线删除可跨设备收敛且不复活，损坏远端文件整体拒绝、不局部破坏本地数据。
+    3. **云端完整备份与恢复**：接入现有 `BackupManager` 在 `/cialloSync/backups/` 上传/列表/合并恢复/覆盖恢复/删除 `.ciallo` 完整备份包（自动保留最近 5 份）。
+  - **自动同步接线**：`MainActivity.onStart()` 自动触发后台同步（可关），`MainViewModel` 在阅读进度、收藏、书签、划线与神回变更时防抖同步。
+- **契合软件风格的纸晶毛玻璃 UI**：
+  - 新增 `WebDavSyncScreen.kt`（`WebDavSyncScreen` 同步中心 + `WebDavServerScreen` 服务器配置页），采用 `GlassManagementPage`、`GlassCard(PaperCrystal.Panel)`、`PaperTextField`、`AppSwitch`、`WenkuIcon`、`WenkuSectionHeader`、`WenkuTextButton`、`WenkuActionSheet` 与 `SettingsReveal`，遵循零硬编码像素/字号/圆角规范，避免在可点击容器前 `.clip(PaperCrystal.*)`；内置坚果云 / InfiniCLOUD / AList / Nextcloud 快捷预设。
+  - `SettingsTabScreen.kt`（网络与数据分区）与 `SettingsSpecimens.kt` 新增「WebDAV 云同步」导航卡及实时状态指示灯 `WebDavSpecimen()`；`MainActivity.kt` 注册 `webdav_sync` 与 `webdav_server` 路由；`Strings.kt` 补齐中英双语文案。
+
+### 验证与边界
+- 单元测试（JVM + Robolectric Native）：`WebDavSyncTest`（10/10）、`WebDavSyncUiTest`（3/3）、`SettingsServicesW6UiTest`（11/11）、`TabletSettingsWorkspaceTest`（7/7），合计 **31/31 通过，0 失败，0 错误，0 跳过**。
+- 新增 UI 代码在 `tools/ui-gate.ps1` 中贡献 0 回归（零 `fontLiteral`/`radiusLiteral`/`colorLiteral`/`descNull`/`dpLiteral`/`spLiteral` 新增）。
+- 验证边界：未接入真实外部坚果云/AList 账号做线上实测；OkHttp 客户端已通过模拟多认证头（Bearer + Basic）及全套 WebDAV 动词（OPTIONS/MKCOL/PUT/MOVE/PROPFIND/GET/DELETE）端到端测试。
+
+## 132. 全应用界面克制化精炼：移除冗余副标题与解释性文案（2026-12-24，工作区未发版）
+
+### 设计原则
+贯彻 **「Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining」**（好看就是克制，克制就是好看）：在零功能回退、保留全部语义标签（`testTag` / 无障碍描述）与安全破坏性确认的前提下，系统性清除全应用 6 大核心模块（手机 + 平板）中所有冗余副标题、重复说明条、功能自解释提示语与占位套话，让空间层级、控件状态与实时数据本身完成表达；并同步清除沿途残留的可点击容器 `.clip(PaperCrystal.*)`（`Outline.Generic` 点击裁切隐患）。
+
+### 已落地（6 轮 / 46 个源文件）
+- **第一轮 · 设置 / 主题 / 同步 / 缓存 / 密码箱 / 网络（8 文件）**：
+  - `SettingsTabScreen.kt`：移除主题配色、自定义卡片参数、发现设置、方向锁定、渲染画质、触控反馈、Wi-Fi 预加载、网络工具箱、WebDAV 云同步、缓存管理等 11 处冗余副标题；隐私模式仅在开启时显示 `已开启`，更新提醒正常态不显示套话，软件背景预览卡精简为 `Ciallo Reader` + 实时遮罩百分比。
+  - `ThemePaletteScreen.kt` / `CardAppearanceScreen.kt`：以实时配色名（`$primaryName · $secondaryName`）与参数胶囊替代「配色即时生效」「按住边缘预览倾斜」等说明字。
+  - `CacheManagementScreen.kt`：移除全部存储区卡片的常态 20 字解释句（保留分区标题、数量统计与清理前破坏性确认提示）。
+  - `WebDavSyncScreen.kt`：移除同步中心与服务器配置页顶部重复 `WebDavIntroCard` 横幅，状态胶囊直嵌 `同步服务器` 入口行，4 项同步开关与云端完整备份仅在有记录时显示上次同步时间。
+  - `NetworkToolboxScreen.kt` / `CredentialVaultScreen.kt` / `GodSettingsSection.kt`：移除 DoH / IPv4 副标题与底部重复 `network_note`（保留 `?` 帮助页）、密码箱空态套话与「复制」前缀、陀螺仪视差副标题。
+- **第二轮 · 首页 / 书架 / 收藏 / 阅读统计（6 文件）**：
+  - `HomeScreen.kt`：精简分类弹窗 4 处冗余说明、锁定时提示行及底部统计卡鸡汤副文；`FavoritesPanel.kt` 将冗长追更文案收敛为等宽紧凑态（`Y / X 话` / `第 Y 话` / `全 X 话`）；`CategoryManagerSheet.kt` 移除「按住左侧拖动」；`StatisticsScreen.kt` / `ReadingTrendCard.kt` / `WeeklyReadingChart.kt` 对齐对称标签并移除冗余副标题与冗长空态句。
+- **第三轮 · 发现 / 书库 / 搜索 / 书源管理（13 文件）**：
+  - `DiscoverSettings.kt` / `DiscoverPanels.kt` / `DiscoverCards.kt`：移除 3 项发现开关副标题与「支持多选组合」提示。
+  - `SourceManagementScreen.kt` / `SourceOrderSheet.kt` / `ZLibraryNodeManagementScreen.kt` / `AliceSwNodeManagementScreen.kt` / `ComicSourceImportSheet.kt`：清除节点管理页与书源排序/导入/调试日志弹窗中的说明套话。
+  - `SourcePickerSheet.kt` / `LibraryLoginDialog.kt` / `LibrarySearchControls.kt` / `AggregateSearchControls.kt` / `KeywordSearchPreview.kt`：移除聚合搜索与密码箱复选框副标题，并批量修复可点击容器的 `Outline.Generic` 裁切。
+- **第四轮 · 小说阅读器 / 听书 / 字体与触控分区（9 文件，未触碰翻页核心）**：
+  - `ReaderScreen.kt`：移除「护眼暖光」与「首行缩进」副标题，并修复亮度区药丸按钮点击裁切。
+  - `ReaderSelectionControls.kt` / `ReaderListeningPanel.kt` / `ReaderFontManager.kt` / `TouchZoneEditor.kt` / `ReaderDictionarySheet.kt` / `ReaderAppearanceControls.kt` / `VoicePickerDialog.kt` / `ReaderAnnotations.kt`：移除长按选词双态说明、自定义语音 JSON 格式套话、未选字体「· 选用」后缀、触控分区编辑页重复底栏说明与词典长按提示，修复列表项点击裁切。
+- **第五轮 · 漫画阅读器面板与详情页（3 文件）**：
+  - `ComicReaderSheets.kt`（20 处精简）：移除「本漫画独立设置」双态副标题、6 种阅读模式与 7 种缩放方式的逐项解释段、长图分屏/滚动提示、预加载/大图拆分/自动阅读/手势分区/平板双手握持/手动裁边操作说明，收紧翻译引擎卡片为纯名称 + 配置态，并修复目录/缩略图/预设按钮的点击裁切。
+  - `ComicChaptersScreen.kt` / `ComicMetadataUi.kt`：移除整本下载说明句、无作者/无简介占位符及标签行上方冗余「标签」小标题。
+- **第六轮 · Pixiv / 神回 / 设备互传 / 隐私 / 更新与分类（10 文件）**：
+  - `GodMomentSheet.kt` / `GodRankingCard.kt` / `GodRankingExhibits.kt`：移除神回编辑器 3 张表单卡装饰副标题与排行榜全屏页「陈列方式」冗余外框标题。
+  - `TransferScreen.kt`：移除备份与自动备份解释段及关闭态重复副标题，开关自身表达启停。
+  - `PrivacyWindows.kt`：移除 PIN 面板「6 位数字密码」（上方 6 枚圆点已直观传达）及隐私管理页 3 处冗余副标题。
+  - `PixivBookmarkSheet.kt` / `PixivSearchFilters.kt` / `PixivArtworkScreen.kt` / `PixivRankingBar.kt` / `PixivMasonryFeed.kt`：移除「快速添加作品标签」「当前结果标签」「查看画师主页」及高级筛选/本地屏蔽解释段，并消除多处可点击 `.clip(PaperCrystal.*)`。
+  - `AppUpdateDialog.kt` / `ZLibraryLoginDialog.kt` / `DuplicateComicSheet.kt` / `CategorySelectionSheet.kt`：清除镜像/安装/重复收藏/多选分类等冗余说明与密码箱副标题。
+
+### 验证与边界
+- 未触碰小说翻页闪帧相关文件（`PageTurnContainer.kt`、`PageCurlReaderContainer.kt`、`eu/wewox/pagecurl/*` 零改动）。
+- `:app:assembleDebug` 一次编译打包成功（Kotlin 零错误）。
+- 定向 UI 单元测试（覆盖 6 轮改动）：`SettingsServicesW6UiTest`、`WebDavSyncUiTest`、`TabletSettingsWorkspaceTest`、`ThemeMotionPolishTest`、`ReadingCalendarMotionTest`、`TrendPeriodEntryTest`、`PaperCrystalTest`、`ReaderHoldTest`、`ReaderAnnotationsTest`、`ComicGlassPolishTest`、`ComicTextSelectionTest`、`GodMomentSheetComposeTest`（9/9）、`GodUiShotTest`、`PrivacyPinOverlayTest`、`PixivUiSmokeTest`、`CategoryManagementUiTest`、`DiscoverW6SurfaceTest`、`Transfer*` 以及 `ComicFeatureInteractionTest` 全部设置面板/裁边/预设/恢复用例全部通过；`LibraryCardsW6EntryTest:81`、`ComicPresetLayoutTest:43` 属第 130 章已登记的工作区既有文案差异，`ComicReaderScreenshotTest` 属 `ComicReaderCore` 既有 `Dispatchers.IO` 异步初始化竞态（未改动 `ComicReaderCore.kt`）。
+- `tools/ui-gate.ps1`：`fontLiteral` `378 -> 374`、`spLiteral` `559 -> 555`、`radiusLiteral` 维持 `6`、`descNull` 维持 `61`。

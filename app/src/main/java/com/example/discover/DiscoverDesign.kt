@@ -11,11 +11,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.*
 
-val DiscoverRise = Color(0xFFE5484D)
-val DiscoverFall = Color(0xFF2E9E6B)
-val DiscoverWarning = Color(0xFFF5A524)
-val DiscoverStopped = Color(0xFF9AA0A6)
-val DiscoverMedals = listOf(Color(0xFFE8B53A), Color(0xFFB8C0CC), Color(0xFFC98A5B))
+val DiscoverRise = Color(0xFFC84B47)
+val DiscoverFall = Color(0xFF2C8265)
+val DiscoverWarning = Color(0xFFC9841E)
+val DiscoverStopped = Color(0xFF8E8A82)
+val DiscoverMedals = listOf(Color(0xFFC99A3B), Color(0xFF9EA6B2), Color(0xFFB57B52))
 fun contrast(a: Color, b: Color): Float = (maxOf(a.luminance(), b.luminance()) + .05f) /
     (minOf(a.luminance(), b.luminance()) + .05f)
 fun contrastInk(background: Color): Color = if (contrast(Color.Black, background) >= contrast(Color.White, background)) Color.Black else Color.White
@@ -33,7 +33,7 @@ fun themeText(primary: Color, background: Color, minimum: Float = 4.5f): Color {
 @Composable
 fun discoverInk(): Color = MaterialTheme.colorScheme.onSurface
 @Composable
-fun discoverTint(): Color = MaterialTheme.colorScheme.primary.copy(alpha = if (MaterialTheme.colorScheme.surface.luminance() < .5f) .22f else .14f)
+fun discoverTint(): Color = MaterialTheme.colorScheme.primary.copy(alpha = if (MaterialTheme.colorScheme.surface.luminance() < .5f) .18f else .11f)
 @Composable
 fun discoverAccentText(): Color = themeText(MaterialTheme.colorScheme.primary,
     discoverTint().compositeOver(MaterialTheme.colorScheme.surface), 5.2f)

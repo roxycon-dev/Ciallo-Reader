@@ -89,18 +89,23 @@ class PaperCrystalTest {
         assertEquals(lerp(warm, Color.Blue, .1f), PaperCrystal.coverShadow(Color.Blue.copy(alpha = .3f)))
         assertSame(PaperCrystal.Panel, GlassCardShape)
         assertSame(PaperCrystal.Floating, WenkuTokens.glassShape)
+        assertEquals(6f, PaperCrystal.Micro.topStart.toPx(size, density))
         assertEquals(10f, PaperCrystal.Small.topStart.toPx(size, density))
+        assertEquals(12f, PaperCrystal.Control.topStart.toPx(size, density))
+        assertEquals(14f, PaperCrystal.Inset.topStart.toPx(size, density))
         assertEquals(16f, PaperCrystal.Panel.topStart.toPx(size, density))
+        assertEquals(20f, PaperCrystal.Card.topStart.toPx(size, density))
         assertEquals(28f, PaperCrystal.Floating.topStart.toPx(size, density))
         assertEquals(45f, PaperCrystal.Pill.topStart.toPx(size, density))
         assertEquals(0f, PaperCrystal.Sheet.bottomStart.toPx(size, density))
+        assertSame(PaperCrystal.Inset, PaperCrystal.concentric(28.dp, 14.dp))
         assertTrue(PaperCrystal.sealShape(16.dp).topStart.toPx(size, density) < 5f)
     }
 
     @Test fun paperFibersAreFaintAndNeverPaintOverWallpaperOrDarkroom() {
-        val light = Color(0xfff4f3ef)
+        val light = Color(0xfff6f4ef)
         assertEquals(light, WenkuTokens.PaperLight)
-        assertEquals(Color(0xff151412), WenkuTokens.PaperDark)
+        assertEquals(Color(0xff121210), WenkuTokens.PaperDark)
         assertEquals(Color(0xff0b0b0d), PaperCrystal.Cinema)
         assertSame(Modifier, paperBaseTexture(WenkuTokens.PaperDark, false, true, false))
         assertSame(Modifier, paperBaseTexture(PaperCrystal.Cinema, false, true, false))
@@ -116,7 +121,7 @@ class PaperCrystalTest {
             val pixels = IntArray(pixelCount)
             image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
             assertTrue(pixels.count { it != light.toArgb() } in 1 until pixelCount / 3)
-            assertTrue(pixels.all { android.graphics.Color.red(it) in 240..244 })
+            assertTrue(pixels.all { android.graphics.Color.red(it) in 242..246 })
         }
     }
 

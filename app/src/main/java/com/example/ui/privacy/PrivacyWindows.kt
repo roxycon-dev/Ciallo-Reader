@@ -5,7 +5,10 @@ import com.example.i18n.tr
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,10 +21,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -185,7 +188,6 @@ fun PrivacyPinOverlay(
                                     PinEntryMode.CHANGE_NEW -> tr("输入新密码")
                                 }
                                 Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                                Text(tr("6 位数字密码"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             }
                         }
                         AppIconButton(Icons.Filled.Close, tr("关闭面板"), onClick = close, enabled = !busy)
@@ -263,12 +265,33 @@ private fun PinDots(filled: Int, error: Boolean, modifier: Modifier = Modifier) 
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         repeat(6) { index ->
-            val color = when {
+            val active = index < filled
+            val targetColor = when {
                 error -> colors.error
-                index < filled -> colors.primary
+                active -> colors.primary
                 else -> colors.outlineVariant
             }
-            Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+            val color by animateColorAsState(
+                targetColor,
+                animationSpec = com.example.ui.feedback.AppMotion.press(),
+                label = "pinDotColor",
+            )
+            val dotScale by animateFloatAsState(
+                targetValue = when {
+                    reduce -> 1f
+                    active -> 1.14f
+                    else -> 0.86f
+                },
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 580f),
+                label = "pinDotScale",
+            )
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .graphicsLayer { scaleX = dotScale; scaleY = dotScale }
+                    .clip(CircleShape)
+                    .background(color)
+            )
         }
     }
 }
@@ -280,15 +303,23 @@ private fun PinKey(digit: String?, modifier: Modifier, enabled: Boolean, onClick
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var activation by remember { mutableIntStateOf(0) }
+    val reduce = LocalReduceMotion.current
+    val keyScale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduce) 0.94f else 1f,
+        animationSpec = com.example.ui.feedback.AppMotion.press(),
+        label = "pinKeyScale",
+    )
     WenkuGlassSurface(
-        modifier = modifier.semantics(mergeDescendants = true) {
-            if (digit == null) contentDescription = tr("删除一位")
-            if (!enabled) {
-                role = Role.Button
-                disabled()
-            }
-        },
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .graphicsLayer { scaleX = keyScale; scaleY = keyScale }
+            .semantics(mergeDescendants = true) {
+                if (digit == null) contentDescription = tr("删除一位")
+                if (!enabled) {
+                    role = Role.Button
+                    disabled()
+                }
+            },
+        shape = PaperCrystal.Inset,
         blur = 0.dp,
         interactionSource = interaction,
         onClick = if (enabled) ({
@@ -326,12 +357,12 @@ fun PrivacyManageOverlay(
 ) {
     val colors = MaterialTheme.colorScheme
     WenkuActionSheet(tr("隐私模式"), onDismiss, fitKeyboard = true, requestDismiss = requestDismiss) {
-        Text(tr("密码保护与无痕阅读"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         WenkuContentPanel(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PrivacySwitchRow(com.example.i18n.tr("无痕浏览"), com.example.i18n.tr("所有阅读不计入统计，阅读进度继续保存"),
+                PrivacySwitchRow(com.example.i18n.tr("无痕浏览"), com.example.i18n.tr("不计入统计，保留阅读进度"),
                     WenkuSymbol.EyeOff, incognitoBrowsingEnabled, onToggleIncognito)
-                PrivacySwitchRow(com.example.i18n.tr("「我喜欢的」需要密码"), com.example.i18n.tr("验证密码后显示收藏"),
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
+                PrivacySwitchRow(com.example.i18n.tr("「我喜欢的」需要密码"), null,
                     WenkuSymbol.Bookmarked, favoritesProtected, onToggleFavoritesProtected)
             }
         }
@@ -340,9 +371,12 @@ fun PrivacyManageOverlay(
                 modifier = Modifier.padding(top = 4.dp))
             WenkuContentPanel(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    categories.forEach { category ->
+                    categories.forEachIndexed { index, category ->
                         key(category.id) {
-                            PrivacySwitchRow(category.name, if (category.isProtected) tr("验证密码后显示 · 无痕阅读") else null,
+                            if (index > 0) {
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            PrivacySwitchRow(category.name, null,
                                 if (category.isProtected) WenkuSymbol.Shield else WenkuSymbol.Folder,
                                 category.isProtected, { onToggleProtected(category, it) })
                         }

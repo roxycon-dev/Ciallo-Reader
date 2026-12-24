@@ -57,18 +57,46 @@ internal class UnifiedSourceRepoFetcher(
                     manifest.directRoutes.revision < installed.manifest.directRoutes.revision
                 ) continue
                 val orderedBases = listOf(manifestBase) + baseCandidates.filterNot { it == manifestBase }
-                val scripts = HashMap<String, ByteArray>()
+                val scripts = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+                val toDownload = LinkedHashMap<String, Pair<String, Int>>()
                 for (entry in manifest.sources) {
                     if (entry.runtime != UnifiedSourceRuntime.JS || entry.status == UnifiedSourceStatus.REMOVED) continue
                     val sha = entry.sha256 ?: throw SourceCatalogSyncException(SourceCatalogSyncFailure.InvalidCatalog)
-                    if (scripts.containsKey(sha)) continue
+                    if (scripts.containsKey(sha) || toDownload.containsKey(sha)) continue
                     val cached = cachedBlobProvider(sha, entry.size)
                     if (cached != null) {
                         scripts[sha] = cached
                         continue
                     }
                     val relPath = entry.scriptPath ?: throw SourceCatalogSyncException(SourceCatalogSyncFailure.InvalidCatalog)
-                    scripts[sha] = fetchVerifiedScript(orderedBases, relPath, sha, entry.size)
+                    toDownload[sha] = relPath to entry.size
+                }
+                if (toDownload.size <= 1) {
+                    for ((sha, meta) in toDownload) {
+                        scripts[sha] = fetchVerifiedScript(orderedBases, meta.first, sha, meta.second)
+                    }
+                } else {
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(6, toDownload.size))
+                    try {
+                        val futures = toDownload.entries.map { (sha, meta) ->
+                            sha to pool.submit<ByteArray> {
+                                fetchVerifiedScript(orderedBases, meta.first, sha, meta.second)
+                            }
+                        }
+                        for ((sha, future) in futures) {
+                            try {
+                                scripts[sha] = future.get()
+                            } catch (e: java.util.concurrent.ExecutionException) {
+                                throw (e.cause as? SourceCatalogSyncException)
+                                    ?: SourceCatalogSyncException(SourceCatalogSyncFailure.Unavailable)
+                            } catch (e: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                throw SourceCatalogSyncException(SourceCatalogSyncFailure.Offline)
+                            }
+                        }
+                    } finally {
+                        pool.shutdownNow()
+                    }
                 }
                 val directRoutesBytes = manifest.directRoutes?.let { ref ->
                     val cached = cachedDirectRoutesProvider(ref.sha256, ref.size)
@@ -193,16 +221,18 @@ internal class UnifiedSourceRepoFetcher(
     }
 
     companion object {
+        // 国内免 VPN 直连可达的高速镜像优先，海外直连作兜底
         val MIRROR_BASES = listOf(
-            "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/main/v6",
-            "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6",
             "https://gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6",
-            "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6",
-            "https://jsd.onmicrosoft.cn/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
-            "https://testingcf.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
-            "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
-            "https://gcore.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6",
             "https://cdn.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://gcore.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://testingcf.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://jsd.onmicrosoft.cn/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://cdn.jsdmirror.com/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
+            "https://hk.gh-proxy.com/https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/main/v6",
+            "https://raw.githubusercontent.com/roxycon-dev/Ciallo-Reader-Sources/refs/heads/main/v6",
+            "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6",
         )
 
         private fun defaultClient(): OkHttpClient = SharedHttpTransport.builder()

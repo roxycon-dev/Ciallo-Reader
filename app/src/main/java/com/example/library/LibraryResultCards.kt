@@ -32,7 +32,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
@@ -67,7 +66,9 @@ import com.example.download.DownloadState
 import com.example.i18n.tr
 import com.example.source.BookSource
 import com.example.source.ComicSource
+import com.example.source.CoverRequest
 import com.example.source.SearchBook
+import com.example.source.normalizeCoverUrl
 import com.example.ui.components.AppActionButton
 import com.example.ui.components.AppButtonSize
 import com.example.ui.components.AppButtonVariant
@@ -83,19 +84,42 @@ import com.example.ui.wenku.WenkuSymbol
 import me.trishiraj.shadowglow.consistentShadow
 
 @Composable
+internal fun rememberCoverRequest(
+    book: SearchBook,
+    sources: List<BookSource>,
+    disabled: Boolean = false,
+): CoverRequest? {
+    val cover = book.cover?.takeIf { it.isNotBlank() } ?: return null
+    val source = remember(book.sourceId, sources) { sources.firstOrNull { it.id == book.sourceId } }
+    if (disabled) {
+        return remember(cover) { CoverRequest(normalizeCoverUrl(cover)) }
+    }
+    var resolved by remember(cover, book.sourceId, source) {
+        mutableStateOf(
+            source?.peekCoverRequest(cover)
+                ?: if (source == null) CoverRequest(normalizeCoverUrl(cover)) else null
+        )
+    }
+    LaunchedEffect(cover, book.sourceId, source) {
+        if (resolved != null) return@LaunchedEffect
+        resolved = try {
+            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                source?.resolveCoverRequest(cover)
+            } ?: CoverRequest(normalizeCoverUrl(cover))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            CoverRequest(normalizeCoverUrl(cover))
+        }
+    }
+    return resolved
+}
+
+@Composable
 internal fun rememberCoverHeaders(
     book: SearchBook,
     sources: List<BookSource>
-): Map<String, String> {
-    val cover = book.cover
-    var headers by remember(cover, book.sourceId) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(cover, book.sourceId) {
-        if (cover.isNullOrBlank()) return@LaunchedEffect
-        val source = sources.firstOrNull { it.id == book.sourceId } as? ComicSource
-        headers = source?.getCoverHeaders(cover) ?: emptyMap()
-    }
-    return headers
-}
+): Map<String, String> = rememberCoverRequest(book, sources)?.headers.orEmpty()
 
 /**
  * 搜索结果卡片上的 ♡ —— 不用点进详情就能把书收进「我喜欢的」。
@@ -115,8 +139,8 @@ fun SearchResultFavoriteButton(
     val scale by animateFloatAsState(
         targetValue = if (pressed) com.example.ui.feedback.AppMotion.ICON_PRESS_SCALE else 1f,
         animationSpec = if (reduceMotion) tween(0) else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
+            dampingRatio = 0.80f,
+            stiffness = 560f,
         ),
         label = "searchFavPress",
     )
@@ -163,6 +187,8 @@ fun LibraryBookCard(
     onResumeDownload: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenDetails: () -> Unit,
+    coverRequest: CoverRequest? = book.cover?.takeIf { it.isNotBlank() }?.let { CoverRequest(normalizeCoverUrl(it), coverHeaders) },
+    coverPending: Boolean = false,
 ) {
     val flights = LocalCatalogFlights.current
     val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
@@ -185,7 +211,7 @@ fun LibraryBookCard(
         ) {
             BookCoverFrame(Modifier.width(80.dp).height(110.dp)
                 .catalogOrigin(anchor, book.sourceId, book.id)) {
-                ResultCover(book, imageLoader, coverHeaders, anchor)
+                ResultCover(book, imageLoader, coverRequest, coverPending, anchor)
                 // ♡ 收藏入口：不进详情也能加入「我喜欢的」
                 SearchResultFavoriteButton(
                     favorite = favorite,
@@ -318,46 +344,74 @@ internal fun LibraryTransferButton(state: DownloadState, onPause: () -> Unit, on
  * Return true only when a photo needs the grid's overlay caption. */
 @Composable
 private fun ResultCover(
-    book: SearchBook, imageLoader: ImageLoader, headers: Map<String, String>, anchor: CatalogAnchor? = null,
+    book: SearchBook,
+    imageLoader: ImageLoader,
+    coverRequest: CoverRequest?,
+    coverPending: Boolean = false,
+    anchor: CatalogAnchor? = null,
     grid: Boolean = false,
 ): Boolean {
-    val url = book.cover
-    if (url.isNullOrBlank()) {
+    val rawUrl = book.cover
+    if (rawUrl.isNullOrBlank()) {
         BookCoverPlaceholder(book, anchor, grid)
         return false
     }
     val context = LocalContext.current
-    val request = remember(context, url, headers) {
-        ImageRequest.Builder(context).data(url)
+    val resolvedUrl = coverRequest?.url?.takeIf { it.isNotBlank() }
+    val headers = coverRequest?.headers.orEmpty()
+    val cacheKey = resolvedUrl?.let { "${book.sourceId}|$it" }
+    var attempt by remember(cacheKey) { mutableIntStateOf(0) }
+    var failed by remember(cacheKey) { mutableStateOf(false) }
+    var loaded by remember(cacheKey) { mutableStateOf(false) }
+    var fallback by remember(cacheKey) { mutableStateOf(false) }
+
+    val request = remember(context, resolvedUrl, headers, cacheKey, attempt) {
+        if (resolvedUrl == null || cacheKey == null) null
+        else ImageRequest.Builder(context)
+            .data(resolvedUrl)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
+            .setParameter("libraryCoverAttempt", attempt)
             .apply { headers.forEach { (name, value) -> addHeader(name, value) } }
             .build()
     }
-    var loaded by remember(request) { mutableStateOf(false) }
-    var fallback by remember(request) { mutableStateOf(false) }
-    LaunchedEffect(request, loaded) {
+    LaunchedEffect(cacheKey, loaded) {
         if (!loaded) {
             // A cache hit or a fast scroll should not rasterize a throwaway 360 px book.
             kotlinx.coroutines.delay(120)
             fallback = true
         }
     }
+    LaunchedEffect(failed, attempt) {
+        if (failed && attempt < 2) {
+            kotlinx.coroutines.delay(if (attempt == 0) 500L else 1500L)
+            failed = false
+            attempt++
+        }
+    }
     Box(Modifier.fillMaxSize()) {
-        if (fallback && !loaded) BookCoverPlaceholder(book, anchor, grid)
-        AsyncImage(
-            model = request, imageLoader = imageLoader,
-            contentDescription = if (grid) null else book.title, contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            onSuccess = { state ->
-                loaded = true
-                anchor?.image = (state.result.drawable as? android.graphics.drawable.BitmapDrawable)
-                    ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
-            },
-            onError = {
-                if (!fallback || loaded) anchor?.image = null
-                loaded = false
-                fallback = true
-            }
-        )
+        if ((fallback || (coverPending && request == null)) && !loaded) {
+            BookCoverPlaceholder(book, anchor, grid)
+        }
+        if (request != null) {
+            AsyncImage(
+                model = request, imageLoader = imageLoader,
+                contentDescription = if (grid) null else book.title, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { state ->
+                    loaded = true
+                    failed = false
+                    anchor?.image = (state.result.drawable as? android.graphics.drawable.BitmapDrawable)
+                        ?.bitmap?.takeUnless { it.isRecycled }?.asImageBitmap()
+                },
+                onError = {
+                    if (!fallback || loaded) anchor?.image = null
+                    loaded = false
+                    fallback = true
+                    failed = true
+                }
+            )
+        }
     }
     return loaded
 }
@@ -412,12 +466,14 @@ private fun SearchBook.staggerRatio(): Float {
 internal fun StaggeredComicCard(
     book: SearchBook,
     imageLoader: ImageLoader,
-    coverHeaders: Map<String, String>,
+    coverHeaders: Map<String, String> = emptyMap(),
     sourceName: String,
     novel: Boolean = false,
     modifier: Modifier = Modifier,
     favorite: Boolean = false,
     onToggleFavorite: (Boolean) -> Unit = {},
+    coverRequest: CoverRequest? = book.cover?.takeIf { it.isNotBlank() }?.let { CoverRequest(normalizeCoverUrl(it), coverHeaders) },
+    coverPending: Boolean = false,
     onClick: () -> Unit
 ) {
     // 固定比例：不再依赖图片解码结果，卡片测量高度全程不变
@@ -476,7 +532,7 @@ internal fun StaggeredComicCard(
     ) {
         BookCoverFrame(Modifier.fillMaxWidth().aspectRatio(coverRatio)
             .catalogOrigin(anchor, book.sourceId, book.id)) {
-            if (ResultCover(book, imageLoader, coverHeaders, anchor, grid = true)) {
+            if (ResultCover(book, imageLoader, coverRequest, coverPending, anchor, grid = true)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -501,7 +557,7 @@ internal fun StaggeredComicCard(
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.consistentShadow(2.dp, RoundedCornerShape(4.dp))
+                        modifier = Modifier.consistentShadow(2.dp, PaperCrystal.Micro)
                     )
                     if (book.author.isNotBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))

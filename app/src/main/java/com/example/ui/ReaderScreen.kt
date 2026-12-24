@@ -1758,7 +1758,9 @@ fun ReaderScreen(
                     } else {
                         Column(
                             modifier = Modifier.align(Alignment.Center).padding(DesignTokens.SpaceSection)
-                                .background(bgColor, RoundedCornerShape(16.dp)).padding(DesignTokens.SpaceLg),
+                                .background(bgColor, com.example.ui.wenku.PaperCrystal.Panel)
+                                .border(0.5.dp, textColor.copy(alpha = 0.14f), com.example.ui.wenku.PaperCrystal.Panel)
+                                .padding(DesignTokens.SpaceLg),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -2332,7 +2334,7 @@ fun ReaderScreen(
                                             onToggleBookmark = { toggleBookmark() },
 
                                             isCurrentBookmarked = ribbonMarked,
-                                            pageKey = ribbonPage,
+                                            pageKey = ribbonPage to leaves.stride,
                                             bookmarkGutter = marginHorizontal,
 
                                             onLongPressCenter = if (textSelection == null && leaves.count(pagesList.size) >= 2) {
@@ -2437,101 +2439,55 @@ fun ReaderScreen(
 
                                     val pullProgress = (abs(chapterPull.raw) / scrollThresholdPx).coerceIn(0f, 1f)
 
+                                    val pullOnPrimary = MaterialTheme.colorScheme.onPrimary
                                     Surface(
-
-                                        shape = RoundedCornerShape(DesignTokens.RadiusMd),
-
-                                        color = MintPrimary.copy(alpha = 0.92f),
-
+                                        shape = com.example.ui.wenku.PaperCrystal.Panel,
+                                        color = MintPrimary.copy(alpha = 0.94f),
                                         shadowElevation = 0.dp,
-
                                         modifier = Modifier.padding(DesignTokens.SpaceLg)
-                                            .consistentShadow(DesignTokens.SpaceCompact, RoundedCornerShape(DesignTokens.RadiusMd))
-
+                                            .consistentShadow(DesignTokens.SpaceCompact, com.example.ui.wenku.PaperCrystal.Panel)
                                     ) {
-
                                         Column(
-
                                             horizontalAlignment = Alignment.CenterHorizontally,
-
                                             modifier = Modifier.padding(horizontal = DesignTokens.SpaceLoose, vertical = DesignTokens.SpaceTight)
-
                                         ) {
-
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-
                                                 com.example.ui.components.AnimatedStateIcon(
-
                                                     imageVector = if (isNext) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
-
                                                     contentDescription = null,
-
-                                                    tint = Color.White,
-
+                                                    tint = pullOnPrimary,
                                                     modifier = Modifier.size(DesignTokens.SpaceLg)
-
                                                 )
-
                                                 Spacer(modifier = Modifier.width(DesignTokens.SpaceCompact))
-
                                                 Text(
-
                                                     text = when {
-
                                                         pullProgress >= 1f && isNext -> com.example.i18n.AppLocale.t("松开切换下一章")
-
                                                         pullProgress >= 1f -> com.example.i18n.AppLocale.t("松开返回上一章")
-
                                                         isNext -> com.example.i18n.AppLocale.t("继续上滑进入下一章")
-
                                                         else -> com.example.i18n.AppLocale.t("继续下拉返回上一章")
-
                                                     },
-
-                                                    color = Color.White,
-
+                                                    color = pullOnPrimary,
                                                     fontSize = DesignTokens.TypeLabel,
-
-                                                    fontWeight = FontWeight.Bold
-
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
-
                                             }
-
                                             Spacer(modifier = Modifier.height(DesignTokens.SpaceCompact))
-
                                             // 拉取进度条：跟手填充，拉满 100% 后松手即切章
-
                                             Box(
-
                                                 modifier = Modifier
-
                                                     .width(120.dp)
-
                                                     .height(3.dp)
-
-                                                    .clip(RoundedCornerShape(2.dp))
-
-                                                    .background(Color.White.copy(alpha = 0.3f))
-
+                                                    .clip(com.example.ui.wenku.PaperCrystal.Pill)
+                                                    .background(pullOnPrimary.copy(alpha = 0.28f))
                                             ) {
-
                                                 Box(
-
                                                     modifier = Modifier
-
                                                         .fillMaxHeight()
-
                                                         .fillMaxWidth(pullProgress)
-
-                                                        .background(Color.White.copy(alpha = 0.9f))
-
+                                                        .background(pullOnPrimary.copy(alpha = 0.92f))
                                                 )
-
                                             }
-
                                         }
-
                                     }
 
                                 }
@@ -2592,6 +2548,7 @@ fun ReaderScreen(
                                 // 会把浮层顶到状态栏里。改为真实状态栏高度 + 视觉间距。
                                 .statusBarsPadding()
                                 .padding(top = 56.dp)) {
+                            val returnOnPrimary = MaterialTheme.colorScheme.onPrimary
                             Surface(
                                 modifier = Modifier.clickableWithFeedback {
                                     previousPosition?.let { (ch, offset) ->
@@ -2599,8 +2556,8 @@ fun ReaderScreen(
                                     }
                                     showReturnChip = false
                                 }
-                                    .consistentShadow(DesignTokens.SpaceCompact, RoundedCornerShape(DesignTokens.RadiusLg)),
-                                shape = RoundedCornerShape(DesignTokens.RadiusLg),
+                                    .consistentShadow(DesignTokens.SpaceCompact, com.example.ui.wenku.PaperCrystal.Pill),
+                                shape = com.example.ui.wenku.PaperCrystal.Pill,
                                 color = MintPrimary,
                                 shadowElevation = 0.dp
                             ) {
@@ -2608,9 +2565,9 @@ fun ReaderScreen(
                                     modifier = Modifier.padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = Color.White)
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = returnOnPrimary)
                                     Spacer(modifier = Modifier.width(DesignTokens.SpaceCompact))
-                                    Text(com.example.i18n.AppLocale.t("返回上次处"), color = Color.White, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Bold)
+                                    Text(com.example.i18n.AppLocale.t("返回上次处"), color = returnOnPrimary, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -2665,33 +2622,23 @@ fun ReaderScreen(
 
         ) {
 
+            val autoOnPrimary = MaterialTheme.colorScheme.onPrimary
             Surface(
-
                 onClick = { isAutoScrolling = false },
-
-                shape = RoundedCornerShape(DesignTokens.RadiusLg),
-
-                color = MintPrimary.copy(alpha = 0.9f),
-
+                shape = com.example.ui.wenku.PaperCrystal.Pill,
+                color = MintPrimary.copy(alpha = 0.92f),
                 shadowElevation = 0.dp,
-
-                modifier = Modifier.consistentShadow(DesignTokens.SpaceXs, RoundedCornerShape(DesignTokens.RadiusLg))
-
+                modifier = Modifier.consistentShadow(DesignTokens.SpaceXs, com.example.ui.wenku.PaperCrystal.Pill)
             ) {
-
                 Row(
-
                     modifier = Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceCompact),
-
                     verticalAlignment = Alignment.CenterVertically
-
                 ) {
-
-                    Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = Color.White, modifier = Modifier.size(DesignTokens.SpaceLg))
+                    Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = autoOnPrimary, modifier = Modifier.size(DesignTokens.SpaceLg))
 
                     Spacer(modifier = Modifier.width(DesignTokens.SpaceCompact))
 
-                    Text(tr("自动滚屏中 · 点击停止"), color = Color.White, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium)
+                    Text(tr("自动滚屏中 · 点击停止"), color = autoOnPrimary, fontSize = DesignTokens.TypeCaption, fontWeight = FontWeight.Medium)
 
                 }
 
@@ -2723,7 +2670,7 @@ fun ReaderScreen(
 
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
 
-                border = androidx.compose.foundation.BorderStroke(1.dp, MintPrimary.copy(alpha = 0.5f)),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, MintPrimary.copy(alpha = 0.42f)),
 
                 shadowElevation = 0.dp,
 
@@ -3206,20 +3153,13 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
 
 
 
-                OutlinedTextField(
-
+                com.example.ui.components.PaperTextField(
                     value = tocFilter,
-
                     onValueChange = { tocFilter = it },
-
                     placeholder = { Text(com.example.i18n.AppLocale.t("搜索章节...")) },
-
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-
                     singleLine = true,
-
                     modifier = Modifier.fillMaxWidth()
-
                 )
 
 
@@ -3312,7 +3252,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     if (showSettingsSheet) {
         val themeColor = bgColor
         val accentColor = MintPrimary
-        val cardTint = androidx.compose.ui.graphics.lerp(themeColor, if (readingAtNight) Color(0xFF303136) else Color.White, 0.70f).copy(alpha = 0.38f)
+        val cardTint = androidx.compose.ui.graphics.lerp(themeColor, if (readingAtNight) com.example.ui.wenku.WenkuTokens.RaisedHighDark else Color.White, 0.70f).copy(alpha = 0.38f)
         com.example.ui.reader.ReadingSettingsPanel(
             themeColor = themeColor,
             contentColor = textColor,
@@ -3359,17 +3299,54 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
                 ReaderPresetStrip(typeEditor)
                 if (tabletGrip) {
-                    Text(tr("排版列数"), color = textColor, fontSize = DesignTokens.TypeLabel)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
+                    Text(
+                        tr("排 版 列 数"),
+                        fontSize = DesignTokens.TypeCaption,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.5.sp,
+                        color = textColor.copy(alpha = 0.65f)
+                    )
+                    Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)
+                    ) {
                         ReaderColumns.entries.forEach { option ->
+                            val isSelected = columns == option
                             val label = when (option) {
                                 ReaderColumns.Auto -> tr("自动")
                                 ReaderColumns.Single -> tr("始终单页")
                                 ReaderColumns.Double -> tr("始终双页")
                             }
-                            androidx.compose.material3.FilterChip(selected = columns == option,
-                                onClick = { columns = option; columnSettings.columns = option },
-                                label = { Text(label) })
+                            Surface(
+                                shape = com.example.ui.wenku.PaperCrystal.Control,
+                                color = if (isSelected) accentColor.copy(alpha = 0.14f) else textColor.copy(alpha = 0.05f),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.dp else 0.5.dp,
+                                    color = if (isSelected) accentColor.copy(alpha = 0.55f) else textColor.copy(alpha = 0.10f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 42.dp)
+                                    .semantics {
+                                        this.selected = isSelected
+                                    }
+                                    .pullOutClickable(role = androidx.compose.ui.semantics.Role.Tab) {
+                                        columns = option
+                                        columnSettings.columns = option
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = label,
+                                        fontSize = DesignTokens.TypeLabel,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isSelected) accentColor else textColor.copy(alpha = 0.82f),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3384,11 +3361,11 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 )
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
                 Surface(
-                    shape = RoundedCornerShape(DesignTokens.RadiusXl),
+                    shape = com.example.ui.wenku.PaperCrystal.Card,
                     color = Color.Transparent,
                     contentColor = textColor,
-                    border = BorderStroke(1.dp, textColor.copy(alpha = 0.07f)),
-                    modifier = Modifier.fillMaxWidth().readingGlass(RoundedCornerShape(DesignTokens.RadiusXl), strong = true)
+                    border = BorderStroke(0.5.dp, textColor.copy(alpha = 0.09f)),
+                    modifier = Modifier.fillMaxWidth().readingGlass(com.example.ui.wenku.PaperCrystal.Card, strong = true)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceTight)) {
                         // 字号：A− / 当前 / A+ 紧凑步进器
@@ -3396,9 +3373,9 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             Text(tr("字号"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
                             Spacer(modifier = Modifier.weight(1f))
                             Surface(
-                                shape = RoundedCornerShape(DesignTokens.RadiusInner),
+                                shape = com.example.ui.wenku.PaperCrystal.Control,
                                 color = Color.Transparent, contentColor = textColor,
-                                modifier = Modifier.readingGlass(RoundedCornerShape(DesignTokens.RadiusSm))
+                                modifier = Modifier.readingGlass(com.example.ui.wenku.PaperCrystal.Control)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     PullOutTextButton(
@@ -3517,11 +3494,11 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 )
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
                 Surface(
-                    shape = RoundedCornerShape(DesignTokens.RadiusXl),
+                    shape = com.example.ui.wenku.PaperCrystal.Card,
                     color = Color.Transparent,
                     contentColor = textColor,
-                    border = BorderStroke(1.dp, textColor.copy(alpha = 0.07f)),
-                    modifier = Modifier.fillMaxWidth().readingGlass(RoundedCornerShape(DesignTokens.RadiusXl), strong = true)
+                    border = BorderStroke(0.5.dp, textColor.copy(alpha = 0.09f)),
+                    modifier = Modifier.fillMaxWidth().readingGlass(com.example.ui.wenku.PaperCrystal.Card, strong = true)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = DesignTokens.SpaceComfortable, vertical = DesignTokens.SpaceTight)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3541,12 +3518,14 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 fontWeight = if (followSystemBrightness) FontWeight.SemiBold else FontWeight.Normal,
                                 color = sysTint,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.RadiusXs))
-                                    .background(if (followSystemBrightness) accentColor.copy(alpha = 0.14f) else textColor.copy(alpha = 0.06f))
+                                    .background(
+                                        if (followSystemBrightness) accentColor.copy(alpha = 0.14f) else textColor.copy(alpha = 0.06f),
+                                        com.example.ui.wenku.PaperCrystal.Pill
+                                    )
                                     .border(
-                                        width = 1.dp,
-                                        color = if (followSystemBrightness) accentColor.copy(alpha = 0.6f) else Color.Transparent,
-                                        shape = RoundedCornerShape(DesignTokens.RadiusXs)
+                                        width = 0.5.dp,
+                                        color = if (followSystemBrightness) accentColor.copy(alpha = 0.55f) else Color.Transparent,
+                                        shape = com.example.ui.wenku.PaperCrystal.Pill
                                     )
                                     .clickable {
                                         followSystemBrightness = !followSystemBrightness
@@ -3561,8 +3540,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 fontWeight = FontWeight.SemiBold,
                                 color = accentColor,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.RadiusXs))
-                                    .background(accentColor.copy(alpha = 0.08f))
+                                    .background(accentColor.copy(alpha = 0.10f), com.example.ui.wenku.PaperCrystal.Pill)
                                     .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs)
                             )
                         }
@@ -3584,14 +3562,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr("护眼暖光"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                                Text(
-                                    tr("过滤高能蓝光，夜间阅读更柔和"),
-                                    fontSize = DesignTokens.TypeCaptionSmall,
-                                    color = textColor.copy(alpha = 0.65f).copy(alpha = 0.75f)
-                                )
-                            }
+                            Text(
+                                tr("护眼暖光"),
+                                fontSize = DesignTokens.TypeBodySmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
                             AppSwitch(
                                 checked = blueLightFilter,
                                 onCheckedChange = {
@@ -3630,14 +3606,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tr("首行缩进"), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "段落首行自动空两格",
-                                    fontSize = DesignTokens.TypeCaptionSmall,
-                                    color = textColor.copy(alpha = 0.65f).copy(alpha = 0.75f)
-                                )
-                            }
+                            Text(
+                                tr("首行缩进"),
+                                fontSize = DesignTokens.TypeBodySmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
                             AppSwitch(
                                 checked = firstLineIndent,
                                 onCheckedChange = { firstLineIndent = it; prefs.firstLineIndent = it }
@@ -3741,13 +3715,13 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         0xFFB8B2A6.toInt(), 0xFFC8D0DC.toInt(), 0xFF9C9A95.toInt()
                     )
                     Surface(
-                        shape = RoundedCornerShape(DesignTokens.RadiusMd),
+                        shape = com.example.ui.wenku.PaperCrystal.Panel,
                         color = Color.Transparent,
-                        border = BorderStroke(1.dp, textColor.copy(alpha = 0.08f)),
+                        border = BorderStroke(0.5.dp, textColor.copy(alpha = 0.09f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = DesignTokens.SpaceTight)
-                            .readingGlass(RoundedCornerShape(DesignTokens.RadiusMd), strong = true)
+                            .readingGlass(com.example.ui.wenku.PaperCrystal.Panel, strong = true)
                     ) {
                         Column(
                             modifier = Modifier.padding(DesignTokens.SpaceComfortable),
@@ -4047,19 +4021,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
         )
 
         Surface(
-
             modifier = Modifier
-
                 .fillMaxWidth()
-
-                .consistentShadow(DesignTokens.SpaceMd, RoundedCornerShape(DesignTokens.RadiusMd))
-
-                .border(2.dp, MintPrimary.copy(alpha = glowAlpha), RoundedCornerShape(DesignTokens.RadiusMd)),
-
-            shape = RoundedCornerShape(DesignTokens.RadiusMd),
-
+                .consistentShadow(DesignTokens.SpaceMd, com.example.ui.wenku.PaperCrystal.Card)
+                .border(1.dp, MintPrimary.copy(alpha = glowAlpha), com.example.ui.wenku.PaperCrystal.Card),
+            shape = com.example.ui.wenku.PaperCrystal.Card,
             color = MaterialTheme.colorScheme.surface
-
         ) {
 
             Row(
@@ -4162,19 +4129,12 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
             // Speech bubble
 
             Surface(
-
-                shape = RoundedCornerShape(DesignTokens.RadiusMd),
-
+                shape = com.example.ui.wenku.PaperCrystal.Panel,
                 color = MaterialTheme.colorScheme.primaryContainer,
-
                 modifier = Modifier
-
                     .align(Alignment.BottomEnd)
-
                     .padding(end = 120.dp, bottom = 160.dp)
-
-                    .consistentShadow(DesignTokens.SpaceSm, RoundedCornerShape(DesignTokens.RadiusMd))
-
+                    .consistentShadow(DesignTokens.SpaceSm, com.example.ui.wenku.PaperCrystal.Panel)
             ) {
 
                 Text(

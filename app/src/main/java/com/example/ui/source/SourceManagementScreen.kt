@@ -202,7 +202,7 @@ import com.example.ui.components.AppToast
 private val SourceInputRadius = 12.dp        // 书源导入输入框
 private val SourceIconRadius = 10.dp          // 快捷入口的淡染图标底
 private val SourceImportRadius = 20.dp        // D 导入行（虚线）
-private val PillShape: Shape = RoundedCornerShape(50)
+private val PillShape: Shape = com.example.ui.wenku.PaperCrystal.Pill
 
 /* ── 规范硬性尺寸 ────────────────────────────────────────────────────── */
 private val SourcePageMargin = 16.dp          // 页面左右边距
@@ -583,11 +583,6 @@ fun SourceManagementScreen(
         val clipboard = LocalClipboardManager.current
         WenkuActionSheet(tr("书源调试日志"), onDismiss = { showDebugLog = false }) {
             Text(
-                com.example.i18n.tr("查看搜索、目录与正文请求。需要反馈时可以复制日志。"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
                 debugLogText, fontSize = 11.sp, lineHeight = 16.sp,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())
             )
@@ -654,13 +649,12 @@ fun SourceManagementScreen(
 
     if (showPasteDialog) {
         WenkuActionSheet(tr("粘贴 JSON 书源配置"), onDismiss = { showPasteDialog = false }, fitKeyboard = true) {
-            androidx.compose.material3.OutlinedTextField(
+            com.example.ui.components.PaperTextField(
                 value = pasteJsonText,
                 onValueChange = { pasteJsonText = it },
                 label = { Text(tr("JSON 配置")) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                 minLines = 4, maxLines = 6,
-                shape = RoundedCornerShape(SourceInputRadius)
             )
             WenkuTextButton(
                 com.example.i18n.tr("确定导入"),
@@ -676,18 +670,13 @@ fun SourceManagementScreen(
 
     if (showNetworkDialog) {
         WenkuActionSheet(tr("网络导入书源"), onDismiss = { showNetworkDialog = false }, fitKeyboard = true) {
-            Text(
-                com.example.i18n.tr("输入「阅读」书源合集的 JSON 地址。导入时会跳过不兼容的书源。"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            androidx.compose.material3.OutlinedTextField(
+            com.example.ui.components.PaperTextField(
                 value = networkUrl,
                 onValueChange = { networkUrl = it },
                 label = { Text(tr("书源地址")) },
                 placeholder = { Text("https://…/shuyuan") },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(SourceInputRadius),
-                singleLine = true
+                singleLine = true,
             )
             Text(tr("快速选择社区源"), style = MaterialTheme.typography.labelLarge)
             SourceImporter.PRESET_SOURCE_URLS.forEach { (url, label) ->
@@ -822,7 +811,7 @@ private fun SourceQuickTilesRow(
                     )
                 },
                 name = com.example.i18n.tr("调试日志"),
-                status = { SourceTileStatusText(text = tr("查看日志")) },
+                status = { SourceTileStatusText(text = tr("查看")) },
                 onClick = onOpenDebugLog,
                 modifier = Modifier.weight(1f)
             )
@@ -904,7 +893,7 @@ private fun SourceQuickTile(
             Box(
                 modifier = Modifier
                     .size(SourceQuickIconBox)
-                    .clip(RoundedCornerShape(SourceIconRadius))
+                    .clip(com.example.ui.wenku.PaperCrystal.Small)
                     .background(accentContainer()),
                 contentAlignment = Alignment.Center
             ) {

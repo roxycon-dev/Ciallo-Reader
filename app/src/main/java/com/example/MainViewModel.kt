@@ -25,6 +25,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val prefs = PreferencesManager(application)
     // 懒初始化：等下面的 godRepository 就绪后再建（备份导出要带上神回元数据）
     val backupManager by lazy { BackupManager(application, prefs, godRepository) }
+    val webDavSync by lazy { com.example.sync.webdav.WebDavSyncManager.get(application) }
     val ttsManager = TtsManager(application)
     private val readingTimeMutex = kotlinx.coroutines.sync.Mutex()
     val repository: BookRepository = BookRepository(application, database.bookDao()).also { it.categoryGrants = ::categoryGrants }
@@ -72,7 +73,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 删除单个神回（含封面缓存文件清理） */
     fun deleteGodMoment(moment: com.example.god.GodMomentEntity) {
-        viewModelScope.launch { godRepository.delete(moment.id) }
+        viewModelScope.launch {
+            godRepository.delete(moment.id)
+            webDavSync.onAnnotationsChanged()
+        }
     }
 
     /* ══════════════ 「我喜欢的」在线收藏（三态解耦） ══════════════
@@ -156,6 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val existing = favoriteRepository.isFavorite(book.sourceId, book.id)
         val groups = if (existing) null else chosen ?: categoryUi.first(CategoryBoard.FAVORITES, category) ?: return false
         favoriteRepository.add(book, category.ifBlank { DEFAULT_CATEGORY }, chapters, groups)
+        webDavSync.onFavoritesChanged()
         return true
     }
 
@@ -184,7 +189,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (!next) {
-            categoryUi.action { favoriteRepository.remove(book.sourceId, book.id) }
+            categoryUi.action {
+                favoriteRepository.remove(book.sourceId, book.id)
+                webDavSync.onFavoritesChanged()
+            }
             return
         }
         if (favoriteAddJob?.isActive == true || _favoriteAddRequest.value != null) {
@@ -332,7 +340,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeFavorites(keys: List<String>) {
-        categoryUi.action { favoriteRepository.removeByKeys(keys) }
+        categoryUi.action {
+            favoriteRepository.removeByKeys(keys)
+            webDavSync.onFavoritesChanged()
+        }
     }
 
     /* ───────── 阅读进度：翻页防抖保存，退出/进后台强制保存 ───────── */
@@ -366,6 +377,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pageCount = pageCount,
                 hasUnreadPortion = hasUnreadPortion,
             )
+            database.favoriteDao().progress(sourceId, comicId)?.let(webDavSync::onComicProgressUpdated)
+            database.favoriteDao().chapterState(sourceId, comicId, chapterId)?.let(webDavSync::onChapterReadUpdated)
         }
         if (force) {
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { write() }
@@ -383,6 +396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 favoriteRepository.setChapterBookmark(sourceId, comicId, chapterId, chapterIndex, bookmarked, rawOffset)
+                database.favoriteDao().chapterState(sourceId, comicId, chapterId)?.let(webDavSync::onChapterReadUpdated)
             }.onFailure {
                 android.util.Log.e("MainViewModel", "章节书签写入失败", it)
             }
@@ -405,6 +419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             favoriteRepository.markChapter(sourceId, comicId, chapterId, chapterIndex, read)
+            database.favoriteDao().chapterState(sourceId, comicId, chapterId)?.let(webDavSync::onChapterReadUpdated)
         }
     }
 
@@ -1046,6 +1061,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val progress = ReaderProgressBuffer(CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO)) { p ->
         repository.updateBookProgress(p.bookId, p.chapter, p.offset, p.finished, p.epoch)
+        database.bookDao().getBookById(p.bookId)?.let(webDavSync::onLocalBookProgressUpdated)
     }
 
     fun updateProgress(bookId: Int, chapterIndex: Int, scrollOffset: Int, isFinished: Boolean,
@@ -1123,12 +1139,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mapping = chapterMapping?.takeIf { lastLoadedBookId == bookmark.bookId }
         val physicalIndex = mapping?.physicalIndexFor(bookmark.chapterIndex) ?: bookmark.chapterIndex
         val stored = bookmark.copy(chapterIndex = physicalIndex)
-        viewModelScope.launch { repository.addBookmark(stored) }
+        viewModelScope.launch {
+            repository.addBookmark(stored)
+            webDavSync.onAnnotationsChanged()
+        }
     }
 
     fun deleteBookmark(id: Int) {
         viewModelScope.launch {
             repository.deleteBookmark(id)
+            webDavSync.onAnnotationsChanged()
         }
     }
 
@@ -1149,12 +1169,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     markStyle = if (underline) "underline" else "highlight"
                 )
             )
+            webDavSync.onAnnotationsChanged()
         }
     }
 
     fun deleteHighlight(id: Int) {
         viewModelScope.launch {
             repository.deleteHighlight(id)
+            webDavSync.onAnnotationsChanged()
         }
     }
 

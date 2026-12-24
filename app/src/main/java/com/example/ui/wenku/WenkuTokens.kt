@@ -29,20 +29,20 @@ import kotlin.math.sin
  * Wenku8 设计令牌。详见 docs/wenku8-ui-port-plan.md。
  */
 object WenkuTokens {
-    val PaperLight = Color(0xFFF4F3EF)
-    val PanelLight = Color(0xFFFDFCFA)
-    val MilkLight = Color(0xFFFEFDF8)
-    val InkLight = Color(0xFF161613)
-    val InkSecondaryLight = Color(0xFF646B62)
+    val PaperLight = Color(0xFFF6F4EF)
+    val PanelLight = Color(0xFFFCFBF8)
+    val MilkLight = Color(0xFFFFFFFC)
+    val InkLight = Color(0xFF1A1916)
+    val InkSecondaryLight = Color(0xFF6A655D)
 
-    val PaperDark = Color(0xFF151412)
-    val PanelDark = Color(0xFF21201C)
-    val MilkDark = Color(0xFFF9F7EF)
-    val RaisedDark = Color(0xFF2A2824)
-    val RaisedHighDark = Color(0xFF34322C)
-    val OutlineDark = Color(0xFF817E74)
-    val InkDark = Color(0xFFF4F1E8)
-    val InkSecondaryDark = Color(0xFFC5C0B5)
+    val PaperDark = Color(0xFF121210)
+    val PanelDark = Color(0xFF1C1B18)
+    val MilkDark = Color(0xFFF7F4EC)
+    val RaisedDark = Color(0xFF262420)
+    val RaisedHighDark = Color(0xFF312E29)
+    val OutlineDark = Color(0xFF7A756B)
+    val InkDark = Color(0xFFF2EFE8)
+    val InkSecondaryDark = Color(0xFFA9A398)
 
     val Scrim = Color.Black.copy(alpha = 0.16f)
 
@@ -256,9 +256,9 @@ fun wenkuColors(): WenkuColors {
             paper = WenkuTokens.PaperLight,
             panel = WenkuTokens.PanelLight,
             milk = WenkuTokens.MilkLight,
-            raised = Color(0xFFF7F5EF),
-            raisedHigh = Color(0xFFEFEDE6),
-            outline = Color(0xFFD9D5CA),
+            raised = Color(0xFFF5F3EC),
+            raisedHigh = Color(0xFFEDEAE2),
+            outline = Color(0xFFDFDAD0),
             ink = WenkuTokens.InkLight,
             inkSecondary = WenkuTokens.InkSecondaryLight,
             isDark = false

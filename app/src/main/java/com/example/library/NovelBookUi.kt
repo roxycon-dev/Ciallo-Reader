@@ -10,6 +10,7 @@ import com.example.ui.components.catalogDialogCover
 import com.example.ui.components.catalogOrigin
 import com.example.ui.wenku.EditorialCover
 import com.example.ui.theme.AppFonts
+import com.example.ui.theme.onColor
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.i18n.tr
 
@@ -69,7 +70,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import com.example.ui.components.AppToast
 import com.example.download.DownloadState
 import com.example.download.DownloadWorker
+import com.example.source.CoverRequest
 import com.example.source.SearchBook
+import com.example.source.normalizeCoverUrl
 import androidx.compose.ui.graphics.luminance
 
 @Composable
@@ -82,14 +85,15 @@ private fun novelAccentColor(): Color {
 @Composable
 internal fun novelActionColors(): ButtonColors {
     val background = lerp(MaterialTheme.colorScheme.primary, Color.Black, .12f)
-    return ButtonDefaults.buttonColors(containerColor = background,
-        contentColor = if (background.luminance() > .179f) Color(0xFF111111) else Color.White)
+    return ButtonDefaults.buttonColors(containerColor = background, contentColor = background.onColor())
 }
 
 @Composable
 private fun NovelCover(
     book: SearchBook, loader: ImageLoader, modifier: Modifier, flightKey: String? = null,
     anchor: CatalogAnchor? = null,
+    coverRequest: CoverRequest? = null,
+    coverPending: Boolean = false,
 ) {
     BookCoverFrame(
         modifier.catalogOrigin(anchor, book.sourceId, book.id)
@@ -101,8 +105,24 @@ private fun NovelCover(
             EditorialCover(book.title, book.author, book.format.uppercase().ifBlank { "BOOK" }) { anchor?.image = it }
         }
         val context = LocalContext.current
-        val request = remember(context, book.cover, book.sourceId) { novelCoverRequest(context, book) }
-        if (book.cover.isNullOrBlank()) Placeholder() else SubcomposeAsyncImage(
+        val effectiveUrl = coverRequest?.url?.takeIf { it.isNotBlank() } ?: book.cover?.takeIf { it.isNotBlank() }?.let(::normalizeCoverUrl)
+        val cacheKey = effectiveUrl?.let { "${book.sourceId}|$it" }
+        var attempt by remember(cacheKey) { mutableIntStateOf(0) }
+        var failed by remember(cacheKey) { mutableStateOf(false) }
+        LaunchedEffect(failed, attempt) {
+            if (failed && attempt < 2) {
+                kotlinx.coroutines.delay(if (attempt == 0) 500L else 1500L)
+                failed = false
+                attempt++
+            }
+        }
+        val request = remember(context, book.cover, book.sourceId, coverRequest, attempt) {
+            if (effectiveUrl == null || (coverPending && coverRequest == null)) null
+            else novelCoverRequest(context, book, coverRequest, attempt)
+        }
+        if (effectiveUrl == null) Placeholder()
+        else if (request == null) Placeholder()
+        else SubcomposeAsyncImage(
             model = request, imageLoader = loader, contentDescription = book.title,
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
         ) {
@@ -115,18 +135,38 @@ private fun NovelCover(
                 // 详情面板的「阅读」要飞这一张：把已解码的 painter 登记成飞行贴图。
                 if (flightKey != null) com.example.ui.wenku.WenkuCoverSnapshot(flightKey, painter)
                 SubcomposeAsyncImageContent()
-            } else if (painter.state is AsyncImagePainter.State.Error) Placeholder()
+            } else if (painter.state is AsyncImagePainter.State.Error) {
+                SideEffect { failed = true }
+                Placeholder()
+            }
         }
     }
 }
 
-internal fun novelCoverRequest(context: android.content.Context, book: SearchBook): ImageRequest =
-    ImageRequest.Builder(context).data(book.cover).apply {
-        when (book.sourceId) {
-            "ixdzs8" -> addHeader("Referer", "https://ixdzs8.com/")
-            "wenku8_library" -> addHeader("Referer", "https://wenku8.ywy.moe/")
+internal fun novelCoverRequest(
+    context: android.content.Context,
+    book: SearchBook,
+    coverRequest: CoverRequest? = null,
+    attempt: Int = 0,
+): ImageRequest {
+    val url = coverRequest?.url?.takeIf { it.isNotBlank() } ?: book.cover?.let(::normalizeCoverUrl)
+    val cacheKey = url?.takeIf { it.isNotBlank() }?.let { "${book.sourceId}|$it" }
+    val headers = coverRequest?.headers.orEmpty()
+    return ImageRequest.Builder(context).data(url).apply {
+        if (cacheKey != null) {
+            memoryCacheKey(cacheKey)
+            diskCacheKey(cacheKey)
+        }
+        setParameter("novelCoverAttempt", attempt)
+        headers.forEach { (name, value) -> addHeader(name, value) }
+        if (headers.keys.none { it.equals("Referer", true) }) {
+            when (book.sourceId) {
+                "ixdzs8" -> addHeader("Referer", "https://ixdzs8.com/")
+                "wenku8_library" -> addHeader("Referer", "https://wenku8.ywy.moe/")
+            }
         }
     }.build()
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -134,7 +174,7 @@ private fun NovelLabels(labels: List<String>, modifier: Modifier = Modifier) {
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         labels.filter(String::isNotBlank).distinct().forEach { label ->
             Text(label, fontSize = 11.sp, color = novelAccentColor(),
-                modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .08f), RoundedCornerShape(6.dp))
+                modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = .08f), com.example.ui.wenku.PaperCrystal.Micro)
                     .padding(horizontal = 7.dp, vertical = 4.dp))
         }
     }
@@ -148,6 +188,8 @@ private fun NovelCardLayout(
     book: SearchBook,
     imageLoader: ImageLoader,
     anchor: CatalogAnchor,
+    coverRequest: CoverRequest? = null,
+    coverPending: Boolean = false,
     metadata: @Composable ColumnScope.() -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -155,12 +197,12 @@ private fun NovelCardLayout(
         // Move text below the cover rather than leaving one character per line.
         if (maxWidth < NovelCardFixedWidth + 112.dp * LocalDensity.current.fontScale) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                NovelCover(book, imageLoader, Modifier.size(64.dp, 92.dp), anchor = anchor)
+                NovelCover(book, imageLoader, Modifier.size(64.dp, 92.dp), anchor = anchor, coverRequest = coverRequest, coverPending = coverPending)
                 metadata()
             }
         } else {
             Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                NovelCover(book, imageLoader, Modifier.size(86.dp, 124.dp), anchor = anchor)
+                NovelCover(book, imageLoader, Modifier.size(86.dp, 124.dp), anchor = anchor, coverRequest = coverRequest, coverPending = coverPending)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp), content = metadata)
             }
         }
@@ -170,7 +212,8 @@ private fun NovelCardLayout(
 @Composable
 fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoader,
     state: DownloadState = DownloadState.Idle, downloaded: Boolean = false,
-    onClick: () -> Unit, modifier: Modifier = Modifier, supportsDownload: Boolean = true) {
+    onClick: () -> Unit, modifier: Modifier = Modifier, supportsDownload: Boolean = true,
+    coverRequest: CoverRequest? = null, coverPending: Boolean = false) {
     val info = book.novelInfo
     val flights = LocalCatalogFlights.current
     val anchor = remember(book.sourceId, book.id, book.cover) { CatalogAnchor() }
@@ -178,7 +221,7 @@ fun NovelSearchCard(book: SearchBook, sourceName: String, imageLoader: ImageLoad
         flights?.launch(book.sourceId, book.id, anchor)
         onClick()
     }) {
-        NovelCardLayout(book, imageLoader, anchor) {
+        NovelCardLayout(book, imageLoader, anchor, coverRequest = coverRequest, coverPending = coverPending) {
             Row(verticalAlignment = Alignment.Top) {
                 Text(book.title, Modifier.weight(1f), fontFamily = AppFonts.Serif, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -334,7 +377,9 @@ fun NovelDetailContent(book: SearchBook, sourceName: String, imageLoader: ImageL
             }
         }
         info?.notice?.takeIf(String::isNotBlank)?.let { notice ->
-            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .6f), RoundedCornerShape(14.dp))
+            Row(Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .6f), com.example.ui.wenku.PaperCrystal.Inset)
+                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f), com.example.ui.wenku.PaperCrystal.Inset)
                 .padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Info, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
                 Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
@@ -390,7 +435,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
             flights?.releaseDialog(motion.token)
             onDismiss()
         }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface, shape = com.example.ui.wenku.PaperCrystal.Sheet,
             wideMaxWidth = 840.dp, portraitMaxWidth = 660.dp) {
             val close = com.example.ui.components.LocalOverlayClose.current
             val forward: (() -> Unit) -> Unit = { action ->
@@ -560,7 +605,7 @@ fun NovelUpdateSheet(update: LibraryViewModel.NovelUpdate, state: DownloadState,
                             if (state.path != update.local.filePath.removePrefix("file://")) {
                                 Text(tr("新版已存入书架"), color = novelAccentColor())
                                 PullOutButton(onClick = com.example.ui.components.paperDismiss(onDismiss), colors = novelActionColors(), modifier = Modifier.fillMaxWidth()) { Text(tr("完成，继续阅读")) }
-                            } else PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) { Text(if (update.changed == true) tr("下载整本新版") else tr("重新下载整本")) }
+                            } else PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = com.example.ui.wenku.PaperCrystal.Pill) { Text(if (update.changed == true) tr("下载整本新版") else tr("重新下载整本")) }
                         }
                         DownloadState.Pending, is DownloadState.Downloading, is DownloadState.Paused -> {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -580,7 +625,7 @@ fun NovelUpdateSheet(update: LibraryViewModel.NovelUpdate, state: DownloadState,
                         }
                         else -> {
                             if (state is DownloadState.Error) Text(state.message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                            PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
+                            PullOutButton(onClick = onDownload, colors = novelActionColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = com.example.ui.wenku.PaperCrystal.Pill) {
                                 Text(if (update.changed == true) tr("下载整本新版") else tr("重新下载整本"))
                             }
                         }

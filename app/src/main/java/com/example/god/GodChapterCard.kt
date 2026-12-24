@@ -24,9 +24,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,7 +76,7 @@ fun GodChapterCard(
 ) {
     val dark = godIsDark()
     val gold = GodGold.goldGradient(dark)
-    val shape = RoundedCornerShape(GodMotion.CARD_CORNER.dp)
+    val shape = PaperCrystal.Panel
 
     /* 高亮脉冲：排行榜跳转定位后播一次 */
     var pulse by remember { mutableStateOf(false) }
@@ -140,9 +140,9 @@ fun GodChapterCard(
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            Color(0xCC0B0C0E),
-                            Color(0x660B0C0E),
-                            Color(0x220B0C0E),
+                            Color(0xCC161412),
+                            Color(0x66161412),
+                            Color(0x22161412),
                         ),
                     ),
                 ),
@@ -251,7 +251,7 @@ fun GodBadge(modifier: Modifier = Modifier) {
     val gold = GodGold.goldGradient(dark)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .clip(PaperCrystal.Pill)
             .background(Brush.horizontalGradient(gold))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,

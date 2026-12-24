@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.MaterialTheme
@@ -118,7 +117,7 @@ private fun SourceCatalogSyncSummary(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(38.dp).background(ink.copy(alpha = .12f), RoundedCornerShape(10.dp)),
+                Modifier.size(38.dp).background(ink.copy(alpha = .12f), PaperCrystal.Small),
                 contentAlignment = Alignment.Center,
             ) {
                 WenkuIcon(symbol, tint = ink, size = 24.dp, entrance = false)
@@ -139,19 +138,17 @@ private fun SourceCatalogSyncSummary(
                 )
             }
         }
-        Text(
-            tr(
-                if (state.phase == SourceCatalogSyncPhase.Failed) "保留本地规则与自定义书源。"
-                else "已支持的书源规则可独立更新，自定义书源和设置不变。"
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
+        if (state.phase == SourceCatalogSyncPhase.Failed) {
+            Text(
+                tr("已保留本地书源"),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
         val language = AppLocale.language
         val metadata = remember(
             language, state.revision, state.displayVersion, state.runtimeRevision, state.runtimeDisplayVersion,
-            state.managedSourceCount, state.appliedRuleCount,
-            state.repositorySourceCount, state.lastCheckedAtMillis,
+            state.managedSourceCount, state.lastCheckedAtMillis,
         ) {
             val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.SIMPLIFIED_CHINESE
             listOfNotNull(
@@ -165,18 +162,10 @@ private fun SourceCatalogSyncSummary(
                 },
                 state.managedSourceCount?.let { count ->
                     if (language == AppLanguage.ZH) "目录收录 $count 个书源"
-                    else if (count == 1) "1 catalog entry" else "$count catalog entries"
-                },
-                state.appliedRuleCount?.takeIf { it > 0 }?.let { count ->
-                    if (language == AppLanguage.ZH) "$count 个书源使用仓库配置"
-                    else if (count == 1) "1 source uses repository rules" else "$count sources use repository rules"
-                },
-                state.repositorySourceCount?.takeIf { it > 0 }?.let { count ->
-                    if (language == AppLanguage.ZH) "仓库运行书源 $count 个"
-                    else if (count == 1) "1 repository adapter" else "$count repository adapters"
+                    else if (count == 1) "1 source" else "$count sources"
                 },
                 state.lastCheckedAtMillis?.let {
-                    val formatted = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(Date(it))
+                    val formatted = DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(it))
                     tr("上次检查 %1\$s").format(locale, formatted)
                 },
             ).joinToString(" · ")
@@ -231,8 +220,8 @@ internal fun SourceCatalogAutoSyncSetting(
                 Text(label, fontWeight = FontWeight.SemiBold, color = glassTitleColor())
                 Text(
                     tr(
-                        if (enabled) "打开 App 后在后台检查并同步官方书源。"
-                        else "自动同步已关闭，仍可在书源管理里手动同步。"
+                        if (enabled) "静默检查更新"
+                        else "仅手动同步"
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,

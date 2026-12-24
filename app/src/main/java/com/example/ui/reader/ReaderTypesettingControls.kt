@@ -3,8 +3,8 @@ package com.example.ui.reader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import com.example.ui.wenku.PaperCrystal
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -223,7 +223,7 @@ private fun TypeSlider(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), fontSize = DesignTokens.TypeBodySmall, fontWeight = FontWeight.Medium)
         Text(format(value), fontSize = DesignTokens.TypeLabel, fontWeight = FontWeight.SemiBold, color = accent,
-            modifier = Modifier.background(accent.copy(alpha = .08f), RoundedCornerShape(DesignTokens.RadiusXs))
+            modifier = Modifier.background(accent.copy(alpha = .08f), PaperCrystal.Micro)
                 .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
     }
     CialloCrystalSlider(

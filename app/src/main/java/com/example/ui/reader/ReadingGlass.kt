@@ -26,7 +26,7 @@ internal val LocalReadingGlass = staticCompositionLocalOf { ReadingGlassStyle() 
 /** Every inner surface samples the reading layer, never its own text or another glass card. */
 @Composable
 internal fun Modifier.readingGlass(
-    shape: Shape = RoundedCornerShape(20.dp),
+    shape: Shape = com.example.ui.wenku.PaperCrystal.Card,
     tint: Color? = null,
     strong: Boolean = false,
 ): Modifier {

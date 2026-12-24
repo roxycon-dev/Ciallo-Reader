@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,57 +68,66 @@ internal fun PixivTrendingTagsGrid(
                 { WenkuTextButton(if (expanded) tr("收起") else tr("展开全部"), { expanded = !expanded }, compact = true) }
             } else null,
         )
-        displayed.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { tag ->
-                    val shape = PaperCrystal.Panel
-                    val interaction = remember { MutableInteractionSource() }
-                    val secondary = tag.translatedName?.takeIf { it.isNotBlank() && it != tag.name }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .aspectRatio(1f)
-                            .pixivSpringPress(interaction, pressedScale = 0.94f)
-                            .clip(shape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .crystalRim(shape, strength = 0.72f)
-                            .pullOutClickable(interaction, null, role = Role.Button, onClickLabel = tag.name) { onTag(tag) },
-                    ) {
-                        if (!tag.coverUrl.isNullOrBlank()) {
-                            PixivGalleryImage(tag.coverUrl, tag.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        }
-                        Column(
-                            Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color(0x6616141C), Color(0xEE181620)),
-                                    ),
-                                )
-                                .padding(start = 8.dp, end = 7.dp, top = 16.dp, bottom = 7.dp),
-                        ) {
-                            Text(
-                                secondary ?: tag.name,
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (secondary != null) {
-                                Text(
-                                    tag.name,
-                                    color = Color(0xFFDED9E8),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cols = when {
+                maxWidth >= 820.dp -> 6
+                maxWidth >= 560.dp -> 4
+                else -> 3
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                displayed.chunked(cols).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { tag ->
+                            val shape = PaperCrystal.Panel
+                            val interaction = remember { MutableInteractionSource() }
+                            val secondary = tag.translatedName?.takeIf { it.isNotBlank() && it != tag.name }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .pixivSpringPress(interaction, pressedScale = 0.94f)
+                                    .clip(shape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .crystalRim(shape, strength = 0.72f)
+                                    .pullOutClickable(interaction, null, role = Role.Button, onClickLabel = tag.name) { onTag(tag) },
+                            ) {
+                                if (!tag.coverUrl.isNullOrBlank()) {
+                                    PixivGalleryImage(tag.coverUrl, tag.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                }
+                                Column(
+                                    Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color(0x5A161411), Color(0xE6151310)),
+                                            ),
+                                        )
+                                        .padding(start = 8.dp, end = 7.dp, top = 16.dp, bottom = 7.dp),
+                                ) {
+                                    Text(
+                                        secondary ?: tag.name,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (secondary != null) {
+                                        Text(
+                                            tag.name,
+                                            color = Color.White.copy(alpha = 0.80f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

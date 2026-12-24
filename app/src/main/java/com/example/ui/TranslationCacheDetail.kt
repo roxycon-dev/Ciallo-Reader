@@ -5,6 +5,7 @@ import com.example.i18n.tr
 import com.example.ui.components.pullOutClickable
 import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.PullOutDialog
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,16 +23,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import com.example.ui.components.AppActionButton
+import com.example.ui.components.AppButtonSize
+import com.example.ui.components.AppButtonVariant
+import com.example.ui.components.AppIconButton
+import com.example.ui.feedback.AppMotion
+import com.example.ui.wenku.PaperCrystal
+import com.example.ui.wenku.WenkuSymbol
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -145,145 +152,156 @@ fun TranslationCacheDetailDialog(
     val selectedFiles = entries.filter { checked[it.file] == true }.map { it.file }
     val totalSize = entries.sumOf { it.size }
 
-    com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = onDismiss, wideMaxWidth = 720.dp) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Description, contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("译文缓存明细"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Spacer(Modifier.weight(1f))
+    com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = onDismiss, wideMaxWidth = 640.dp) {
+        val colors = MaterialTheme.colorScheme
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Description, contentDescription = null,
+                    tint = colors.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(tr("译文缓存明细"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (scanning) tr("扫描中…") else "${entries.size} 页 · 共 ${formatCacheSize(totalSize)}",
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Spacer(Modifier.height(6.dp))
+                AppIconButton(
+                    Icons.Filled.Close,
+                    tr("关闭"),
+                    onClick = com.example.ui.components.paperDismiss(onDismiss),
+                    wenkuSymbol = WenkuSymbol.Close,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.48f))
+            Spacer(Modifier.height(6.dp))
 
-                if (!scanning && entries.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                        Text(tr("暂无已翻译页面"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    }
-                } else {
-                    LazyColumn(
-                        Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        // 全选行
-                        item(key = "select_all") {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .pullOutClickable {
-                                        val allOn = entries.isNotEmpty() && entries.all { checked[it.file] == true }
-                                        entries.forEach { checked[it.file] = !allOn }
-                                    }
-                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    if (entries.isNotEmpty() && entries.all { checked[it.file] == true }) "取消全选"
-                                    else "全选（${entries.size}）",
-                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    if (selectedFiles.isEmpty()) ""
-                                    else "已选 ${selectedFiles.size} 项 / ${formatCacheSize(selectedFiles.sumOf { it.length() })}",
-                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+            if (!scanning && entries.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                    Text(tr("暂无已翻译页面"), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    // 全选行
+                    item(key = "select_all") {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(PaperCrystal.Control)
+                                .pullOutClickable {
+                                    val allOn = entries.isNotEmpty() && entries.all { checked[it.file] == true }
+                                    entries.forEach { checked[it.file] = !allOn }
+                                }
+                                .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (entries.isNotEmpty() && entries.all { checked[it.file] == true }) "取消全选"
+                                else "全选（${entries.size}）",
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                if (selectedFiles.isEmpty()) ""
+                                else "已选 ${selectedFiles.size} 项 / ${formatCacheSize(selectedFiles.sumOf { it.length() })}",
+                                fontSize = 11.sp, color = colors.onSurfaceVariant,
+                            )
                         }
-                        items(entries, key = { it.file.absolutePath }) { entry ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .pullOutClickable { checked[entry.file] = !(checked[entry.file] ?: false) }
-                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    }
+                    items(entries, key = { it.file.absolutePath }) { entry ->
+                        val isChecked = checked[entry.file] == true
+                        val rowBg by animateColorAsState(
+                            if (isChecked) colors.primary.copy(alpha = 0.08f) else Color.Transparent,
+                            animationSpec = AppMotion.press(),
+                            label = "cacheRowBg",
+                        )
+                        val dotBg by animateColorAsState(
+                            if (isChecked) colors.primary else colors.surfaceContainerHighest,
+                            animationSpec = AppMotion.press(),
+                            label = "cacheDotBg",
+                        )
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(PaperCrystal.Control)
+                                .background(rowBg)
+                                .pullOutClickable { checked[entry.file] = !isChecked }
+                                .heightIn(min = 48.dp).padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(dotBg),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (checked[entry.file] == true) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (checked[entry.file] == true) {
-                                        Text("✓", color = MaterialTheme.colorScheme.onPrimary, fontSize = 11.sp)
-                                    }
+                                if (isChecked) {
+                                    Text("✓", color = colors.onPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        entry.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        "${entry.regionCount} 个气泡区域",
-                                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
                                 Text(
-                                    formatCacheSize(entry.size), fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    entry.label, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Medium, color = colors.onSurface,
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    Icons.Filled.Delete, contentDescription = tr("删除"),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .pullOutClickable {
-                                            scope.launch {
-                                                TranslationCacheIndex.delete(listOf(entry.file))
-                                                refresh()
-                                            }
-                                        },
+                                Text(
+                                    "${entry.regionCount} 个气泡区域",
+                                    fontSize = 11.sp, color = colors.onSurfaceVariant,
                                 )
                             }
+                            Text(
+                                formatCacheSize(entry.size), fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.primary,
+                            )
+                            AppIconButton(
+                                icon = Icons.Filled.Delete,
+                                contentDescription = tr("删除"),
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                                glyphSize = 18.dp,
+                                onClick = {
+                                    scope.launch {
+                                        TranslationCacheIndex.delete(listOf(entry.file))
+                                        refresh()
+                                    }
+                                },
+                            )
                         }
                     }
                 }
+            }
 
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Spacer(Modifier.height(8.dp))
-                Row {
-                    PullOutTextButton(
-                        onClick = {
-                            scope.launch {
-                                TranslationCache.clear(context)
-                                refresh()
-                            }
-                        },
-                        enabled = entries.isNotEmpty() && !scanning,
-                    ) { Text(tr("全部清理"), color = MaterialTheme.colorScheme.error) }
-                    Spacer(Modifier.weight(1f))
-                    PullOutTextButton(
-                        onClick = com.example.ui.components.paperDismiss(onDismiss),
-                    ) { Text(tr("关闭")) }
-                    PullOutTextButton(
-                        onClick = {
-                            scope.launch {
-                                TranslationCacheIndex.delete(selectedFiles)
-                                refresh()
-                            }
-                        },
-                        enabled = selectedFiles.isNotEmpty(),
-                    ) { Text("删除所选（${selectedFiles.size}）") }
-                }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.48f))
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PullOutTextButton(
+                    onClick = {
+                        scope.launch {
+                            TranslationCache.clear(context)
+                            refresh()
+                        }
+                    },
+                    enabled = entries.isNotEmpty() && !scanning,
+                ) { Text(tr("全部清理"), color = colors.error) }
+                Spacer(Modifier.weight(1f))
+                AppActionButton(
+                    text = "删除所选（${selectedFiles.size}）",
+                    onClick = {
+                        scope.launch {
+                            TranslationCacheIndex.delete(selectedFiles)
+                            refresh()
+                        }
+                    },
+                    variant = AppButtonVariant.Destructive,
+                    buttonSize = AppButtonSize.Small,
+                    enabled = selectedFiles.isNotEmpty(),
+                )
             }
         }
     }

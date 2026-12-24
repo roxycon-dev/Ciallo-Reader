@@ -6,6 +6,7 @@ import com.example.ui.components.PullOutTextButton
 import com.example.ui.components.pullOutClickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -34,6 +35,7 @@ import com.example.ui.glasskit.GlassKitCard
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -138,10 +140,11 @@ internal fun KeywordSearchPreview(
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
                         words.forEach { word ->
                             Text(word, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = DesignTokens.SpaceXxl * 9)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer, PaperCrystal.Small)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f), PaperCrystal.Small)
+                                    .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), PaperCrystal.Small)
                                     .pullOutClickable(onClickLabel = tr("查看完整搜索用词")) { expanded = true }
                                     .padding(horizontal = DesignTokens.SpaceSm, vertical = DesignTokens.SpaceXs))
                         }
@@ -155,6 +158,7 @@ internal fun KeywordSearchPreview(
                                 val count = submitted[key].orEmpty().size
                                 Column(Modifier.fillMaxWidth()
                                     .background(MaterialTheme.colorScheme.surfaceContainer, PaperCrystal.Small)
+                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f), PaperCrystal.Small)
                                     .padding(DesignTokens.SpaceSm)) {
                                     Text(word, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                                     Text("${origins[key] ?: tr("扩展名称")} · " + if (count == 0) tr("等待提交") else com.example.i18n.sourcesSubmitted(count),
@@ -217,12 +221,12 @@ internal fun KeywordSearchOptions(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         KeywordToggle(
             tr("多语言搜索"),
-            if (enabled) tr("开启：扩展常用词、作品、角色和作者别名") else tr("关闭：仅使用输入的原始关键词"),
+            if (enabled) tr("扩展跨语言与别名") else tr("仅使用原始关键词"),
             enabled, onEnabledChange, "multilingual_option", WenkuSymbol.Language,
         )
         PullOutVisibility(visible = enabled, label = "onlineKeywordOptions") {
             KeywordToggle(
-                tr("缺词时在线补充"), tr("优先查本地资料；在线查询名称后缓存，无痕时暂停"),
+                tr("缺词时在线补充"), tr("自动补全词条并缓存"),
                 online, { if (enabled) onOnlineChange(it) }, "online_keyword_option", WenkuSymbol.Search,
             )
         }
