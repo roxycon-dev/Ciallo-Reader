@@ -12,13 +12,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import kotlinx.coroutines.test.StandardTestDispatcher
 import com.example.ui.reader.LocalSelectionLoupeFactory
 import com.example.ui.reader.SelectionLoupe
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -28,7 +32,21 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "zh-rCN-w411dp-h891dp-420dpi")
 class ComicFeatureInteractionTest {
-    @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule
+    val readerFixture = TestRule { base, description ->
+        compose = if (description.methodName == "savedReadingPositionSurvivesInitialLayoutRebuild") {
+            // Keep continuation of the real asynchronous settings/size reads on the
+            // Compose test scheduler instead of executing UI effects on an IO worker.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        compose.apply(base, description)
+    }
+
     private fun refs(): List<ComicPageRef> = List(6) { index ->
         val file = File(compose.activity.cacheDir, "feature-$index.png")
         val bmp = Bitmap.createBitmap(180, 280, Bitmap.Config.ARGB_8888).apply { eraseColor(0xfffafaf7.toInt()) }
@@ -78,11 +96,25 @@ class ComicFeatureInteractionTest {
         val store = ComicSettingsStore(compose.activity)
         store.saveBookConfig("restore", ComicReaderConfig(pageAnim = ComicPageAnim.NONE, fit = ComicFit.FIT_PAGE))
         store.saveBookState("restore", ComicBookState(lastPage = 3, lastChapterSig = pages.first().id))
-        var page = -1
+        var page by mutableStateOf(-1)
+        var firstPage by mutableStateOf(-1)
         compose.setContent { MaterialTheme { ComicReaderCore(pages, "恢复页码", chapterTitle = null, initialPage = 0, bookKey = "restore",
-            onPageChanged = { raw, _ -> page = raw }, onExit = {}) } }
-        compose.waitForIdle()
-        compose.runOnIdle { assertEquals(3, page) }
+            onPageChanged = { raw, _ ->
+                if (firstPage == -1) firstPage = raw
+                page = raw
+            }, onExit = {}) } }
+        // Idle alone can precede the persisted settings read and decoded page.
+        // Wait for any real image and initial callback, never for the expected page.
+        val image = pages.indices.map { hasContentDescription(com.example.i18n.pageOf("${it + 1}")) }
+            .reduce { acc, matcher -> acc or matcher }
+        compose.waitUntil(15_000) {
+            page != -1 &&
+                compose.onAllNodes(image, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.runOnIdle {
+            assertEquals(3, firstPage)
+            assertEquals(3, page)
+        }
     }
 
     @Test fun disablingBookOverrideRestoresGlobalWithoutOverwritingOtherBooks() {
@@ -92,6 +124,10 @@ class ComicFeatureInteractionTest {
         store.saveBookConfig("override", global.copy(filterGamma = 1.8f, direction = ComicDirection.LTR))
         val pages = refs()
         compose.setContent { MaterialTheme { ComicReaderCore(pages, "独立设置", chapterTitle = null, initialPage = 0, bookKey = "override", onExit = {}) } }
+        // The preference snapshot is loaded on IO; idle alone is not reader readiness.
+        compose.waitUntil(12_000) {
+            compose.onAllNodesWithContentDescription("阅读设置").fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithContentDescription("阅读设置").performClick()
         compose.onNodeWithText("本漫画独立设置").assertIsOn().performClick().assertIsOff()
         compose.runOnIdle {

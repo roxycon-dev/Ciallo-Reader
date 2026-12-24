@@ -4,13 +4,20 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.rules.TestRule
 import androidx.compose.ui.unit.dp
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.reader.TouchAction
@@ -32,7 +39,20 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ComicTabletReaderTest {
-    @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule
+    val readerFixture = TestRule { base, description ->
+        compose = if (description.methodName == "physicalSideGuttersScrollAndBottomCornerCanOpenHud") {
+            // Queue composition effects on the test scheduler instead of resuming them
+            // inline from the reader's IO worker. The loader itself still runs on real IO.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        compose.apply(base, description)
+    }
 
     @Test fun smartSpreadResolvesWithoutChangingPersistedSettings() {
         val original = ComicReaderConfig(mode = ComicMode.SMART, automaticFit = true, doubleFirstAlone = true, doubleGapDp = 0f)
@@ -191,17 +211,25 @@ class ComicTabletReaderTest {
             showThumbPreview = false, hideSystemBars = false,
         ))
         var latestRaw = -1
+        var mounted by mutableStateOf(true)
         try {
+            // Warm the independent native fixture before ComicReaderCore can launch
+            // parallel size probes and IO loads. All actual page loads remain real.
+            compose.runOnUiThread { warmNativeComicDecode(files.first(), 120, 330) }
             compose.setContent {
                 MaterialTheme {
                     CompositionLocalProvider(LocalReduceMotion provides true) {
-                        ComicReaderCore(refs, key, null, key, 0, modifier = Modifier.fillMaxSize().testTag("tablet_comic_entry"),
-                            onPageChanged = { raw, _ -> latestRaw = raw }, onExit = {})
+                        if (mounted) {
+                            ComicReaderCore(refs, key, null, key, 0, modifier = Modifier.fillMaxSize().testTag("tablet_comic_entry"),
+                                onPageChanged = { raw, _ -> latestRaw = raw }, onExit = {})
+                        }
                     }
                 }
             }
             val canvas = compose.onNodeWithTag("comic_vertical_canvas", useUnmergedTree = true)
-            compose.waitUntil(12_000) {
+            // The untampered local PNG has to be rendered before measuring/touching
+            // the gutter. A mounted canvas or a loading placeholder is not enough.
+            compose.waitUntil(15_000) {
                 compose.onAllNodesWithContentDescription(com.example.i18n.pageOf("1")).fetchSemanticsNodes().isNotEmpty()
             }
             val art = compose.onNodeWithTag("comic_vertical_art_0", useUnmergedTree = true)
@@ -221,7 +249,14 @@ class ComicTabletReaderTest {
             canvas.performTouchInput { advanceEventTime(450); click(Offset(width - 24f, height * .79f)) }
             compose.waitUntil(6_000) { compose.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isNotEmpty() }
         } finally {
-            files.forEach { it.delete() }
+            try {
+                // Dispose the reader (including its background loader) before
+                // deleting the fixture images it may still be reading.
+                compose.runOnUiThread { mounted = false }
+                compose.waitForIdle()
+            } finally {
+                files.forEach { it.delete() }
+            }
         }
     }
 }

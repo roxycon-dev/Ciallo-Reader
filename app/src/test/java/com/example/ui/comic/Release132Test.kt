@@ -7,7 +7,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.rules.TestRule
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.PreferencesManager
 import com.example.ui.components.*
@@ -27,7 +31,20 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w360dp-h780dp-420dpi")
 class Release132Test {
-    @get:Rule val compose = createAndroidComposeRule<ComicReaderTestActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule
+    val readerFixture = TestRule { base, description ->
+        compose = if (description.methodName == "changingImageIdsAndReopeningChapterKeepsItsPage") {
+            // Queue composition effects on the test scheduler instead of resuming them
+            // inline from the reader's IO worker. The loader itself still runs on real IO.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        compose.apply(base, description)
+    }
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Test fun perChapterResumeSurvivesNewStoreAndOtherChapterVisits() {
@@ -140,20 +157,41 @@ class Release132Test {
         }
         var epoch by mutableIntStateOf(0)
         var open by mutableStateOf(true)
-        var reported = -1
+        var reported by mutableIntStateOf(-1)
+        var firstReported by mutableIntStateOf(-1)
         compose.setContent { MaterialTheme {
             if (open) key(epoch) {
                 ComicReaderCore(List(6) { ComicPageRef.Local("url-epoch-$epoch-$it", file.absolutePath) }, "续读", "第1话", book,
                     initialPage = 0, toc = listOf(ComicTocEntry("stable-chapter", "第1话")), currentChapterIndex = 0,
-                    onPageChanged = { page, _ -> reported = page }, onExit = {})
+                    onPageChanged = { page, _ ->
+                        if (firstReported == -1) firstReported = page
+                        reported = page
+                    }, onExit = {})
             }
         } }
-        compose.waitForIdle()
-        compose.runOnIdle { assertEquals(3, reported); open = false }
-        compose.waitForIdle()
-        compose.runOnIdle { epoch++; reported = -1; open = true }
-        compose.waitForIdle()
-        compose.runOnIdle { assertEquals(3, reported) }
+        fun awaitReportedPage() {
+            // A Compose idle frame can precede the real settings read, including on reopen.
+            // Wait for the actual reader chrome and its first page callback; retain the
+            // assertion on that callback (do not wait until it happens to become page 3).
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isNotEmpty() && reported != -1
+            }
+        }
+        awaitReportedPage()
+        compose.runOnIdle {
+            assertEquals(3, firstReported)
+            assertEquals(3, reported)
+            open = false
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription("阅读进度").fetchSemanticsNodes().isEmpty()
+        }
+        compose.runOnIdle { epoch++; firstReported = -1; reported = -1; open = true }
+        awaitReportedPage()
+        compose.runOnIdle {
+            assertEquals(3, firstReported)
+            assertEquals(3, reported)
+        }
     }
 
     @Test fun yearGridUsesSquareCellsAndEqualRowAndColumnGaps() {

@@ -10,7 +10,9 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.data.Book
@@ -24,6 +26,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.xmlpull.v1.XmlPullParser
@@ -36,12 +39,26 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import androidx.compose.ui.semantics.SemanticsActions
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h720dp-320dpi")
 class ReadingPlateExportTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val plateFixture = TestRule { base, description ->
+        compose = if (description.methodName == "emptyAnonymousPreviewDoesNotNeedAnyBookAuthorization") {
+            // The real PNG encoder finishes on Dispatchers.IO. Queue its Compose
+            // continuation on the test scheduler rather than permitting an inline
+            // recomposition during the dialog's Android measure/layout pass.
+            createAndroidComposeRule<ComponentActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComponentActivity>()
+        }
+        compose.apply(base, description)
+    }
     private val context get() = compose.activity
     private val books = listOf(
         Book(1, "公开书", filePath = "open", category = "公开"),
@@ -208,9 +225,28 @@ class ReadingPlateExportTest {
         }
         assertTrue(allowed)
         assertTrue(png.name.startsWith("Ciallo-plate-") && png.extension == "png")
-        if (File.separatorChar == '/') return ReadingPlateLease.imageUri(app, png)
+        if (File.separatorChar == '/') {
+            // Robolectric gives each test a new cache directory; AndroidX caches the
+            // canonical root by authority. Attach the actual provider to this sandbox.
+            androidx.core.content.FileProvider().attachInfo(app, provider)
+            return ReadingPlateLease.imageUri(app, png)
+        }
         return Uri.Builder().scheme("content").authority(authority).appendPath("share_temp")
             .appendPath(png.name).build()
+    }
+
+    @Test fun providerStrategyUsesThisSandboxCacheRoot() {
+        val app = context.applicationContext
+        val png = File(app.cacheDir, "share_temp/Ciallo-plate-probe.png").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        try {
+            val uri = platformUri(app, png)
+            assertEquals(listOf("share_temp", png.name), uri.pathSegments)
+        } finally {
+            png.delete()
+        }
     }
 
     @Test fun selectPreviewAndRevokeWithoutLaunchingAnyExternalActivity() {

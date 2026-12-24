@@ -1,5 +1,7 @@
 package com.example.ui.comic
 
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.isDialog
@@ -8,19 +10,24 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -34,8 +41,19 @@ import java.io.File
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-night")
 class ComicReaderScreenshotTest {
 
+    private lateinit var composeRule: AndroidComposeTestRule<ActivityScenarioRule<ComicReaderTestActivity>, ComicReaderTestActivity>
+
+    @OptIn(ExperimentalTestApi::class)
     @get:Rule
-    val composeRule = createAndroidComposeRule<ComicReaderTestActivity>()
+    val readerFixture = TestRule { base, description ->
+        composeRule = if (description.methodName == "tabletLandscapeHasRailAndStableSettings") {
+            // Queue tablet frames instead of applying them inline from a reader IO worker.
+            createAndroidComposeRule<ComicReaderTestActivity>(effectContext = StandardTestDispatcher())
+        } else {
+            createAndroidComposeRule<ComicReaderTestActivity>()
+        }
+        composeRule.apply(base, description)
+    }
 
     private fun syntheticPage(context: Context, index: Int, width: Int = 720, height: Int = 1020): File {
         val dir = File(context.cacheDir, "comic_shots").apply { mkdirs() }
@@ -86,6 +104,17 @@ class ComicReaderScreenshotTest {
     private fun pages(context: Context, n: Int): List<ComicPageRef> =
         (0 until n).map { ComicPageRef.Local("shot$it", syntheticPage(context, it).absolutePath) }
 
+    private fun awaitReaderControl(description: String) {
+        // Reader settings load on Dispatchers.IO; Compose idle can precede the first reader frame.
+        try {
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().size == 1
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("Comic reader did not mount exactly one '$description' control within 5 seconds", timeout)
+        }
+    }
+
     @Test
     fun `reader default with controls visible`() {
         val context = composeRule.activity
@@ -100,7 +129,7 @@ class ComicReaderScreenshotTest {
                 onExit = {},
             )
         }
-        composeRule.waitForIdle()
+        awaitReaderControl("目录")
         composeRule.onRoot().captureRoboImage("reader_default_controls.png")
     }
 
@@ -118,7 +147,7 @@ class ComicReaderScreenshotTest {
                 onExit = {},
             )
         }
-        composeRule.waitForIdle()
+        awaitReaderControl("阅读设置")
         // 顶部「阅读设置」按钮呼出设置面板
         composeRule.onNodeWithContentDescription("阅读设置").performClick()
         composeRule.waitForIdle()
@@ -136,7 +165,7 @@ class ComicReaderScreenshotTest {
             }
             }
         }
-        composeRule.waitForIdle()
+        awaitReaderControl("阅读设置")
         composeRule.onNodeWithContentDescription("阅读设置").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("关闭阅读设置").assertExists().assertIsDisplayed()
@@ -192,6 +221,7 @@ class ComicReaderScreenshotTest {
                     bookKey = "dock_fixture", initialPage = 0, onExit = {})
             }
         }
+        awaitReaderControl("目录")
         composeRule.onNodeWithContentDescription("目录").assertExists()
         composeRule.onNodeWithContentDescription("阅读模式 · 阅读方向").performClick()
         composeRule.onNodeWithText("双页").performClick()

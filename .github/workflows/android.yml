@@ -30,9 +30,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  prepare:
+    name: Prepare Android CI dependencies
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
+      - name: Cache test dependencies
+        id: test-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cache/ciallo/robolectric-sdk
+          key: android-ci-deps-v3-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            android-ci-deps-v3-${{ runner.os }}-
+            android-ci-deps-v2-${{ runner.os }}-
+      - name: Resolve test dependencies (retry transient repository errors)
+        shell: bash
+        env:
+          DEPENDENCY_CACHE_HIT: ${{ steps.test-deps.outputs.cache-hit }}
+        run: |
+          tasks=(:app:prepareCiTestDependencies)
+          # On a cache miss, compile (but do not execute) tests once to fill KSP,
+          # annotation-processor and Kotlin compiler classpaths as well as runtime jars.
+          # Otherwise the shards still race to download those uncached dependencies.
+          if [[ "$DEPENDENCY_CACHE_HIT" != "true" ]]; then
+            tasks+=(:app:compileDebugUnitTestKotlin :app:compileDebugUnitTestJavaWithJavac)
+          fi
+          log="$RUNNER_TEMP/prepare-test-dependencies.log"
+          for delay in 30 90 0; do
+            if ./gradlew "${tasks[@]}" \
+              -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
+              --no-daemon --max-workers=2 --stacktrace 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [ "$delay" -eq 0 ] || ! grep -Eqi 'Received status code (429|5[0-9][0-9])|Read timed out|Connection reset|Connect timed out' "$log"; then
+              exit 1
+            fi
+            sleep "$delay"
+          done
+
+  build:
+    needs: prepare
+    name: Android CI (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, source, ui-comic, ui-components, ui-other]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -42,15 +100,59 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
 
       - name: Set up Android SDK
+        id: sdk
         uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-35 build-tools;36.1.0 ndk;29.0.14206865 cmake;3.22.1"
 
+      - name: Restore prepared test dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cache/ciallo/robolectric-sdk
+          key: android-ci-deps-v3-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          fail-on-cache-miss: true
+
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        shell: bash
+        run: |
+          # Capture active test-worker stacks if a test stalls. Do not mask the test exit status.
+          python3 - <<'PY' &
+          import subprocess
+          import time
+
+          time.sleep(3300)
+          workers = subprocess.run(["jcmd", "-l"], capture_output=True, text=True, timeout=20)
+          for process in workers.stdout.splitlines():
+              pid = process.split(maxsplit=1)[0] if process else ""
+              if pid.isdecimal() and "GradleWorkerMain" in process:
+                  try:
+                      subprocess.run(["jcmd", pid, "Thread.print"], check=False, timeout=20)
+                  except subprocess.TimeoutExpired:
+                      print(f"Thread dump timed out for worker {pid}", flush=True)
+          PY
+          watchdog=$!
+          trap 'kill "$watchdog" 2>/dev/null || true' EXIT
+          timeout --kill-after=30s 70m ./gradlew :app:testDebugUnitTest \
+            -PciUnitTestDiagnostics=true -PciUnitTestShard="${{ matrix.shard }}" \
+            -PciRobolectricSdkDirectory="$HOME/.cache/ciallo/robolectric-sdk" \
+            --no-daemon --max-workers=2 --stacktrace
+
+      - name: Report native test crash signature
+        if: ${{ failure() && !cancelled() }}
+        shell: bash
+        run: |
+          # Expose only the native failure signature, not a full environment dump.
+          find . -type f -name 'hs_err_pid*.log' -print0 | while IFS= read -r -d '' log; do
+            echo "JVM crash: $(basename "$log")"
+            grep -m 1 -E '^#  (SIG|EXCEPTION_)' "$log" || true
+            grep -A 2 -m 1 '^# Problematic frame:' "$log" || true
+          done
 
       - name: Build debug APK
+        # Reports build status independently; a failed test step still makes the job fail.
+        if: ${{ !cancelled() && matrix.shard == 'core' && steps.sdk.outcome == 'success' }}
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace

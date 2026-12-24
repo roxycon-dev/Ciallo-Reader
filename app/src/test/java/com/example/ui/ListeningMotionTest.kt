@@ -2,10 +2,13 @@ package com.example.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.compose.ui.unit.dp
 import com.example.data.*
 import com.example.ui.components.LocalRenderQuality
@@ -15,10 +18,13 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.wenku.ListeningRotor
 import com.example.ui.wenku.WenkuCoverSnapshots
 import com.example.ui.wenku.linkedListeningArtwork
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -78,7 +84,20 @@ class ListeningRotorTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "zh-rCN-w320dp-h640dp-320dpi")
 class ListeningMotionTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private lateinit var compose: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>
+    private val frameDispatcher = StandardTestDispatcher()
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val listeningFixture = TestRule { base, description ->
+        // The privacy test below must distinguish pending snapshot/recomposer work
+        // at the current virtual timestamp from the first actual exit frame.
+        compose = if (description.methodName == "stopDisposesMetadataBeforeTheFirstExitFrameAndRelockDoesNotWaitForExit") {
+            createAndroidComposeRule<ComponentActivity>(effectContext = frameDispatcher)
+        } else {
+            createAndroidComposeRule<ComponentActivity>()
+        }
+        compose.apply(base, description)
+    }
     private val target = ListeningTarget("local:2", "敏感标题", "", null)
     private val state = ListeningState(ListeningChapter(target.key, "1", target.title,
         "章节摘要", spokenParagraphs("甲\n乙")))
@@ -96,6 +115,7 @@ class ListeningMotionTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun stopDisposesMetadataBeforeTheFirstExitFrameAndRelockDoesNotWaitForExit() {
         var visible by mutableStateOf(true)
         var ended by mutableStateOf(false)
@@ -119,15 +139,24 @@ class ListeningMotionTest {
         }
         compose.onNodeWithText(target.title, useUnmergedTree = true).assertExists()
         compose.mainClock.autoAdvance = false
-        fun hide(end: Boolean) {
+        fun publishVisibility(show: Boolean, end: Boolean) {
+            val before = compose.mainClock.currentTime
             compose.runOnIdle {
-                assertTrue(mounted)
-                ended = end
-                visible = false
-                // With the test clock frozen, publish the write *before* frame 1.
-                // Otherwise that frame only flushes the mutable snapshot.
-                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                if (!show) assertTrue(mounted)
+                // Apply the two states atomically, rather than racing the global
+                // snapshot notifier. Run the pending recomposer invalidation on
+                // the UI thread at the current timestamp, before frame one.
+                Snapshot.withMutableSnapshot {
+                    ended = end
+                    visible = show
+                }
+                frameDispatcher.scheduler.runCurrent()
             }
+            // A pending scheduler task cannot consume an extra animation frame.
+            assertEquals("Publishing visibility must not advance the frame clock", before, compose.mainClock.currentTime)
+        }
+        fun hide(end: Boolean) {
+            publishVisibility(false, end)
             compose.mainClock.advanceTimeByFrame()
             compose.runOnIdle {
                 assertFalse("Visibility update must be applied in frame one", appliedVisible)
@@ -139,7 +168,7 @@ class ListeningMotionTest {
             compose.onNodeWithText("章节摘要", useUnmergedTree = true).assertDoesNotExist()
         }
         hide(true)
-        compose.runOnIdle { visible = true; ended = false }
+        publishVisibility(true, false)
         compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithTag("listening_mini_open").assertExists()
         hide(false)

@@ -26,6 +26,7 @@ class KeywordRepositoryTest {
         val cache = KeywordCache(File(context.filesDir, "keyword_lookup_v2"))
         cache.write(input, emptyList(), 60_000, listOf(
             KeywordProviderState("wikidata", "failed", System.currentTimeMillis() + 60_000, "网络连接超时"),
+            KeywordProviderState("anilist", "failed", System.currentTimeMillis() + 60_000, "HTTP 503"),
             KeywordProviderState("bangumi:characters", "failed", System.currentTimeMillis() + 60_000, "HTTP 403")))
         assertEquals("HTTP 403", cache.read(input)!!.states.last().detail)
         val updates = KeywordRepository(context, provider(), titleLookup = { _, _ -> emptyList() })
@@ -33,6 +34,7 @@ class KeywordRepositoryTest {
         assertTrue(updates.flatMap { it.added }.contains(native))
         assertEquals("已在线补充并缓存", updates.last().status)
         assertTrue(updates.last().providers.none { it.outcome == "failed" })
+        assertTrue(cache.read(input)!!.states.none { it.outcome == "failed" })
     }
 
     private val context: Context = ApplicationProvider.getApplicationContext()

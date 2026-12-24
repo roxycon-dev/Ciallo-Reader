@@ -17,6 +17,8 @@ import com.example.ui.reader.ReaderTextSelection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextMeasurer
@@ -35,9 +37,11 @@ import com.example.ui.reader.ReaderTextCoordinates
 import com.example.ui.reader.buildContinuousChapter
 import com.example.ui.reader.readerParagraphStyle
 import com.example.ui.reader.readerParagraphText
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -123,7 +127,19 @@ class ReaderProjectionTest {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-mdpi", application = Application::class)
 class ReaderParagraphLayoutTest {
-    @get:Rule val compose = createComposeRule()
+    private lateinit var compose: ComposeContentTestRule
+
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val readerFixture = TestRule { base, description ->
+        compose = if (description.methodName == "visibleSecondPageKeepsTheFullParagraphLayoutAndSelectsOnlyItsVisibleWord") {
+            // Pagination completes on Dispatchers.Default and inserts the page's real view.
+            // Queue Compose frames on the test clock rather than applying them inline on that worker.
+            createComposeRule(effectContext = StandardTestDispatcher())
+        } else {
+            createComposeRule()
+        }
+        compose.apply(base, description)
+    }
 
     private val style = TextStyle(color = Color.Black, fontSize = 18.sp, lineHeight = 31.sp,
         textAlign = TextAlign.Justify, lineBreak = LineBreak.Paragraph,

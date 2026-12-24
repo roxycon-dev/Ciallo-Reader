@@ -1314,7 +1314,13 @@ internal class ComicHarismController(private val loader: ComicPageLoader? = null
                     alpha = (0.20f * 255).toInt()   // 20%：透过纸张隐约可见
                     isDither = true
                 }
-                canvas.drawBitmap(small, null, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), paint)
+                // Preserve the original two-stage resampling/quantization exactly.
+                val soft = Bitmap.createScaledBitmap(small, bw, bh, true)
+                try {
+                    canvas.drawBitmap(soft, 0f, 0f, paint)
+                } finally {
+                    if (soft !== small && soft !== front) soft.recycle()
+                }
             } finally {
                 // Software Canvas consumes these pixels synchronously. They are
                 // private intermediates, never loader/source or published textures.
