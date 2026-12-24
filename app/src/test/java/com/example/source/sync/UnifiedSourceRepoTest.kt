@@ -65,6 +65,22 @@ class UnifiedSourceRepoTest {
     """.trimIndent().toByteArray(Charsets.UTF_8)
 
     @Test
+    fun optionalDisplayVersionDoesNotChangeNumericIdentityOrLegacyParsing() {
+        fun decode(field: String) = UnifiedSourceRepoCodec.decode(
+            manifestJson(21, "").decodeToString().replace(
+                "\"revision\": 21", "\"revision\": 21" + field,
+            ).toByteArray(),
+        )
+        val legacy = decode("")
+        assertEquals(21, legacy.revision)
+        assertNull(legacy.displayVersion)
+        assertEquals("2026.12.24.01", decode(", \"displayVersion\": \"2026.12.24.01\"").displayVersion)
+        assertEquals(21, decode(", \"displayVersion\": \"2026.12.24.01\"").revision)
+        assertNull(decode(", \"displayVersion\": \"2026.02.29.01\"").displayVersion)
+        assertNull(decode(", \"displayVersion\": 2026").displayVersion)
+    }
+
+    @Test
     fun codecValidatesManifestAndRejectsPathTraversalOrBadEngine() {
         val script = "class DemoNovel extends NovelSource { key = 'demo'; }\n"
         val validBytes = manifestJson(

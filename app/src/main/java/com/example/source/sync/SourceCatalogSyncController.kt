@@ -16,6 +16,7 @@ internal data class SourceCatalogStatus(
     val managedSourceCount: Int,
     val appliedRuleCount: Int = 0,
     val repositorySourceCount: Int = 0,
+    val displayVersion: String? = null,
 )
 internal data class SourceCatalogRefresh(val installed: SourceCatalogStatus, val changed: Boolean)
 
@@ -83,6 +84,7 @@ internal class SourceCatalogSyncController(
                     managedSourceCount = cached.managedSourceCount,
                     appliedRuleCount = cached.appliedRuleCount,
                     repositorySourceCount = cached.repositorySourceCount,
+                    displayVersion = cached.displayVersion,
                 )
             }
         }
@@ -167,6 +169,7 @@ internal class SourceCatalogSyncController(
                         managedSourceCount = result.installed.managedSourceCount,
                         appliedRuleCount = result.installed.appliedRuleCount,
                         repositorySourceCount = result.installed.repositorySourceCount,
+                        displayVersion = result.installed.displayVersion,
                     )
                 } catch (cancellation: CancellationException) {
                     _state.value = previous

@@ -9,6 +9,9 @@ data class SourceCatalogSyncUiState(
     val failure: SourceCatalogSyncFailure? = null,
     val appliedRuleCount: Int? = null,
     val repositorySourceCount: Int? = null,
+    val displayVersion: String? = null,
+    val runtimeRevision: Int? = null,
+    val runtimeDisplayVersion: String? = null,
 )
 
 enum class SourceCatalogSyncPhase { Idle, Checking, UpToDate, Updated, Failed }

@@ -64,6 +64,26 @@ class SourceCatalogSyncBehaviorTest {
             launchDelayMillis = 800, autoWindowMillis = 15_000, failedAutoWindowMillis = 1_000
         )
 
+    @Test fun displayVersionTracksInstalledRevisionAndSurvivesFailedRefresh() = runTest {
+        val ops = Backend(
+            cache = SourceCatalogStatus(21, 4, displayVersion = "2026.12.24.01"),
+            next = SourceCatalogRefresh(SourceCatalogStatus(22, 5, displayVersion = "2026.12.24.02"), true),
+        )
+        val ctrl = build(ops)
+        ctrl.restoreCached()
+        assertEquals("2026.12.24.01", ctrl.state.value.displayVersion)
+        ctrl.syncNow()
+        runCurrent()
+        assertEquals(22, ctrl.state.value.revision)
+        assertEquals("2026.12.24.02", ctrl.state.value.displayVersion)
+        ops.failure = SourceCatalogSyncException(SourceCatalogSyncFailure.Offline)
+        ctrl.syncNow()
+        runCurrent()
+        assertEquals(SourceCatalogSyncPhase.Failed, ctrl.state.value.phase)
+        assertEquals(22, ctrl.state.value.revision)
+        assertEquals("2026.12.24.02", ctrl.state.value.displayVersion)
+    }
+
     @Test fun defaultStartupRestoresCacheBeforeDelayedNetworkAndCoalescesWithinWindow() = runTest {
         val ops = Backend(beforeFirstResult()) // local snapshot must not depend on network
         ops.beforeCommit = CompletableDeferred()

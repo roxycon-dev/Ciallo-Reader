@@ -94,6 +94,7 @@ internal class UnifiedSourceRepoBackend(
             managedSourceCount = snapshot.activeSources.size,
             appliedRuleCount = snapshot.pausedIds.size + snapshot.removedIds.size,
             repositorySourceCount = snapshot.totalEntries,
+            displayVersion = snapshot.displayVersion,
         )
     }
 }

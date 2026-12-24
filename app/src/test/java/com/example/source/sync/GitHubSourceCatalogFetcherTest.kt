@@ -90,6 +90,35 @@ class GitHubSourceCatalogFetcherTest {
         assertEquals(1, oversized.calls.size)
     }
 
+    @Test fun runtimeVersionUsesOnlySuccessfulFixedMirrorAndIsBounded() {
+        val urls = GitHubSourceCatalogFetcher.RUNTIME_CATALOG_MIRROR_URLS.take(2)
+        val metadata = urls[1].removeSuffix("catalog.json") + "version.json"
+        val factory = StubCallFactory { request ->
+            when (request.url.toString()) {
+                urls[0] -> response(request, 404)
+                urls[1] -> response(request, 200, "{}".toResponseBody())
+                metadata -> response(request, 200, "{}".toResponseBody())
+                else -> error("unexpected channel")
+            }
+        }
+        val fetcher = GitHubSourceCatalogFetcher(factory, urls)
+        assertEquals(SourceCatalogRejectReason.NETWORK, failed { fetcher.fetchRuntimeVersion() }.reason)
+        assertArrayEquals("{}".toByteArray(), fetcher.fetch())
+        assertArrayEquals("{}".toByteArray(), fetcher.fetchRuntimeVersion())
+        assertEquals(urls + metadata, factory.calls.map { it.url.toString() })
+        assertNull(factory.calls.last().header("Cookie"))
+        assertNull(factory.calls.last().header("Authorization"))
+
+        val oversize = StubCallFactory { request ->
+            val bytes = if (request.url.toString() == urls[0]) ByteArray(1)
+                else ByteArray(SourceDisplayVersion.MAX_SIDECAR_BYTES + 1)
+            response(request, 200, bytes.toResponseBody())
+        }
+        val other = GitHubSourceCatalogFetcher(oversize, urls)
+        other.fetch()
+        assertEquals(SourceCatalogRejectReason.TOO_LARGE, failed { other.fetchRuntimeVersion() }.reason)
+    }
+
     private fun response(request: Request, code: Int, body: ResponseBody = ByteArray(0).toResponseBody()) =
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture").body(body).build()
 
