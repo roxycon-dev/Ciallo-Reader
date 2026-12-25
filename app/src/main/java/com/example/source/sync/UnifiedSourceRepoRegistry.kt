@@ -76,6 +76,7 @@ internal object UnifiedSourceMaterializer {
         }
         return UnifiedRepoSnapshot(
             revision = verified.manifest.revision,
+            version = verified.manifest.version,
             activeSources = activeSources,
             pausedIds = pausedIds,
             removedIds = removedIds,

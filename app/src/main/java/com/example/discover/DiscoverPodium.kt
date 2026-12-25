@@ -89,8 +89,8 @@ internal fun DiscoverRankingPodium(
     val light = rememberPodiumLight(effects)
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().testTag("discover_podium").clip(PaperCrystal.Floating)
-            .background(colors.surface.copy(alpha = .87f)).crystalRim(PaperCrystal.Floating),
+        Modifier.fillMaxWidth().testTag("discover_podium")
+            .background(colors.surface.copy(alpha = .87f), PaperCrystal.Floating).crystalRim(PaperCrystal.Floating),
         contentAlignment = Alignment.TopCenter,
     ) {
         Row(

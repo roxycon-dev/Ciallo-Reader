@@ -117,9 +117,10 @@ fun <T : Any> Modifier.wenkuPlaneSwipe(
                     if (change.id != down.id || change.isConsumed || selected != drag.items[index]) break
                     val delta = change.position - down.position
                     if (!horizontal) {
-                        if (!change.pressed || abs(delta.y) > viewConfiguration.touchSlop &&
-                            abs(delta.y) >= abs(delta.x)) break
-                        if (abs(delta.x) <= viewConfiguration.touchSlop) continue
+                        if (!change.pressed || (abs(delta.y) > viewConfiguration.touchSlop * 0.6f &&
+                            abs(delta.y) >= abs(delta.x))) break
+                        if (abs(delta.x) <= viewConfiguration.touchSlop * 1.25f ||
+                            abs(delta.x) <= abs(delta.y) * 1.4f) continue
                         horizontal = true
                     }
                     change.consume()

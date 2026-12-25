@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -463,7 +464,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 val option = tab.choices.firstOrNull { it.range == range } ?: tab.choices.firstOrNull()
                 if (option != null) chooseComic(tab, option)
             }
-        } else if (nativeFeed == null && nativeCategory == null && (dimension !in availableDimensions || range !in availableRanges)) {
+        } else if (nativeFeed == null && nativeCategory == null && currentCatalogs.isNotEmpty() && (dimension !in availableDimensions || range !in availableRanges)) {
             if (availableRanges.isNotEmpty()) range = availableRanges.first() else nativeFeed = "native"
         }
     }
@@ -480,12 +481,18 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
         if (comicMenu != null) {
             val tab = comicMenu.tabs.getOrNull(index) ?: return
             if (index == comicMenu.index && comicMenu.choiceIndex >= 0) return
-            val option = tab.choices.firstOrNull() ?: return
+            val option = tab.choices.firstOrNull()
             light()
-            chooseComic(tab, option)
+            if (option != null) {
+                chooseComic(tab, option)
+            } else {
+                nativeCategory = null
+                nativeFeed = "native"
+                statusFilter = SerialStatus.ALL
+            }
         } else if (index == 0) {
             light()
-            nativeFeed = if (sourceId == "aggregate") "native" else store.string("native_feed_$sourceId", "native")
+            nativeFeed = if (sourceId == "aggregate") "native" else store.string("native_feed_$sourceId", "native").ifBlank { "native" }
             nativeCategory = null
         } else availableDimensions.getOrNull(index - 1)?.let { switch(it) }
     }
@@ -601,9 +608,24 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     split || (windowWidth >= 600 && !compactHeight) -> GridCells.Adaptive(156.dp)
                     else -> GridCells.Fixed(2)
                 }
+            val pullRefreshState = rememberPullToRefreshState()
+            var manualRefreshing by remember(viewportKey) { mutableStateOf(false) }
+            LaunchedEffect(manualRefreshing, pixivDisplayLoading) {
+                if (!manualRefreshing) return@LaunchedEffect
+                if (!pixivDisplayLoading) {
+                    delay(260)
+                    if (!pixivDisplayLoading) manualRefreshing = false
+                }
+            }
             PullToRefreshBox(
-                isRefreshing = pixivDisplayLoading && (if (pixivOnly) pixivBooks.isNotEmpty() else state.entries.isNotEmpty()),
-                onRefresh = { light(); refreshVisibleFeed() }, modifier = Modifier.fillMaxSize(),
+                state = pullRefreshState,
+                isRefreshing = manualRefreshing || (pixivDisplayLoading && (if (pixivOnly) pixivBooks.isNotEmpty() else state.entries.isNotEmpty())),
+                onRefresh = {
+                    light()
+                    manualRefreshing = true
+                    refreshVisibleFeed()
+                },
+                modifier = Modifier.fillMaxSize(),
             ) {
                 if (pixivOnly) {
                     val uriHandler = LocalUriHandler.current

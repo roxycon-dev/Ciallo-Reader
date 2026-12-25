@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 1.10.1 · 2026-12-25（322）
+
+- **修复 E-Hentai 书源不可用**：`v6/sources/js_ehentai`（1.2.1）补齐匿名/未收藏画廊详情空安全、页码 `/s/` 链接提取与直接取图逻辑，移除非 Cloudflare 域名 `s.exhentai.org` 的错误直连替换（`direct-routes.json` rev 4）。
+- **修复发现页单书源封面缺失**：`JsComicSource.discover()` 返回前批量预解析 `onThumbnailLoad` 与 `Referer` 请求头并缓存；缓存页恢复同步预解析封面、`Cover` 立即读取预解析请求并将元数据补全稍后启动，避免单线程 QuickJS 互斥锁阻塞导致封面 5s 超时丢失请求头。
+- **修复发现页左侧按钮偶发点不了与下拉刷新失效**：收紧横向滑切手势（`wenkuPlaneSwipe`）水平占比阈值，防止吞掉左侧标签点击与斜向下拉刷新；修复单书源空栏目/分类回退与 rail 越界状态；`PullToRefreshBox` 增加显式状态与空列表刷新支持，`DiscoverViewModel.refresh()` 允许打断卡住的旧请求并缩短防抖间隔。
+- **修复后台或熄屏无法继续下载与更新**：新增 `BackgroundTransferService`（`dataSync` 前台服务 + `PARTIAL_WAKE_LOCK` + `WifiLock`），统一托管书籍下载、漫画批量章节下载与应用内 APK 更新；Android 12+ 后台队列切换不再因 `ForegroundServiceStartNotAllowedException` 中断；系统抢占取消不再将下载永久置为暂停，漫画章节网络抖动自动重试。
+- **书源仓库版本号改用 `日期.序号` 格式**：接入 `Ciallo-Reader-Sources` `v6/manifest.json` 的 `displayVersion`（`YYYY.MM.DD.NN`，如 `2026.12.25.01`，保留整型 `revision` 向后兼容），在「官方书源仓库」卡片展示日期序号版本。
+
 ## 1.10.0 · 2026-12-24（321）
 
 - **修复翻页跳闪与单帧错帧（#21、#22）**：小说正反翻页时不再闪出上一页或相邻页；仿真、覆盖、平移、渐变四种模式及连点、拖动打断均已处理，新增逐帧回归测试。

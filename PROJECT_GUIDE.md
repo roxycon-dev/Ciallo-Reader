@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-24 · 1.9.15 / 320（工作区 UI 精雕 + Kazumi WebDAV 多设备同步与云端备份）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章。
+> **校准基准** 2026-12-25 · 1.10.1 / 322（E-Hentai 修复、发现页单源封面/左侧按钮/下拉刷新修复、后台与熄屏下载更新保活、书源仓库 `日期.序号` 版本号）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -245,6 +245,7 @@ python tools/check_project_guide.py --check-lines
 | `DownloadManager.kt`（326 行） | 下载门面 | sourceId+bookId 复合任务身份，兼容历史 ID；摘要文件名；恢复先检查唯一 Work 存活，管理操作串行，暂停/取消等待 Worker 文件锁；入队等待 Work 注册。 |
 | `DownloadWorker.kt`（556 行） | 实际下载 Worker | 见下方**下载算法** |
 | `DownloadFileValidator.kt`（267 行） | 完成后真实格式校验 | 见下方**校验算法** |
+| `BackgroundTransferService.kt`（247 行） | 后台/熄屏下载与更新保活服务 | `dataSync` 前台服务 + `PARTIAL_WAKE_LOCK` + `WifiLock`，共享托管书籍下载、漫画队列与应用内 APK 更新，避免 Android 12+ 后台切换章节触发 `ForegroundServiceStartNotAllowedException` |
 | `XbookcnEpub.kt`（26 行） | 书阁整本 EPUB 生成 | 由 `ChapterEpub` 限流并发抓取并按目录写入，失败后保留有效断点 |
 
 **下载算法（DownloadWorker）**：
@@ -6411,3 +6412,16 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - `:app:assembleDebug` 一次编译打包成功（Kotlin 零错误）。
 - 定向 UI 单元测试（覆盖 6 轮改动）：`SettingsServicesW6UiTest`、`WebDavSyncUiTest`、`TabletSettingsWorkspaceTest`、`ThemeMotionPolishTest`、`ReadingCalendarMotionTest`、`TrendPeriodEntryTest`、`PaperCrystalTest`、`ReaderHoldTest`、`ReaderAnnotationsTest`、`ComicGlassPolishTest`、`ComicTextSelectionTest`、`GodMomentSheetComposeTest`（9/9）、`GodUiShotTest`、`PrivacyPinOverlayTest`、`PixivUiSmokeTest`、`CategoryManagementUiTest`、`DiscoverW6SurfaceTest`、`Transfer*` 以及 `ComicFeatureInteractionTest` 全部设置面板/裁边/预设/恢复用例全部通过；`LibraryCardsW6EntryTest:81`、`ComicPresetLayoutTest:43` 属第 130 章已登记的工作区既有文案差异，`ComicReaderScreenshotTest` 属 `ComicReaderCore` 既有 `Dispatchers.IO` 异步初始化竞态（未改动 `ComicReaderCore.kt`）。
 - `tools/ui-gate.ps1`：`fontLiteral` `378 -> 374`、`spLiteral` `559 -> 555`、`radiusLiteral` 维持 `6`、`descNull` 维持 `61`。
+
+## 133. 1.10.1 稳定性修复与书源仓库日期版本号（2026-12-25）
+
+### 已落地
+- **E-Hentai 书源修复**：`sources/v6/sources/js_ehentai` 升级至 `1.2.1`，将原 `JsSourceRepo` 内置补丁合入远端 `script.js`（`loadInfo` 匿名/未收藏空安全、`loadThumbnails` 携带 `nw=session` 与 `Referer`、`loadEp` 返回逐页 `/s/` HTTPS 地址、`onImageLoad` 直接解析 `img#img`、标签作者提取与 `trimStart` 判首字符）；从 `DirectRouteRegistry.BUILT_IN` 与 `sources/v6/direct-routes.json`（rev 4）移除非 Cloudflare 域名 `s.exhentai.org`。
+- **发现页单书源封面修复**：`JsComicSource.discover()` 返回前批量调用 `preResolveSearchCovers` 并缓存 `hasThumbnailHook`/`cachedBaseUrl`；`DiscoverViewModel` 恢复磁盘缓存页时同步预解析封面并给 `enrich()` 增加 350ms 让路延迟；`DiscoverCards.kt` 的 `Cover` 同步读取 `peekCoverRequest`、以 `(cacheKey, source)` 重置失败态并将超时放宽至 15s，彻底消除 QuickJS 单线程互斥锁阻塞导致的封面丢失。
+- **发现页左侧按钮点击与下拉刷新修复**：收紧 `WenkuPlaneDrag.kt` 横向滑切判定（`> 1.25×touchSlop` 且 `|dx| > 1.4×|dy|`），避免吞掉左侧按钮点击与斜向下拉刷新；修复 `DiscoverScreen.kt` `selectDimension` 空 `choices` 回退、`DiscoverMotionRail.kt` 越界下标与最新回调捕获，以及 `DiscoverPodium`/`DiscoverPanels` 可点击父级 `.clip(PaperCrystal.*)`；`PullToRefreshBox` 增加 `rememberPullToRefreshState()` 与 `manualRefreshing` 状态，`DiscoverViewModel.refresh()` 取消挂起旧任务并将防抖收敛到 600ms。
+- **后台/熄屏下载与更新保活**：新增 `BackgroundTransferService.kt`（`AndroidManifest.xml` 注册 `dataSync` 前台服务 + `PARTIAL_WAKE_LOCK` + `WifiLock`），接入 `AppUpdateManager`、`DownloadManager`/`DownloadWorker` 与 `ComicDownloadManager`/`ComicDownloadWorker`；`DownloadWorker`/`ComicDownloadWorker` 在保活服务活跃时容忍子 Worker `ForegroundServiceStartNotAllowedException`，系统抢占取消（`stopReason != STOP_REASON_CANCELLED_BY_APP`）保持待续而非永久暂停，漫画章节增加瞬时 `IOException` 自动重试。
+- **书源仓库 `日期.序号` 版本号**：对接 `Ciallo-Reader-Sources` PR #2 的 `displayVersion`（`YYYY.MM.DD.NN`，如 `2026.12.25.01`，当前 rev 24）；Android 端 `UnifiedSourceRepoModels`/`Registry`/`Runtime`/`SourceCatalogSyncController`/`SourceCatalogSyncUiState`/`SourceCatalogSyncCard` 解析并展示 `目录版本 2026.12.25.01`（旧清单无 `displayVersion` 时兼容回退整型 `revision`）。
+- **版本号更新**：`app/build.gradle.kts` 升级至 `1.10.1`（`versionCode = 322`），同步更新 `CHANGELOG.md` 与 `README.md`。
+
+### 未做 / 边界
+- 尚未在真实大陆免 VPN 设备上实机验证 E-Hentai 全部画廊与熄屏长时下载（JVM/Robolectric 单元测试已覆盖核心状态机与编解码）。

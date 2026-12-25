@@ -129,4 +129,27 @@ class SourceCatalogSyncCardTest {
             assertEquals(false, checked)
         }
     }
+
+    @Test fun displaysDateSequenceVersionLabelWhenProvided() {
+        val state = SourceCatalogSyncUiState(
+            phase = SourceCatalogSyncPhase.UpToDate,
+            revision = 24,
+            versionLabel = "2026.12.25.01",
+            managedSourceCount = 40,
+        )
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(
+                    LocalReduceMotion provides true,
+                    LocalRenderQuality provides RenderQuality.MINIMAL,
+                ) {
+                    Surface {
+                        SourceCatalogSyncCard(state, {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("source_catalog_sync_metadata")
+            .assertTextContains("目录版本 2026.12.25.01", substring = true)
+    }
 }

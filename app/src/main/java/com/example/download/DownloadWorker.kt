@@ -41,6 +41,11 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         private val taskLocks = Array(32) { kotlinx.coroutines.sync.Mutex() }
         private const val CHANNEL = "book_downloads"
 
+        internal fun shouldKeepPendingOnCancel(stopReason: Int): Boolean =
+            Build.VERSION.SDK_INT >= 31 &&
+                stopReason != WorkInfo.STOP_REASON_NOT_STOPPED &&
+                stopReason != WorkInfo.STOP_REASON_CANCELLED_BY_APP
+
         internal fun foregroundStartRestricted(error: Throwable): Boolean =
             generateSequence(error) { it.cause }.take(8).any {
                 it.javaClass.simpleName.contains("ForegroundServiceStartNotAllowed") ||
@@ -144,13 +149,25 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         var total = task.totalBytes
         var coverJob: Deferred<com.example.library.DownloadedCover.Encoded?>? = null
         try {
+            BackgroundTransferService.acquire(
+                context = applicationContext,
+                key = "book:$taskId",
+                title = tr("正在下载书籍"),
+                text = task.title,
+            )
             val secrets=com.example.data.EncryptedSecretStore(applicationContext)
             val savedHeaders=secrets.read("download:$taskId")?.let { JSONObject(it) } ?: JSONObject()
             // Existing jobs may still contain the pre-upgrade header fields.
             inputData.getString("referer")?.takeIf { it.isNotBlank() }?.let { if(!savedHeaders.has("Referer")) savedHeaders.put("Referer",it) }
             inputData.getString("cookie")?.takeIf { it.isNotBlank() }?.let { if(!savedHeaders.has("Cookie")) savedHeaders.put("Cookie",it) }
             val requestHeaders=savedHeaders.keys().asSequence().associateWith { savedHeaders.getString(it) }
-            setForeground(getForegroundInfo())
+            try {
+                setForeground(getForegroundInfo())
+            } catch (fgError: Exception) {
+                if (!(foregroundStartRestricted(fgError) && BackgroundTransferService.isForegroundActive)) {
+                    throw fgError
+                }
+            }
             slots.withPermit {
                 currentCoroutineContext().ensureActive()
                 com.example.source.sync.UnifiedSourceRepoRuntime.get(context).restoreCached()
@@ -528,6 +545,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
             Result.failure()
         } finally {
             coverJob?.cancel()
+            BackgroundTransferService.release(applicationContext, "book:$taskId")
         }
     }
 
@@ -538,11 +556,10 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         if (latest != null && latest.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
             val bytes = if (isChapterPackedNovel(latest.sourceId, latest.downloadUrl))
                 maxOf(temp.length(), latest.downloadedBytes) else temp.length()
-            val waitingForNetwork = android.os.Build.VERSION.SDK_INT >= 31 &&
-                stopReason == WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY
-            dao.updateProgressAndStatus(taskId, if (waitingForNetwork) DownloadStatus.PENDING else DownloadStatus.PAUSED, bytes, total, null)
+            val keepPending = shouldKeepPendingOnCancel(stopReason)
+            dao.updateProgressAndStatus(taskId, if (keepPending) DownloadStatus.PENDING else DownloadStatus.PAUSED, bytes, total, null)
             DownloadProgressBroadcaster.updateState(taskId,
-                if (waitingForNetwork) DownloadState.Pending else DownloadState.Paused(bytes, total))
+                if (keepPending) DownloadState.Pending else DownloadState.Paused(bytes, total))
         }
     }
 

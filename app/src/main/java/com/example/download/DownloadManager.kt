@@ -206,6 +206,7 @@ class DownloadManager(private val context: Context) {
             taskMutex.withLock {
                 val bookId = resolveTaskId(requestedId)
                 workManager.cancelUniqueWork("download_$bookId").result.get()
+                BackgroundTransferService.release(context, "book:$bookId")
                 DownloadWorker.withTaskLock(bookId) {
                     val task = taskDao.getTaskById(bookId) ?: return@withTaskLock
                     if (task.status == DownloadStatus.COMPLETED) return@withTaskLock
@@ -271,6 +272,7 @@ class DownloadManager(private val context: Context) {
                 } else when (action) {
                     DownloadQueueAction.Pause -> {
                         workManager.cancelUniqueWork("download_$id").result.get()
+                        BackgroundTransferService.release(context, "book:$id")
                         DownloadWorker.withTaskLock(id) {
                             val stopped = taskDao.getTaskById(id) ?: return@withTaskLock false
                             // Cancellation of an active worker can already have recorded PAUSED.
@@ -313,6 +315,7 @@ class DownloadManager(private val context: Context) {
                 if (existing != null && existing.status != DownloadStatus.COMPLETED) {
                     workManager.cancelUniqueWork("download_$bookId").result.get()
                 }
+                BackgroundTransferService.release(context, "book:$bookId")
                 DownloadWorker.withTaskLock(bookId) {
                     NovelDownloadStore(context).discard(bookId)
                     DownloadProgressBroadcaster.removeState(bookId)
@@ -365,6 +368,12 @@ class DownloadManager(private val context: Context) {
             .build()
 
         Log.i(TAG, "Enqueuing WorkManager task download_$bookId")
+        BackgroundTransferService.acquire(
+            context = context,
+            key = "book:$bookId",
+            title = tr("正在下载书籍"),
+            text = title,
+        )
         workManager.enqueueUniqueWork(
             "download_$bookId",
             ExistingWorkPolicy.REPLACE,

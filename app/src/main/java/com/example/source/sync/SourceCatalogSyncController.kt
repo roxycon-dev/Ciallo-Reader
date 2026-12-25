@@ -16,6 +16,7 @@ internal data class SourceCatalogStatus(
     val managedSourceCount: Int,
     val appliedRuleCount: Int = 0,
     val repositorySourceCount: Int = 0,
+    val versionLabel: String? = null,
 )
 internal data class SourceCatalogRefresh(val installed: SourceCatalogStatus, val changed: Boolean)
 
@@ -80,6 +81,7 @@ internal class SourceCatalogSyncController(
             _state.update {
                 it.copy(
                     revision = cached.revision,
+                    versionLabel = cached.versionLabel,
                     managedSourceCount = cached.managedSourceCount,
                     appliedRuleCount = cached.appliedRuleCount,
                     repositorySourceCount = cached.repositorySourceCount,
@@ -163,6 +165,7 @@ internal class SourceCatalogSyncController(
                     _state.value = SourceCatalogSyncUiState(
                         phase = if (result.changed) SourceCatalogSyncPhase.Updated else SourceCatalogSyncPhase.UpToDate,
                         revision = result.installed.revision,
+                        versionLabel = result.installed.versionLabel,
                         lastCheckedAtMillis = checkedAt,
                         managedSourceCount = result.installed.managedSourceCount,
                         appliedRuleCount = result.installed.appliedRuleCount,

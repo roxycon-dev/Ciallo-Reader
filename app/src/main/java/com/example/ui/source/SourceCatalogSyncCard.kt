@@ -147,11 +147,14 @@ private fun SourceCatalogSyncSummary(
         }
         val language = AppLocale.language
         val metadata = remember(
-            language, state.revision, state.managedSourceCount, state.lastCheckedAtMillis,
+            language, state.revision, state.versionLabel, state.managedSourceCount, state.lastCheckedAtMillis,
         ) {
             val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.SIMPLIFIED_CHINESE
+            val versionText = state.versionLabel?.takeIf { it.isNotBlank() }?.let {
+                tr("目录版本 %1\$s").format(locale, it)
+            } ?: state.revision?.let { tr("目录版本 %1\$d").format(locale, it) }
             listOfNotNull(
-                state.revision?.let { tr("目录版本 %1\$d").format(locale, it) },
+                versionText,
                 state.managedSourceCount?.let { count ->
                     if (language == AppLanguage.ZH) "目录收录 $count 个书源"
                     else if (count == 1) "1 source" else "$count sources"

@@ -32,6 +32,8 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.10.1", "12-25", "修复 E-Hentai 书源、发现页单书源封面缺失、左侧按钮偶发点不了与下拉刷新失效，新增后台/熄屏下载与更新保活，书源仓库版本号改用日期.序号格式"),
+    ReleaseSummary("1.10.0", "12-24", "修复小说翻页跳闪（#21、#22），新增 WebDAV 云同步与云端完整备份、首次启动书源同步横幅，全书源改为远端仓库拉取，PaperCrystal 视觉统一"),
     ReleaseSummary("1.9.15", "12-23", "爱丽丝书屋线路支持资源仓库热更新，自动从 alicesw.net 发布页发现新地址，并新增节点管理与自定义线路"),
     ReleaseSummary("1.9.14.1", "12-20", "将 Pixiv 同款 Cloudflare QUIC/HTTP3 直连移植至 PicACG、E-Hentai、nhentai、漫小肆、comick、H-Comic、19漫画、MYCOMIC 与扑飞，修复 comick 短词与网页误判；全面重做 Pixiv UI、纸晶交互与弹簧动效"),
     ReleaseSummary("1.9.14", "12-20", "Pixiv 升级 PixEz 级瀑布流画廊、作品直达页、动图播放、独立画师主页、真实收藏/关注/评论/相关作品、原图保存到相册；通用直连路由层与 v6/direct-routes.json 热更新同步"),

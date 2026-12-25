@@ -4,6 +4,7 @@ package com.example.source.sync
 data class SourceCatalogSyncUiState(
     val phase: SourceCatalogSyncPhase = SourceCatalogSyncPhase.Idle,
     val revision: Int? = null,
+    val versionLabel: String? = null,
     val lastCheckedAtMillis: Long? = null,
     val managedSourceCount: Int? = null,
     val failure: SourceCatalogSyncFailure? = null,

@@ -91,6 +91,7 @@
         <service android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" tools:node="merge" />
         <service android:name="com.example.data.TtsPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name="com.example.download.BackgroundTransferService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name="com.example.transfer.TransferService" android:exported="false" android:foregroundServiceType="dataSync" />
         <receiver android:name="com.example.data.AppUpdateCleanupReceiver" android:exported="false">
             <intent-filter>

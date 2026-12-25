@@ -104,6 +104,14 @@ internal class AppUpdateManager(
         if (source == AppUpdateSource.MIRROR && mirrorDownloadUrl(release.tag, asset) == null) return
         mutableState.update { it.copy(stage = AppUpdateStage.DOWNLOADING, downloaded = 0, total = asset.size,
             visible = true, message = null, autoInstall = false, source = source) }
+        com.example.download.BackgroundTransferService.acquire(
+            context = context,
+            key = UPDATE_TRANSFER_KEY,
+            title = tr("正在下载应用更新"),
+            text = release.tag,
+            indeterminate = true,
+            forceNotify = true,
+        )
         transfer = scope.launch {
             var temporary: File? = null
             var committed = false
@@ -113,8 +121,28 @@ internal class AppUpdateManager(
                 downloader.download(asset, release.tag, file, source = source,
                     onProgress = { received, total ->
                         mutableState.update { it.copy(downloaded = received, total = total) }
+                        val percent = if (total != null && total > 0L) {
+                            ((received * 100L) / total).toInt().coerceIn(0, 100)
+                        } else -1
+                        com.example.download.BackgroundTransferService.acquire(
+                            context = context,
+                            key = UPDATE_TRANSFER_KEY,
+                            title = tr("正在下载应用更新"),
+                            text = if (percent >= 0) "${release.tag} · $percent%" else release.tag,
+                            progress = percent,
+                            max = if (percent >= 0) 100 else 0,
+                            indeterminate = percent < 0,
+                        )
                     })
                 mutableState.update { it.copy(stage = AppUpdateStage.VERIFYING) }
+                com.example.download.BackgroundTransferService.acquire(
+                    context = context,
+                    key = UPDATE_TRANSFER_KEY,
+                    title = tr("正在下载应用更新"),
+                    text = tr("正在校验安装包…"),
+                    indeterminate = true,
+                    forceNotify = true,
+                )
                 val pending = withContext(Dispatchers.IO) {
                     val code = verify(file, release)
                     PendingAppUpdate(release, code, updateFileSha256(file))
@@ -134,6 +162,7 @@ internal class AppUpdateManager(
                 } else mutableState.update { it.copy(stage = AppUpdateStage.FAILED,
                     message = e.message?.take(250) ?: "更新下载失败，请重试或使用浏览器下载", autoInstall = false) }
             } finally {
+                com.example.download.BackgroundTransferService.release(context, UPDATE_TRANSFER_KEY)
                 withContext(NonCancellable + Dispatchers.IO) { temporary?.delete() }
                 transfer = null
             }
@@ -161,6 +190,7 @@ internal class AppUpdateManager(
     }
 
     companion object {
+        private const val UPDATE_TRANSFER_KEY = "app_update"
         @Volatile private var instance: AppUpdateManager? = null
         fun get(context: Context): AppUpdateManager = instance ?: synchronized(this) {
             instance ?: AppUpdateManager(context.applicationContext).also { instance = it }

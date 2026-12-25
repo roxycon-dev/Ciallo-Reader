@@ -41,6 +41,7 @@ internal data class UnifiedDirectRoutesRef(
 internal data class UnifiedSourceRepoManifest(
     val schema: String,
     val revision: Int,
+    val version: String? = null,
     val minEngine: Int,
     val generatedAt: String?,
     val sources: List<UnifiedSourceEntry>,
@@ -49,6 +50,7 @@ internal data class UnifiedSourceRepoManifest(
 
 internal data class UnifiedRepoSnapshot(
     val revision: Int,
+    val version: String? = null,
     val activeSources: List<BookSource>,
     val pausedIds: Set<String>,
     val removedIds: Set<String>,
@@ -64,6 +66,7 @@ internal object UnifiedSourceRepoCodec {
     const val MAX_SCRIPT_BYTES = 512 * 1024
 
     private val SAFE_ID = Regex("""^[a-z0-9][a-z0-9_]{0,63}$""")
+    private val SAFE_DISPLAY_VERSION = Regex("""^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{2}$|^[0-9]{8}\.[0-9]{1,6}$""")
     private val SHA256_HEX = Regex("""^[0-9a-f]{64}$""")
     private val CLASS_DECL = Regex("""class\s+[A-Za-z_${'$'}][\w${'$'}]*\s+extends\s+(?:ComicSource|NovelSource)\b""")
 
@@ -164,9 +167,13 @@ internal object UnifiedSourceRepoCodec {
             }
             UnifiedDirectRoutesRef(path = path, revision = rev, sha256 = sha, size = size)
         }
+        val version = listOf(root.optString("displayVersion"), root.optString("version"))
+            .map { it.trim() }
+            .firstOrNull { SAFE_DISPLAY_VERSION.matches(it) }
         return UnifiedSourceRepoManifest(
             schema = schema,
             revision = revision,
+            version = version,
             minEngine = minEngine,
             generatedAt = root.optString("generatedAt").ifBlank { null },
             sources = entries,

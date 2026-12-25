@@ -92,12 +92,14 @@ internal fun <T : Any> rememberDiscoverRailPhase(
     val clock = remember(drag) { Animatable(selected.toFloat()) }
     val track = drag.track
     LaunchedEffect(selected, reduced, drag, track) {
+        val safeSelected = selected.coerceIn(0, (drag.items.lastIndex).coerceAtLeast(0))
         if (reduced || track != null) {
-            clock.snapTo(selected.toFloat())
+            clock.snapTo(safeSelected.toFloat())
             if (ownsRelease && track != null) {
-                if (reduced) drag.clear() else drag.settle(track, drag.items[selected])
+                if (reduced || safeSelected !in drag.items.indices) drag.clear()
+                else drag.settle(track, drag.items[safeSelected])
             }
-        } else clock.animateTo(selected.toFloat(), WenkuMotion.spring())
+        } else clock.animateTo(safeSelected.toFloat(), WenkuMotion.spring())
     }
     return remember(drag, clock) { derivedStateOf { drag.track?.slot ?: clock.value } }
 }
@@ -132,6 +134,7 @@ internal fun DiscoverMotionRail(
     onSelect: (Int) -> Unit,
 ) {
     if (labels.isEmpty()) return
+    val latestOnSelect = androidx.compose.runtime.rememberUpdatedState(onSelect)
     val colors = MaterialTheme.colorScheme
     val access = rememberWenkuAccessibility()
     val reduced = access.reduceMotion || access.highContrast
@@ -236,7 +239,7 @@ internal fun DiscoverMotionRail(
             Box(
                 Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
                     .onSizeChanged { widths[index].intValue = it.width }
-                    .discoverPressSelect(checked) { onSelect(index) },
+                    .discoverPressSelect(checked) { latestOnSelect.value(index) },
                 contentAlignment = Alignment.Center,
             ) {
                 val content = when (rail) {

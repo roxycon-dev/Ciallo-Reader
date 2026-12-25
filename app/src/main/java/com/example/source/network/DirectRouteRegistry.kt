@@ -376,7 +376,6 @@ internal object DirectRouteRegistry {
                     "e-hentai.org",
                     "exhentai.org",
                     "forums.e-hentai.org",
-                    "s.exhentai.org",
                 ),
             ),
             DirectRouteEntry(

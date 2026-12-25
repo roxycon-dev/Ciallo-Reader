@@ -58,10 +58,10 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(PaperCrystal.Control)
                             .background(
                                 if (hasError) MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                                PaperCrystal.Control,
                             )
                             .border(
                                 0.5.dp,

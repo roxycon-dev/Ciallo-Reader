@@ -219,11 +219,21 @@ class JsComicSource(
                     data.put("hasMore", data.optBoolean(rules["discoverMore"]))
                 }
                 val page = JsDiscoverAdapter.page(data, id, query)
-                SourceResult.Success(if (!result.optBoolean("_cialloProtectMedia")) page else page.copy(
+                val protectedPage = if (!result.optBoolean("_cialloProtectMedia")) page else page.copy(
                     entries = page.entries.map { entry ->
                         entry.copy(book = entry.book.copy(cover = coverUrl(entry.book.cover.orEmpty(), true)))
                     },
-                ))
+                )
+                val resolvedBooks = preResolveSearchCovers(protectedPage.entries.map { it.book })
+                val finalPage = if (resolvedBooks.size == protectedPage.entries.size) {
+                    protectedPage.copy(
+                        entries = protectedPage.entries.mapIndexed { index, entry ->
+                            val resolvedBook = resolvedBooks[index]
+                            if (resolvedBook.cover != entry.book.cover) entry.copy(book = resolvedBook) else entry
+                        },
+                    )
+                } else protectedPage
+                SourceResult.Success(finalPage)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SourceResult.Error(SourceException.Unknown("发现加载失败：${e.message}", e)) }
         }
@@ -362,12 +372,25 @@ class JsComicSource(
         return CoverRequest(finalUrl, mediaHeaders(finalUrl, merged))
     }
 
+    internal suspend fun preResolveCovers(books: List<SearchBook>): List<SearchBook> =
+        preResolveSearchCovers(books)
+
     private suspend fun preResolveSearchCovers(books: List<SearchBook>): List<SearchBook> {
         if (books.isEmpty()) return books
         val urls = books.mapNotNull { book ->
             book.cover?.takeIf { it.isNotBlank() && !ManagedBundleMedia.token(it) }
         }.distinct()
         if (urls.isEmpty()) return books
+        if (hasThumbnailHook == false) {
+            val base = cachedBaseUrl.orEmpty()
+            val fallbackReferer = if (base.startsWith("https://", true)) {
+                if (base.endsWith("/")) base else "$base/"
+            } else null
+            for (raw in urls) {
+                cacheCoverRequest(raw, parseCoverConfig(raw, null, fallbackReferer))
+            }
+            return books
+        }
         val resolvedByRaw = LinkedHashMap<String, CoverRequest>()
         runCatching {
             val urlsJson = JSONArray(urls).toString()
@@ -394,6 +417,8 @@ class JsComicSource(
                 val items = data?.optJSONObject("items")
                 val hasThumb = data?.optBoolean("hasThumb") == true
                 val baseUrl = data?.optString("baseUrl")?.trim().orEmpty()
+                hasThumbnailHook = hasThumb
+                if (baseUrl.isNotBlank()) cachedBaseUrl = baseUrl
                 val fallbackReferer = if (!hasThumb && baseUrl.startsWith("https://", true)) {
                     if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
                 } else null
@@ -417,6 +442,8 @@ class JsComicSource(
 
     private val imageConfigCache = JsChapterImageCache()
     @Volatile private var hasImageHook: Boolean? = null
+    @Volatile private var hasThumbnailHook: Boolean? = null
+    @Volatile private var cachedBaseUrl: String? = null
 
     private var engineInitialized = false
 
@@ -432,8 +459,19 @@ class JsComicSource(
                 catalogDefaultsEligible = catalogDefaultsEligible,
             ).also { engine = it }
             if (!engineInitialized) {
-                val shape = runtime.call("typeof src.comic?.onImageLoad === 'function'")?.let(::JSONObject)
-                if (shape?.optBoolean("ok") == true) hasImageHook = shape.optBoolean("data")
+                val shape = runtime.call(
+                    """(() => ({
+                        hasImage: typeof src.comic?.onImageLoad === 'function',
+                        hasThumb: typeof src.comic?.onThumbnailLoad === 'function',
+                        baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : ''
+                    }))()""".trimIndent()
+                )?.let(::JSONObject)
+                if (shape?.optBoolean("ok") == true) {
+                    val data = shape.optJSONObject("data")
+                    hasImageHook = data?.optBoolean("hasImage")
+                    hasThumbnailHook = data?.optBoolean("hasThumb")
+                    cachedBaseUrl = data?.optString("baseUrl")?.trim()?.ifBlank { null }
+                }
                 // MYCOMIC HTML and image hooks share the actual browser identity.
                 // Persist it only after verification; an unverified UA is not a login flag.
                 val browserAgent = if (sourceKey == "mycomic") {
@@ -1282,6 +1320,15 @@ class JsComicSource(
             if (url.isBlank() || ManagedBundleMedia.token(url)) return@withContext CoverRequest(url)
             peekCoverRequest(url)?.let { return@withContext it }
             val normalized = normalizeCoverUrl(url)
+            if (hasThumbnailHook == false) {
+                val base = cachedBaseUrl.orEmpty()
+                val fallbackReferer = if (base.startsWith("https://", true)) {
+                    if (base.endsWith("/")) base else "$base/"
+                } else null
+                return@withContext parseCoverConfig(normalized, null, fallbackReferer).also {
+                    cacheCoverRequest(url, it)
+                }
+            }
             val resolved = try {
                 val obj = callJs(
                     """(() => {
@@ -1297,6 +1344,8 @@ class JsComicSource(
                     val data = obj.optJSONObject("data")
                     val hasThumb = data?.optBoolean("hasThumb") == true
                     val baseUrl = data?.optString("baseUrl")?.trim().orEmpty()
+                    hasThumbnailHook = hasThumb
+                    if (baseUrl.isNotBlank()) cachedBaseUrl = baseUrl
                     val fallbackReferer = if (!hasThumb && baseUrl.startsWith("https://", true)) {
                         if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
                     } else null

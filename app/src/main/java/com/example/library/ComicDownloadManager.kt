@@ -156,7 +156,33 @@ object ComicDownloadManager {
         _tasks.value = _tasks.value + (id to transform(old))
         val now = android.os.SystemClock.elapsedRealtime()
         if (immediate || now - (lastSave[id] ?: 0) >= 2000) { persist(listOf(id)); lastSave[id]=now }
+        app?.let(::syncForegroundTransferLocked)
     }
+
+    private fun syncForegroundTransferLocked(context: Context) {
+        val active = _tasks.value.values.filter { it.status == ComicDownloadStatus.DOWNLOADING }
+        if (active.isEmpty()) {
+            com.example.download.BackgroundTransferService.release(context, COMIC_TRANSFER_KEY)
+        } else {
+            val first = active.first()
+            val label = if (active.size == 1) {
+                "${first.book.title} · ${first.chapter.title}"
+            } else {
+                "${first.book.title}（剩余 ${active.size} 章）"
+            }
+            com.example.download.BackgroundTransferService.acquire(
+                context = context,
+                key = COMIC_TRANSFER_KEY,
+                title = tr("正在下载漫画章节"),
+                text = label,
+                progress = (first.progress * 100f).toInt().coerceIn(0, 100),
+                max = 100,
+                indeterminate = active.size > 1 || first.progress <= 0f,
+            )
+        }
+    }
+
+    private const val COMIC_TRANSFER_KEY = "comic_downloads"
     fun start(app: Application, database: AppDatabase, book: SearchBook, chapter: ComicChapter,
         source: ComicSource, catalog: List<ComicChapter> = emptyList()) =
         startBatch(app, database, book, listOf(chapter), source, catalog, resumePaused = true)
@@ -195,6 +221,7 @@ object ComicDownloadManager {
                             _tasks.value = previous
                             throw e
                         }
+                        syncForegroundTransferLocked(app)
                     }
                     additions.keys
                 }
@@ -226,7 +253,7 @@ object ComicDownloadManager {
         val context=app ?: return@withLock
         synchronized(stateLock) {
             val old=_tasks.value[id] ?: return@synchronized
-            if (old.status==ComicDownloadStatus.DOWNLOADING) { _tasks.value=_tasks.value+(id to old.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)) }
+            if (old.status==ComicDownloadStatus.DOWNLOADING) { _tasks.value=_tasks.value+(id to old.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)); syncForegroundTransferLocked(context) }
         }
         WorkManager.getInstance(context).cancelUniqueWork(workName(id)).result.get()
         DownloadWorker.withTaskLock(id) { }
@@ -257,7 +284,7 @@ object ComicDownloadManager {
         }
     } } }
     private fun pauseState(id:String) = synchronized(stateLock) {
-        _tasks.value[id]?.let { _tasks.value=_tasks.value+(id to it.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)) }
+        _tasks.value[id]?.let { _tasks.value=_tasks.value+(id to it.copy(status=ComicDownloadStatus.PAUSED)); persist(listOf(id)); app?.let(::syncForegroundTransferLocked) }
     }
     internal suspend fun source(context:Context,id:String):ComicDownloadSourceResolution {
         if (com.example.source.js.ImportedComicSources.isImportedId(id)) {
@@ -389,6 +416,7 @@ object ComicDownloadManager {
         _tasks.value = previous + (id to updated)
         try {
             persist(listOf(id))
+            app?.let(::syncForegroundTransferLocked)
         } catch (e: Exception) {
             _tasks.value = previous
             throw e

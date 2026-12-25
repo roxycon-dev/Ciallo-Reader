@@ -86,7 +86,21 @@ class UnifiedSourceRepoTest {
         )
         val parsed = UnifiedSourceRepoCodec.decode(validBytes)
         assertEquals(3, parsed.revision)
+        assertNull(parsed.version)
         assertEquals(1, parsed.sources.size)
+
+        val versionedBytes = """
+            {
+              "schema": "${UnifiedSourceRepoCodec.SCHEMA_V6}",
+              "revision": 24,
+              "displayVersion": "2026.12.25.01",
+              "minEngine": 6,
+              "sources": []
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val versioned = UnifiedSourceRepoCodec.decode(versionedBytes)
+        assertEquals(24, versioned.revision)
+        assertEquals("2026.12.25.01", versioned.version)
         assertEquals(JsSourceKind.NOVEL, parsed.sources.single().kind)
         assertTrue(UnifiedSourceRepoCodec.isValidScript(script.toByteArray(Charsets.UTF_8), sha256(script), script.toByteArray(Charsets.UTF_8).size))
 

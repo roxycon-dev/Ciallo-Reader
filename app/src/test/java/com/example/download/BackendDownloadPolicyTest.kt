@@ -55,4 +55,9 @@ class BackendDownloadPolicyTest {
         assertEquals("连接中断，请重试",DownloadWorker.failureMessage(java.io.IOException("timeout")))
     }
 
+    @Test fun systemPreemptionKeepsPendingWhileExplicitAppCancelPauses() {
+        assertFalse(DownloadWorker.shouldKeepPendingOnCancel(androidx.work.WorkInfo.STOP_REASON_NOT_STOPPED))
+        assertFalse(DownloadWorker.shouldKeepPendingOnCancel(androidx.work.WorkInfo.STOP_REASON_CANCELLED_BY_APP))
+    }
+
 }

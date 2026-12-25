@@ -207,31 +207,38 @@ internal fun Cover(
     val context = LocalContext.current.applicationContext
     val url = book.cover?.takeIf(String::isNotBlank)
     val cacheKey = url?.let { "${book.sourceId}|$it" }
-    var request by remember(cacheKey) { mutableStateOf(cacheKey?.let(requests::get)) }
-    var generation by remember(cacheKey) { mutableIntStateOf(0) }
-    var retried by remember(cacheKey) { mutableStateOf(false) }
-    var failed by remember(cacheKey) { mutableStateOf(false) }
-    var loaded by remember(cacheKey) { mutableStateOf(false) }
+    fun buildImageRequest(resolved: com.example.source.CoverRequest, attempt: Int): ImageRequest =
+        ImageRequest.Builder(context)
+            .data(resolved.url)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
+            .setParameter("discoverCoverAttempt", attempt)
+            .apply { resolved.headers.forEach { (name, value) -> addHeader(name, value) } }
+            .build()
+    var request by remember(cacheKey, source) {
+        val initial = cacheKey?.let(requests::get)
+            ?: url?.let { source?.peekCoverRequest(it) }?.let { buildImageRequest(it, 0) }
+        mutableStateOf(initial)
+    }
+    var generation by remember(cacheKey, source) { mutableIntStateOf(0) }
+    var retried by remember(cacheKey, source) { mutableStateOf(false) }
+    var failed by remember(cacheKey, source) { mutableStateOf(false) }
+    var loaded by remember(cacheKey, source) { mutableStateOf(false) }
     val paneLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val paneState by paneLifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(cacheKey, source, generation, paneLifecycle) {
         if (url == null || cacheKey == null || (generation == 0 && request != null)) return@LaunchedEffect
         paneLifecycle.awaitPaneSelection()
         val resolved = try {
-            withTimeoutOrNull(5_000) { source?.resolveCoverRequest(url) }
+            source?.peekCoverRequest(url)
+                ?: withTimeoutOrNull(15_000) { source?.resolveCoverRequest(url) }
                 ?: com.example.source.CoverRequest(com.example.source.normalizeCoverUrl(url))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             com.example.source.CoverRequest(com.example.source.normalizeCoverUrl(url))
         }
-        request = ImageRequest.Builder(context)
-            .data(resolved.url)
-            .memoryCacheKey(cacheKey)
-            .diskCacheKey(cacheKey)
-            .setParameter("discoverCoverAttempt", generation)
-            .apply { resolved.headers.forEach { (name, value) -> addHeader(name, value) } }
-            .build()
+        request = buildImageRequest(resolved, generation)
     }
     LaunchedEffect(failed) {
         if (failed && !retried) {

@@ -54,6 +54,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         val history: Map<String, Set<String>>, val progress: Map<String, Int>, val windowOffsets: Map<String, Int>)
     private val sessions = LinkedHashMap<String, Session>(16, .75f, true)
     private val refreshTimes = mutableMapOf<String, Long>()
+    private var loadStartedAt = 0L
     private class Provider(val source: BookSource, val token: String?) {
         fun sameAs(other: Provider?) = other != null && other.source === source && other.token == token
     }
@@ -281,19 +282,46 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
                 (start == null || (e.updatedAt != null && e.updatedAt >= start && e.updatedAt <= now)) }
             val navigation = if (!force && saved.isNotEmpty()) snapshot?.navigation else null
             if (navigation != null && cached.size == saved.size && navigation.optInt("entryCount", -1) == saved.size && restoreNavigation(navigation)) {
-                _state.value = DiscoverState(entries = cached, cached = true, more = sources.map { it.id }.filter { navigation.optJSONArray("more")?.let { rows -> (0 until rows.length()).any { i -> rows.getString(i) == it } } == true }.toSet(), catalogs = catalogs.toMap())
+                val preResolved = preResolveCachedCovers(cached, sources)
+                if (owners.any { !isCurrent(it) }) return@launch
+                _state.value = DiscoverState(entries = preResolved, cached = true, more = sources.map { it.id }.filter { navigation.optJSONArray("more")?.let { rows -> (0 until rows.length()).any { i -> rows.getString(i) == it } } == true }.toSet(), catalogs = catalogs.toMap())
                 rememberSession()
                 return@launch
             }
-            _state.value = DiscoverState(entries = cached, cached = cached.isNotEmpty(), loading = true, catalogs = catalogs.toMap())
+            val preResolvedCached = if (cached.isNotEmpty()) preResolveCachedCovers(cached, sources) else cached
+            if (owners.any { !isCurrent(it) }) return@launch
+            _state.value = DiscoverState(entries = preResolvedCached, cached = preResolvedCached.isNotEmpty(), loading = true, catalogs = catalogs.toMap())
             fetch(sources, append = false, generation = generation)
         }
     }
+
+    private suspend fun preResolveCachedCovers(entries: List<DiscoverEntry>, active: List<BookSource>): List<DiscoverEntry> {
+        if (entries.isEmpty()) return entries
+        val jsById = active.filterIsInstance<JsComicSource>().associateBy { it.id }
+        if (jsById.isEmpty()) return entries
+        return withContext(Dispatchers.IO) {
+            val coverByBookKey = HashMap<Pair<String, String>, String?>()
+            entries.groupBy { it.book.sourceId }.forEach { (srcId, group) ->
+                val js = jsById[srcId] ?: return@forEach
+                val resolved = runCatching { js.preResolveCovers(group.map { it.book }) }.getOrNull() ?: return@forEach
+                resolved.forEach { b -> coverByBookKey[b.sourceId to b.id] = b.cover }
+            }
+            if (coverByBookKey.isEmpty()) entries
+            else entries.map { entry ->
+                val updatedCover = coverByBookKey[entry.book.sourceId to entry.book.id]
+                if (updatedCover != null && updatedCover != entry.book.cover) {
+                    entry.copy(book = entry.book.copy(cover = updatedCover))
+                } else entry
+            }
+        }
+    }
+
     fun refresh() {
-        if (job?.isActive == true) return
         val now = System.currentTimeMillis()
-        if (now - (refreshTimes[cacheKey] ?: 0L) < 3000) return
+        if (job?.isActive == true && now - loadStartedAt < 6_000L) return
+        if (now - (refreshTimes[cacheKey] ?: 0L) < 600L) return
         refreshTimes[cacheKey] = now
+        job?.cancel()
         configure(selectedSource, query.dimension, query.range, query.feedId, query.categoryId, query.standardCategories, force = true, status = query.status)
     }
     fun more() {
@@ -317,6 +345,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         val now = System.currentTimeMillis()
         val windowStart = if (requested.dimension == DiscoverDimension.UPDATES && requested.feedId == null &&
             requested.categoryId == null) DiscoverEngine.rangeStart(requested.range, now) else null
+        loadStartedAt = now
         _state.update { it.copy(loading = true) }
         val completed = Channel<Triple<String, Int, SourceResult<DiscoverPage>>>(Channel.UNLIMITED)
         targets.forEach { source -> launch {

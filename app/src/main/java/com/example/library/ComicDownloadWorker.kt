@@ -31,6 +31,14 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
             val task=ComicDownloadManager.task(applicationContext,key) ?: return@withTaskLock Result.failure()
             if(task.status!=ComicDownloadStatus.DOWNLOADING) return@withTaskLock Result.success()
             try {
+                try {
+                    setForeground(getForegroundInfo())
+                } catch (fgError: Exception) {
+                    if (!(DownloadWorker.foregroundStartRestricted(fgError) &&
+                            com.example.download.BackgroundTransferService.isForegroundActive)) {
+                        throw fgError
+                    }
+                }
                 slots.withPermit {
                     currentCoroutineContext().ensureActive()
                     if (ComicDownloadManager.task(applicationContext, key)?.status != ComicDownloadStatus.DOWNLOADING) return@withPermit
@@ -46,7 +54,6 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             }
                             ComicDownloadSourceResolution.Missing -> error(com.example.i18n.tr("书源未安装，请重新启用该书源后重试"))
                         }
-                        setForeground(getForegroundInfo())
                         val images=when(val result=source.getChapterImages(task.chapter.id)) {
                             is SourceResult.Success -> result.data
                             is SourceResult.Error -> throw result.exception
@@ -65,10 +72,18 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 }
                 Result.success()
             } catch(e:CancellationException) {
-                ComicDownloadManager.update(key) { it.copy(status=ComicDownloadStatus.PAUSED) }
+                if (!DownloadWorker.shouldKeepPendingOnCancel(stopReason)) {
+                    ComicDownloadManager.update(key) { it.copy(status=ComicDownloadStatus.PAUSED) }
+                }
                 throw e
             } catch(e:Exception) {
-                ComicDownloadManager.update(key) { it.copy(status=if(DownloadWorker.foregroundStartRestricted(e)) ComicDownloadStatus.PAUSED else ComicDownloadStatus.FAILED,error=DownloadWorker.failureMessage(e)) }
+                val fgRestricted = DownloadWorker.foregroundStartRestricted(e)
+                val retryableIo = e is java.io.IOException && e !is java.io.FileNotFoundException &&
+                    e.message?.contains("ENOSPC", true) != true
+                if ((fgRestricted || retryableIo) && runAttemptCount < 4) {
+                    return@withTaskLock Result.retry()
+                }
+                ComicDownloadManager.update(key) { it.copy(status=if(fgRestricted) ComicDownloadStatus.PAUSED else ComicDownloadStatus.FAILED,error=DownloadWorker.failureMessage(e)) }
                 ComicDownloadManager.message(DownloadWorker.failureMessage(e))
                 Result.failure()
             }
