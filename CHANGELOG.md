@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## 1.10.3 · 2026-12-26（324）
+
+- **修复本地 Venera JS 源大尺寸 AVIF 显示失败（#23）**：`ImageBytes.isAvif` 补齐对 `mif1`/`msf1` 兼容品牌列表的识别；`ImageBytes.normalizeImage` 将全局串行锁改为仅限 AVIF 的 `Semaphore(2)` 并发控制，抽出 `decodeAvifBitmap`（API 31+ 使用 `ByteArray` 源、大尺寸自动 `setTargetSize` 缩放不再抛异常、失败自动从 `ALLOCATOR_SOFTWARE` 回退至 `ALLOCATOR_DEFAULT` + `ARGB_8888` 软件副本，无透明通道转 95 质量 JPEG 加速降体积）；新增 `AvifCoilDecoderFactory` 并注册到 `GenericCoverLoader` 与 `buildComicImageLoader`，转码后通过 `ImageBytes.detectMimeType` 更新真实 `Content-Type`，`OnlineComicReaderScreen` 的 `file:` 分支与 `ComicPageLoader.decodeLocal` 同步接入 AVIF 解码兜底。
+- **修复听书清后台进度丢失，新增句级位置高亮与断点续听**：`ListeningChapter` 新增 `ListeningCheckpoint` 书级断点、`chunkStart/chunkEnd` 与缩进对齐的句级切分；`TtsManager` 与 `TtsPlaybackService` 在暂停、`onTaskRemoved`、`onDestroy` 和切章时同步 `commit()` 落盘并保留跨章断点；`MainViewModel` 实时同步本地书阅读进度（滚动模式避免用字符偏移污染像素偏移）；`ReaderScreen`、`NovelReaderScreen` 与 `ReaderListeningPanel` 朗读中高亮当前句，暂停或清后台重进后保留柔和底色位置标记并自动定位，点击播放默认从上次中断的章节与分句续听（支持「清除标记」）。
+- **漫画阅读器新增 Roxy 吉祥物章节过渡与完结反馈页（全部模式 + 开关）**：新增 `ComicChapterTransition` 与 `ComicChapterTransitionPage`，适配黑/灰/白/纸纹/动态底色并遵循减弱动态与极简渲染档；话与话之间展示 `mascot_run`，检测到同卷明确章号跳跃时切换 `mascot_sad` 并显示跳章提醒，追更/完结展示 `RoxyCelebrationImage` 动图；统一接入条漫/无缝滚动、单/双/智能双页 Pager、磁吸与 3D 仿真卷页（浮层），并在 `ComicReaderSheets` 翻页设置提供「章节过渡与完结页」开关（默认开启）。
+- **修复 Pixiv 收藏不显示成年人作品，新增已关注画师列表**：移除 `DiscoverScreen` 对 R-18 作品的硬编码过滤，统一 `LibraryScreen` 与 `PixivNavigation` 默认放行 `allowRestricted = true`（不新增开关）；`PixivModels` 补充 `previewIllustIds`，`PixivSource` 支持 `followingArtists(public/private)` 与画师预览图 R-18 放行；新增 `PixivFollowingArtistsScreen`（公开/悄悄关注切换、本地筛选、`PixivFollowChip` 实时同步、3 图可点预览、下拉刷新与分页）并在发现页接入「已关注画师」入口。
+
 ## 1.10.2 · 2026-12-25（323）
 
 - **修复 E-Hentai 无法打开在线阅读器（搜索 → 详情 → 在线看全流程）**：定位到 `loadThumbnails` 为分页 URL 附加 `&nw=session` 会触发 E-Hentai 302 跳转回第 0 页，导致所有超过 20 页的画廊抛出 `Repeated gallery page`；`js_ehentai` 升级至 `1.2.2` 移除分页 `nw=session`、复用详情页首屏 `/s/` 链接并限流分批拉取后续缩略图页、增强标签/评论/缩略图空安全并解析 `nl` 节点切换参数；Android 端 `JsComicSource.resolveEhentaiImage` 支持异常重试与 `nl` 换节点，`JsMessageHandler.fetchImageBytes` 遵循显式代理并收紧单次超时，`OnlineComicReaderScreen` 解析失败不再把 `/s/` 网页原样送给解码器。

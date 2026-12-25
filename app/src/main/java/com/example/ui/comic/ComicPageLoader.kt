@@ -1099,7 +1099,18 @@ class ComicPageLoader(
     private fun decodeLocal(path: String, maxEdge: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, opts)
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            if (Build.VERSION.SDK_INT >= 28) {
+                val file = java.io.File(path)
+                if (file.isFile && file.length() in 12L..(32L * 1024 * 1024)) {
+                    val bytes = runCatching { file.readBytes() }.getOrNull()
+                    if (bytes != null && com.example.library.ImageBytes.isAvif(bytes)) {
+                        return com.example.library.ImageBytes.decodeAvifBitmap(bytes, maxEdge, requireSoftware = true)
+                    }
+                }
+            }
+            return null
+        }
         val sample = sampleSizeFor(opts.outWidth, opts.outHeight, maxEdge)
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sample

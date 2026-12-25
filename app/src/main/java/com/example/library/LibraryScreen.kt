@@ -126,7 +126,7 @@ fun LibraryScreen(
     val pixivBookmarks = if (pixivMode) PixivStateStore.bookmarks.collectAsStateWithLifecycle().value else emptyMap()
     val pixivSession = if (pixivMode) PixivStateStore.sessions.collectAsStateWithLifecycle().value else null
     var pixivFilters by remember { mutableStateOf(PixivSearchFilters()) }
-    val pixivAllowRestricted = !com.example.data.PreferencesManager(context).splashPureMode
+    val pixivAllowRestricted = true
     var pixivBookmarkTarget by remember { mutableStateOf<String?>(null) }
     val pixivVisibleResults = remember(pixivMode, searchResults, searchKeywords.firstOrNull(), pixivFilters, pixivMutes, pixivSource, pixivSession, pixivAllowRestricted) {
         if (!pixivMode) emptyList() else filterLoadedPixivResults(

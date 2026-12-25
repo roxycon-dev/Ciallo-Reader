@@ -36,10 +36,12 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -195,16 +197,50 @@ internal fun NovelReaderScreen(
                     .takeIf { origin -> origin.key == listeningBookKey }
             }) }
     }
+    val checkpointRevision by ttsManager.checkpointRevision.collectAsStateWithLifecycle()
+    val savedCheckpoint = remember(listeningBookKey, checkpointRevision) {
+        ttsManager.savedCheckpoint(listeningBookKey)
+    }
     val activeParagraph = listening.paragraph.takeIf {
         isListening && followListening && listening.chapter?.chapterKey == page?.chapter?.id
+    }
+    val savedParagraphIdx = if (!isListening && savedCheckpoint != null &&
+        savedCheckpoint.chapterKey == page?.chapter?.id) savedCheckpoint.paragraphIndex else null
+    val activeSentenceRange = if (activeParagraph != null) listening.chunkStart to listening.chunkEnd else null
+    val savedSentenceRange = if (savedParagraphIdx != null && savedCheckpoint != null) {
+        savedCheckpoint.charStart to savedCheckpoint.charEnd
+    } else null
+    var pendingCheckpointResume by remember(listeningBookKey) {
+        mutableStateOf<com.example.data.ListeningCheckpoint?>(null)
     }
 
     fun play(from: Int? = null, useReadingPosition: Boolean = false) {
         val existing = listening.chapter?.takeIf { ownsListening && !useReadingPosition }
+        if (!useReadingPosition && from == null && existing == null && savedCheckpoint != null) {
+            if (savedCheckpoint.chapterKey != page?.chapter?.id) {
+                pendingCheckpointResume = savedCheckpoint
+                onOpenListeningChapter?.invoke(savedCheckpoint.chapterKey)
+                return
+            }
+            val current = listeningChapter ?: return
+            val idx = savedCheckpoint.paragraphIndex.coerceIn(0, (current.paragraphs.size - 1).coerceAtLeast(0))
+            ttsManager.play(current, idx, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation, fromCharOffset = savedCheckpoint.charStart)
+            return
+        }
         val target = existing ?: listeningChapter ?: return
         val start = from ?: if (useReadingPosition || (existing == null && ttsManager.savedParagraph(target) == null))
             (listState.firstVisibleItemIndex - 1).coerceAtLeast(0) else null
         ttsManager.play(target, start, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation)
+    }
+
+    LaunchedEffect(pendingCheckpointResume, page?.chapter?.id, state.loading) {
+        val target = pendingCheckpointResume ?: return@LaunchedEffect
+        val current = listeningChapter ?: return@LaunchedEffect
+        if (!state.loading && current.chapterKey == target.chapterKey) {
+            pendingCheckpointResume = null
+            val idx = target.paragraphIndex.coerceIn(0, (current.paragraphs.size - 1).coerceAtLeast(0))
+            ttsManager.play(current, idx, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation, fromCharOffset = target.charStart)
+        }
     }
 
     var observedListeningChapter by remember(listeningBookKey) { mutableStateOf<String?>(null) }
@@ -293,7 +329,9 @@ internal fun NovelReaderScreen(
                             fontSizeSp = fontSizeSp,
                             motion = motion,
                             active = active,
-                            highlighted = activeParagraph.takeIf { active },
+                            highlighted = (activeParagraph ?: savedParagraphIdx).takeIf { active },
+                            highlightRange = if (activeParagraph != null) activeSentenceRange else savedSentenceRange,
+                            highlightIsActive = activeParagraph != null,
                             marks = if (active) visibleMarks else emptyList(),
                             onSelect = if (active) ({ value: ReaderTextSelection -> selection = value }) else null,
                             blocks = readerBlocks,
@@ -521,6 +559,8 @@ private fun OnlineNovelBody(
     motion: Boolean,
     active: Boolean,
     highlighted: Int?,
+    highlightRange: Pair<Int, Int>? = null,
+    highlightIsActive: Boolean = true,
     blocks: List<NovelChapterBlock>,
     marks: List<ReaderMark>,
     onSelect: ((ReaderTextSelection) -> Unit)?,
@@ -597,10 +637,21 @@ private fun OnlineNovelBody(
                     val paragraph = row.block.text
                     val offset = row.offset
                     var layout by remember(paragraph, offset) { mutableStateOf<TextLayoutResult?>(null) }
+                    val isDarkTheme = com.example.ui.theme.LocalAppDarkTheme.current
+                    val highlightColor = when {
+                        highlightIsActive && !isDarkTheme -> Color(0xFFDFB985).copy(alpha = 0.42f)
+                        highlightIsActive -> colors.primary.copy(alpha = 0.24f)
+                        !isDarkTheme -> Color(0xFFDFB985).copy(alpha = 0.26f)
+                        else -> colors.primary.copy(alpha = 0.14f)
+                    }
                     Text(
                         buildAnnotatedString {
                             append(paragraph)
-                            if (highlighted == row.speechIndex) addStyle(SpanStyle(background = colors.primary.copy(alpha = .16f)), 0, length)
+                            if (highlighted == row.speechIndex) {
+                                val start = (highlightRange?.first ?: 0).coerceIn(0, length)
+                                val end = (highlightRange?.second?.takeIf { it > start } ?: length).coerceIn(start, length)
+                                if (start < end) addStyle(SpanStyle(background = highlightColor), start, end)
+                            }
                         }, style = body,
                         fontWeight = if (row.block.isHeading) FontWeight.SemiBold else body.fontWeight,
                         color = colors.onSurface.copy(alpha = .9f),

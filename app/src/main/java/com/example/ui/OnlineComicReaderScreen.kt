@@ -42,6 +42,7 @@ import com.example.ui.comic.ComicTransfers
 import com.example.ui.comic.ComicStreamPreview
 import coil.ImageLoader
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Protocol
 import okhttp3.ResponseBody.Companion.toResponseBody
 
@@ -323,14 +324,15 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                         // H@H 图片已由 Cronet 下载缓存到本地，直接作为响应返回
                         val f = java.io.File(java.net.URI.create(resolved))
                         if (f.exists() && f.length() > 0) {
-                            val bytes = f.readBytes()
+                            val bytes = ImageBytes.normalizeImage(f.readBytes(), sourceUrl = resolved)
+                            val mime = ImageBytes.detectMimeType(bytes) ?: "image/*"
                             return@addInterceptor okhttp3.Response.Builder()
                                 .request(original)
                                 .protocol(Protocol.HTTP_1_1)
                                 .code(200)
                                 .message("OK")
-                                .header("Content-Type", "image/*")
-                                .body(bytes.toResponseBody("image/*".toMediaType()))
+                                .header("Content-Type", mime)
+                                .body(bytes.toResponseBody(mime.toMediaType()))
                                 .build()
                         }
                     } else {
@@ -445,10 +447,12 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                 ?: if (response.request.url != original.url) {
                     JsImageProcessor.transform(original.url.toString(), processed, imageScope) ?: processed
                 } else processed
+            val mediaType = ImageBytes.detectMimeType(processed)?.toMediaTypeOrNull() ?: finalResponse.body?.contentType()
             finalResponse.newBuilder()
                 .removeHeader("Content-Encoding")
+                .apply { if (mediaType != null) header("Content-Type", mediaType.toString()) }
                 .header("Content-Length", processed.size.toString())
-                .body(processed.toResponseBody(finalResponse.body?.contentType()))
+                .body(processed.toResponseBody(mediaType))
                 .build()
         }
         .addInterceptor(com.example.source.PufeiImageCacheRetry)
@@ -459,6 +463,7 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
     }
     return ImageLoader.Builder(context)
         .okHttpClient(com.example.source.js.JsSourceProxy.failoverClient(context, client))
+        .components { add(com.example.library.AvifCoilDecoderFactory()) }
         // 阅读器逐页直显：crossfade 只会推迟首帧可见
         .crossfade(false)
         // EXIF 方向归一化（第六轮第 4 条现象三）：远程 JPEG 带 90°/270° 标签时

@@ -763,6 +763,13 @@ private fun ModeTab(config: ComicReaderConfig, update: ((ComicReaderConfig) -> C
                 update { it.copy(paginateLongImages = enabled) }
             }
         }
+        SwitchRow(
+            title = tr("章节过渡与完结页"),
+            subtitle = tr("每话结束显示 Roxy 过渡卡与跳章提醒"),
+            checked = config.chapterTransitionPage,
+        ) { enabled ->
+            update { it.copy(chapterTransitionPage = enabled) }
+        }
     }
     // 第 6/7 条：条漫模式磁吸到页边界（可关闭）；无缝滚动恒无磁吸且强制 0 间距
     if (config.mode == ComicMode.WEBTOON) {

@@ -51,6 +51,11 @@ internal fun NavController.openPixivArtist(id: String) {
     navigate("pixiv_artist/$id")
 }
 
+internal fun NavController.openPixivFollowing() {
+    if (currentBackStackEntry?.destination?.route == "pixiv_following") return
+    navigate("pixiv_following")
+}
+
 internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: LibraryViewModel) {
     val onBack: () -> Unit = { nav.dismissPaperPage() }
     val manage: () -> Unit = { nav.openPaperPage("source_management") }
@@ -60,7 +65,7 @@ internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: Librar
         arguments = listOf(navArgument("illustId") { type = NavType.StringType }),
         revealContent = true,
     ) { entry ->
-        val showAdultContent = !com.example.data.PreferencesManager(LocalContext.current).splashPureMode
+        val showAdultContent = true
         val id = entry.arguments?.getString("illustId")?.takeIf(pixivRouteId::matches)
         val sources by model.availableSources.collectAsStateWithLifecycle()
         val ready by model.sourcesReady.collectAsStateWithLifecycle()
@@ -142,7 +147,7 @@ internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: Librar
         arguments = listOf(navArgument("userId") { type = NavType.StringType }),
         revealContent = true,
     ) { entry ->
-        val showAdultContent = !com.example.data.PreferencesManager(LocalContext.current).splashPureMode
+        val showAdultContent = true
         val id = entry.arguments?.getString("userId")?.takeIf(pixivRouteId::matches)
         val sources by model.availableSources.collectAsStateWithLifecycle()
         val ready by model.sourcesReady.collectAsStateWithLifecycle()
@@ -153,6 +158,23 @@ internal fun NavGraphBuilder.pixivDestinations(nav: NavController, model: Librar
             PixivArtistScreen(
                 artistId = id, source = source, showAdultContent = showAdultContent,
                 onBack = onBack, onOpenArtwork = openArtwork, onOpenArtist = openArtist,
+            )
+        }
+    }
+
+    paperComposable("pixiv_following", nav, revealContent = true) {
+        val sources by model.availableSources.collectAsStateWithLifecycle()
+        val ready by model.sourcesReady.collectAsStateWithLifecycle()
+        val source = sources.firstOrNull { it.id == PIXIV_ID } as? PixivSource
+        if (source == null) {
+            PixivUnavailable(!ready, onBack, manage)
+        } else {
+            PixivFollowingArtistsScreen(
+                source = source,
+                onBack = onBack,
+                onOpenArtist = openArtist,
+                onOpenArtwork = openArtwork,
+                onOpenSourceManagement = manage,
             )
         }
     }

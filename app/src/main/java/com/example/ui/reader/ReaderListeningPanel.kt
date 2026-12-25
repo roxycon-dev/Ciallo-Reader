@@ -108,14 +108,41 @@ internal fun ReaderListeningPanel(
     }
     var voicePicker by remember(manager) { mutableStateOf(false) }
     val target = state.chapter ?: chapter
+    val checkpointRevision by manager.checkpointRevision.collectAsStateWithLifecycle()
+    val savedCheckpoint = remember(bookKey, checkpointRevision) { manager.savedCheckpoint(bookKey) }
     val playing = state.playing || state.preparing
     val spinning = state.drivesRecord()
     val count = target?.paragraphs?.size ?: 0
-    val paragraph = if (state.chapter != null) state.paragraph else chapter?.let(manager::savedParagraph) ?: 0
+    val matchesSavedChapter = savedCheckpoint != null && (state.chapter == null || state.chapter.chapterKey == savedCheckpoint.chapterKey)
+    val paragraph = when {
+        state.chapter != null -> state.paragraph
+        savedCheckpoint != null && savedCheckpoint.chapterKey == chapter?.chapterKey ->
+            savedCheckpoint.paragraphIndex.coerceIn(0, (count - 1).coerceAtLeast(0))
+        else -> chapter?.let(manager::savedParagraph) ?: 0
+    }
     var preview by remember(target) { mutableStateOf<Int?>(null) }
     var queued by remember(target) { mutableStateOf<Int?>(null) }
     val selected = preview ?: queued ?: paragraph
     val last = (count - 1).coerceAtLeast(0)
+    val showCheckpointElsewhere = !playing && savedCheckpoint != null && chapter != null &&
+        savedCheckpoint.chapterKey != chapter.chapterKey
+    val displayedTitle = if (showCheckpointElsewhere) {
+        savedCheckpoint?.chapterTitle?.takeIf { it.isNotBlank() } ?: target?.title.orEmpty()
+    } else {
+        target?.title.orEmpty()
+    }
+    val displayedExcerpt = if (showCheckpointElsewhere) {
+        savedCheckpoint?.excerpt?.takeIf { it.isNotBlank() }
+    } else {
+        target?.paragraphs?.getOrNull(selected)?.let { p ->
+            if (state.chapter != null && state.paragraph == selected && state.chunkEnd > state.chunkStart) {
+                p.text.substring(
+                    state.chunkStart.coerceIn(0, p.text.length),
+                    state.chunkEnd.coerceIn(0, p.text.length),
+                ).ifBlank { p.text }
+            } else p.text
+        }
+    }
     LaunchedEffect(manager) { manager.prepare() }
     WenkuSheetDialog(onDismissRequest = onDismiss, requestDismiss = close, fitKeyboard = true,
         panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false) {
@@ -139,15 +166,14 @@ internal fun ReaderListeningPanel(
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(target?.title.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                        Text(displayedTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                             fontFamily = AppFonts.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.width(8.dp))
                         ListeningWaveform(spinning, motion && com.example.ui.components.LocalRenderQuality.current.decorativeEffects)
                     }
-                    val excerpt = target?.paragraphs?.getOrNull(selected)?.text
-                    if (excerpt != null) {
+                    if (displayedExcerpt != null) {
                         Spacer(Modifier.height(6.dp))
-                        Text(excerpt, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                        Text(displayedExcerpt, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                             minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -171,9 +197,19 @@ internal fun ReaderListeningPanel(
                         Text(if (count > 0) "${selected + 1} / $count ${tr("段")}" else tr("本章没有可朗读的正文"),
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "'tnum','lnum'"),
                             fontFamily = AppFonts.Default, color = colors.onSurfaceVariant)
-                        Text(if (state.buffering != null) tr(state.buffering) else if (state.preparing) tr("正在准备语音") else if (state.playing) tr("朗读中") else if (state.finished && state.chapter != null) tr("本章已播完") else
-                            if (state.chapter != null || chapter?.let(manager::savedParagraph) != null) tr("可续听") else "",
-                            style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        Text(
+                            when {
+                                state.buffering != null -> tr(state.buffering)
+                                state.preparing -> tr("正在准备语音")
+                                state.playing -> tr("朗读中")
+                                state.finished && state.chapter != null -> tr("本章已播完")
+                                matchesSavedChapter -> tr("上次听到 · 可续听")
+                                state.chapter != null || chapter?.let(manager::savedParagraph) != null -> tr("可续听")
+                                else -> ""
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                        )
                     }
                 }
             }
@@ -185,10 +221,10 @@ internal fun ReaderListeningPanel(
                     modifier = Modifier.semantics { contentDescription = tr("后退 15 秒") }) { Text("−15") }
                 PlayPauseMorphButton(
                     isPlaying = playing,
-                    description = tr(if (playing) "暂停" else if (state.chapter != null && !state.finished) "继续听书" else "播放"),
+                    description = tr(if (playing) "暂停" else if (state.chapter != null && !state.finished) "继续听书" else if (savedCheckpoint != null) "从上次位置续听" else "播放"),
                     onClick = { if (playing) manager.pause() else onPlay(queued); queued = null },
                     sizeDp = 62,
-                    enabled = count > 0,
+                    enabled = count > 0 || savedCheckpoint != null,
                     motion = motion && com.example.ui.components.LocalRenderQuality.current.decorativeEffects,
                 )
                 PullOutTextButton(onClick = { manager.skipSeconds(15) }, enabled = state.chapter != null && !state.finished,
@@ -210,7 +246,11 @@ internal fun ReaderListeningPanel(
                 PullOutTextButton(onClick = { queued = null; onPlayFromReading() }, enabled = chapter?.paragraphs?.isNotEmpty() == true) {
                     Text(tr("从阅读位置听起"))
                 }
-                PullOutTextButton(onClick = manager::stop, enabled = state.chapter != null) { Text(tr("停止听书")) }
+                if (state.chapter != null) {
+                    PullOutTextButton(onClick = manager::stop) { Text(tr("停止听书")) }
+                } else if (savedCheckpoint != null) {
+                    PullOutTextButton(onClick = { manager.clearCheckpoint(bookKey) }) { Text(tr("清除标记")) }
+                }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.45f))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

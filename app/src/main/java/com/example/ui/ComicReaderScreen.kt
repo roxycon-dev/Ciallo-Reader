@@ -122,7 +122,7 @@ fun ComicReaderScreen(
         ComicReaderCore(
             pages = pages,
             title = book.title,
-            chapterTitle = null,
+            chapterTitle = if (series) chapterLabel(book) ?: book.title else null,
             bookKey = "local_${book.id}",
             initialPage = initialPage,
             toc = emptyList(),

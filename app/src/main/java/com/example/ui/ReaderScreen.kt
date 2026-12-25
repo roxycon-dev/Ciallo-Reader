@@ -225,6 +225,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import com.kashif_e.backdrop.backdrops.layerBackdrop
 import com.example.ui.reader.readingGlass
@@ -240,6 +241,7 @@ import androidx.compose.ui.geometry.Offset
 
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 
 
@@ -1369,16 +1371,61 @@ fun ReaderScreen(
             }
             // The speech service may have started with a different indent, script or ruby setting.
             // Rebind the spoken paragraph by index to the visible projection and never reuse its old range.
+            val checkpointRevision by ttsManager.checkpointRevision.collectAsStateWithLifecycle()
+            val savedCheckpoint = remember(listeningBookKey, checkpointRevision) {
+                ttsManager.savedCheckpoint(listeningBookKey)
+            }
             val spoken = if (ownsListening && listening.chapter?.chapterKey == listeningChapterKey &&
                 listening.paragraph >= 0) listeningChapter.paragraphs.getOrNull(listening.paragraph) else null
-            val listeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }
-            val listeningHighlightColor = textColor.copy(alpha = .15f)
+            val activeListeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }?.let {
+                com.example.data.spokenParagraphSpan(it, listening.chunkStart, listening.chunkEnd)
+            }
+            val savedListeningHighlight = if (!isTtsPlaying && textSelection == null &&
+                savedCheckpoint != null && savedCheckpoint.chapterKey == listeningChapterKey) {
+                listeningChapter.paragraphs.getOrNull(savedCheckpoint.paragraphIndex)?.let {
+                    com.example.data.spokenParagraphSpan(it, savedCheckpoint.charStart, savedCheckpoint.charEnd)
+                }
+            } else null
+            val listeningHighlight = activeListeningHighlight ?: savedListeningHighlight
+            val isLightPaper = bgColor.luminance() > 0.45f
+            val listeningHighlightColor = when {
+                activeListeningHighlight != null && isLightPaper -> androidx.compose.ui.graphics.Color(0xFFDFB985).copy(alpha = 0.42f)
+                activeListeningHighlight != null -> textColor.copy(alpha = 0.22f)
+                savedListeningHighlight != null && isLightPaper -> androidx.compose.ui.graphics.Color(0xFFDFB985).copy(alpha = 0.26f)
+                else -> textColor.copy(alpha = 0.14f)
+            }
+            var pendingCheckpointResume by remember(listeningBookKey) {
+                mutableStateOf<com.example.data.ListeningCheckpoint?>(null)
+            }
             fun readingOffset(): Int = if (!isScrollMode) currentCharOffset
                 else continuous?.current?.offsetAt(scrollState.value) ?: 0
 
             fun startListening(from: Int? = null, useReadingPosition: Boolean = false) {
                 isAutoScrolling = false
                 val existing = listening.chapter?.takeIf { ownsListening && !useReadingPosition }
+                if (!useReadingPosition && from == null && existing == null && savedCheckpoint != null) {
+                    if (savedCheckpoint.chapterKey != listeningChapterKey) {
+                        val targetIndex = onlineChapterKeys?.indexOf(savedCheckpoint.chapterKey)
+                            ?: savedCheckpoint.chapterKey.toIntOrNull()
+                        if (targetIndex != null && targetIndex in chapters.indices) {
+                            pendingCheckpointResume = savedCheckpoint
+                            currentChapterIndex = targetIndex
+                            currentCharOffset = 0
+                            pendingScrollOffset = if (isScrollMode) 0 else null
+                            return
+                        }
+                    } else if (savedCheckpoint.paragraphIndex in listeningChapter.paragraphs.indices) {
+                        ttsManager.play(
+                            listeningChapter,
+                            savedCheckpoint.paragraphIndex,
+                            prefs.ttsSpeed,
+                            prefs.ttsPitch,
+                            listeningContinuation?.invoke(firstLineIndent),
+                            fromCharOffset = savedCheckpoint.charStart,
+                        )
+                        return
+                    }
+                }
                 val target = existing ?: listeningChapter
                 val start = when {
                     from != null -> from
@@ -1387,7 +1434,27 @@ fun ReaderScreen(
                     ttsManager.savedParagraph(target) != null -> null
                     else -> target.paragraphs.paragraphAt(readingOffset())
                 }
-                ttsManager.play(target, start, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation?.invoke(firstLineIndent))
+                val startChar = if (useReadingPosition && from == null) {
+                    val off = readingOffset()
+                    target.paragraphs.getOrNull(start ?: 0)?.let { p -> (off - p.start).coerceIn(0, (p.text.length - 1).coerceAtLeast(0)) }
+                } else null
+                ttsManager.play(target, start, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation?.invoke(firstLineIndent), fromCharOffset = startChar)
+            }
+
+            LaunchedEffect(pendingCheckpointResume, currentChapterIndex, listeningChapterKey, contentReady, formattedContent) {
+                val target = pendingCheckpointResume ?: return@LaunchedEffect
+                if (target.chapterKey == listeningChapterKey && contentReady && formattedContent.isNotBlank()) {
+                    pendingCheckpointResume = null
+                    val idx = target.paragraphIndex.coerceIn(0, (listeningChapter.paragraphs.size - 1).coerceAtLeast(0))
+                    ttsManager.play(
+                        listeningChapter,
+                        idx,
+                        prefs.ttsSpeed,
+                        prefs.ttsPitch,
+                        listeningContinuation?.invoke(firstLineIndent),
+                        fromCharOffset = target.charStart,
+                    )
+                }
             }
 
             val openListening = {
@@ -1462,9 +1529,50 @@ fun ReaderScreen(
                     }
                 },
             )
-            LaunchedEffect(listeningHighlight?.start, isScrollMode, isVertical, slotReady, continuous?.current) {
-                val offset = listeningHighlight?.start ?: return@LaunchedEffect
+            LaunchedEffect(activeListeningHighlight?.start, isScrollMode, isVertical, slotReady, continuous?.current) {
+                val offset = activeListeningHighlight?.start ?: return@LaunchedEffect
                 if (slotReady) revealTextOffset(offset, follow = true)
+            }
+            var initialCheckpointRestored by remember(readingIdentity) { mutableStateOf(false) }
+            LaunchedEffect(
+                readingIdentity,
+                positionReady,
+                positionRestored,
+                slotReady,
+                currentChapterIndex,
+                listeningChapterKey,
+                continuous?.current,
+            ) {
+                if (initialCheckpointRestored || !positionReady || !positionRestored || !slotReady) return@LaunchedEffect
+                val cp = savedCheckpoint
+                if (cp == null) {
+                    initialCheckpointRestored = true
+                    return@LaunchedEffect
+                }
+                val lastRead = book?.lastReadTime ?: 0L
+                val isRecent = cp.updatedAt > 0L && (lastRead == 0L || cp.updatedAt >= lastRead - 10_000L)
+                if (!isRecent) {
+                    initialCheckpointRestored = true
+                    return@LaunchedEffect
+                }
+                if (cp.chapterKey != listeningChapterKey) {
+                    val idx = onlineChapterKeys?.indexOf(cp.chapterKey) ?: cp.chapterKey.toIntOrNull()
+                    if (idx != null && idx in chapters.indices && idx != currentChapterIndex) {
+                        currentChapterIndex = idx
+                        currentCharOffset = 0
+                        pendingScrollOffset = if (isScrollMode) 0 else null
+                        return@LaunchedEffect
+                    }
+                    initialCheckpointRestored = true
+                    return@LaunchedEffect
+                }
+                initialCheckpointRestored = true
+                if (!isTtsPlaying && isScrollMode) {
+                    listeningChapter.paragraphs.getOrNull(cp.paragraphIndex)?.let { p ->
+                        val span = com.example.data.spokenParagraphSpan(p, cp.charStart, cp.charEnd)
+                        revealTextOffset(span.start, follow = false)
+                    }
+                }
             }
             LaunchedEffect(pendingBookmark, currentChapterIndex, positionReady, positionRestored, continuous?.current) {
                 val entry = pendingBookmark ?: return@LaunchedEffect

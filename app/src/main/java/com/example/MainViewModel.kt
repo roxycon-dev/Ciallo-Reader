@@ -1064,6 +1064,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         database.bookDao().getBookById(p.bookId)?.let(webDavSync::onLocalBookProgressUpdated)
     }
 
+    init {
+        ttsManager.onProgressSync = { checkpoint ->
+            syncListeningCheckpoint(checkpoint)
+        }
+    }
+
+    private fun syncListeningCheckpoint(checkpoint: ListeningCheckpoint) {
+        if (prefs.incognitoBrowsingEnabled) return
+        if (!checkpoint.bookKey.startsWith("local:")) return
+        val bookId = checkpoint.bookKey.removePrefix("local:").toIntOrNull() ?: return
+        val logicalChapter = checkpoint.chapterKey.toIntOrNull() ?: return
+        val epoch = ContentMutationGate.epoch
+        val mappingSnapshot = chapterMapping?.takeIf { lastLoadedBookId == bookId }
+        val activeChapter = ttsManager.state.value.chapter
+            ?.takeIf { it.bookKey == checkpoint.bookKey && it.chapterKey == checkpoint.chapterKey }
+        val isScrollMode = prefs.pageTurnMode == 4
+        val charOffset = activeChapter?.paragraphs?.getOrNull(checkpoint.paragraphIndex)?.let { p ->
+            (p.start + checkpoint.charStart).coerceAtLeast(0)
+        } ?: 0
+        viewModelScope.launch(Dispatchers.IO) {
+            if (epoch != ContentMutationGate.epoch || prefs.incognitoBrowsingEnabled) return@launch
+            val book = database.bookDao().getBookById(bookId) ?: return@launch
+            val physicalChapter = mappingSnapshot?.physicalIndexFor(logicalChapter) ?: run {
+                val metas = repository.getChaptersMetadataList(bookId)
+                if (metas.isEmpty()) logicalChapter
+                else ChapterMerger.buildLogicalChapters(metas).physicalIndexFor(logicalChapter)
+            }
+            val safeOffset = if (isScrollMode) {
+                if (book.currentChapterIndex == physicalChapter) book.scrollOffset.coerceAtLeast(0) else 0
+            } else {
+                charOffset
+            }
+            val selected = _selectedBook.value?.takeIf { it.id == bookId }
+            if (selected != null && selectionEpoch == ContentMutationGate.epoch) {
+                progress.submit(selected, physicalChapter, safeOffset, selected.isFinished, checkpoint = true)
+            } else {
+                repository.updateBookProgress(bookId, physicalChapter, safeOffset, book.isFinished, epoch)
+                database.bookDao().getBookById(bookId)?.let(webDavSync::onLocalBookProgressUpdated)
+            }
+        }
+    }
+
     fun updateProgress(bookId: Int, chapterIndex: Int, scrollOffset: Int, isFinished: Boolean,
         checkpoint: Boolean = false) {
         val selected = _selectedBook.value?.takeIf { it.id == bookId } ?: return

@@ -139,7 +139,13 @@ class TtsPlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        owner?.flushCheckpointSync()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        owner?.flushCheckpointSync()
         scope.cancel()
         mediaSession?.release()
         wakeLock?.takeIf { it.isHeld }?.release()

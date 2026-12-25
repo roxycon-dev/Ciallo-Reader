@@ -8,6 +8,7 @@ import com.example.source.js.JsCookieJar
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.Dispatcher
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -120,10 +121,12 @@ object GenericCoverLoader {
                                 )
                                 if (!ImageBytes.isAvif(altProcessed) && ImageBytes.decodeOk(altProcessed)) {
                                     okResp.close()
+                                    val altType = ImageBytes.detectMimeType(altProcessed)?.toMediaTypeOrNull() ?: altBody.contentType()
                                     return@addInterceptor altResp.newBuilder()
                                         .removeHeader("Content-Encoding")
+                                        .apply { if (altType != null) header("Content-Type", altType.toString()) }
                                         .header("Content-Length", altProcessed.size.toString())
-                                        .body(altProcessed.toResponseBody(altBody.contentType()))
+                                        .body(altProcessed.toResponseBody(altType))
                                         .build()
                                 }
                                 altResp.close()
@@ -165,10 +168,12 @@ object GenericCoverLoader {
                 if (MhttuImageDecryptor.isEncryptedUrl(okResp.request.url.host, okResp.request.url.encodedPath)) {
                     processed = MhttuImageDecryptor.decryptIfNeeded(processed)
                 }
+                val mediaType = ImageBytes.detectMimeType(processed)?.toMediaTypeOrNull() ?: body.contentType()
                 okResp.newBuilder()
                     .removeHeader("Content-Encoding")
+                    .apply { if (mediaType != null) header("Content-Type", mediaType.toString()) }
                     .header("Content-Length", processed.size.toString())
-                    .body(processed.toResponseBody(body.contentType()))
+                    .body(processed.toResponseBody(mediaType))
                     .build()
             }
             .ensureDirectRouteLast()
@@ -180,6 +185,7 @@ object GenericCoverLoader {
     private fun buildLoader(context: Context): ImageLoader =
         ImageLoader.Builder(context)
             .okHttpClient(client(context))
+            .components { add(AvifCoilDecoderFactory()) }
             .respectCacheHeaders(false)
             .memoryCache {
                 coil.memory.MemoryCache.Builder(context)

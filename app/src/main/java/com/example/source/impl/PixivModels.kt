@@ -39,6 +39,7 @@ internal data class PixivArtistProfile(
     val totalFollowers: Int?,
     val bannerUrl: String? = null,
     val previewCovers: List<String> = emptyList(),
+    val previewIllustIds: List<String> = emptyList(),
 )
 
 internal data class PixivTrendingTag(val name: String, val translatedName: String?, val coverUrl: String?) {

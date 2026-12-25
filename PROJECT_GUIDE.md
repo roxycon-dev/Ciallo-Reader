@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-25 · 1.10.1 / 322（E-Hentai 修复、发现页单源封面/左侧按钮/下拉刷新修复、后台与熄屏下载更新保活、书源仓库 `日期.序号` 版本号）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
+> **校准基准** 2026-12-26 · 1.10.3 / 324（大尺寸 AVIF 修复 #23、听书断点同步与句级高亮、漫画 Roxy 过渡/完结页、Pixiv 收藏 R-18 修复与已关注画师列表）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -195,7 +195,7 @@ python tools/check_project_guide.py --check-lines
 | `PreferencesManager.kt`（332 行） | SharedPreferences 封装 | 主题/护眼/方向/字体/滑条/每日目标/阅读时长与连续打卡（`calculateStreak`）、`migrateCardTweaksDefaultsV2` |
 | `PrivacyManager.kt`（122 行） | 隐私模式 | PBKDF2 120000 次、随机盐、旧 SHA-256 验证后升级，失败冷却；CPU 工作由 suspend 回调移出主线程。 |
 | `BackupManager.kt`（149 行） | 本地备份 | 完整 ZIP 导入导出、旧 JSON 兼容；设置页 SAF 入口、暂停后台下载后恢复。 |
-| `TtsManager.kt`（901 行） | TTS 朗读 | 段落级 `startReading/pause/next/previous/stop`，`isPlaying` / `currentParagraphIndex` StateFlow；通知类音频焦点丢失（duck）时降音量不打断，电话/永久丢失才暂停 |
+| `TtsManager.kt`（1106 行） | TTS 朗读 | 句级朗读切分、`ListeningCheckpoint` 书级断点同步持久化、`onProgressSync` 回调与断点续听；通知类音频焦点丢失（duck）时降音量不打断，电话/永久丢失才暂停 |
 | `BackupArchive.kt`（204 行） | 流式 ZIP 备份 | 12 张用户数据表、带类型设置、私有书籍与图片；文件路径重定位，恢复事务校验；不含凭据/模型/活跃下载。 |
 | `CharsetSniffer.kt`（44 行） | 文本编码嗅探 | BOM / UTF-8 合法性及多字节采样边界，旧中文编码兜底。 |
 | `ContentMutationGate.kt`（9 行） | 内容变更互斥 | 统一导入/删除/备份/恢复锁顺序，epoch 拒绝恢复前排队的进度和统计写入。 |
@@ -1839,25 +1839,32 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/library` | `LibraryScreen.kt` | 1039 | Pixiv 单源瀑布流、收藏弹窗、HTTPS 链接直达与本地筛选 |
 | `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1558 | 独立会话接受 Pixiv 标签且不记为主页默认源 |
 | `app/src/main/java/com/example/source/impl` | `PixivAuth.kt` | 389 | 只增加账号会话变化时的界面状态清理，认证协议不变 |
-| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 80 | 作品（含画师头像）、画师（含横幅与作品预览）与分页类型 |
+| `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 81 | 作品（含画师头像）、画师（含横幅、预览图及对应作品 ID）与分页类型 |
 | `app/src/main/java/com/example/source/impl` | `PixivMuteStore.kt` | 101 | 按作品、画师和标签保存本地屏蔽规则 |
-| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1073 | 复用已有接口接入作品、画师、分页、榜单、标签、收藏、相关作品/画师、评论、动图元数据、画师头像/横幅与预览图 |
+| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1110 | 复用已有接口接入作品、画师、已关注画师（公开/私密）、分页、榜单、标签、收藏、相关作品/画师、评论、动图元数据、画师头像/横幅与预览图 |
 | `app/src/main/java/com/example/source/impl` | `PixivStateStore.kt` | 55 | 账号代际隔离与有界收藏、关注显示状态 |
 | `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 356 | 头像默认走 `GenericCoverLoader` 直连、弹簧动画关注胶囊与图标化关注方式弹窗 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 691 | 折叠横幅/头像、统计胶囊、固定分栏、真实收藏接入与相似画师 3 图预览条 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivArtworkScreen.kt` | 1175 | 氛围画布、滚动感知毛玻璃顶栏、双击爱心绽放、悬浮底栏、画师行、可折叠简介、相关作品双列卡片与评论卡片 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivBookmarkSheet.kt` | 280 | 公开/私密分段切换、作品标签一键勾选与图标化取消收藏行 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivFollowingArtistsScreen.kt` | 400 | 已关注画师列表页：公开/悄悄关注切换、本地筛选、关注胶囊同步、3 图可点预览、下拉刷新与分页 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivImageSaver.kt` | 200 | 原图与 Ugoira 归档严格 HTTPS 流式保存，接入 `DirectRouteInterceptor` 与完整请求头 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivMasonryFeed.kt` | 490 | 自适应画幅瀑布流、暖曜石底部渐变遮罩、弹簧按压、爱心绽放按钮与画师头像/收藏数脚注 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivMotionPrimitives.kt` | 409 | 共享 Pixiv 弹簧按压、爱心绽放按钮/双击绽放、悬浮胶囊提示、图标化弹窗行与毛玻璃圆钮 |
-| `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 172 | Pixiv 专属纸晶页面、回栈、真实收藏/相关/评论/动图动作与现有阅读/下载连接 |
+| `app/src/main/java/com/example/ui/pixiv` | `PixivNavigation.kt` | 194 | Pixiv 专属纸晶页面、回栈、`pixiv_following` 关注画师页、默认全显示与真实收藏/相关/评论/动图动作 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivRankingBar.kt` | 193 | 毛玻璃胶囊日期切换器（`AnimatedContent` 日期过渡与「最新」胶囊） |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivSearchFilters.kt` | 459 | 紧凑 34dp 筛选胶囊（带计数）、图标化筛选面板与卡片式屏蔽管理弹窗 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivTrendingTagsGrid.kt` | 124 | 热门标签网格（`animateContentSize` 弹簧展开、按压回弹与多层渐变遮罩） |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivUgoiraPlayer.kt` | 370 | 自然画幅动图播放器、点击播放/暂停与悬浮毛玻璃进度控制胶囊 |
 | `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivFollowingAndAdultFilterTest.kt` | 80 | 画师预览图 R-18 放行/过滤与已加载结果成人分级筛选单测 |
 | `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
+| `app/src/main/java/com/example/library` | `AvifCoilDecoder.kt` | 53 | API 28+ Coil AVIF 解码兜底工厂（支持 `mif1`/`msf1` 大尺寸/分块 AVIF，非 AVIF 零开销直通） |
+| `app/src/main/java/com/example/ui/comic` | `ComicChapterTransition.kt` | 35 | 漫画章节过渡元数据与基于 `ComicChapterTitle` 的跳章纯函数 |
+| `app/src/main/java/com/example/ui/comic` | `ComicChapterTransitionPage.kt` | 450 | Roxy 吉祥物风格章节过渡卡与追更/全本完结反馈页 |
+| `app/src/test/java/com/example/data` | `TtsCheckpointAndSentenceTest.kt` | 64 | 听书段落缩进偏移、句级切分与文档坐标映射单测 |
+| `app/src/test/java/com/example/ui/comic` | `ComicChapterTransitionTest.kt` | 48 | 跳章判定边界与 `chapterTransitionPage` 配置序列化单测 |
 | `app/src/main/java/com/example/ui/components` | `PaperTextField.kt` | 173 | 统一纸晶矿物墨输入框（`String`/`TextFieldValue` 重载 + `paperTextFieldColors()`），全应用 `OutlinedTextField` 100% 迁移至此 |
 
 ### 4.43 WebDAV 多设备同步与云端备份（搬运自 Kazumi）
@@ -6433,3 +6440,29 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - **MYCOMIC 不可用**：`DirectCronetTransport.kt` 与 `JsMessageHandler.cronetRequest` 此前未过滤 HTTP/1.1 逐跳头，`js_mycomic` 携带的 `Connection: keep-alive` 在 Cronet HTTP/3（QUIC）下违反 RFC 9114/7540 导致直连失败并回落被重置的 TCP；现统一通过 `DirectCronetTransport.isHopByHopOrRestrictedHeader` 过滤 `Connection`/`Keep-Alive`/`Proxy-Connection`/`Transfer-Encoding`/`Upgrade`/`TE`/`Accept-Encoding`/`Content-Length`/`Host`，`sources/v6/sources/js_mycomic` 升至 `1.1.1` 移除逐跳头、合入平衡括号章节 JSON 解析器 `__cialloChapterJson` 与统一 `headers["User-Agent"]`；`DirectRouteRegistry` 与 `v6/direct-routes.json`（rev 5）补齐 `www.mycomic.com` 与 `*.biccam.com`，直连若遇 403 且已完成浏览器验证则回退 `MyComicBrowserReader`。
 - **哔哩漫画不可用**：三重根因叠加——① `js_bilimanga/meta.json` 误设 `loginRequired: true` 导致每次请求在 JS 执行前即被 `needsSignIn()` 拦截为 `LoginRequired`（已改为 `false`，且 `JsComicSource.capabilities` 对浏览器验证型书源不再置账号登录门禁）；② `www.bilimanga.net/read/...` 缺少 `Cookie: night=1` 会返回「不支持桌面电脑端」无图页，而 `JsMessageHandler` 此前在 `browserOnlyCookies` 下清空脚本显式 Cookie（现保留 `scriptCookie` 且继续完全隔离 `JsCookieJar`，`MyComicBrowserReader` 亦为 `bilimanga` 注入 `night=1`，`js_bilimanga` 升至 `1.2.2`）；③ `www.bilimanga.net/search/` 需走已验证 WebView 会话，此前被 `!prefersDirectRouteClient(url)` 永久屏蔽（现通过 `MyComicBrowserReader.isSearchUrl` 放行已验证搜索）；并补齐 `onThumbnailLoad` 与 `i.motiezw.com`/`w.motiezw.com`/`*.motiezw.com` 直连路由。
 - **版本与仓库**：书源仓库发布 `2026.12.25.02`（rev 25，`direct-routes.json` rev 5）；Android 应用升级至 `1.10.2`（`versionCode = 323`），补齐 `DirectRouteTest`、`MyComicBrowserReaderTest` 回归测试与 `ReleaseHistoryDialog`/`CHANGELOG`/`README`。
+
+## 135. 听书断点同步与句级高亮、漫画 Roxy 过渡/完结页、Pixiv 收藏 R-18 修复与关注画师列表（2026-12-26，1.10.3 / 324）
+
+### 已落地
+- **修复本地 Venera JS 源大尺寸 AVIF 显示失败（#23）**：
+  - `ImageBytes.kt`（314 行）：`isAvif()` 扩展扫描 `ftyp` 兼容品牌列表（识别 `mif1`/`msf1` 大图与分块 AVIF）；新增 `detectMimeType()`；`normalizeImage()` 取消全局串行锁、改用 AVIF 专用 `Semaphore(2)`，抽出 `decodeAvifBitmap()`（API 31+ `ByteArray` 源、大尺寸自动 `setTargetSize` 缩放而非抛异常、主解码失败自动回退 `ALLOCATOR_DEFAULT` + `ARGB_8888` 软件副本，无透明通道转 95 质量 JPEG）。
+  - 新增 `AvifCoilDecoder.kt`（53 行）并接入 `GenericCoverLoader.kt` 与 `OnlineComicReaderScreen.kt`；响应头按转码后真实字节更新 `Content-Type`；`OnlineComicReaderScreen.kt` 的 `file:` 分支与 `ComicPageLoader.kt` 的 `decodeLocal()` 同步补齐 AVIF 解码兜底。
+  - `ImageBytesTest.kt` 新增 `mif1`/`msf1` 兼容品牌检测与 MIME 嗅探测试。
+- **听书清后台进度丢失修复 + 句级常驻高亮 + 断点续听**：
+  - `ListeningChapter.kt`：新增 `ListeningCheckpoint`（书级章节/段落/句级字符偏移/摘要/时间戳）、`ListeningState.chunkStart/chunkEnd`、`spokenParagraphs()` 缩进偏移精准对齐、`spokenParagraphSpan()`、`spokenSentenceEnd()` 与 `spokenSentenceRange()`。
+  - `TtsManager.kt` & `TtsPlaybackService.kt`：句级切分播放（短碎句自动合并），新增书级 `checkpoint:<bookKey>` JSON 持久化（`pause()` / `onTaskRemoved()` / `onDestroy()` / 切章使用 `commit()` 同步落盘），跨章时保留书级断点，`play()` 与 `seek()` 支持按 `charStart` 精准续听；暴露 `checkpointRevision` 与 `onProgressSync`。
+  - `MainViewModel.kt`：订阅 `ttsManager.onProgressSync` 实时同步本地书阅读进度（滚动模式避免用字符偏移污染像素 `scrollOffset`，切章写 `0` 由阅读器开书自动定位到断点句；分页模式同步写入字符偏移），并走 `ChapterMerger.buildLogicalChapters` 处理合并章节物理下标映射。
+  - `ReaderListeningPanel.kt`、`ReaderScreen.kt`、`NovelReaderScreen.kt`、`ReaderPlayback.kt`：朗读中高亮当前分句，暂停/清后台重进后保留柔和底色「上次听书位置」标记并自动定位；点击播放默认从断点章节与分句续听，面板提供「从上次位置续听」与「清除标记」操作。
+- **漫画阅读器 Roxy 吉祥物章节过渡页与完结反馈页**：
+  - 新增 `ComicChapterTransition.kt`（复用 `ComicChapterTitle` 计算同卷明确章号间的 `skippedChapters`，排除番外/小数话/跨卷误报）与 `ComicChapterTransitionPage.kt`（适配阅读器五种底色、遵循减弱动态/极简画质；含正常过渡 `mascot_run`、跳章提醒 `mascot_sad` + 警告横幅、追更/全本完结 `RoxyCelebrationImage` 动图与目录/下一章/返回按钮）。
+  - `ComicReaderConfig.kt` 新增 `chapterTransitionPage`（默认 `true`），`ComicReaderSheets.kt` 翻页设置增加开关；`ComicReaderCore.kt` 统一接入全部 4 种模式（条漫/无缝滚动尾部 item、分页/磁吸虚拟过渡槽位且进度夹紧到 `0 until spreadCount`、3D 仿真卷页 `AnimatedVisibility` 浮层 + 返回键关闭）；`ComicReaderScreen.kt` 为本地下载系列传入章节标题。
+- **Pixiv 收藏 R-18 默认全显示（无额外开关）+ 已关注画师列表**：
+  - `DiscoverScreen.kt` 移除 `pixivMetadata(book)?.restricted == false` 硬编码过滤，仅保留本地屏蔽与黑名单；`LibraryScreen.kt` 与 `PixivNavigation.kt` 统一将 Pixiv 成人内容策略默认置为 `true`（不新增开关，不受开屏纯净模式误伤）。
+  - `PixivModels.kt` 为 `PixivArtistProfile` 补充 `previewIllustIds`；`PixivSource.kt` 的 `artistProfile` / `relatedArtists` 支持 `allowRestricted = true` 并提取 `currentUserId()`，新增 `followingArtists(restrict, cursor, allowRestricted)`（支持 `public` / `private`）。
+  - 新增 `PixivFollowingArtistsScreen.kt`（公开/悄悄关注分段切换、本地昵称/ID 筛选、画师卡片含 `PixivFollowChip` 实时关注同步与 3 张可点击作品预览缩略图、下拉刷新、分页与 Roxy 空态/错误态）；`PixivNavigation.kt` 注册 `pixiv_following` 路由，`DiscoverScreen.kt` 与 `MainActivity.kt` 接入「已关注画师」入口。
+
+### 验证与边界
+- `:app:compileDebugKotlin` 编译通过，零错误。
+- 定向单元测试：`TtsCheckpointAndSentenceTest`、`ComicChapterTransitionTest`、`PixivFollowingAndAdultFilterTest`、`ComicChapterNavigationTest` 及相关 `*Tts*`/`*Listening*`/`*Pixiv*`/`*ComicChapter*`/`*ComicReaderConfig*` 全部通过（`BUILD SUCCESSFUL`，0 失败）。
+- `ComicChapterNavigationTest` 中 4 个直接滑章边界用例显式传入 `chapterTransitionPage = false` 以保留原有直接滑章契约验证。
+- 未在真机连接真实 Pixiv 账号或实际清后台执行端到端手工验收。

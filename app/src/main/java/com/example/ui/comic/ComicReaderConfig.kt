@@ -101,6 +101,7 @@ data class ComicReaderConfig(
     /* ── 其它 ── */
     val showThumbPreview: Boolean = true,   // 进度条拖动缩略图
     val hideSystemBars: Boolean = true,     // 沉浸式
+    val chapterTransitionPage: Boolean = true, // Roxy 章节过渡与完结反馈页
 
     /* ── 漫画翻译（第十五轮）：OCR 全离线；译文缓存按页持久化 ── */
     val translationEnabled: Boolean = false,
@@ -227,6 +228,7 @@ data class ComicReaderConfig(
         put("volumeKeyTurn", volumeKeyTurn)
         put("showThumbPreview", showThumbPreview)
         put("hideSystemBars", hideSystemBars)
+        put("chapterTransitionPage", chapterTransitionPage)
         put("translationEnabled", translationEnabled)
         put("translationLang", translationLang)
         put("translationTextScale", translationTextScale)
@@ -315,6 +317,7 @@ data class ComicReaderConfig(
                 volumeKeyTurn = json.optBoolean("volumeKeyTurn", true),
                 showThumbPreview = json.optBoolean("showThumbPreview", true),
                 hideSystemBars = json.optBoolean("hideSystemBars", true),
+                chapterTransitionPage = json.optBoolean("chapterTransitionPage", true),
                 translationEnabled = json.optBoolean("translationEnabled", false),
                 translationLang = json.optString("translationLang", "auto")
                     .takeIf { it in setOf("auto", "ja", "en", "ko") } ?: "auto",

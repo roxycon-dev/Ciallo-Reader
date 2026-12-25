@@ -75,11 +75,11 @@ class ComicChapterNavigationTest {
         val configs = buildList {
             for (direction in ComicDirection.entries) {
                 for (animation in listOf(ComicPageAnim.SLIDE, ComicPageAnim.FADE, ComicPageAnim.NONE)) {
-                    add(ComicReaderConfig(direction = direction, pageAnim = animation, gestureEdgeSwipe = false))
+                    add(ComicReaderConfig(direction = direction, pageAnim = animation, gestureEdgeSwipe = false, chapterTransitionPage = false))
                 }
                 add(ComicReaderConfig(mode = ComicMode.DOUBLE, direction = direction, pageAnim = ComicPageAnim.SLIDE,
-                    gestureEdgeSwipe = false))
-                add(ComicReaderConfig(mode = ComicMode.MAGNETIC, direction = direction, gestureEdgeSwipe = false))
+                    gestureEdgeSwipe = false, chapterTransitionPage = false))
+                add(ComicReaderConfig(mode = ComicMode.MAGNETIC, direction = direction, gestureEdgeSwipe = false, chapterTransitionPage = false))
             }
         }
         val cases = configs.flatMap { listOf(Case(it, false), Case(it, true)) }
@@ -149,17 +149,17 @@ class ComicChapterNavigationTest {
 
     @Test fun prefetchedChaptersKeepReportingPagesAndNavigateAtEveryChapterEnd() {
         assertPrefetchedChapterNavigation(ComicReaderConfig(
-            direction = ComicDirection.LTR, pageAnim = ComicPageAnim.SLIDE, gestureEdgeSwipe = false))
+            direction = ComicDirection.LTR, pageAnim = ComicPageAnim.SLIDE, gestureEdgeSwipe = false, chapterTransitionPage = false))
     }
 
     @Test fun prefetchedMagneticChaptersKeepReportingPagesAndNavigateAtEveryChapterEnd() {
         assertPrefetchedChapterNavigation(ComicReaderConfig(mode = ComicMode.MAGNETIC,
-            direction = ComicDirection.LTR, gestureEdgeSwipe = false))
+            direction = ComicDirection.LTR, gestureEdgeSwipe = false, chapterTransitionPage = false))
     }
 
     @Test fun prefetchedRtlChaptersKeepReportingPagesAndNavigateAtEveryChapterEnd() {
         assertPrefetchedChapterNavigation(ComicReaderConfig(
-            direction = ComicDirection.RTL, gestureEdgeSwipe = false))
+            direction = ComicDirection.RTL, gestureEdgeSwipe = false, chapterTransitionPage = false))
     }
 
     private fun assertPrefetchedChapterNavigation(config: ComicReaderConfig) {

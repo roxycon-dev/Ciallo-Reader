@@ -39,6 +39,10 @@ class TtsManager(context: Context) {
     private val serviceIntent get() = Intent(app, TtsPlaybackService::class.java)
     private val _state = MutableStateFlow(ListeningState())
     val state = _state.asStateFlow()
+    private val _checkpointRevision = MutableStateFlow(0L)
+    val checkpointRevision = _checkpointRevision.asStateFlow()
+    var onProgressSync: ((ListeningCheckpoint) -> Unit)? = null
+    private var lastSyncedSignature: String? = null
     private var tts: TextToSpeech? = null
     private var initializing = false
     private var released = false
@@ -209,11 +213,45 @@ class TtsManager(context: Context) {
         })
     }
 
-    fun savedParagraph(chapter: ListeningChapter): Int? =
-        storage.getInt(cursorKey(chapter), -1).takeIf { it in chapter.paragraphs.indices }
+    fun savedParagraph(chapter: ListeningChapter): Int? {
+        savedCheckpoint(chapter.bookKey)?.takeIf { it.chapterKey == chapter.chapterKey }?.let {
+            return it.paragraphIndex.takeIf { idx -> idx in chapter.paragraphs.indices }
+        }
+        return storage.getInt(cursorKey(chapter), -1).takeIf { it in chapter.paragraphs.indices }
+    }
 
-    fun play(chapter: ListeningChapter, from: Int?, speed: Float, voicePitch: Float,
-        continuation: (suspend (ListeningChapter) -> ListeningChapter?)? = null
+    fun savedCheckpoint(bookKey: String): ListeningCheckpoint? {
+        val raw = storage.getString(checkpointKey(bookKey), null) ?: return null
+        return runCatching {
+            val json = org.json.JSONObject(raw)
+            val chapterKey = json.optString("chapterKey")
+            if (chapterKey.isEmpty()) return null
+            ListeningCheckpoint(
+                bookKey = bookKey,
+                chapterKey = chapterKey,
+                chapterTitle = json.optString("chapterTitle"),
+                paragraphIndex = json.optInt("paragraphIndex", 0).coerceAtLeast(0),
+                charStart = json.optInt("charStart", 0).coerceAtLeast(0),
+                charEnd = json.optInt("charEnd", 0).coerceAtLeast(0),
+                excerpt = json.optString("excerpt"),
+                updatedAt = json.optLong("updatedAt", 0L),
+            )
+        }.getOrNull()
+    }
+
+    fun clearCheckpoint(bookKey: String) {
+        storage.edit().remove(checkpointKey(bookKey)).apply()
+        lastSyncedSignature = null
+        _checkpointRevision.value += 1L
+    }
+
+    fun play(
+        chapter: ListeningChapter,
+        from: Int?,
+        speed: Float,
+        voicePitch: Float,
+        continuation: (suspend (ListeningChapter) -> ListeningChapter?)? = null,
+        fromCharOffset: Int? = null,
     ) {
         if (chapter.paragraphs.isEmpty() || released) return
         val existing = _state.value.chapter
@@ -224,16 +262,47 @@ class TtsManager(context: Context) {
         waitingForChapter = false
         rate = speed.validSpeechValue()
         pitch = voicePitch.validSpeechValue()
-        if (!sameChapter || from != null || _state.value.finished) {
-            resumeOffset = 0
-            resumeTime = 0
-            seekFromEnd = false
-        }
-        val paragraph = (from ?: if (sameChapter && !_state.value.finished) _state.value.paragraph else savedParagraph(chapter) ?: 0)
+        val checkpoint = savedCheckpoint(chapter.bookKey)?.takeIf { it.chapterKey == chapter.chapterKey }
+        val paragraph = (from
+            ?: if (sameChapter && !_state.value.finished) _state.value.paragraph
+            else checkpoint?.paragraphIndex?.takeIf { it in chapter.paragraphs.indices }
+                ?: savedParagraph(chapter)
+                ?: 0)
             .coerceIn(chapter.paragraphs.indices)
-        update { copy(chapter = chapter, paragraph = paragraph, playing = canReuseForeground,
-            preparing = !canReuseForeground, error = null, finished = false) }
-        rememberCursor()
+        val paragraphLength = chapter.paragraphs[paragraph].text.length
+        when {
+            fromCharOffset != null -> {
+                resumeOffset = fromCharOffset.coerceIn(0, (paragraphLength - 1).coerceAtLeast(0))
+                resumeTime = 0
+                seekFromEnd = false
+            }
+            from == null && !sameChapter && checkpoint != null && checkpoint.paragraphIndex == paragraph -> {
+                resumeOffset = checkpoint.charStart.coerceIn(0, (paragraphLength - 1).coerceAtLeast(0))
+                resumeTime = 0
+                seekFromEnd = false
+            }
+            !sameChapter || from != null || _state.value.finished -> {
+                resumeOffset = 0
+                resumeTime = 0
+                seekFromEnd = false
+            }
+        }
+        val initialEnd = speechChunkEnd(chapter.paragraphs[paragraph].text, resumeOffset, clipLimit)
+        chunkStart = resumeOffset
+        chunkEnd = initialEnd
+        update {
+            copy(
+                chapter = chapter,
+                paragraph = paragraph,
+                chunkStart = resumeOffset,
+                chunkEnd = initialEnd,
+                playing = canReuseForeground,
+                preparing = !canReuseForeground,
+                error = null,
+                finished = false,
+            )
+        }
+        rememberCursor(sync = true)
         if (canReuseForeground) {
             speak()
             return
@@ -289,7 +358,9 @@ class TtsManager(context: Context) {
     private fun speak() {
         val paragraph = currentParagraph()?.text ?: return
         chunkStart = resumeOffset.coerceIn(0, paragraph.lastIndex)
-        chunkEnd = speechChunkEnd(paragraph, chunkStart, clipLimit)
+        chunkEnd = spokenSentenceEnd(paragraph, chunkStart, clipLimit)
+        update { copy(chunkStart = this@TtsManager.chunkStart, chunkEnd = this@TtsManager.chunkEnd) }
+        rememberCursor()
         val clip = clipFor(paragraph, chunkStart, chunkEnd)
         wantedClip = clip
         upcomingClip = null
@@ -319,7 +390,7 @@ class TtsManager(context: Context) {
     }
 
     private fun prefetchClip(text: String, start: Int) {
-        val next = clipFor(text, start, speechChunkEnd(text, start, clipLimit))
+        val next = clipFor(text, start, spokenSentenceEnd(text, start, clipLimit))
         upcomingClip = next
         val cached = audioCache[next]
         if (cached != null) prepareNextPlayer(next, cached)
@@ -619,10 +690,10 @@ class TtsManager(context: Context) {
             val text = chapter.paragraphs[target].text
             val limit = if (target == paragraph) chunkStart else text.length
             var start = 0
-            var end = speechChunkEnd(text, start, clipLimit)
+            var end = spokenSentenceEnd(text, start, clipLimit)
             while (end < limit) {
                 start = end
-                end = speechChunkEnd(text, start, clipLimit)
+                end = spokenSentenceEnd(text, start, clipLimit)
             }
             moveClip(target, start, position, true)
         } else {
@@ -743,6 +814,9 @@ class TtsManager(context: Context) {
         if (snapshot.paragraph == chapter.paragraphs.lastIndex) {
             closeMedia()
             storage.edit().remove(cursorKey(chapter)).apply()
+            // Keep the book-level checkpoint intact until the next chapter is loaded
+            // so a process kill right at chapter boundary never loses the user's spot.
+            rememberCursor(sync = true)
             update { copy(finished = true) }
             if (snapshot.timer == -1) {
                 setTimer(0)
@@ -768,8 +842,12 @@ class TtsManager(context: Context) {
                             if (next == null || next.paragraphs.isEmpty()) finishBook()
                             else {
                                 waitingForChapter = false
-                                update { copy(chapter = next, paragraph = 0, finished = false) }
-                                rememberCursor()
+                                val firstLen = next.paragraphs.firstOrNull()?.text.orEmpty()
+                                val firstEnd = spokenSentenceEnd(firstLen, 0, clipLimit)
+                                chunkStart = 0
+                                chunkEnd = firstEnd
+                                update { copy(chapter = next, paragraph = 0, chunkStart = 0, chunkEnd = firstEnd, finished = false) }
+                                rememberCursor(sync = true)
                                 speak()
                             }
                         }
@@ -778,7 +856,12 @@ class TtsManager(context: Context) {
             }
             return
         }
-        update { copy(paragraph = paragraph + 1) }
+        val nextParagraph = snapshot.paragraph + 1
+        val nextText = chapter.paragraphs[nextParagraph].text
+        val nextEnd = spokenSentenceEnd(nextText, 0, clipLimit)
+        chunkStart = 0
+        chunkEnd = nextEnd
+        update { copy(paragraph = nextParagraph, chunkStart = 0, chunkEnd = nextEnd) }
         rememberCursor()
         if (gapMillis == 0) speak()
         else {
@@ -805,17 +888,22 @@ class TtsManager(context: Context) {
 
     fun moveParagraph(delta: Int) = seek(_state.value.paragraph + delta)
 
-    fun seek(paragraph: Int) {
+    fun seek(paragraph: Int, charOffset: Int = 0) {
         val snapshot = _state.value
         val target = snapshot.chapter?.paragraphs?.indices ?: return
         if (paragraph !in target) return
         cancelSpeech()
         waitingForChapter = false
-        resumeOffset = 0
+        val text = snapshot.chapter.paragraphs[paragraph].text
+        val start = charOffset.coerceIn(0, (text.length - 1).coerceAtLeast(0))
+        val end = spokenSentenceEnd(text, start, clipLimit)
+        resumeOffset = start
         resumeTime = 0
         seekFromEnd = false
-        update { copy(paragraph = paragraph, error = null, finished = false) }
-        rememberCursor()
+        chunkStart = start
+        chunkEnd = end
+        update { copy(paragraph = paragraph, chunkStart = start, chunkEnd = end, error = null, finished = false) }
+        rememberCursor(sync = true)
         if (snapshot.playing) speak()
     }
 
@@ -856,11 +944,16 @@ class TtsManager(context: Context) {
         waitingForChapter = false
         foreground = false
         if (mediaReady) resumeTime = media?.currentPosition ?: resumeTime
+        rememberCursor(sync = true)
         update { copy(playing = false, preparing = false, buffering = null) }
         cancelSpeech()
         setDucked(false)
         abandonFocus()
         if (stopService) app.stopService(serviceIntent)
+    }
+
+    internal fun flushCheckpointSync() {
+        rememberCursor(sync = true)
     }
 
     fun stop() {
@@ -918,12 +1011,49 @@ class TtsManager(context: Context) {
         }
     }
 
-    private fun rememberCursor() {
+    @Suppress("UseKtx")
+    private fun rememberCursor(sync: Boolean = false) {
         val snapshot = _state.value
-        snapshot.chapter?.let { storage.edit().putInt(cursorKey(it), snapshot.paragraph).apply() }
+        val chapter = snapshot.chapter ?: return
+        val index = snapshot.paragraph.coerceIn(0, (chapter.paragraphs.size - 1).coerceAtLeast(0))
+        val text = chapter.paragraphs.getOrNull(index)?.text.orEmpty()
+        val start = chunkStart.coerceIn(0, (text.length - 1).coerceAtLeast(0))
+        val end = if (chunkEnd > start) chunkEnd.coerceAtMost(text.length) else text.length
+        val excerpt = if (text.isNotEmpty()) text.substring(start, end).trim().take(80) else ""
+        val now = System.currentTimeMillis()
+        val checkpoint = ListeningCheckpoint(
+            bookKey = chapter.bookKey,
+            chapterKey = chapter.chapterKey,
+            chapterTitle = chapter.title,
+            paragraphIndex = index,
+            charStart = start,
+            charEnd = end,
+            excerpt = excerpt,
+            updatedAt = now,
+        )
+        val payload = org.json.JSONObject().apply {
+            put("chapterKey", checkpoint.chapterKey)
+            put("chapterTitle", checkpoint.chapterTitle)
+            put("paragraphIndex", checkpoint.paragraphIndex)
+            put("charStart", checkpoint.charStart)
+            put("charEnd", checkpoint.charEnd)
+            put("excerpt", checkpoint.excerpt)
+            put("updatedAt", checkpoint.updatedAt)
+        }.toString()
+        val editor = storage.edit()
+            .putInt(cursorKey(chapter), index)
+            .putString(checkpointKey(chapter.bookKey), payload)
+        if (sync) editor.commit() else editor.apply()
+        _checkpointRevision.value += 1L
+        val sig = "${checkpoint.bookKey}|${checkpoint.chapterKey}|${checkpoint.paragraphIndex}|${checkpoint.charStart}|${checkpoint.charEnd}"
+        if (sync || sig != lastSyncedSignature) {
+            lastSyncedSignature = sig
+            onProgressSync?.invoke(checkpoint)
+        }
     }
 
     private fun cursorKey(chapter: ListeningChapter) = "cursor:${chapter.bookKey}:${chapter.chapterKey}"
+    private fun checkpointKey(bookKey: String) = "checkpoint:$bookKey"
 
     private inline fun update(transform: ListeningState.() -> ListeningState) {
         _state.value = transform(_state.value)

@@ -328,6 +328,7 @@ fun ComicReaderCore(
         gestureSwipe = config.gestureSwipe, gestureEdgeSwipe = config.gestureEdgeSwipe,
         gesturePinchClose = config.gesturePinchClose, webtoonLandscapeWidth = config.webtoonLandscapeWidth,
         fit = config.fit, doubleFirstAlone = config.doubleFirstAlone, doubleGapDp = config.doubleGapDp,
+        chapterTransitionPage = config.chapterTransitionPage,
     )
     val displayConfig = (if (minimal) currentDisplayConfig.copy(
         pageAnim = ComicPageAnim.NONE, enhanceMode = ComicEnhanceMode.OFF, filterSharpen = 0,
@@ -559,6 +560,32 @@ fun ComicReaderCore(
         return true
     }
 
+    val transitionEnabled = config.chapterTransitionPage && pages.isNotEmpty()
+    val resolvedNextChapterTitle = onNextChapter?.let {
+        toc.getOrNull(currentChapterIndex + 1)?.title?.takeIf { currentChapterIndex >= 0 && it.isNotBlank() }
+            ?: nextChapterTitle?.takeIf(String::isNotBlank)
+    }
+    val currentTransitionTitle = chapterTitle?.takeIf { it.isNotBlank() } ?: title
+    val transitionInfo = remember(
+        currentTransitionTitle,
+        pages.size,
+        resolvedNextChapterTitle,
+        chapterNavLabel,
+        toc.isEmpty(),
+        onPrevChapter == null,
+        onNextChapter == null,
+    ) {
+        ComicChapterTransitionInfo(
+            currentTitle = currentTransitionTitle,
+            currentPageCount = pages.size,
+            nextTitle = resolvedNextChapterTitle,
+            skippedChapters = computeSkippedChapters(currentTransitionTitle, resolvedNextChapterTitle),
+            isStandaloneBook = toc.isEmpty() && onPrevChapter == null && onNextChapter == null,
+            chapterNavLabel = chapterNavLabel,
+        )
+    }
+    var showingTransition by remember(bookKey, chapterSig, transitionEnabled) { mutableStateOf(false) }
+
     // 沉浸式系统栏（退出阅读器时恢复，避免影响其它页面）
     val view = LocalView.current
     DisposableEffect(Unit) {
@@ -584,11 +611,22 @@ fun ComicReaderCore(
         onDispose { }
     }
 
-    /* ── 翻页操作：首末页继续外翻进入相邻章节。 ── */
+    /* ── 翻页操作：首末页继续外翻先进入 Roxy 过渡/完结页（开启时），再翻进入相邻章节。 ── */
     fun goNext(): Boolean {
         if (currentSpread < spreadCount - 1) {
+            showingTransition = false
             currentSpread++
             return true
+        }
+        if (transitionEnabled && !verticalMode) {
+            if (!showingTransition) {
+                showingTransition = true
+                if (onNextChapter == null && autoRead) autoRead = false
+                return true
+            }
+            if (navigateChapter(next = true)) return true
+            if (autoRead) autoRead = false
+            return false
         }
         if (navigateChapter(next = true)) return true
         if (autoRead) autoRead = false
@@ -596,6 +634,10 @@ fun ComicReaderCore(
     }
 
     fun goPrev() {
+        if (showingTransition) {
+            showingTransition = false
+            return
+        }
         if (currentSpread > 0) currentSpread--
         else navigateChapter(next = false)
     }
@@ -822,6 +864,20 @@ fun ComicReaderCore(
         ) {
         val pagePaper = com.example.ui.components.LocalPaperOwner.current
         val movingNativePage = engineIsGl && pagePaper != null && !pagePaper.flat
+        val transitionContent: (@Composable () -> Unit)? = if (transitionEnabled) ({
+            ComicChapterTransitionPage(
+                info = transitionInfo,
+                bgType = config.bgType,
+                direction = config.direction,
+                verticalMode = verticalMode,
+                hasNextChapter = onNextChapter != null,
+                hasToc = toc.isNotEmpty(),
+                onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
+                onOpenToc = if (toc.isNotEmpty()) ({ showingTransition = false; panel = ComicPanel.TOC }) else null,
+                onExit = onExit,
+                onToggleControls = { controlsVisible = !controlsVisible },
+            )
+        }) else null
         if (movingNativePage) {
             // SurfaceView is outside Compose's render tree. During the page transition,
             // draw the same processed pixels through Compose so the *whole* page can deform.
@@ -857,6 +913,7 @@ fun ComicReaderCore(
                 onPreviousChapter = onPrevChapter?.let { { navigateChapter(next = false); Unit } },
                 onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
                 gestureCallbacks = gestureCallbacks,
+                transitionFooter = transitionContent,
             ) }
             config.mode == ComicMode.MAGNETIC -> ComicMagneticPager(
                 layout = layout, config = displayConfig, loader = loader, bookState = bookState,
@@ -871,6 +928,9 @@ fun ComicReaderCore(
                 goPrev = { goPrev() },
                         hasPrevChapter = onPrevChapter != null,
                         hasNextChapter = onNextChapter != null,
+                transitionContent = transitionContent,
+                viewingTransition = showingTransition,
+                onViewingTransitionChanged = { showingTransition = it },
             )
             else -> ComicPagedReader(
                 layout = layout, config = displayConfig, loader = loader, bookState = bookState,
@@ -885,8 +945,46 @@ fun ComicReaderCore(
                 goPrev = { goPrev() },
                 hasPrevChapter = onPrevChapter != null,
                 hasNextChapter = onNextChapter != null,
+                transitionContent = transitionContent,
+                viewingTransition = showingTransition,
+                onViewingTransitionChanged = { showingTransition = it },
             )
         }
+        }
+
+        // CURL mode renders pages on a GLSurfaceView outside Compose; display the Roxy
+        // transition / end-of-comic page as an animated Compose overlay instead.
+        val isCurlOverlay = transitionEnabled && showingTransition &&
+            curlEngineActive(displayConfig.pageAnim, displayConfig.direction, displayConfig.mode)
+        androidx.activity.compose.BackHandler(enabled = isCurlOverlay && !panelShown) {
+            showingTransition = false
+        }
+        AnimatedVisibility(
+            visible = isCurlOverlay,
+            enter = fadeIn(tween(220)),
+            modifier = Modifier.fillMaxSize().zIndex(2f),
+        ) {
+            ComicChapterTransitionPage(
+                info = transitionInfo,
+                bgType = config.bgType,
+                direction = config.direction,
+                verticalMode = false,
+                hasNextChapter = onNextChapter != null,
+                hasToc = toc.isNotEmpty(),
+                onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
+                onOpenToc = if (toc.isNotEmpty()) ({ showingTransition = false; panel = ComicPanel.TOC }) else null,
+                onExit = onExit,
+                onToggleControls = { controlsVisible = !controlsVisible },
+                modifier = Modifier.comicChapterEdgeSwipe(
+                    enabled = config.gestureSwipe,
+                    direction = config.direction,
+                    atStart = { true },
+                    atEnd = { onNextChapter != null },
+                    bounce = true,
+                    onPrevious = { showingTransition = false },
+                    onNext = { navigateChapter(next = true) },
+                ),
+            )
         }
 
         // In tabletop posture the upper physical pane displays the page. The lower pane
@@ -1350,6 +1448,9 @@ private fun ComicPagedReader(
     dynamicBgColor: Color? = null,
     hasPrevChapter: Boolean = false,
     hasNextChapter: Boolean = false,
+    transitionContent: (@Composable () -> Unit)? = null,
+    viewingTransition: Boolean = false,
+    onViewingTransitionChanged: (Boolean) -> Unit = {},
 ) {
     val rtl = config.direction == ComicDirection.RTL
     val ttb = config.direction == ComicDirection.TTB
@@ -1372,11 +1473,17 @@ private fun ComicPagedReader(
         return
     }
 
-    val pagerState = rememberPagerState(initialPage = currentSpread) { layout.spreadCount }
+    val totalSlots = if (transitionContent != null) layout.spreadCount + 1 else layout.spreadCount
+    val activeSlot = if (transitionContent != null && viewingTransition) layout.spreadCount
+        else currentSpread.coerceIn(0, (layout.spreadCount - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = activeSlot) { totalSlots }
     var pagerLayout by remember { mutableStateOf(layout) }
     // Prefetched chapter switches keep this pager alive but replace the parent's
     // page state. The long-lived collector must report to the current chapter.
     val latestOnSpreadChanged by rememberUpdatedState(onSpreadChanged)
+    val latestOnTransitionChanged by rememberUpdatedState(onViewingTransitionChanged)
+    val latestHasTransition by rememberUpdatedState(transitionContent != null)
+    val latestSpreadCount by rememberUpdatedState(layout.spreadCount)
     // 第 6 节：翻页落定轻触觉（VIRTUAL_KEY 轻击感，无震动马达噪声）
     val hapticView = androidx.compose.ui.platform.LocalView.current
 
@@ -1387,29 +1494,35 @@ private fun ComicPagedReader(
                 if (com.example.ui.feedback.HapticsGate.enabled) {
                     hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 }
-                latestOnSpreadChanged(settled)
+                if (latestHasTransition && settled >= latestSpreadCount) {
+                    latestOnTransitionChanged(true)
+                    latestOnSpreadChanged((latestSpreadCount - 1).coerceAtLeast(0))
+                } else {
+                    latestOnTransitionChanged(false)
+                    latestOnSpreadChanged(settled)
+                }
             }
     }
-    LaunchedEffect(currentSpread, layout) {
+    LaunchedEffect(activeSlot, layout, totalSlots) {
         if (pagerLayout != layout) {
             pagerLayout = layout
-            if (pagerState.settledPage != currentSpread) pagerState.scrollToPage(currentSpread)
-        } else if (pagerState.settledPage != currentSpread && !pagerState.isScrollInProgress) {
+            if (pagerState.settledPage != activeSlot) pagerState.scrollToPage(activeSlot)
+        } else if (pagerState.settledPage != activeSlot && !pagerState.isScrollInProgress) {
             // 大跨度（目录/进度条跳转、设置变更锚点恢复）：瞬切，不逐页动画
             //（动画滚过数十页既慢于 200ms 要求、又造成"跳变串场"观感）
-            if (abs(currentSpread - pagerState.settledPage) > 1) {
-                pagerState.scrollToPage(currentSpread)
+            if (abs(activeSlot - pagerState.settledPage) > 1) {
+                pagerState.scrollToPage(activeSlot)
             } else if (config.pageAnim == ComicPageAnim.NONE) {
-                pagerState.scrollToPage(currentSpread)
+                pagerState.scrollToPage(activeSlot)
             } else {
-                pagerState.animateScrollToPage(currentSpread)
+                pagerState.animateScrollToPage(activeSlot)
             }
         }
     }
     val childZoomed = remember { mutableStateOf(false) }
     val latestAutoGoNext by rememberUpdatedState(goNext)
     if (autoRead && !childZoomed.value) {
-        LaunchedEffect(autoRead, autoIntervalSec, currentSpread) {
+        LaunchedEffect(autoRead, autoIntervalSec, activeSlot) {
             delay((autoIntervalSec * 1000).toLong())
             snapshotFlow { pagerState.isScrollInProgress }.first { !it }
             latestAutoGoNext()
@@ -1422,47 +1535,61 @@ private fun ComicPagedReader(
     val spacingHalf = (config.pageSpacingDp / 2f).dp
 
     val cell: @Composable (Int) -> Unit = { idx ->
-        val spread = layout.spreads.getOrNull(idx)
-        if (spread != null) {
-            if (isFade) {
-                // 渐变：graphicsLayer 读 pager 偏移（draw 阶段，零重组）——
-                // translation 全额抵消 pager 布局位移，页面全程静止在原位槽。
-                // 布局位移方向随引擎镜像：LTR 横向 = -off·w（旧页左移），RTL
-                // reverseLayout 水平轴镜像 = +off·w（旧页右移），TTB 纵向 = -off·h；
-                // 抵消平移必须逐引擎取反向号（统一 +off·w 在 RTL 下会加倍漂移——
-                // 第三轮逐帧复审实测旧页 +2/+14/+60px 递增漂移即此因）。
-                // alpha 走真交叉淡化：进场页前半段淡入，离场页后半段淡出；
-                // 进场页不透明后旧页才退场，既不发黑也不在落定时瞬间消失。
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = spacingHalf)
-                        // D4：进场页恒在上层，后退方向不再依赖索引顺序
-                        .zIndex(idx.toFloat())
-                        .graphicsLayer {
-                            val pageOffset = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
-                                .coerceIn(-1.5f, 1.5f)
-                            val (tx, ty) = fadeCancelOffset(pageOffset, rtl, ttb, size.width, size.height)
-                            translationX = tx
-                            translationY = ty
-                            alpha = fadeCrossAlpha(pageOffset)
-                        }
-                ) {
-                    ComicSpreadCell(
-                        spread = spread, config = config, loader = loader, bookState = bookState,
-                        gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
-                        onZoomChanged = { if (pagerState.currentPage == idx) childZoomed.value = it },
-                        isCurrentPage = pagerState.currentPage == idx,
-                    )
+        if (transitionContent != null && idx == layout.spreadCount) {
+            val slotModifier = if (isFade) {
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(idx.toFloat())
+                    .graphicsLayer {
+                        val pageOffset = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
+                            .coerceIn(-1.5f, 1.5f)
+                        val (tx, ty) = fadeCancelOffset(pageOffset, rtl, ttb, size.width, size.height)
+                        translationX = tx
+                        translationY = ty
+                        alpha = fadeCrossAlpha(pageOffset)
+                    }
+            } else Modifier.fillMaxSize()
+            Box(slotModifier) {
+                LaunchedEffect(pagerState.currentPage == idx) {
+                    if (pagerState.currentPage == idx) childZoomed.value = false
                 }
-            } else {
-                Box(Modifier.fillMaxSize().padding(horizontal = spacingHalf)) {
-                    ComicSpreadCell(
-                        spread = spread, config = config, loader = loader, bookState = bookState,
-                        gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
-                        onZoomChanged = { if (pagerState.currentPage == idx) childZoomed.value = it },
-                        isCurrentPage = pagerState.currentPage == idx,
-                    )
+                transitionContent()
+            }
+        } else {
+            val spread = layout.spreads.getOrNull(idx)
+            if (spread != null) {
+                if (isFade) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = spacingHalf)
+                            // D4：进场页恒在上层，后退方向不再依赖索引顺序
+                            .zIndex(idx.toFloat())
+                            .graphicsLayer {
+                                val pageOffset = (pagerState.currentPage + pagerState.currentPageOffsetFraction - idx)
+                                    .coerceIn(-1.5f, 1.5f)
+                                val (tx, ty) = fadeCancelOffset(pageOffset, rtl, ttb, size.width, size.height)
+                                translationX = tx
+                                translationY = ty
+                                alpha = fadeCrossAlpha(pageOffset)
+                            }
+                    ) {
+                        ComicSpreadCell(
+                            spread = spread, config = config, loader = loader, bookState = bookState,
+                            gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
+                            onZoomChanged = { if (pagerState.currentPage == idx) childZoomed.value = it },
+                            isCurrentPage = pagerState.currentPage == idx,
+                        )
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize().padding(horizontal = spacingHalf)) {
+                        ComicSpreadCell(
+                            spread = spread, config = config, loader = loader, bookState = bookState,
+                            gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
+                            onZoomChanged = { if (pagerState.currentPage == idx) childZoomed.value = it },
+                            isCurrentPage = pagerState.currentPage == idx,
+                        )
+                    }
                 }
             }
         }
@@ -1473,7 +1600,7 @@ private fun ComicPagedReader(
         zones = config.touchZones, nativeOnlyWithoutDistance = true,
         direction = config.direction,
         atStart = { hasPrevChapter && pagerState.settledPage == 0 && !pagerState.isScrollInProgress },
-        atEnd = { hasNextChapter && pagerState.settledPage == layout.spreadCount - 1 && !pagerState.isScrollInProgress },
+        atEnd = { hasNextChapter && pagerState.settledPage == totalSlots - 1 && !pagerState.isScrollInProgress },
         zoomed = { childZoomed.value },
         bounce = true,
         onPrevious = goPrev,
@@ -1560,12 +1687,18 @@ private fun ComicMagneticPager(
     goPrev: () -> Unit,
     hasPrevChapter: Boolean,
     hasNextChapter: Boolean,
+    transitionContent: (@Composable () -> Unit)? = null,
+    viewingTransition: Boolean = false,
+    onViewingTransitionChanged: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val rtl = config.direction == ComicDirection.RTL
     val ttb = config.direction == ComicDirection.TTB
     val dirSign = if (rtl) -1f else 1f
-    val lane = remember(loader, layout.spreadCount, layout.spreads.firstOrNull()?.slots?.firstOrNull()?.ref?.id,
+    val totalSlots = if (transitionContent != null) layout.spreadCount + 1 else layout.spreadCount
+    val activeSlot = if (transitionContent != null && viewingTransition) layout.spreadCount
+        else currentSpread.coerceIn(0, (layout.spreadCount - 1).coerceAtLeast(0))
+    val lane = remember(loader, totalSlots, layout.spreads.firstOrNull()?.slots?.firstOrNull()?.ref?.id,
         config.direction, containerW, containerH) { Any() }
     val liveLane by rememberUpdatedState(lane)
     val livePrevChapter by rememberUpdatedState(hasPrevChapter)
@@ -1577,24 +1710,24 @@ private fun ComicMagneticPager(
     // 磁吸拖拽进行中（auto-read 避让 + spread 变化不复位，与卷页 dragActive 同语义）
     val magDragActive = remember(lane) { mutableStateOf(false) }
     // 手势协程内始终读取最新页码/配置
-    val latestCurrentSpread by rememberUpdatedState(currentSpread)
+    val latestCurrentSpread by rememberUpdatedState(activeSlot)
     val latestConfig by rememberUpdatedState(config)
     val latestMagneticNext by rememberUpdatedState(goNext)
     // Equal-length chapters reuse pointerInput; its commit callback must follow
     // the chapter just as the current page and config already do.
     val latestOnSpreadChanged by rememberUpdatedState(onSpreadChanged)
+    val latestOnTransitionChanged by rememberUpdatedState(onViewingTransitionChanged)
+    val latestHasTransition by rememberUpdatedState(transitionContent != null)
+    val latestSpreadCount by rememberUpdatedState(layout.spreadCount)
 
     // 翻页提交后重置（拖拽进行中不重置——防外部页码变化打断跟手）
-    LaunchedEffect(currentSpread) {
+    LaunchedEffect(activeSlot) {
         if (abs(drag.value) > 1f && !magDragActive.value) drag.snapTo(0f)
     }
 
     if (autoRead && !childZoomed.value) {
-        LaunchedEffect(lane, autoRead, autoIntervalSec, currentSpread) {
+        LaunchedEffect(lane, autoRead, autoIntervalSec, activeSlot) {
             delay((autoIntervalSec * 1000).toLong())
-            // 用户拖拽中不抢页（与卷页引擎同款避让）。等待而非直接放弃：
-            // 直接 return 时若拖拽最终未改页（回弹/双指中止），三个 key 均不变、
-            // 本 effect 不会重启，自动阅读将静默冻结
             if (magDragActive.value) {
                 snapshotFlow { magDragActive.value }.first { !it }
             }
@@ -1610,7 +1743,7 @@ private fun ComicMagneticPager(
                 zones = config.touchZones,
                 direction = config.direction,
                 atStart = { hasPrevChapter && latestCurrentSpread == 0 && !magDragActive.value },
-                atEnd = { hasNextChapter && latestCurrentSpread == layout.spreadCount - 1 && !magDragActive.value },
+                atEnd = { hasNextChapter && latestCurrentSpread == totalSlots - 1 && !magDragActive.value },
                 zoomed = { childZoomed.value },
                 bounce = true,
                 onPrevious = goPrev,
@@ -1625,8 +1758,6 @@ private fun ComicMagneticPager(
                     if (!zone.allowsNativeSwipe()) return@awaitEachGesture
                     var total = 0f
                     var dragging = false
-                    // 回弹动画中途被抓住时的页面既有位移——续拖基准，
-                    // 否则 snapTo(≈slop) 会把页面从回弹中途瞬跳回起点
                     var resumeBase = 0f
                     val tracker = VelocityTracker()
                     tracker.addPosition(down.uptimeMillis, down.position)
@@ -1648,7 +1779,7 @@ private fun ComicMagneticPager(
                             ) {
                                 if (!ttb && comicSwipeBelongsToSystem(
                                     down.position.x, size.width.toFloat(), 24.dp.toPx(), total, rtl,
-                                    origin, layout.spreadCount, livePrevChapter, liveNextChapter
+                                    origin, totalSlots, livePrevChapter, liveNextChapter
                                 )) return@awaitEachGesture
                                 dragging = true
                                 magDragActive.value = true
@@ -1656,8 +1787,6 @@ private fun ComicMagneticPager(
                                 scope.launch { drag.stop() }
                             }
                             if (dragging) {
-                                // 拖拽期间复查子层状态：双指捏合/长按放大接管（或其事件被消费）
-                                // 时中止磁吸并回弹——对照卷页引擎的每事件复查
                                 if (childZoomed.value) {
                                     scope.launch {
                                         drag.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
@@ -1665,7 +1794,7 @@ private fun ComicMagneticPager(
                                     magDragActive.value = false
                                     return@awaitEachGesture
                                 }
-                                val damped = resumeBase + dampEdgeDrag(total, latestCurrentSpread, layout.spreadCount, span)
+                                val damped = resumeBase + dampEdgeDrag(total, latestCurrentSpread, totalSlots, span)
                                 scope.launch { drag.snapTo(damped) }
                                 change.consume()
 
@@ -1691,12 +1820,9 @@ private fun ComicMagneticPager(
                             }
                         } else nativeIntent
                         val targetShift = (-intent * dirSign).toInt()
-                            // 边界页快速回甩：目标夹到合法页范围（越界 → 回弹到当前页）
-                            .coerceIn(-latestCurrentSpread, layout.spreadCount - 1 - latestCurrentSpread)
+                            .coerceIn(-latestCurrentSpread, totalSlots - 1 - latestCurrentSpread)
                         val targetPage = latestCurrentSpread + targetShift
                         val targetOffset = -targetShift * span * dirSign
-                        // 欠阻尼弹簧直接吃未钳制的甩动速度会对目标过冲再回摆
-                        // （±1 页窗口会露出页间底色）——初速度钳到 ±2·span/s
                         val vClamped = vAxis.coerceIn(-2f * span, 2f * span)
                         scope.launch {
                             drag.animateTo(
@@ -1704,23 +1830,23 @@ private fun ComicMagneticPager(
                                 spring(dampingRatio = 0.85f, stiffness = 380f),
                                 initialVelocity = vClamped,
                             )
-                            // 提交前校验动画未被中断（被新手势 stop 的 animateTo 会"正常返回"）
                             if (liveLane === lane && origin == latestCurrentSpread &&
                                 abs(drag.value - targetOffset) < span * 0.02f) {
                                 drag.snapTo(0f)
                                 if (targetPage == origin) return@launch
-                                latestOnSpreadChanged(targetPage)
-                                // 第 6 节：磁吸吸附成功轻触觉
+                                if (latestHasTransition && targetPage >= latestSpreadCount) {
+                                    latestOnTransitionChanged(true)
+                                    latestOnSpreadChanged((latestSpreadCount - 1).coerceAtLeast(0))
+                                } else {
+                                    latestOnTransitionChanged(false)
+                                    latestOnSpreadChanged(targetPage)
+                                }
                                 if (com.example.ui.feedback.HapticsGate.enabled) {
                                     hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                                 }
                             }
                         }
                     } else if (magDragActive.value) {
-                        // 兜底复位：本手势从未进入拖拽但 magDragActive 为 true，是前一个被
-                        // 打断手势的残留（异常事件流无 UP 时复位随旧 lambda 一起被取消）。
-                        // 残留会让 auto-read 避让的 snapshotFlow 永久等待（自动阅读静默冻结）
-                        // 与 spread 变化复位被跳过，这里拉平并复位
                         scope.launch {
                             drag.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
                         }
@@ -1729,25 +1855,28 @@ private fun ComicMagneticPager(
                 }
             }
     ) {
-        // 新反馈条目3b（磁吸翻页后白屏一闪）：三窗口按位置组合，落定瞬间窗口 0
-        // 绑定的 spread 变更 → remember(slot.ref.id) 键控重置 → Loading 占位
-        // （无底色，白背景透出）闪现 2-4 帧。改用 key(idx)：落定时内容块随页
-        // "移动"到新窗口位（remember 状态随行），offset 数学上同帧无缝，零闪帧。
         for (window in intArrayOf(-1, 0, 1)) {
-            val idx = currentSpread + window
-            val spread = layout.spreads.getOrNull(idx) ?: continue
+            val idx = activeSlot + window
+            val isTransition = transitionContent != null && idx == layout.spreadCount
+            val spread = if (isTransition) null else layout.spreads.getOrNull(idx)
+            if (!isTransition && spread == null) continue
             val base = window * (if (ttb) containerH else containerW) * dirSign
             androidx.compose.runtime.key(idx) {
                 Box(Modifier.fillMaxSize().offset {
                         val shift = (base + drag.value).roundToInt()
                         if (ttb) IntOffset(0, shift) else IntOffset(shift, 0)
                     }) {
-                    ComicSpreadCell(
-                        spread = spread, config = config, loader = loader, bookState = bookState,
-                        gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
-                        onZoomChanged = { childZoomed.value = it },
-                        isCurrentPage = window == 0,
-                    )
+                    if (isTransition && transitionContent != null) {
+                        if (window == 0) childZoomed.value = false
+                        transitionContent()
+                    } else if (spread != null) {
+                        ComicSpreadCell(
+                            spread = spread, config = config, loader = loader, bookState = bookState,
+                            gestureCallbacks = gestureCallbacks, onBitmapShown = onBitmapShown,
+                            onZoomChanged = { childZoomed.value = it },
+                            isCurrentPage = window == 0,
+                        )
+                    }
                 }
             }
         }
@@ -1784,6 +1913,7 @@ private fun ComicVerticalList(
     onNextChapter: (() -> Unit)?,
     gestureCallbacks: ComicGestureCallbacks,
     animateScrollJump: Boolean = false,
+    transitionFooter: (@Composable () -> Unit)? = null,
 ) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentSpread, initialFirstVisibleItemScrollOffset = 0)
     var restoring by remember { mutableStateOf(initialScrollOffset > 0) }
@@ -2013,6 +2143,13 @@ private fun ComicVerticalList(
                     isVisible = visible,
                     onReady = { readyPages[spread.index] = true },
                 )
+            }
+            if (transitionFooter != null) {
+                item(key = "chapter_transition_footer") {
+                    Box(Modifier.fillMaxWidth().fillParentMaxHeight(0.78f)) {
+                        transitionFooter()
+                    }
+                }
             }
         }
     }

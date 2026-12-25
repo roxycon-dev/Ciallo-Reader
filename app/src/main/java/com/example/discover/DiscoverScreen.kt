@@ -105,7 +105,8 @@ import kotlin.math.abs
 fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favoriteKeys: Set<String>,
     onFollow: (SearchBook, Boolean) -> Unit, onOpen: (SearchBook) -> Unit,
     onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String> = emptySet(), refreshRequest: Int = 0, downloadEntry: @Composable () -> Unit = {},
-    onOpenPixivArtwork: ((String) -> Unit)? = null, onOpenPixivArtist: ((String) -> Unit)? = null) {
+    onOpenPixivArtwork: ((String) -> Unit)? = null, onOpenPixivArtist: ((String) -> Unit)? = null,
+    onOpenPixivFollowing: (() -> Unit)? = null) {
     var partition by rememberSaveable { mutableStateOf(DiscoverPartition.COMIC) }
     val holder = rememberSaveableStateHolder()
     val partitionDrag = rememberWenkuPlaneDrag(DiscoverPartition.entries)
@@ -119,7 +120,7 @@ fun DiscoverScreen(manager: SourceManager, favorites: List<FavoriteItem>, favori
         holder.SaveableStateProvider(displayed.name) {
             DiscoverPartitionContent(manager, favorites, favoriteKeys, onFollow, onOpen, onLatest,
                 onSourceManagement, readingTitles, refreshRequest, displayed, { partition = it }, downloadEntry,
-                partition, partitionDrag, partitionPhase, onOpenPixivArtwork, onOpenPixivArtist)
+                partition, partitionDrag, partitionPhase, onOpenPixivArtwork, onOpenPixivArtist, onOpenPixivFollowing)
         }
     }
 }
@@ -131,7 +132,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     onLatest: (SearchBook) -> Unit, onSourceManagement: () -> Unit, readingTitles: Set<String>, refreshRequest: Int,
     partition: DiscoverPartition, onPartition: (DiscoverPartition) -> Unit, downloadEntry: @Composable () -> Unit,
     selectedPartition: DiscoverPartition, partitionDrag: WenkuPlaneDrag<DiscoverPartition>, partitionPhase: State<Float>,
-    onOpenPixivArtwork: ((String) -> Unit)?, onOpenPixivArtist: ((String) -> Unit)?) {
+    onOpenPixivArtwork: ((String) -> Unit)?, onOpenPixivArtist: ((String) -> Unit)?,
+    onOpenPixivFollowing: (() -> Unit)?) {
     val (store, revision) = rememberDiscoverStore(partition)
     val model: DiscoverViewModel = viewModel(key = "discover_${partition.name}", factory = remember(manager, store) {
         object : ViewModelProvider.Factory {
@@ -328,7 +330,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             else if (pixivFreshLegacyRows) rows.map { it.book }
             else emptyList()).filter { book ->
             book.sourceId == PIXIV_SOURCE_ID &&
-                pixivMetadata(book)?.restricted == false && muteState?.matches(book) != true &&
+                muteState?.matches(book) != true &&
                 favoriteKey(book.sourceId, book.id) !in blocked
         }
     val pixivRanks = if (pixivOnly && pixivQueryDate == null) rows.mapNotNull { work ->
@@ -675,8 +677,18 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                                     nativeCategory = "px:tag:" + java.net.URLEncoder.encode(tag.name, "UTF-8")
                                     statusFilter = SerialStatus.ALL
                                 })
-                                if (pixivCanShowTags) {
-                                    WenkuTextButton(tr("在 Pixiv 查看收藏和关注"), openHomepage, compact = true)
+                                if (onOpenPixivFollowing != null || pixivCanShowTags) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (onOpenPixivFollowing != null) {
+                                            WenkuTextButton(tr("已关注画师"), onOpenPixivFollowing, compact = true, selected = nativeFeed == "px:follow")
+                                        }
+                                        if (pixivCanShowTags) {
+                                            WenkuTextButton(tr("在 Pixiv 打开"), openHomepage, compact = true, wenkuSymbol = WenkuSymbol.External)
+                                        }
+                                    }
                                 }
                                 if (pixivBooks.isNotEmpty()) WenkuSectionHeader("02", "PIXIV / GALLERY", tr("浏览结果"))
                             }

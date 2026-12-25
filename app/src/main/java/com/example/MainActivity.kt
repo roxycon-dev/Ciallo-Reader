@@ -103,6 +103,7 @@ import com.example.source.ComicChapter
 import com.example.source.DetailLink
 import com.example.ui.pixiv.openPixivArtwork
 import com.example.ui.pixiv.openPixivArtist
+import com.example.ui.pixiv.openPixivFollowing
 import com.example.ui.pixiv.pixivDestinations
 
 private fun openNovelChapterOnSite(chapter: ComicChapter, browser: UriHandler, context: Context) {
@@ -969,6 +970,7 @@ class MainActivity : ComponentActivity() {
                                                 onSourceManagement = { navController.openPaperPage("source_management") },
                                                 onOpenPixivArtwork = { navController.openPixivArtwork(it) },
                                                 onOpenPixivArtist = { navController.openPixivArtist(it) },
+                                                onOpenPixivFollowing = { navController.openPixivFollowing() },
                                             )
                                             }
                                             2 -> HomeScreen(
