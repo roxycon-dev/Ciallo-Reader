@@ -472,7 +472,12 @@ internal object DirectRouteRegistry {
             ),
             cfQuicRoute(
                 "bilimanga",
-                listOf("www.bilimanga.net"),
+                listOf(
+                    "www.bilimanga.net",
+                    "i.motiezw.com",
+                    "w.motiezw.com",
+                    "*.motiezw.com",
+                ),
             ),
             cfQuicRoute(
                 "jm",
@@ -518,7 +523,9 @@ internal object DirectRouteRegistry {
                 "mycomic",
                 listOf(
                     "mycomic.com",
+                    "www.mycomic.com",
                     "biccam.com",
+                    "*.biccam.com",
                 ),
             ),
             cfQuicRoute(

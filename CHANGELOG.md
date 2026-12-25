@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## 1.10.2 · 2026-12-25（323）
+
+- **修复 E-Hentai 无法打开在线阅读器（搜索 → 详情 → 在线看全流程）**：定位到 `loadThumbnails` 为分页 URL 附加 `&nw=session` 会触发 E-Hentai 302 跳转回第 0 页，导致所有超过 20 页的画廊抛出 `Repeated gallery page`；`js_ehentai` 升级至 `1.2.2` 移除分页 `nw=session`、复用详情页首屏 `/s/` 链接并限流分批拉取后续缩略图页、增强标签/评论/缩略图空安全并解析 `nl` 节点切换参数；Android 端 `JsComicSource.resolveEhentaiImage` 支持异常重试与 `nl` 换节点，`JsMessageHandler.fetchImageBytes` 遵循显式代理并收紧单次超时，`OnlineComicReaderScreen` 解析失败不再把 `/s/` 网页原样送给解码器。
+- **修复 MYCOMIC 不可用**：`DirectCronetTransport` 与 `JsMessageHandler.cronetRequest` 过滤 HTTP/1.1 逐跳头（`Connection`、`Keep-Alive`、`Transfer-Encoding`、`Upgrade`、`Proxy-Connection`、`TE`），彻底消除 `js_mycomic` 发送 `Connection: keep-alive` 在 Cronet HTTP/3（QUIC）下触发协议错误并回落被重置 TCP 的问题；`js_mycomic` 升级至 `1.1.1` 移除逐跳头、补齐平衡括号章节 JSON 解析器与 `onImageLoad`/`onThumbnailLoad` UA 对齐；直连路由补齐 `www.mycomic.com` 与 `*.biccam.com`，直连触发 403 且已完成浏览器验证时自动回退已验证 WebView 会话。
+- **修复哔哩漫画不可用**：`js_bilimanga` 升级至 `1.2.2`，移除误配的 `loginRequired: true`（同时 Android 端对浏览器验证型书源不再按账号登录拦截），阅读请求显式携带 `Cookie: night=1`（`JsMessageHandler` 仅隔离旧 `JsCookieJar`、保留脚本显式公共请求头，`MyComicBrowserReader` 同步注入 `night=1`）解决原站返回「不支持桌面电脑端」无图页的问题；补齐 `onThumbnailLoad` 与媒体防盗链头，直连路由新增 `i.motiezw.com`/`w.motiezw.com`/`*.motiezw.com`；已完成站内验证的 `/search/` 请求不再被 `prefersDirectRouteClient` 屏蔽，正常复用 WebView 验证会话。
+
 ## 1.10.1 · 2026-12-25（322）
 
 - **修复 E-Hentai 书源不可用**：`v6/sources/js_ehentai`（1.2.1）补齐匿名/未收藏画廊详情空安全、页码 `/s/` 链接提取与直接取图逻辑，移除非 Cloudflare 域名 `s.exhentai.org` 的错误直连替换（`direct-routes.json` rev 4）。

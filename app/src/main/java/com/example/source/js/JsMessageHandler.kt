@@ -138,7 +138,9 @@ class JsMessageHandler(
 
     /** 用 Cronet（Chromium 网络栈）直接下载图片字节，用于 H@H 等 OkHttp 握手不兼容的图床。 */
     fun fetchImageBytes(url: String, headers: Map<String, String>, job: kotlinx.coroutines.Job? = null): ByteArray? {
-        if (userImported || useProxyRoute(url) || prefersDirectRouteClient(url)) {
+        if (userImported || useProxyRoute(url) || prefersDirectRouteClient(url) ||
+            com.example.source.network.GlobalNetworkPolicy.isExplicitProxy()
+        ) {
             return runCatching {
                 val builder = Request.Builder().url(url)
                 headers.forEach { (k, v) -> builder.header(k, v) }
@@ -147,7 +149,7 @@ class JsMessageHandler(
                 }
             }.getOrNull()
         }
-        val res = cronetRequest("GET", url, headers, null, job)
+        val res = cronetRequest("GET", url, headers, null, job, timeoutMs = 20_000)
         if (res.error != null || res.status !in 200..299) return null
         return res.body
     }
@@ -443,11 +445,14 @@ class JsMessageHandler(
         return try {
             val picacgLogin = !userImported && PicacgLoginTransport.isLoginRequest(sourceKey, httpMethod, url)
             if (picacgLogin) PicacgLoginTransport.requireSecureUrl(url)
-            if (!userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes) &&
-                !prefersDirectRouteClient(url)
-            ) {
-                val verifiedAgent = verifiedBrowserSettings.getString("${sourceKey}_user_agent", null)
-                if (sourceKey == "mycomic" || !verifiedAgent.isNullOrBlank()) {
+            val directRoute = prefersDirectRouteClient(url)
+            val verifiedAgent = verifiedBrowserSettings.getString("${sourceKey}_user_agent", null)
+            val browserAccepted = !userImported && MyComicBrowserReader.accepts(sourceKey, httpMethod, url, bytes)
+            if (browserAccepted) {
+                val useVerifiedSearchInBrowser = directRoute && !verifiedAgent.isNullOrBlank() &&
+                    MyComicBrowserReader.isSearchUrl(sourceKey, url)
+                val useBrowserWithoutDirectRoute = !directRoute && (sourceKey == "mycomic" || !verifiedAgent.isNullOrBlank())
+                if (useVerifiedSearchInBrowser || useBrowserWithoutDirectRoute) {
                     val userAgent = verifiedAgent ?: android.webkit.WebSettings.getDefaultUserAgent(context)
                     return MyComicBrowserReader.read(context, url, userAgent, requestJob, sourceKey)
                 }
@@ -479,7 +484,11 @@ class JsMessageHandler(
                 ?.firstOrNull { it.key.toString().equals("Cookie", ignoreCase = true) }
                 ?.value?.toString()?.trim()
             val jarCookie = getCookiesFor(url).trim()
-            val mergedCookie = if (browserOnlyCookies) "" else JsCookieJar.mergeHeaders(scriptCookie, jarCookie)
+            val mergedCookie = if (browserOnlyCookies) {
+                scriptCookie.orEmpty()
+            } else {
+                JsCookieJar.mergeHeaders(scriptCookie, jarCookie)
+            }
             effectiveHeaders.keys.filter { it.equals("Cookie", true) }.forEach { effectiveHeaders.remove(it) }
             if (mergedCookie.isNotBlank()) effectiveHeaders["Cookie"] = mergedCookie
             requireSecureCredentials(url, effectiveHeaders.keys)
@@ -574,7 +583,12 @@ class JsMessageHandler(
                 if (picacgLogin && PicacgLoginTransport.isRedirectStatus(it.code)) {
                     return JSONObject().put("error", tr("登录接口返回跳转，未向跳转地址提交账号")).toString()
                 }
-                refusal(it.code, it.headers.names().associateWith { name -> it.header(name).orEmpty() })?.let { error -> return error }
+                refusal(it.code, it.headers.names().associateWith { name -> it.header(name).orEmpty() })?.let { error ->
+                    if (directRoute && browserAccepted && !verifiedAgent.isNullOrBlank()) {
+                        return MyComicBrowserReader.read(context, url, verifiedAgent, requestJob, sourceKey)
+                    }
+                    return error
+                }
                 if (httpMethod == "GET") {
                     if (it.isSuccessful) JsSourceProxy.rememberProxySuccess(context, url)
                     else if (it.code >= 500) JsSourceProxy.forgetRoute(url)
@@ -854,7 +868,13 @@ class JsMessageHandler(
         val builder = cronetEngine.newUrlRequestBuilder(url, callback, cronetExecutor)
             .setHttpMethod(method)
             .setPriority(UrlRequest.Builder.REQUEST_PRIORITY_MEDIUM)
-        headers.forEach { (k, v) -> if (!k.equals("Accept-Encoding", true) || v.equals("identity", true)) builder.addHeader(k, v) }
+        headers.forEach { (k, v) ->
+            if (!com.example.source.network.DirectCronetTransport.isHopByHopOrRestrictedHeader(k) ||
+                (k.equals("Accept-Encoding", true) && v.equals("identity", true))
+            ) {
+                builder.addHeader(k, v)
+            }
+        }
         if (body != null) {
             if (headers.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
                 builder.addHeader("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")

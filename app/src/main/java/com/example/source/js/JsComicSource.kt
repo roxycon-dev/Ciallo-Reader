@@ -292,8 +292,8 @@ class JsComicSource(
         supportComic = sourceKind == JsSourceKind.COMIC,
         supportOnlineText = sourceKind == JsSourceKind.NOVEL,
         supportEbook = sourceKind == JsSourceKind.EBOOK,
-        searchRequiresLogin = loginRequired && sourceKey !in setOf("ikmmh", "vomic"),
-        downloadRequiresLogin = loginRequired && sourceKey != "ikmmh"
+        searchRequiresLogin = loginRequired && !MyComicBrowserReader.sessionIsBrowserOnly(sourceKey) && sourceKey !in setOf("ikmmh", "vomic"),
+        downloadRequiresLogin = loginRequired && !MyComicBrowserReader.sessionIsBrowserOnly(sourceKey) && sourceKey != "ikmmh"
     )
 
     private suspend fun needsSignIn() = capabilities.searchRequiresLogin && !isLoggedIn()
@@ -936,18 +936,30 @@ class JsComicSource(
 
     override suspend fun resolveChapterImage(url: String): String? = withContext(Dispatchers.IO) {
         if (sourceKey != "ehentai") return@withContext null
-        resolveEhentaiImage(url, 0)
+        resolveEhentaiImage(url, 0, null)
     }
 
-    private suspend fun resolveEhentaiImage(url: String, attempt: Int): String? {
-        val config = resolveImageConfig("$url\u0001", url)
+    private suspend fun resolveEhentaiImage(url: String, attempt: Int, prevNl: String?): String? {
+        val config = try {
+            resolveImageConfig("$url\u0001", url, prevNl = prevNl, refresh = attempt > 0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (attempt < 2) {
+                imageConfigCache.remove("$url\u0001", url)
+                delay(700L * (attempt + 1))
+                return resolveEhentaiImage(url, attempt + 1, prevNl)
+            }
+            Log.w("JsComic[ehentai]", "resolveEhentaiImage failed: ${e.message}")
+            return null
+        }
         val realUrl = config.finalUrl
         if (realUrl == url) {
             // 图片页解析失败（代理抽风/超时），清掉缓存重试拿新链接
-            if (attempt < 3) {
+            if (attempt < 2) {
                 imageConfigCache.remove("$url\u0001", url)
                 delay(700L * (attempt + 1))
-                return resolveEhentaiImage(url, attempt + 1)
+                return resolveEhentaiImage(url, attempt + 1, config.nl ?: prevNl)
             }
             return null
         }
@@ -961,11 +973,11 @@ class JsComicSource(
             if (bytes != null && bytes.isNotEmpty()) {
                 runCatching { cacheFile.writeBytes(bytes) }
             }
-            if ((cacheFile.length() == 0L || !cacheFile.exists()) && attempt < 3) {
-                // keystamp 可能过期/代理抽风，重新解析一次拿到新图片链接再下载
+            if ((cacheFile.length() == 0L || !cacheFile.exists()) && attempt < 2) {
+                // keystamp 可能过期/H@H 节点不可达，携带 nl 切换新节点再下载
                 imageConfigCache.remove("$url\u0001", url)
                 delay(800L * (attempt + 1))
-                return resolveEhentaiImage(url, attempt + 1)
+                return resolveEhentaiImage(url, attempt + 1, config.nl ?: prevNl)
             }
         }
         return if (cacheFile.exists() && cacheFile.length() > 0L) {

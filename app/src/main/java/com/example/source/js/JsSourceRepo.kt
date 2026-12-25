@@ -1211,21 +1211,20 @@ function __cialloChapterJson(doc, html) {
                 """            let res = await Network.get(id, {
                 'cookie': 'nw=1'
             });""",
-                """            let __detailUrl = id.includes('?') ? id : id + '?hc=1&nw=session';
+                """            let __detailUrl = id.includes('?') ? id : id + '?hc=1';
             let res = await Network.get(__detailUrl, {
                 'cookie': 'nw=1',
                 'referer': this.baseUrl + '/',
             });"""
             )
-            // 缩略图分页请求同样带 referer 与 nw=session
+            // 缩略图分页请求保持纯 ?p=N（避免 nw=session 导致 e-hentai 302 回第 0 页）
             p = p.replace(
                 """            let res = await Network.get(url, {
                 'cache-time': 'long',
                 'prevent-parallel': 'true',
                 'cookie': 'nw=1'
             });""",
-                """            let __thumbUrl = url.includes('?') ? url + '&nw=session' : url + '?nw=session';
-            let res = await Network.get(__thumbUrl, {
+                """            let res = await Network.get(url, {
                 'cache-time': 'long',
                 'prevent-parallel': 'true',
                 'cookie': 'nw=1',

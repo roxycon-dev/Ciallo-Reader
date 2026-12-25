@@ -6425,3 +6425,11 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 ### 未做 / 边界
 - 尚未在真实大陆免 VPN 设备上实机验证 E-Hentai 全部画廊与熄屏长时下载（JVM/Robolectric 单元测试已覆盖核心状态机与编解码）。
+
+## 134. 1.10.2 MYCOMIC、哔哩漫画与 E-Hentai 全流程修复（2026-12-25）
+
+### 根因与已落地
+- **E-Hentai 无法打开在线阅读器**：实测 `https://e-hentai.org/g/.../?p=1&nw=session` 会被源站 302 重定向回第 0 页（丢弃 `?p=1`），导致所有超过 20 页的画廊在 `loadEp` 触发 `Repeated gallery page`；`sources/v6/sources/js_ehentai` 升至 `1.2.2`，去掉分页与详情 `nw=session`（依赖 `Cookie: nw=1`，仅遇到内容警告时回退一次）、复用详情页首屏 `/s/` 链接并按 3 并发分批拉取后续缩略图页、加固 `parseImageUrl`/`loadInfo`/`parseComments` 空安全并在 `onImageLoad` 解析 `nl('...')`；Android 端 `JsComicSource.resolveEhentaiImage` 捕获瞬时异常并在失败时带 `nl` 切换 H@H 节点，`JsMessageHandler.fetchImageBytes` 尊重显式代理并将单次 Cronet 超时收紧为 20s，`OnlineComicReaderScreen` 解析失败时显式抛 `IOException` 不再把 `/s/` HTML 送进图片解码器；`JsSourceRepo.kt` 遗留补丁同步移除 `&nw=session`。
+- **MYCOMIC 不可用**：`DirectCronetTransport.kt` 与 `JsMessageHandler.cronetRequest` 此前未过滤 HTTP/1.1 逐跳头，`js_mycomic` 携带的 `Connection: keep-alive` 在 Cronet HTTP/3（QUIC）下违反 RFC 9114/7540 导致直连失败并回落被重置的 TCP；现统一通过 `DirectCronetTransport.isHopByHopOrRestrictedHeader` 过滤 `Connection`/`Keep-Alive`/`Proxy-Connection`/`Transfer-Encoding`/`Upgrade`/`TE`/`Accept-Encoding`/`Content-Length`/`Host`，`sources/v6/sources/js_mycomic` 升至 `1.1.1` 移除逐跳头、合入平衡括号章节 JSON 解析器 `__cialloChapterJson` 与统一 `headers["User-Agent"]`；`DirectRouteRegistry` 与 `v6/direct-routes.json`（rev 5）补齐 `www.mycomic.com` 与 `*.biccam.com`，直连若遇 403 且已完成浏览器验证则回退 `MyComicBrowserReader`。
+- **哔哩漫画不可用**：三重根因叠加——① `js_bilimanga/meta.json` 误设 `loginRequired: true` 导致每次请求在 JS 执行前即被 `needsSignIn()` 拦截为 `LoginRequired`（已改为 `false`，且 `JsComicSource.capabilities` 对浏览器验证型书源不再置账号登录门禁）；② `www.bilimanga.net/read/...` 缺少 `Cookie: night=1` 会返回「不支持桌面电脑端」无图页，而 `JsMessageHandler` 此前在 `browserOnlyCookies` 下清空脚本显式 Cookie（现保留 `scriptCookie` 且继续完全隔离 `JsCookieJar`，`MyComicBrowserReader` 亦为 `bilimanga` 注入 `night=1`，`js_bilimanga` 升至 `1.2.2`）；③ `www.bilimanga.net/search/` 需走已验证 WebView 会话，此前被 `!prefersDirectRouteClient(url)` 永久屏蔽（现通过 `MyComicBrowserReader.isSearchUrl` 放行已验证搜索）；并补齐 `onThumbnailLoad` 与 `i.motiezw.com`/`w.motiezw.com`/`*.motiezw.com` 直连路由。
+- **版本与仓库**：书源仓库发布 `2026.12.25.02`（rev 25，`direct-routes.json` rev 5）；Android 应用升级至 `1.10.2`（`versionCode = 323`），补齐 `DirectRouteTest`、`MyComicBrowserReaderTest` 回归测试与 `ReleaseHistoryDialog`/`CHANGELOG`/`README`。

@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.10.2 更新说明（323）](docs/release-1.10.2-2026-12-25.md)：修复 E-Hentai 在线阅读器无法打开（>20 页画廊 `nw=session` 302 回跳与 H@H `nl` 重试）、MYCOMIC 直连 QUIC 逐跳头冲突与章节解析、哔哩漫画误判登录/桌面端拦截与验证后搜索失效（书源仓库 `2026.12.25.02` / rev 25）。
+
 [1.10.1 更新说明（322）](docs/release-1.10.1-2026-12-25.md)：修复 E-Hentai 书源、发现页单书源封面缺失、左侧按钮偶发不可点与下拉刷新失效、后台/熄屏下载与更新中断，书源仓库版本号改用 `日期.序号`（如 `2026.12.25.01`）。
 
 [1.10.0 更新说明（321）](docs/release-1.10.0-2026-12-24.md)：修复小说翻页跳闪与单帧错帧（#21、#22）；新增 WebDAV 云同步与云端完整备份、首次启动书源同步横幅；所有书源统一改为远端仓库拉取（不再内置）；增强无 VPN 漫画直连路由与封面预解析加载；全站统一 PaperCrystal 视觉与 Pixiv 页面升级。

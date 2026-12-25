@@ -397,6 +397,24 @@ class DirectRouteTest {
         assertEquals("https://manhuabika.com/final", resp.request.url.toString())
     }
 
+    @Test
+    fun cronetHeaderFilterStripsHopByHopHeadersAndBuiltInRoutesCoverBiliAndMyComicMedia() {
+        for (blocked in listOf("Connection", "connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding", "Upgrade", "TE", "Accept-Encoding", "Content-Length", "Host")) {
+            assertTrue(blocked, DirectCronetTransport.isHopByHopOrRestrictedHeader(blocked))
+        }
+        for (allowed in listOf("User-Agent", "Referer", "Cookie", "Accept", "Accept-Language", "Sec-Fetch-Dest")) {
+            assertFalse(allowed, DirectCronetTransport.isHopByHopOrRestrictedHeader(allowed))
+        }
+        assertEquals("bilimanga", DirectRouteRegistry.match("www.bilimanga.net")?.id)
+        assertEquals("bilimanga", DirectRouteRegistry.match("i.motiezw.com")?.id)
+        assertEquals("bilimanga", DirectRouteRegistry.match("w.motiezw.com")?.id)
+        assertEquals("bilimanga", DirectRouteRegistry.match("cdn2.motiezw.com")?.id)
+        assertEquals("mycomic", DirectRouteRegistry.match("mycomic.com")?.id)
+        assertEquals("mycomic", DirectRouteRegistry.match("www.mycomic.com")?.id)
+        assertEquals("mycomic", DirectRouteRegistry.match("biccam.com")?.id)
+        assertEquals("mycomic", DirectRouteRegistry.match("cdn.biccam.com")?.id)
+    }
+
     private fun fakeChainWithRequest(req: Request): Interceptor.Chain = object : Interceptor.Chain {
         override fun request(): Request = req
         override fun proceed(request: Request): Response = Response.Builder()

@@ -191,6 +191,17 @@ internal object DirectCronetTransport {
         }
     }
 
+    internal fun isHopByHopOrRestrictedHeader(name: String): Boolean =
+        name.equals("Accept-Encoding", true) ||
+            name.equals("Content-Length", true) ||
+            name.equals("Host", true) ||
+            name.equals("Connection", true) ||
+            name.equals("Keep-Alive", true) ||
+            name.equals("Proxy-Connection", true) ||
+            name.equals("Transfer-Encoding", true) ||
+            name.equals("Upgrade", true) ||
+            name.equals("TE", true)
+
     /** Blocking request through Cronet; tries sticky edge first, then remaining route edges. */
     @Throws(IOException::class)
     fun execute(
@@ -360,10 +371,7 @@ internal object DirectCronetTransport {
             .setHttpMethod(method)
             .disableCache()
         headers.forEach { (name, value) ->
-            if (!name.equals("Accept-Encoding", true) &&
-                !name.equals("Content-Length", true) &&
-                !name.equals("Host", true)
-            ) {
+            if (!isHopByHopOrRestrictedHeader(name)) {
                 builder.addHeader(name, value)
             }
         }

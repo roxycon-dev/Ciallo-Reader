@@ -341,6 +341,10 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                         rh.forEach { (k, v) -> rb.header(k, v) }
                         original = rb.build()
                     }
+                } else if (pageUrl.contains("/s/") &&
+                    (pageUrl.contains("e-hentai.org") || pageUrl.contains("exhentai.org"))
+                ) {
+                    throw java.io.IOException(tr("图片地址解析失败，请重试"))
                 }
             }
             val builder = original.newBuilder()

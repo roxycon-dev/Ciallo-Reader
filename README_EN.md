@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.10.2 release notes (323)](docs/release-1.10.2-2026-12-25.md) · Fixes E-Hentai online reader failures (>20-page gallery `?p=N&nw=session` 302 loop and H@H `nl` node retry), MYCOMIC QUIC hop-by-hop header failures & chapter JSON parsing, and BiliManga false login gating, desktop-block page (`Cookie: night=1`), image CDN routing (`*.motiezw.com`), and post-verification search routing (source repo `2026.12.25.02` / rev 25).
+
 [1.10.1 release notes (322)](docs/release-1.10.1-2026-12-25.md) · Fixes E-Hentai source (v1.2.1 & direct routes), missing Discover covers on single sources, occasionally unclickable left buttons and pull-to-refresh failures in Discover, background/screen-off download & update interruptions via `BackgroundTransferService`, and switches the source repository version display to `YYYY.MM.DD.NN` (`displayVersion`, e.g. `2026.12.25.01`).
 
 [1.10.0 release notes (321)](docs/release-1.10.0-2026-12-24.md) · Fixes single-frame page-turn flash and adjacent-page ghosting (#21, #22) across all four animated turn modes; adds WebDAV cloud sync & full backups, first-run source sync banner, fully remote-fetched sources (no bundled sources), expanded no-VPN comic direct routes & pre-resolved cover loading, and unified PaperCrystal UI polish.

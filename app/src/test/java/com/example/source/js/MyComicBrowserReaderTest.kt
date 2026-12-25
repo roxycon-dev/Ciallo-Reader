@@ -101,4 +101,18 @@ class MyComicBrowserReaderTest {
         assertEquals(html, response.getString("body"))
         assertFalse(response.getJSONObject("headers").has("cf-mitigated"))
     }
+
+    @Test fun biliSearchRoutingAndBrowserOnlyLoginCapabilitiesStayConsistent() {
+        assertTrue(MyComicBrowserReader.isSearchUrl("bilimanga", "https://www.bilimanga.net/search/%E6%BC%AB%E7%95%AB_1.html"))
+        assertFalse(MyComicBrowserReader.isSearchUrl("bilimanga", "https://www.bilimanga.net/top/lastupdate/1.html"))
+        assertFalse(MyComicBrowserReader.isSearchUrl("bilimanga", "https://www.bilimanga.net/read/1809/146387.html"))
+        assertFalse(MyComicBrowserReader.isSearchUrl("mycomic", "https://mycomic.com/cn/comics?q=test"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (key in listOf("bilimanga", "mycomic")) {
+            val source = JsComicSource(context, key, key, "1.0.0", "class Dummy extends ComicSource {}", loginRequired = true)
+            assertFalse("$key must not gate search behind account login", source.capabilities.searchRequiresLogin)
+            assertFalse("$key must not gate download behind account login", source.capabilities.downloadRequiresLogin)
+        }
+    }
 }

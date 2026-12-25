@@ -40,6 +40,11 @@ internal object MyComicBrowserReader {
         return listOf("/search/", "/filter/", "/top/", "/detail/", "/read/").any(path::startsWith)
     }
 
+    internal fun isSearchUrl(source: String, url: String): Boolean {
+        if (source != "bilimanga" || !matchesOrigin(url, "www.bilimanga.net")) return false
+        return Uri.parse(url).encodedPath.orEmpty().startsWith("/search/")
+    }
+
     fun response(url: String, title: String, html: String, httpStatus: Int, source: String = "mycomic"): String {
         require(accepts(source, "GET", url, false)) { tr("漫画源返回了无效地址") }
         require(html.length <= MAX_HTML_CHARS) { tr("漫画源页面超过读取上限") }
@@ -135,6 +140,9 @@ internal object MyComicBrowserReader {
                     }
                 }
                 // Keep the site session in CookieManager; no import from the independent JS cookie jar.
+                if (source == "bilimanga") {
+                    cookies.setCookie("https://www.bilimanga.net", "night=1; Path=/")
+                }
                 view.loadUrl(url)
             } catch (e: Exception) { fail(e.message ?: "漫画源浏览器不可用") }
         }
