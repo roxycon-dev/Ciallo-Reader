@@ -553,7 +553,12 @@ internal object ManagedSourceCatalogDecoder {
                 "directory" -> { require(stable); directory = ManagedPublicAdapter.directory(reader) }
                 "scoped" -> { require(stable && reader.peek() == JsonToken.BOOLEAN && reader.nextBoolean()); scoped = true }
                 "comicPayload" -> { require(stable); payload = ComicPayloadRules.decode(readNativeFields(reader)) }
-                "nativeNovel" -> { require(runtime); nativeNovel = readNativeFields(reader) }
+                "nativeNovel" -> {
+                    require(runtime)
+                    // The entry ID can appear after its rule, so defer ID-specific
+                    // validation until the whole object has been read.
+                    nativeNovel = readNativeFields(reader, allowAliceRouteLists = true)
+                }
                 "manualVenera" -> { require(runtime); manual = readNativeFields(reader) }
                 "legacyDefaults" -> { require(runtime); legacyDefaults = readNativeFields(reader) }
                 "nativeComic" -> { require(runtime); nativeComic = readNativeFields(reader) }
@@ -574,6 +579,9 @@ internal object ManagedSourceCatalogDecoder {
         require(id != null && sourceId.matches(id) && id !in reservedIds && !id.startsWith("js_import_")) {
             "Invalid official source ID"
         }
+        require(nativeNovel.orEmpty().all { (key, value) ->
+            value.length <= 120 || id == "alicesw" && key in setOf("hosts", "publish")
+        }) { "Oversized field outside AliceSw route list" }
         require(kind != null && kind in sourceKinds) { "Invalid official source kind" }
         require(title != null && titleValid(title)) { "Invalid official source title" }
         require((id !in publicHtmlSourceIds || kind == "novel") && (id != "js_aimanhua" || kind == "comic")) {
@@ -686,13 +694,17 @@ internal object ManagedSourceCatalogDecoder {
         )
     }
 
-    private fun readNativeFields(reader: JsonReader): Map<String, String> {
+    private fun readNativeFields(
+        reader: JsonReader,
+        allowAliceRouteLists: Boolean = false,
+    ): Map<String, String> {
         reader.beginObject()
         val values = linkedMapOf<String, String>()
         while (reader.hasNext()) {
             val key = reader.nextName()
             require(values.size < 24 && key.length in 1..40 && key !in values)
-            values[key] = reader.text().also { require(it.length in 1..120) }
+            val maxLength = if (allowAliceRouteLists && key in setOf("hosts", "publish")) 600 else 120
+            values[key] = reader.text().also { require(it.length in 1..maxLength) }
         }
         reader.endObject()
         require(values.isNotEmpty())
