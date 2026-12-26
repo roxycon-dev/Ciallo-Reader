@@ -1,5 +1,10 @@
 ﻿# Changelog
 
+## 1.10.4 · 2026-12-26（325）
+
+- **重构漫画章节过渡与完结反馈页（对齐阅读连贯性）**：将 `ComicChapterTransitionPage`（450 行精简至 279 行）的非条漫布局重心调整至偏中上（`BiasAlignment(0f, -0.14f)`），移除外层厚重卡片、发光圆盘、多余操作按钮与底部手势说明，改为左对齐简洁排版（保留轻巧 Roxy 陪伴与细框跳章/完结提示），条漫尾部高度收紧至 `0.56f`。
+- **操作与个人阅读设置完全一致**：移除过渡页根容器拦截点击的 `.clickable`，非条漫模式下直接将点击路由至 `gestureCallbacks.onTapZone` 并挂载 `.comicEdgeSwipe(...)`，条漫模式下交由 `LazyColumn` 原生处理，确保点击、滑动、音量键与侧滑返回和正文页完全一致。
+
 ## 1.10.3 · 2026-12-26（324）
 
 - **修复本地 Venera JS 源大尺寸 AVIF 显示失败（#23）**：`ImageBytes.isAvif` 补齐对 `mif1`/`msf1` 兼容品牌列表的识别；`ImageBytes.normalizeImage` 将全局串行锁改为仅限 AVIF 的 `Semaphore(2)` 并发控制，抽出 `decodeAvifBitmap`（API 31+ 使用 `ByteArray` 源、大尺寸自动 `setTargetSize` 缩放不再抛异常、失败自动从 `ALLOCATOR_SOFTWARE` 回退至 `ALLOCATOR_DEFAULT` + `ARGB_8888` 软件副本，无透明通道转 95 质量 JPEG 加速降体积）；新增 `AvifCoilDecoderFactory` 并注册到 `GenericCoverLoader` 与 `buildComicImageLoader`，转码后通过 `ImageBytes.detectMimeType` 更新真实 `Content-Type`，`OnlineComicReaderScreen` 的 `file:` 分支与 `ComicPageLoader.decodeLocal` 同步接入 AVIF 解码兜底。

@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[1.10.4 release notes (325)](docs/release-1.10.4-2026-12-26.md) · Streamlines the comic chapter transition & end-of-comic page: shifts visual focus slightly above center, removes heavy cards and extra buttons while keeping a compact Roxy companion, and routes taps/swipes directly through the reader's personal touch-zone and edge-back settings.
+
 [1.10.3 release notes (324)](docs/release-1.10.3-2026-12-26.md) · Fixes large AVIF display failures in local Venera JS sources (#23); fixes TTS progress loss after clearing the app from recents and adds sentence-level persistent highlight & checkpoint resume; adds a Roxy mascot chapter transition, skipped-chapter warning, and end-of-comic celebration page across all comic reader modes (with a settings toggle); fixes Pixiv bookmarks hiding R-18 works (default show all) and adds a Followed Artists list screen (`public` / `private`).
 
 [1.10.2 release notes (323)](docs/release-1.10.2-2026-12-25.md) · Fixes E-Hentai online reader failures (>20-page gallery `?p=N&nw=session` 302 loop and H@H `nl` node retry), MYCOMIC QUIC hop-by-hop header failures & chapter JSON parsing, and BiliManga false login gating, desktop-block page (`Cookie: night=1`), image CDN routing (`*.motiezw.com`), and post-verification search routing (source repo `2026.12.25.02` / rev 25).

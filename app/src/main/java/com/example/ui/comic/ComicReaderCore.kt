@@ -868,14 +868,19 @@ fun ComicReaderCore(
             ComicChapterTransitionPage(
                 info = transitionInfo,
                 bgType = config.bgType,
-                direction = config.direction,
                 verticalMode = verticalMode,
                 hasNextChapter = onNextChapter != null,
-                hasToc = toc.isNotEmpty(),
-                onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
-                onOpenToc = if (toc.isNotEmpty()) ({ showingTransition = false; panel = ComicPanel.TOC }) else null,
-                onExit = onExit,
-                onToggleControls = { controlsVisible = !controlsVisible },
+                onTap = if (verticalMode) null else gestureCallbacks.onTapZone,
+                modifier = if (verticalMode) {
+                    Modifier
+                } else {
+                    Modifier.comicEdgeSwipe(
+                        enabled = config.gestureEdgeSwipe,
+                        zones = config.touchZones,
+                        zoomed = { false },
+                        onTrigger = gestureCallbacks.onEdgeBack,
+                    )
+                },
             )
         }) else null
         if (movingNativePage) {
@@ -967,23 +972,25 @@ fun ComicReaderCore(
             ComicChapterTransitionPage(
                 info = transitionInfo,
                 bgType = config.bgType,
-                direction = config.direction,
                 verticalMode = false,
                 hasNextChapter = onNextChapter != null,
-                hasToc = toc.isNotEmpty(),
-                onNextChapter = onNextChapter?.let { { navigateChapter(next = true); Unit } },
-                onOpenToc = if (toc.isNotEmpty()) ({ showingTransition = false; panel = ComicPanel.TOC }) else null,
-                onExit = onExit,
-                onToggleControls = { controlsVisible = !controlsVisible },
-                modifier = Modifier.comicChapterEdgeSwipe(
-                    enabled = config.gestureSwipe,
-                    direction = config.direction,
-                    atStart = { true },
-                    atEnd = { onNextChapter != null },
-                    bounce = true,
-                    onPrevious = { showingTransition = false },
-                    onNext = { navigateChapter(next = true) },
-                ),
+                onTap = gestureCallbacks.onTapZone,
+                modifier = Modifier
+                    .comicEdgeSwipe(
+                        enabled = config.gestureEdgeSwipe,
+                        zones = config.touchZones,
+                        zoomed = { false },
+                        onTrigger = gestureCallbacks.onEdgeBack,
+                    )
+                    .comicChapterEdgeSwipe(
+                        enabled = config.gestureSwipe,
+                        direction = config.direction,
+                        atStart = { true },
+                        atEnd = { onNextChapter != null },
+                        bounce = true,
+                        onPrevious = { showingTransition = false },
+                        onNext = { navigateChapter(next = true) },
+                    ),
             )
         }
 
@@ -2146,7 +2153,7 @@ private fun ComicVerticalList(
             }
             if (transitionFooter != null) {
                 item(key = "chapter_transition_footer") {
-                    Box(Modifier.fillMaxWidth().fillParentMaxHeight(0.78f)) {
+                    Box(Modifier.fillMaxWidth().fillParentMaxHeight(0.56f)) {
                         transitionFooter()
                     }
                 }

@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("1.10.4", "12-26", "重构漫画章节过渡与完结反馈页：视觉重心移至偏中上、移除多余卡片与按钮，点击/滑动完全沿用用户个人翻页与触控分区设置"),
     ReleaseSummary("1.10.3", "12-26", "修复本地 Venera JS 源大尺寸 AVIF 无法显示（#23），修复听书清后台进度丢失并新增句级位置高亮与断点续听，漫画全阅读模式新增 Roxy 章节过渡与完结反馈页（可开关），修复 Pixiv 收藏不显示成年人作品并新增已关注画师列表"),
     ReleaseSummary("1.10.2", "12-25", "修复 E-Hentai 多页画廊打不开在线阅读器与图片重试，修复 MYCOMIC 直连 QUIC 协议头冲突与章节解析，修复哔哩漫画被误判登录、桌面端拦截与验证后搜索失效"),
     ReleaseSummary("1.10.1", "12-25", "修复 E-Hentai 书源、发现页单书源封面缺失、左侧按钮偶发点不了与下拉刷新失效，新增后台/熄屏下载与更新保活，书源仓库版本号改用日期.序号格式"),

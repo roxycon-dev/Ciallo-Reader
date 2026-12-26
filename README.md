@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[1.10.4 更新说明（325）](docs/release-1.10.4-2026-12-26.md)：重构漫画章节过渡与完结反馈页，视觉重心移至偏中上、移除多余卡片与按钮（保留轻巧 Roxy 陪伴），点击与滑动完全沿用用户个人翻页与触控分区设置。
+
 [1.10.3 更新说明（324）](docs/release-1.10.3-2026-12-26.md)：修复本地 Venera JS 源大尺寸 AVIF 显示失败（#23），修复听书清后台进度丢失并新增句级常驻高亮与断点续听，漫画全部阅读模式新增 Roxy 章节过渡/跳章提醒/完结反馈页（带设置开关），修复 Pixiv 收藏不显示成年人作品并新增已关注画师列表。
 
 [1.10.2 更新说明（323）](docs/release-1.10.2-2026-12-25.md)：修复 E-Hentai 在线阅读器无法打开（>20 页画廊 `nw=session` 302 回跳与 H@H `nl` 重试）、MYCOMIC 直连 QUIC 逐跳头冲突与章节解析、哔哩漫画误判登录/桌面端拦截与验证后搜索失效（书源仓库 `2026.12.25.02` / rev 25）。

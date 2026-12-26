@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-26 · 1.10.3 / 324（大尺寸 AVIF 修复 #23、听书断点同步与句级高亮、漫画 Roxy 过渡/完结页、Pixiv 收藏 R-18 修复与已关注画师列表）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
+> **校准基准** 2026-12-26 · 1.10.4 / 325（漫画章节过渡页精简重构与统一翻页手势、大尺寸 AVIF 修复 #23、听书断点同步与句级高亮、Pixiv 收藏 R-18 修复与已关注画师列表）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
 > `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
@@ -1862,9 +1862,9 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
 | `app/src/main/java/com/example/library` | `AvifCoilDecoder.kt` | 53 | API 28+ Coil AVIF 解码兜底工厂（支持 `mif1`/`msf1` 大尺寸/分块 AVIF，非 AVIF 零开销直通） |
 | `app/src/main/java/com/example/ui/comic` | `ComicChapterTransition.kt` | 35 | 漫画章节过渡元数据与基于 `ComicChapterTitle` 的跳章纯函数 |
-| `app/src/main/java/com/example/ui/comic` | `ComicChapterTransitionPage.kt` | 450 | Roxy 吉祥物风格章节过渡卡与追更/全本完结反馈页 |
+| `app/src/main/java/com/example/ui/comic` | `ComicChapterTransitionPage.kt` | 279 | 极简 Mihon 式 Roxy 陪伴章节过渡与完结页（视觉偏中上、无额外按钮、点击/滑动完全沿用用户阅读手势设置） |
 | `app/src/test/java/com/example/data` | `TtsCheckpointAndSentenceTest.kt` | 64 | 听书段落缩进偏移、句级切分与文档坐标映射单测 |
-| `app/src/test/java/com/example/ui/comic` | `ComicChapterTransitionTest.kt` | 48 | 跳章判定边界与 `chapterTransitionPage` 配置序列化单测 |
+| `app/src/test/java/com/example/ui/comic` | `ComicChapterTransitionTest.kt` | 147 | 跳章判定边界、`chapterTransitionPage` 配置序列化与三态渲染/点击路由测试 |
 | `app/src/main/java/com/example/ui/components` | `PaperTextField.kt` | 173 | 统一纸晶矿物墨输入框（`String`/`TextFieldValue` 重载 + `paperTextFieldColors()`），全应用 `OutlinedTextField` 100% 迁移至此 |
 
 ### 4.43 WebDAV 多设备同步与云端备份（搬运自 Kazumi）
@@ -6466,3 +6466,10 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - 定向单元测试：`TtsCheckpointAndSentenceTest`、`ComicChapterTransitionTest`、`PixivFollowingAndAdultFilterTest`、`ComicChapterNavigationTest` 及相关 `*Tts*`/`*Listening*`/`*Pixiv*`/`*ComicChapter*`/`*ComicReaderConfig*` 全部通过（`BUILD SUCCESSFUL`，0 失败）。
 - `ComicChapterNavigationTest` 中 4 个直接滑章边界用例显式传入 `chapterTransitionPage = false` 以保留原有直接滑章契约验证。
 - 未在真机连接真实 Pixiv 账号或实际清后台执行端到端手工验收。
+
+## 136. 漫画章节过渡页精简重构与统一翻页手势（2026-12-26，1.10.4 / 325）
+
+### 已落地
+- `ComicChapterTransitionPage.kt`（精简至 279 行）：移除多余外框卡片、发光圆盘、操作按钮与冗长手势说明，非条漫模式采用偏中上视觉重心（`BiasAlignment(0f, -0.14f)`）与左对齐 Mihon 式信息排版，保留轻巧 Roxy 陪伴（`52dp` / 完结 `60dp`）及细框跳章/完结提示。
+- `ComicReaderCore.kt`：移除根容器吞点击的 `.clickable`，非条漫模式（分页/磁吸/3D 仿真浮层）将点击直接转发至 `gestureCallbacks.onTapZone` 并挂载 `.comicEdgeSwipe(...)`；条漫模式 `onTap = null` 由父级 `LazyColumn` 原生处理，尾部高度收紧至 `0.56f`。
+- `ComicChapterTransitionTest.kt`（147 行）：补齐三态渲染（正常过渡 / 跳章提醒 / 完结页）与点击路由验证。
