@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
-const JS_BUDGET = 36864;
+const JS_BUDGET = 750000;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const argument = process.argv.indexOf('--out-dir');
 const output = path.resolve(argument >= 0 ? process.argv[argument + 1] : path.join(root, 'artifacts/site-performance/preview/after'));

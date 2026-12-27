@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Subset Noto Serif SC variable font to display glyphs used in docs/promo-site."""
+"""Subset Noto Serif SC variable font to all display/editorial glyphs used in docs/promo-site."""
 from html.parser import HTMLParser
 from pathlib import Path
 import os
@@ -14,7 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 SITE_DIR = ROOT / "docs" / "promo-site"
 HTML_FILES = [SITE_DIR / "index.html", SITE_DIR / "en" / "index.html"]
 OUT_FONT = SITE_DIR / "fonts" / "ciallo-display.woff2"
-EXTRA_CHARS = "，。、·：；！？「」—…／"
+EXTRA_CHARS = (
+    "，。、·：；！？「」『』《》—…／（）"
+    "青岚暮堇松墨胭脂陶赭月烟玉晚玫砂琥"
+    "纸晶阅览室卷首序一二三四五六七八九十零"
+    "书架小说漫画纪年随身藏书源格式问答"
+)
 
 
 class DisplayTextCollector(HTMLParser):
@@ -25,7 +30,24 @@ class DisplayTextCollector(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attr_map = dict(attrs)
-        is_display = tag in ("h1", "h2", "h3") or ("data-display" in attr_map)
+        cls = attr_map.get("class", "")
+        is_display = (
+            tag in ("h1", "h2", "h3", "blockquote")
+            or ("data-display" in attr_map)
+            or any(
+                k in cls.split()
+                for k in (
+                    "seal",
+                    "rail-text",
+                    "wordmark",
+                    "specimen-page",
+                    "book-leaf",
+                    "spine-label",
+                    "chapter-num",
+                    "folio-title",
+                )
+            )
+        )
         self.stack.append((tag, is_display or (self.stack[-1][1] if self.stack else False)))
 
     def handle_endtag(self, tag):
@@ -50,7 +72,6 @@ def collect_text() -> str:
     for code in range(0x20, 0x7F):
         glyphs.add(chr(code))
     glyphs.update(EXTRA_CHARS)
-    # Remove whitespace control characters except space
     glyphs = {ch for ch in glyphs if ord(ch) >= 0x20 and ch not in "\r\n\t"}
     return "".join(sorted(glyphs))
 
@@ -61,9 +82,14 @@ def main():
         font_path = Path(sys.argv[1])
     elif os.environ.get("NOTO_SERIF_SC_TTF"):
         font_path = Path(os.environ["NOTO_SERIF_SC_TTF"])
+    else:
+        win_font = Path(r"C:\Windows\Fonts\NotoSerifSC-VF.ttf")
+        if win_font.is_file():
+            font_path = win_font
+
     if not font_path or not font_path.is_file():
         raise SystemExit(
-            "Usage: python tools/promo-site/subset-font.py <path/to/NotoSerifSC[wght].ttf>"
+            "Usage: python tools/promo-site/subset-font.py <path/to/NotoSerifSC-VF.ttf>"
         )
 
     text = collect_text()
