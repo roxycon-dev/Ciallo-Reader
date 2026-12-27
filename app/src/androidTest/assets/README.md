@@ -1,5 +1,7 @@
 # assets
 
+- `issue23-page.avif` 是 FFmpeg testsrc 生成的 1069×1500 AVIF 测试图，用于验证大图转码、封面和章节解码。
+
 路径：`app/src/androidTest/assets/`。
 
 ## 用途

@@ -394,6 +394,11 @@ internal val LocalIllustrationArchive = androidx.compose.runtime.staticCompositi
 /** Old DOCX chapters all used folder 0. Avoid showing, saving or caching the
  * last imported document's image for a different book. Do not alter text offsets. */
 internal fun illustrationPath(path: String, archive: String?): String {
+    // A restored or moved EPUB owns its own entries. The historical URI in
+    // chapter text may no longer exist; keep the original text offsets intact.
+    if (path.startsWith("epzip:") && !archive.isNullOrBlank() && '!' in path && '!' !in archive) {
+        return "epzip:$archive!" + path.substringAfter('!')
+    }
     if (!path.contains("/docx_images/0/")) return path
     val name = path.substringAfterLast('/')
     if (archive.isNullOrEmpty() || name.isBlank() || name == ".." || name == ".") return ""

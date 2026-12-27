@@ -66,6 +66,19 @@ class RealEpubPipelineTest {
         val chapters = db.bookDao().getChaptersListForBook(book.id)
         val tokenCount = chapters.sumOf { NovelInlineImages.TOKEN_REGEX.findAll(it.content).count() }
 
+        if (requested != null) {
+            val paths = chapters.flatMap { chapter ->
+                NovelInlineImages.TOKEN_REGEX.findAll(chapter.content).map { it.groupValues[1] }.toList()
+            }
+            val expected = System.getenv("CIALLO_TEST_EPUB_IMAGES")?.toIntOrNull()
+            if (expected != null) org.junit.Assert.assertEquals(expected, paths.size)
+            for (path in paths.distinct()) {
+                val bitmap = NovelInlineImages.NovelImageCache.decodeEpubImage(path, 96)
+                assertTrue("Unreadable image: $path", bitmap != null)
+                bitmap?.recycle()
+            }
+        }
+
         // ── 2. 搜索"插图"：结果条目是否全部含关键词 ──
         val query = "插图"
         val matched = chapters.filter { it.content.contains(query, ignoreCase = true) }

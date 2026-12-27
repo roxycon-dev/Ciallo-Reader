@@ -101,7 +101,7 @@ class BookRepository(
     suspend fun migrateInlineImagesIfNeeded(book: Book): Book? = withContext(Dispatchers.IO) {
         ContentMutationGate.mutex.lock()
         try {
-        if (book.isComic || !book.sourceId.isNullOrBlank()) return@withContext null
+        if (book.isComic) return@withContext null
         if(book.scrollOffset>0 || bookDao.getBookmarksForBook(book.id).first().isNotEmpty() || bookDao.getHighlightsForBook(book.id).first().isNotEmpty()) return@withContext null
         // 标记 key 带 v2：旧版"任何失败都永久标记"的 book_migration/img_checked 全部作废，
         // 老书（含被旧标记锁死的）重新获得迁移机会
@@ -114,6 +114,8 @@ class BookRepository(
             prefs.edit().putStringSet("img_checked_v3", checked).apply()
         }
 
+        if (!book.sourceId.isNullOrBlank() && (!book.filePath.endsWith(".epub", true) ||
+            bookDao.searchChaptersBatch(book.id, "[IMG:", -1).isNotEmpty())) { markChecked(); return@withContext null }
         val uri = resolveLocalBookUri(book.filePath)
         if (uri == null) {
             markChecked() // 非本地路径（网络书源等）：永久跳过
@@ -154,7 +156,7 @@ class BookRepository(
                     else -> MobiParser.importMobi(context, effectiveUri, book.title, bookDao, targetBookId = book.id)
                 }.getOrNull() ?: throw IllegalStateException(tr("重解析失败"))
                 // 硬门槛：必须真的提取到内嵌图片，否则回滚（纯文字书不值得改变分章）
-                if (bookDao.searchChapters(book.id, "[IMG:").isEmpty()) {
+                if (bookDao.searchChaptersBatch(book.id, "[IMG:", -1).isEmpty()) {
                     throw IllegalStateException(tr("未提取到内嵌图片"))
                 }
                 val newMetadata = bookDao.getChaptersMetadataList(book.id)
@@ -170,10 +172,7 @@ class BookRepository(
                 bookDao.updateBook(restored)
                 restored
             }
-            // 零副本迁移成功：清理旧方案的解压图片副本（EPUB 内图已改为 epzip 引用）
-            if (kind == "epub") {
-                runCatching { File(context.filesDir, "epub_images/${book.id}").deleteRecursively() }
-            }
+            // Data URIs may still reference epub_images after migration.
             android.util.Log.i(
                 "BookImport",
                 "[MigrateImages] book ${book.id} '${book.title}' -> ${restored.totalChapters} chapters with inline images"
@@ -264,7 +263,7 @@ class BookRepository(
     private fun looksLikeImageEntry(name: String): Boolean {
         val n = name.substringAfterLast('/')
         return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") ||
-            n.endsWith(".gif") || n.endsWith(".webp")
+            n.endsWith(".gif") || n.endsWith(".webp") || n.substringAfterLast('.') in setOf("avif", "heic", "heif", "svg", "bmp")
     }
 
     /**

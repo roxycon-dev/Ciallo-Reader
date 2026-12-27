@@ -329,7 +329,11 @@ class AliceSwSource internal constructor(
         return json
     }
 
-    override suspend fun getChapterText(chapterId: String): SourceResult<String> = result {
+    override val supportsInlineArtwork = true
+
+    override suspend fun getChapterText(chapterId: String) = getChapterContent(chapterId).map { it.text }
+
+    override suspend fun getChapterContent(chapterId: String): SourceResult<com.example.source.NovelChapterContent> = result {
         val id = requireChapterId(chapterId)
         val maxMirrorRounds = if (allowMirrorFailover()) 3 else 1
         var lastError: Exception? = null
@@ -357,10 +361,10 @@ class AliceSwSource internal constructor(
                             } catch (_: org.json.JSONException) {
                                 throw SourceException.ParseError(tr("爱丽丝书屋返回的章节格式无法识别。"))
                             }
-                            return@result AliceSwParser.chapterTextFromApi(json, ticket, rules())
+                            return@result AliceSwParser.chapterFromApi(json, ticket, rules(), activeBase)
                         }
                         // 接口不可用时退回服务端渲染正文页（/read/{chapter_no}）
-                        return@result AliceSwParser.chapterTextFromHtml(request("$activeBase/read/$id", activeBase))
+                        return@result AliceSwParser.chapterFromHtml(request("$activeBase/read/$id", activeBase), activeBase)
                     } catch (e: AliceSwReaderTicketRequired) {
                         clearReaderTicket(activeBase, ticket)
                         if (attempt == 1) {

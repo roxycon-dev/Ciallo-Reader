@@ -95,14 +95,19 @@ import com.example.ui.wenku.wenkuPlaneSwipe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private enum class ArtistTab(val label: String) {
+internal enum class ArtistTab(val label: String) {
     ILLUSTRATIONS("插画"),
     MANGA("漫画"),
     COLLECTION("TA 的收藏"),
     RELATED("相似画师");
 }
 
-private data class ArtistWorksState(
+internal class ArtistPageModel : androidx.lifecycle.ViewModel() {
+    internal var profile by mutableStateOf<SourceResult<PixivArtistProfile>?>(null)
+    internal val panes = mutableStateMapOf<ArtistTab, ArtistWorksState>()
+}
+
+internal data class ArtistWorksState(
     val works: List<PixivWork> = emptyList(),
     val artists: List<PixivArtistProfile> = emptyList(),
     val cursor: String? = null,
@@ -246,10 +251,12 @@ private fun PixivArtistPage(
     }
     val savedPanes = rememberSaveableStateHolder()
     var selected by rememberSaveable { mutableStateOf(ArtistTab.ILLUSTRATIONS) }
-    var profileResult by remember { mutableStateOf<SourceResult<PixivArtistProfile>?>(null) }
+    val generation = PixivStateStore.snapshot().generation
+    val model: ArtistPageModel = androidx.lifecycle.viewmodel.compose.viewModel(key = "artist:$artistId:$generation:$showAdultContent")
+    val profileResult = model.profile
     var profileAttempt by remember { mutableIntStateOf(0) }
     var bookmarkTarget by remember { mutableStateOf<SearchBook?>(null) }
-    val panes = remember { mutableStateMapOf<ArtistTab, ArtistWorksState>() }
+    val panes = model.panes
     val drag = rememberWenkuPlaneDrag(ArtistTab.entries)
     val safeBottom = LocalAppBottomInsetNoTabBar.current
 
@@ -302,6 +309,7 @@ private fun PixivArtistPage(
                     }
                 }
             } catch (cancelled: CancellationException) {
+                if (previous.complete) panes[tab] = previous else panes.remove(tab)
                 throw cancelled
             } catch (_: Exception) {
                 panes[tab] = previous.copy(loading = false, error = SourceException.Unknown(""))
@@ -310,8 +318,9 @@ private fun PixivArtistPage(
     }
 
     LaunchedEffect(source, artistId, profileAttempt) {
-        profileResult = null
-        profileResult = try {
+        if (profileAttempt == 0 && model.profile is SourceResult.Success) return@LaunchedEffect
+        model.profile = null
+        model.profile = try {
             when (val result = source.artistProfile(artistId)) {
                 is SourceResult.Success -> if (result.data.id == artistId) result else SourceResult.Error(SourceException.ParseError(""))
                 is SourceResult.Error -> result

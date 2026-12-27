@@ -3161,10 +3161,16 @@ fun ReaderScreen(
                                 }
                             )
                             if (wideReaderHud) {
-                                dragPos?.let { fraction ->
-                                    Text(previewLabel(fraction, if (pagedProgress) pageCount else 0),
-                                        color = barContentColor, maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                                }
+                                // A size change cancels crystalInput's active pointer. Reserve the
+                                // same space before contact and across changes in page digit count.
+                                Text(
+                                    previewLabel(position, if (pagedProgress) pageCount else 0),
+                                    modifier = Modifier.width(136.dp),
+                                    color = barContentColor, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                                 readerActions()
                             }
                         }
@@ -3955,6 +3961,9 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     // 跳转的 LaunchedEffect 放在 BoxWithConstraints 作用域内（那里才能读到 pagesList / updateSubPage）。
 
     if (showSearchDialog) {
+        // All result rows share one selection while the keyboard and sheet animate out.
+        var selectingResult by remember { mutableStateOf(false) }
+        val latestChapters by rememberUpdatedState(chapters)
         var searchScope by remember { mutableIntStateOf(if (onlineBookKey == null) 1 else 0) }
         var chapterQuery by remember { mutableStateOf("") }
         val term = chapterQuery
@@ -4003,7 +4012,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                 WenkuSearchField(
                     value = query,
                     onValueChange = {
-                        if (searchScope == 0) chapterQuery = it else {
+                        if (searchScope == 0) chapterQuery = it else if (it != searchKeyword) {
                             searchKeyword = it
                             onSearch(it)
                         }
@@ -4020,6 +4029,7 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                             itemsIndexed(matches, key = { index, _ -> index }) { _, item ->
                                 val jump = paperDismiss {
+                                    if (item.chapterIndex !in latestChapters.indices) return@paperDismiss
                                     showBars = false
                                     previousPosition = currentChapterIndex to positionOffset()
                                     showReturnChip = true
@@ -4041,7 +4051,9 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                                 GlassCard(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceXs),
                                     contentPadding = PaddingValues(DesignTokens.SpaceSm),
-                                    onClick = {
+                                    onClick = select@{
+                                        if (selectingResult || item.chapterIndex !in latestChapters.indices) return@select
+                                        selectingResult = true
                                         focusManager.clearFocus()
                                         keyboard?.hide()
                                         jump()

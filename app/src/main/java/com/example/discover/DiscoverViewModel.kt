@@ -30,6 +30,10 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     val state = _state.asStateFlow()
     // Successful requests outlive the lazy item and the detail route. Keep source headers in memory only.
     internal val coverRequests = android.util.LruCache<String, coil.request.ImageRequest>(128)
+    internal data class Ranking(val generation: Long, val mode: String, val date: String,
+        val page: com.example.source.impl.PixivPage<com.example.source.impl.PixivWork>)
+    internal var ranking: Ranking? = null
+    internal var tags: Pair<Long, List<com.example.source.impl.PixivTrendingTag>>? = null
     private var job: Job? = null
     private var sources: List<BookSource> = emptyList()
     private var query = DiscoverQuery(DiscoverDimension.UPDATES, "最新")
@@ -225,7 +229,9 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
             "${source.id}@$js$catalogVersion"
         }
         val window = if (dimension == DiscoverDimension.UPDATES && feedId == null && categoryId == null) DiscoverEngine.rangeStart(range, System.currentTimeMillis()) ?: 0L else 0L
-        val nextKey = "$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:$status:$window:v3"
+        val pixivSession = nextSources.any { it.id == "pixiv" || it.id == "pixiv_novel" }
+        val account = if (pixivSession) com.example.source.impl.PixivStateStore.snapshot().generation else null
+        val nextKey = "$account:$sourceId:${dimension.name}:$range:${feedId.orEmpty()}:${categoryId.orEmpty()}:${standardCategories.sorted()}:$signature:$status:$window:v3"
         if (!force && nextKey == cacheKey && (!replaced || !_state.value.loading)) {
             // Recreated providers with the same version/token are equivalent for an
             // already resolved page. Still use the current instance for subsequent pages.
@@ -275,7 +281,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
         job = viewModelScope.launch {
             val now = System.currentTimeMillis()
             val start = if (dimension == DiscoverDimension.UPDATES && feedId == null && categoryId == null) DiscoverEngine.rangeStart(range, now) else null
-            val snapshot = if (!sameKeyReplacement && store.flag("cache")) withContext(Dispatchers.IO) { store.readPage(key) } else null
+            val snapshot = if (!pixivSession && !sameKeyReplacement && store.flag("cache")) withContext(Dispatchers.IO) { store.readPage(key) } else null
             if (owners.any { !isCurrent(it) }) return@launch
             val saved = snapshot?.takeIf { generation == store.generation }?.entries.orEmpty()
             val cached = previousRows.ifEmpty { saved }.filter { e -> sources.any { it.id == e.book.sourceId } &&
@@ -472,7 +478,7 @@ class DiscoverViewModel(private val manager: SourceManager, private val store: D
     private suspend fun persistCurrentPage(generation: Long) {
         // Capture all query-specific data together on the model's dispatcher.
         val rows = _state.value.entries
-        if (rows.isNotEmpty() && store.flag("cache")) {
+        if (rows.isNotEmpty() && sources.none { it.id == "pixiv" || it.id == "pixiv_novel" } && store.flag("cache")) {
             store.persistPage(diskCacheKey, rows, navigationSnapshot(), generation)
         }
     }

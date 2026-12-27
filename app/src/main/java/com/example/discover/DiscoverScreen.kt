@@ -175,7 +175,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var nativeCategory by rememberSaveable(sourceId) { mutableStateOf<String?>(store.string("category_$sourceId", "").ifBlank { null }) }
     val pixivOnly = partition == DiscoverPartition.COMIC && sourceId == PIXIV_SOURCE_ID
     val pixivSource = if (pixivOnly && enabled[sourceId] != false) sources.firstOrNull { it.id == sourceId } as? PixivSource else null
-    val pixivSession = if (pixivOnly) PixivStateStore.sessions.collectAsStateWithLifecycle().value else null
+    val pixivSession = if (pixivOnly || sourceId == "pixiv_novel" || sourceId == "aggregate") PixivStateStore.sessions.collectAsStateWithLifecycle().value else null
     val pixivGeneration = pixivSession?.generation
     val pixivMode = if (pixivSource != null && nativeCategory == null) pixivRankingMode(nativeFeed) else null
     var pixivRankDate by rememberSaveable(sourceId) { mutableStateOf<String?>(null) }
@@ -191,16 +191,27 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     var pixivTags by remember(pixivSource, pixivGeneration) { mutableStateOf<List<PixivTrendingTag>>(emptyList()) }
     val pixivCanShowTags = pixivSource != null && nativeCategory == null &&
         (nativeFeed == null || nativeFeed == "native" || nativeFeed?.startsWith("px:recommend:") == true)
-    LaunchedEffect(pixivSource, pixivGeneration, pixivCanShowTags, pixivRefresh, coverResumeCount, state.errors[sourceId]) {
+    LaunchedEffect(pixivSource, pixivGeneration, pixivCanShowTags, pixivRefresh, state.errors[sourceId]) {
         if (pixivSource == null || !pixivCanShowTags || state.errors[sourceId] != null) return@LaunchedEffect
         lifecycle.awaitPaneSelection()
-        pixivTags = pixivSource.trendingTags().getOrNull().orEmpty()
+        pixivTags = model.tags?.takeIf { it.first == pixivGeneration && pixivRefresh == 0 }?.second
+            ?: pixivSource.trendingTags().getOrNull()?.also {
+                model.tags = requireNotNull(pixivGeneration) to it
+            }.orEmpty()
     }
     LaunchedEffect(pixivSource, pixivGeneration, pixivMode, pixivQueryDate, pixivRefresh) {
         val source = pixivSource ?: return@LaunchedEffect
         val mode = pixivMode ?: return@LaunchedEffect
         val date = pixivQueryDate ?: return@LaunchedEffect
         lifecycle.awaitPaneSelection()
+        val saved = model.ranking
+        if (pixivRefresh == 0 && saved != null && saved.generation == pixivGeneration &&
+            saved.mode == mode && saved.date == date) {
+            pixivHistory = saved.page.items
+            pixivHistoryCursor = saved.page.nextCursor
+            pixivHistoryLoading = false
+            return@LaunchedEffect
+        }
         pixivHistoryLoading = true
         pixivHistoryError = null
         pixivHistoryCursor = null
@@ -209,6 +220,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                 is SourceResult.Success -> {
                     pixivHistory = result.data.items.distinctBy { it.book.id }
                     pixivHistoryCursor = result.data.nextCursor
+                    model.ranking = DiscoverViewModel.Ranking(requireNotNull(pixivGeneration), mode, date,
+                        com.example.source.impl.PixivPage(pixivHistory, pixivHistoryCursor))
                 }
                 is SourceResult.Error -> pixivHistoryError = result.exception.message ?: tr("Pixiv 榜单加载失败")
             }
@@ -232,6 +245,8 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
                     pixivHistory = (pixivHistory + result.data.items).distinctBy { it.book.id }
                     pixivHistoryCursor = result.data.nextCursor?.takeUnless(pixivSeenCursors::contains)
                         ?.takeIf { pixivHistory.size > before }
+                    model.ranking = DiscoverViewModel.Ranking(requireNotNull(pixivGeneration), mode, date,
+                        com.example.source.impl.PixivPage(pixivHistory, pixivHistoryCursor))
                 }
                 is SourceResult.Error -> {
                     pixivSeenCursors.remove(cursor)
@@ -339,6 +354,7 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
     fun refreshVisibleFeed() {
         if (pixivOnly) {
             pixivPageRequest = 0
+            if (pixivQueryDate == null) model.refresh()
             pixivRefresh++
         } else model.refresh()
     }
@@ -370,16 +386,15 @@ private fun DiscoverPartitionContent(manager: SourceManager, favorites: List<Fav
             return@LaunchedEffect
         }
         if (pixivQueryDate == null) {
-            // Discover's generic disk and in-memory snapshots are source-keyed, not account-keyed.
-            // Do not show a cached follow feed or load its cursor after a Pixiv session transition.
+            // The model scopes Pixiv pages and cursors to the current in-memory session.
             pixivFreshLegacyRows = false
-            model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected, force = pixivOnly)
+            model.configure(sourceId, dimension, range, nativeFeed, nativeCategory, selected)
         }
         store.put("last_source", sourceId); store.put("last_dimension", dimension.name)
         store.put("range_${dimension.name}", range)
         store.put("feed_$sourceId", nativeFeed.orEmpty()); store.put("category_$sourceId", nativeCategory.orEmpty())
         if (nativeFeed != null) store.put("native_feed_$sourceId", nativeFeed!!)
-        if (pixivOnly && pixivQueryDate == null && model.state.value.loading) {
+        if (pixivOnly && pixivQueryDate == null) {
             val completed = model.state.first { !it.loading }
             pixivFreshLegacyRows = !completed.cached && sourceId !in completed.errors &&
                 PixivStateStore.snapshot().generation == pixivGeneration

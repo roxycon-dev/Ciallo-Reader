@@ -85,9 +85,9 @@ class ReaderAudioContinuationDeviceTest {
             activity.scenario.onActivity { manager.skipSeconds(15) }
             waitFor(manager) { it.paragraph == 1 }
             activity.scenario.onActivity {
-                manager.play(chapter("first", "A short sample."), 0, 1f, 1f) { previous ->
+                manager.play(chapter("first", "A short sample."), 0, 1f, 1f, continuation = { previous ->
                     if (previous.chapterKey == "first") chapter("second", "A second chapter.") else null
-                }
+                })
             }
             activity.scenario.moveToState(Lifecycle.State.CREATED)
             deviceCommand("input keyevent KEYCODE_SLEEP")

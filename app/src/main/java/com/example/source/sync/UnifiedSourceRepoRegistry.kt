@@ -96,6 +96,7 @@ internal object UnifiedSourceMaterializer {
         "wenku8_library" -> com.example.source.impl.Wenku8LibrarySource(context)
         "ixdzs8" -> com.example.source.impl.IxdzsSource(context)
         "mangadex" -> com.example.source.impl.MangaDexSource(context = context)
+        "pixiv_novel" -> com.example.source.impl.PixivNovelSource(context)
         "pixiv" -> com.example.source.impl.PixivSource(context)
         "xbookcn" -> com.example.source.impl.XbookcnSource(context)
         "alicesw" -> com.example.source.impl.AliceSwSource(context)

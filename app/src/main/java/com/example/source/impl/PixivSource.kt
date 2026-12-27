@@ -349,6 +349,13 @@ internal object PixivApi {
         return body
     }
 
+    suspend fun novelHtml(id: String): String = withContext(Dispatchers.IO) {
+        require(PIXIV_ID_RE.matches(id))
+        executeOnce({ token ->
+            PixivAuth.applyApiHeaders(Request.Builder().url(PixivAuth.API_BASE + "/webview/v2/novel?id=$id"), token).build()
+        }, PixivAuth.validAccessToken(), allowRetry = true)
+    }
+
     suspend fun getJson(pathOrUrl: String): JSONObject = withContext(Dispatchers.IO) {
         val url = if (pathOrUrl.startsWith("https://")) {
             safeNextUrl(pathOrUrl) ?: throw SourceException.ParseError(tr("Pixiv 分页地址无效"))

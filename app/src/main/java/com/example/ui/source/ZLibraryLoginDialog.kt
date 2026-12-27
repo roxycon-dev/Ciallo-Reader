@@ -74,7 +74,7 @@ fun ZLibraryLoginDialog(
     onSuccess: () -> Unit,
     onRegister: (suspend () -> Unit)? = null,
 ) {
-    if (source.id == "pixiv") {
+    if (source.id == "pixiv" || source.id == "pixiv_novel") {
         PixivLoginDialog(source = source, onDismiss = onDismiss, onSuccess = onSuccess)
         return
     }

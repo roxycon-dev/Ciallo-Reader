@@ -101,14 +101,51 @@ class ReaderFrameUiTest {
         assertEquals(commits, trailingCommits)
     }
 
+    @Test fun readerProgressDragSeeksChapter() = checkSeek(PageTurnType.SCROLL)
+
+    @Test fun pagedProgressDragSeeksChapter() = checkSeek(PageTurnType.COVER)
+
+    @Config(qualifiers = "zh-rCN-w1200dp-h800dp-land-160dpi")
+    @Test fun wideProgressDragSeeksChapter() = checkSeek(PageTurnType.SCROLL)
+
+    private fun checkSeek(mode: PageTurnType) {
+        openReader(mode)
+        compose.onRoot().performTouchInput { click(center) }
+        val slider = compose.onNodeWithContentDescription("本章进度")
+        slider.performTouchInput {
+            down(centerLeft)
+            moveTo(percentOffset(.35f, .5f))
+        }
+        compose.waitForIdle()
+        slider.performTouchInput { moveTo(percentOffset(.8f, .5f)); up() }
+        compose.waitForIdle()
+        val progress = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        assertTrue("Progress $progress", progress > .5f)
+    }
+
+    @Test fun repeatedSearchResultClicks() {
+        openReader()
+        compose.onRoot().performTouchInput { click(center) }
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("全文搜索").performClick()
+        compose.onNodeWithText("章内查找").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("纸晶")
+        compose.mainClock.advanceTimeBy(500)
+        val result = compose.onAllNodes(hasText("...", substring = true))[0]
+        compose.waitUntil(3000) { compose.onAllNodes(hasText("...", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        result.performTouchInput { repeat(10) { click(center) } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("关闭查找").assertDoesNotExist()
+    }
+
     @OptIn(ExperimentalSharedTransitionApi::class)
-    @Test fun scrollingReaderMenuStartsAndStopsAutomaticMotion() {
+    private fun openReader(mode: PageTurnType = PageTurnType.SCROLL) {
         val book = Book(id = 7, title = "试读", filePath = "local-test", totalChapters = 1)
         val chapter = Chapter(bookId = 7, chapterOrder = 0, title = "第一章",
             content = "纸晶测试正文，跟随帧时钟向前移动。\n".repeat(100))
         compose.setContent {
             val context = LocalContext.current
-            val prefs = remember { PreferencesManager(context).apply { pageTurnMode = PageTurnType.SCROLL.id } }
+            val prefs = remember { PreferencesManager(context).apply { pageTurnMode = mode.id } }
             val tts = remember { TtsManager(context) }
             DisposableEffect(tts) { onDispose { tts.release() } }
             MaterialTheme {
@@ -127,6 +164,10 @@ class ReaderFrameUiTest {
             }
         }
         compose.waitForIdle()
+    }
+
+    @Test fun scrollingReaderMenuStartsAndStopsAutomaticMotion() {
+        openReader()
         val scroll = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("纸晶测试正文", substring = true)),
             useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
         assertTrue(scroll.maxValue() > 100f)

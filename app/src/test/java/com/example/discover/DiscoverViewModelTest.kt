@@ -17,6 +17,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class DiscoverViewModelTest {
+    @Test fun pixivBackKeepsRowsUntilSessionChanges() = runBlocking {
+        val manager = SourceManager()
+        var requests = 0
+        manager.registerSource(object : DiscoverUiTest.FixtureSource("pixiv") {
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                requests++
+                return SourceResult.Success(DiscoverPage(listOf(DiscoverEntry(SearchBook("$requests", id, "作品", "")))))
+            }
+        })
+        val model = DiscoverViewModel(manager, DiscoverStore(ApplicationProvider.getApplicationContext<Context>())).also(models::add)
+        suspend fun open() {
+            model.configure("pixiv", DiscoverDimension.RANKING, "热门")
+            model.viewModelScope.coroutineContext[Job]!!.children.toList().joinAll()
+        }
+        open()
+        open()
+        assertEquals(1, requests)
+        com.example.source.impl.PixivStateStore.setSession(null, invalidate = true)
+        open()
+        assertEquals(2, requests)
+    }
+
     @Test fun truncatedDiskEntriesNeverResumePastUncachedBooks() = runBlocking {
         checkCacheNeedsRestart(truncated = true)
     }

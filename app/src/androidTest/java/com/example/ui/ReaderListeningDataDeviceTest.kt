@@ -169,12 +169,12 @@ class ReaderListeningDataDeviceTest {
             activity.scenario.onActivity {
                 manager.selectSource(SpeechSource.System)
                 manager.gapMillis = 0
-                manager.play(first, 0, 1.1f, 1f) { current ->
+                manager.play(first, 0, 1.1f, 1f, continuation = { current ->
                     if (current == first) {
                         requestedBeforeCompletion.set(!manager.state.value.finished)
                         second
                     } else null
-                }
+                })
             }
             val deadline = android.os.SystemClock.elapsedRealtime() + 25_000L
             while (manager.state.value.chapter != second && manager.state.value.error == null &&

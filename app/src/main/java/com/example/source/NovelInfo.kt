@@ -27,7 +27,7 @@ object WholeBookNovelSources {
     @Volatile
     private var dynamicIds: Set<String> = emptySet()
 
-    val ids = setOf("auto_novel", "wenku8_library", "ixdzs8", "xbookcn", "alicesw", "copymanga_novel") +
+    val ids = setOf("auto_novel", "wenku8_library", "ixdzs8", "xbookcn", "alicesw", "copymanga_novel", "pixiv_novel") +
         com.example.source.impl.PublicNovelSources.ids +
         com.example.source.impl.WebNovelSources.ids
 

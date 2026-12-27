@@ -1,6 +1,8 @@
 package com.example.source.impl
 
 import com.example.source.ComicChapter
+import com.example.source.NovelChapterBlock
+import com.example.source.NovelChapterContent
 import com.example.source.NovelInfo
 import com.example.source.SearchBook
 import com.example.source.SourceException
@@ -183,7 +185,10 @@ internal object AliceSwParser {
      * 2026-12 起站点开启 antiBookSource：带 X-Reader-Shield 请求时 data.content 为空，
      * 正文放在 content_encoded + content_nonce，需用同一张读者票据的 token 解开。
      */
-    fun chapterTextFromApi(json: JSONObject, readerToken: String? = null, rules: ManagedNativeNovel? = null): String {
+    fun chapterTextFromApi(json: JSONObject, readerToken: String? = null, rules: ManagedNativeNovel? = null): String =
+        chapterFromApi(json, readerToken, rules, null).text
+
+    fun chapterFromApi(json: JSONObject, readerToken: String?, rules: ManagedNativeNovel?, base: String?): NovelChapterContent {
         val data = json.optJSONObject("data") ?: throw SourceException.ParseError("爱丽丝书屋正文接口返回缺少数据")
         if (data.optString("can_read") == "0" || !data.optBoolean("can_read", true)) {
             throw SourceException.ParseError("该章节未解锁或需要登录后阅读")
@@ -207,7 +212,7 @@ internal object AliceSwParser {
             }
             decodeChapterContent(encoded, nonce, readerToken)
         }
-        return chapterText(content)
+        return chapterContent(content, base)
     }
 
     // ---------- 读者票据 / 正文解码（站点前端 42014 模块等价实现） ----------
@@ -420,18 +425,35 @@ internal object AliceSwParser {
     }
 
     /** /read/{no} 兜底：`div[class*=ChapterContent_content]` 内的 `div[data-indent-line]` 段落。 */
-    fun chapterTextFromHtml(html: String): String {
+    fun chapterTextFromHtml(html: String): String = chapterFromHtml(html, null).text
+
+    fun chapterFromHtml(html: String, base: String?): NovelChapterContent {
         val doc = Jsoup.parse(html)
         val body = doc.selectFirst("div[class*=ChapterContent_content]")
             ?: doc.selectFirst("article[class*=page_article]")
             ?: throw SourceException.BookNotFound
-        return chapterText(body.html())
+        return chapterContent(body.html(), base)
     }
 
-    private fun chapterText(content: String): String {
+    private fun chapterContent(content: String, base: String?): NovelChapterContent {
         val decoded = decodeEntities(content)
         val doc = Jsoup.parseBodyFragment(decoded.replace("&", "&amp;"))
         doc.select("script, style, noscript, template").remove()
+        val images = mutableMapOf<String, String>()
+        val marker = java.util.UUID.randomUUID().toString()
+        if (base != null) {
+            val origin = base.toHttpUrl()
+            for (img in doc.select("img")) {
+                val raw = img.attr("data-src").ifBlank { img.attr("src") }.trim()
+                if (raw.isEmpty()) continue
+                val url = origin.resolve(absolutizeCover(raw, base) ?: raw) ?: continue
+                if (url.host != origin.host || url.scheme != origin.scheme || url.port != origin.port ||
+                    url.username.isNotEmpty() || url.password.isNotEmpty()) continue
+                val key = marker + images.size
+                images[key] = url.toString()
+                img.replaceWith(TextNode("\n$key\n"))
+            }
+        }
         val text = StringBuilder()
         appendChapterNode(doc.body(), text)
         val paragraphs = text.toString()
@@ -441,7 +463,10 @@ internal object AliceSwParser {
             .map { it.replace(INVISIBLE_CHARS, "").replace(Regex("""[\t\f ]+"""), " ").trim() }
             .filter { it.isNotEmpty() }
         if (paragraphs.isEmpty()) throw SourceException.ParseError("本章正文为空，可能已下架或需要登录")
-        return paragraphs.joinToString("\n\n")
+        return NovelChapterContent(paragraphs.filterNot(images::containsKey).joinToString("\n\n"),
+            paragraphs.map { line ->
+                images[line]?.let { NovelChapterBlock(imageUrl = it) } ?: NovelChapterBlock(text = line)
+            })
     }
 
     private fun decodeEntities(value: String): String {

@@ -82,7 +82,7 @@ object EpubParser {
 
             // 3. Parse OPF file (metadata, manifest, spine)
             val parsedOpf = parseOpfXml(opfFile)
-            val opfData = parsedOpf.copy(tocTitles = readTocTitles(opfFile, tempDir, parsedOpf.manifestItems))
+            val opfData = parsedOpf.copy(tocTitles = readTocTitles(opfFile, tempDir))
             val title = opfData.title.ifBlank { fileName.substringBeforeLast('.') }
             val author = opfData.author.ifBlank { "未知作者" }
 
@@ -120,7 +120,10 @@ object EpubParser {
                     error("EPUB 缺少正文文件：$href")
                 }
 
-                val rawContent = readTextWithCharsetDetection(xhtmlFile)
+                val rawContent = if (xhtmlFile.extension.lowercase() in rasterExtensions) {
+                    val escaped = android.net.Uri.encode(xhtmlFile.name)
+                    """<html><body><img src="$escaped"/></body></html>"""
+                } else readTextWithCharsetDetection(xhtmlFile)
                 if (rawContent.isBlank()) continue
 
                 // 5.1 XHTML 内嵌图片：EPUB 内图片用 epzip 零副本引用（不落盘），
@@ -128,19 +131,21 @@ object EpubParser {
                 val imageDir = File(context.filesDir, "epub_images/$bookId")
                 val withImages = embedImageTokens(rawContent, xhtmlFile, tempDir, imageDir, uri.toString())
 
-                val chapterTitle = extractChapterTitle(rawContent, opfData.tocTitles[decodeUrl(href.substringBefore('#'))])
+                val key = xhtmlFile.relativeTo(opfDir.canonicalFile).invariantSeparatorsPath
                 val sheets = epubStyleSheets(rawContent, xhtmlFile, tempDir, cssCache)
-                val richText = readBookHtml(withImages, sheets, packageMode, chapterTitle = chapterTitle)
-                for (part in richText.chapters(bookId, chapterOrder, chapterTitle)) {
-                    chapters.add(part)
-                    chapterOrder++
-                    if (chapters.size >= 32) { bookDao.insertChapters(chapters); chapters.clear() }
+                for ((title, html) in sections(withImages, key, opfData.tocTitles)) {
+                    val richText = readBookHtml(html, sheets, packageMode, chapterTitle = title)
+                    for (part in richText.chapters(bookId, chapterOrder, title)) {
+                        chapters.add(part)
+                        chapterOrder++
+                        if (chapters.size >= 32) { bookDao.insertChapters(chapters); chapters.clear() }
+                    }
                 }
             }
 
             if (chapterOrder == 0) {
                 tempDir.deleteRecursively()
-                File(context.filesDir, "epub_images/$bookId").deleteRecursively()
+                if (targetBookId == null) File(context.filesDir, "epub_images/$bookId").deleteRecursively()
                 if (targetBookId == null) bookDao.deleteBook(initialBook.copy(id = bookId))
                 return@withContext Result.failure(Exception(tr("EPUB 文件中未找到有效的正文内容")))
             }
@@ -178,7 +183,7 @@ object EpubParser {
             // Layer 2: Violent Fallback
             if (finalCoverFile == null) {
                 Log.d(TAG, "[COVER] 规格解析未获取到有效封面，执行暴力兜底流程...")
-                val imageExtensions = setOf("jpg", "jpeg", "png", "webp")
+                val imageExtensions = rasterExtensions
                 val allImages = tempDir.walkTopDown().filter { file ->
                     file.isFile && file.extension.lowercase() in imageExtensions
                 }.toList()
@@ -617,7 +622,7 @@ object EpubParser {
         }
     }
 
-    private fun readTocTitles(opf:File,root:File,manifest:Map<String,String>):Map<String,String> {
+    private fun readTocTitles(opf: File, root: File):Map<String,String> {
         // Android's /data/user/0 and /data/data can refer to the same directory.
         // Resolve both before computing relative paths, while keeping archive containment checks.
         val canonicalRoot = root.canonicalFile
@@ -639,11 +644,40 @@ object EpubParser {
                 if(href.isNullOrBlank() || title.isNullOrBlank()) continue
                 val target=File(toc.parentFile,decodeUrl(href.substringBefore('#'))).canonicalFile
                 if(!target.canonicalPath.startsWith(canonicalRoot.canonicalPath.trimEnd(File.separatorChar) + File.separator)) continue
-                val key=target.relativeTo(opf.parentFile!!).invariantSeparatorsPath
+                val key=target.relativeTo(opf.parentFile!!.canonicalFile).invariantSeparatorsPath +
+                    href.substringAfter('#', "").let { if (it.isEmpty()) "" else "#" + decodeUrl(it) }
                 result.putIfAbsent(key,title.trim())
             }
         }
         return result
+    }
+
+    // A single spine document may contain the entire book (e.g. Shaft).
+    internal fun sections(html: String, key: String, toc: Map<String, String>): List<Pair<String, String>> {
+        val anchors = toc.filterKeys { it.startsWith("$key#") }.mapKeys { it.key.removePrefix("$key#") }
+        val fallback = toc[key] ?: anchors.values.firstOrNull()
+        if (anchors.isEmpty()) return listOf(extractChapterTitle(html, fallback) to html)
+        val doc = org.jsoup.Jsoup.parse(html, "", org.jsoup.parser.Parser.htmlParser().setTrackPosition(true))
+        val body = doc.body()
+        val start = body.sourceRange().end().pos().coerceAtLeast(0)
+        val cuts = body.select("[id], a[name]").mapNotNull { node ->
+            val label = anchors[node.id()] ?: anchors[node.attr("name")] ?: return@mapNotNull null
+            val offset = node.sourceRange().start().pos()
+            if (offset < start) null else offset to label
+        }.distinctBy { it.first }.sortedBy { it.first }
+        if (cuts.isEmpty() || (cuts.size == 1 && toc[key] == null)) {
+            return listOf(extractChapterTitle(html, cuts.firstOrNull()?.second ?: fallback) to html)
+        }
+        val prefix = html.substring(0, start)
+        return buildList {
+            val intro = html.substring(start, cuts.first().first)
+            if (intro.contains("[IMG:") || org.jsoup.Jsoup.parseBodyFragment(intro).text().isNotBlank()) {
+                add(extractChapterTitle(prefix + intro, toc[key]) to (prefix + intro))
+            }
+            cuts.forEachIndexed { i, (offset, label) ->
+                add(label to prefix + html.substring(offset, cuts.getOrNull(i + 1)?.first ?: html.length))
+            }
+        }
     }
 
     private fun isValidUtf8(bytes: ByteArray): Boolean {
@@ -701,16 +735,10 @@ object EpubParser {
         return "未命名章节"
     }
 
-    /**
-     * 把 XHTML 内的 <img>/<image> 标签替换为 [IMG:绝对路径|宽|高] 占位符，
-     * 并把图片二进制拷贝到 imageDir 持久保存（正文去标签流程不会破坏该占位符）。
-     * 相同源图片只拷贝一次；SVG 等无法位图解码的格式保持原样（会被当作标签剔除）。
-     */
-    /**
-     * 把 XHTML 内的 <img>/<image> 标签替换为 [IMG:绝对路径|宽|高] 占位符，
-     * 并把图片二进制拷贝到 imageDir 持久保存（正文去标签流程不会破坏该占位符）。
-     * 相同源图片只拷贝一次；SVG 等无法位图解码的格式保持原样（会被当作标签剔除）。
-     */
+    private val rasterExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+    private val imageMarkup = Regex("""<(?:svg|img|(?:svg:)?image|picture|object|embed)\b|url\s*\(""", RegexOption.IGNORE_CASE)
+    private val backgroundUrl = Regex("""background(?:-image)?\s*:[^;]*?url\(\s*["']?([^"')]+)""", RegexOption.IGNORE_CASE)
+
     private fun embedImageTokens(
         rawContent: String,
         xhtmlFile: File,
@@ -718,100 +746,109 @@ object EpubParser {
         imageDir: File,
         bookUri: String
     ): String {
-        if (!rawContent.contains("<img", ignoreCase = true) &&
-            !rawContent.contains("<image", ignoreCase = true)
-        ) return rawContent
-
-        if (!imageDir.exists()) imageDir.mkdirs()
-
+        if (!imageMarkup.containsMatchIn(rawContent)) return rawContent
         val copied = HashMap<String, String>()
-
-        val tagRegex = Regex(
-            """<(?:img|image)\b[^>]*?(?:xlink:href|src)\s*=\s*["']([^"']+)["'][^>]*>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-
-        return tagRegex.replace(rawContent) { match ->
-            val rawSrc = match.groupValues[1].trim()
-            val token = buildImageToken(rawSrc, xhtmlFile, epubRootDir, imageDir, bookUri, copied)
-            token ?: match.value
+        val doc = org.jsoup.Jsoup.parse(rawContent, "", org.jsoup.parser.Parser.xmlParser())
+        doc.outputSettings().prettyPrint(false)
+        for (element in doc.select("svg, picture, img, image, svg|image, object[data], embed[src], [style*=url]")) {
+            if (element.ownerDocument() != doc) continue
+            if (element.normalName() == "svg") {
+                if (element.selectFirst("image, svg|image") == null) {
+                    val png = renderSvg(element.outerHtml()) ?: continue
+                    val token = storeImage(png, imageDir) ?: continue
+                    element.replaceWith(org.jsoup.nodes.TextNode(token))
+                }
+                continue
+            }
+            val candidates = sequence {
+                val nodes = if (element.normalName() == "picture") element.select("img, source") else listOf(element)
+                for (node in nodes) {
+                    for (attr in listOf("data-src", "data-original", "src", "xlink:href", "href", "data")) {
+                        if (node.hasAttr(attr)) yield(node.attr(attr))
+                    }
+                    if (node.hasAttr("srcset")) yieldAll(node.attr("srcset").split(',').map { it.trim().substringBefore(' ') })
+                }
+                backgroundUrl.find(element.attr("style"))?.let { yield(it.groupValues[1]) }
+            }
+            val token = candidates.firstNotNullOfOrNull { raw ->
+                val src = raw.trim()
+                copied[src] ?: buildImageToken(src, xhtmlFile, epubRootDir, imageDir, bookUri)?.also { copied[src] = it }
+            } ?: continue
+            val text = org.jsoup.nodes.TextNode(token)
+            if (element.normalName() in setOf("picture", "img", "image", "svg:image", "object", "embed")) {
+                element.replaceWith(text)
+            } else element.prependChild(text)
         }
+        return doc.outerHtml()
     }
 
-    /**
-     * 单张图片的占位符生成；失败返回 null（调用方回退为原标签）。
-     *
-     * EPUB 内的图片**不落盘副本**：token 引用「EPUB 文件 + 包内条目」（epzip:），
-     * 阅读时从 zip 流直接解码 —— 否则 EPUB 一份 + 解压图片一份，存储翻倍
-     * （用户实测 20MB 书 + 20MB 副本）。仅 data URI 图（无包内条目）仍落盘。
-     */
-    private fun buildImageToken(
-        rawSrc: String,
-        xhtmlFile: File,
-        epubRootDir: File,
-        imageDir: File,
-        bookUri: String,
-        copied: MutableMap<String, String>
-    ): String? {
-        val src = rawSrc.trim()
-        copied[src]?.let { return it }
-        if (src.isBlank()) { Log.d(TAG, "[IMG] null: blank src"); return null }
-
-        val bytes: ByteArray
-        val epzipEntry: String?
-
-        if (src.startsWith("data:")) {
-            bytes = decodeInlineImage(src) ?: return null
-            epzipEntry = null
+    private fun buildImageToken(src: String, xhtml: File, rootDir: File, imageDir: File, bookUri: String): String? {
+        if (src.isBlank()) return null
+        val bytes = if (src.startsWith("data:", true)) {
+            decodeInlineImage(src) ?: return null
         } else {
-            val root = epubRootDir.canonicalFile
-            val srcFile = File(xhtmlFile.parentFile, decodeUrl(src.substringBefore('#'))).canonicalFile
-            if (!srcFile.path.startsWith(root.path.trimEnd(File.separatorChar) + File.separator)) return null
-            if (!srcFile.exists() || !srcFile.isFile) {
-                Log.d(TAG, "[IMG] null: src missing '${srcFile.absolutePath}' parent=${xhtmlFile.parentFile?.absolutePath}")
-                return null
+            val root = rootDir.canonicalFile
+            val path = decodeUrl(src.substringBefore('#').substringBefore('?')).replace('\\', '/')
+            if (path.contains(':') || path.startsWith("//")) return null
+            val file = runCatching { File(if (path.startsWith('/')) root else xhtml.parentFile, path.trimStart('/')).canonicalFile }.getOrNull() ?: return null
+            if (!file.path.startsWith(root.path + File.separator) || !file.isFile) return null
+            val entry = file.relativeTo(root).invariantSeparatorsPath
+            if (file.extension.equals("svg", true) && file.length() <= 2_000_000) {
+                val svg = readTextWithCharsetDetection(file)
+                val child = org.jsoup.Jsoup.parse(svg, "", org.jsoup.parser.Parser.xmlParser()).selectFirst("image, svg|image")
+                if (child != null) {
+                    val ref = child.attr("href").ifBlank { child.attr("xlink:href") }
+                    if (xhtml.extension.equals("svg", true)) return null
+                    return buildImageToken(ref, file, rootDir, imageDir, bookUri)
+                }
+                return storeImage(renderSvg(svg) ?: return null, imageDir)
             }
-            val ext = srcFile.extension.lowercase()
-            if (ext !in supportedImageExtensions) { Log.d(TAG, "[IMG] null: ext '$ext' unsupported"); return null }
-            val bounds = imageBounds(srcFile)
-            if(bounds.outWidth<=0 || bounds.outHeight<=0) return null
-            if(bookUri.startsWith("file:")) {
-                val entry=srcFile.relativeTo(root).invariantSeparatorsPath
-                return "[IMG:epzip:$bookUri!$entry|${bounds.outWidth}|${bounds.outHeight}]".also { copied[src]=it }
+            if (bookUri.startsWith("file:") && '!' !in bookUri && entry.none { it in "|]" }) {
+                val bounds = imageBounds(file)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0)
+                    return "[IMG:epzip:$bookUri!$entry|${bounds.outWidth}|${bounds.outHeight}]"
             }
-            bytes = srcFile.readBytes()
-            // zip 内条目 = 临时解压文件相对解压根目录的路径（unzipEpub 按 entry.name 落盘，两者一致）
-            epzipEntry = runCatching {
-                srcFile.relativeTo(root).invariantSeparatorsPath
-            }.getOrNull()
+            if (file.length() > 32 * 1024 * 1024) return null
+            file.readBytes()
         }
+        val raster = when {
+            src.startsWith("data:image/svg+xml", true) -> renderSvg(bytes.toString(Charsets.UTF_8)) ?: return null
+            com.example.library.ImageBytes.isAvif(bytes) -> com.example.library.ImageBytes.normalizeImage(bytes)
+            else -> bytes
+        }
+        return storeImage(raster, imageDir)
+    }
 
+    private fun renderSvg(xml: String): ByteArray? {
+        if (xml.length > 2_000_000 || xml.contains("<!ENTITY", true) || xml.contains("<!DOCTYPE", true)) return null
+        return runCatching {
+            val svg = com.caverock.androidsvg.SVG.getFromString(xml)
+            val box = svg.documentViewBox
+            val w = svg.documentWidth.takeIf { it > 0 } ?: box?.width() ?: 1024f
+            val h = svg.documentHeight.takeIf { it > 0 } ?: box?.height() ?: 1024f
+            val scale = minOf(1f, 2048f / maxOf(w, h))
+            val bitmap = android.graphics.Bitmap.createBitmap((w * scale).toInt().coerceIn(1, 2048),
+                (h * scale).toInt().coerceIn(1, 2048), android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                if (box == null) svg.setDocumentViewBox(0f, 0f, w, h)
+                svg.setDocumentWidth("100%")
+                svg.setDocumentHeight("100%")
+                svg.renderToCanvas(android.graphics.Canvas(bitmap))
+                java.io.ByteArrayOutputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    it.toByteArray()
+                }
+            } finally { bitmap.recycle() }
+        }.getOrNull()
+    }
+
+    private fun storeImage(bytes: ByteArray, imageDir: File): String? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-            Log.d(TAG, "[IMG] null: decode bounds ${opts.outWidth}x${opts.outHeight} bytes=${bytes.size}")
-            return null
-        }
-
-        if (epzipEntry != null && bookUri.startsWith("file:")) {
-            // EPUB 内图片：零副本引用（epzip: + 书文件 + 包内条目）
-            // bookUri 与 entry 之间用 ! 分隔（| 是 TOKEN_REGEX 的字段分隔符，
-            // epzip 引用必须保持「路径|宽|高」三段式）
-            val token = "[IMG:epzip:$bookUri!$epzipEntry|${opts.outWidth}|${opts.outHeight}]"
-            copied[src] = token
-            return token
-        }
-
-        // data URI 图（或书源非本地文件回退）：落盘
-        val ext = when (opts.outMimeType) {
-            "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"
-            else -> "jpg"
-        }
-
-        val seq = copied.size + 1
-        val target = File(imageDir, "img_${seq}_${System.currentTimeMillis()}.$ext")
-        bytes.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
-        copied[src] = target.absolutePath
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        imageDir.mkdirs()
+        val target = File.createTempFile("img_", ".${opts.outMimeType?.substringAfter('/') ?: "img"}", imageDir)
+        target.writeBytes(bytes)
         return "[IMG:${target.absolutePath}|${opts.outWidth}|${opts.outHeight}]"
     }
 
@@ -851,7 +888,7 @@ object EpubParser {
 
     private val cssImport = Regex("""(?i)@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?[^;]*;""")
 
-    private val supportedImageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+
 
     internal fun extractCleanTextFromHtml(html: String): String {
         if (html.isBlank()) return ""
@@ -903,13 +940,16 @@ object EpubParser {
     }
 
     internal fun decodeInlineImage(src: String): ByteArray? {
-        val payload = src.substringAfter(";base64,", "").takeIf(String::isNotBlank) ?: return null
-        return android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+        if (src.startsWith("data:image/svg+xml,", true) && src.length <= 2_000_000)
+            return decodeUrl(src.substringAfter(',')).toByteArray()
+        if (!src.substringBefore(',').endsWith(";base64", true)) return null
+        val payload = src.substringAfter(',', "").takeIf { it.length in 1..(24 * 1024 * 1024) } ?: return null
+        return runCatching { android.util.Base64.decode(payload, android.util.Base64.DEFAULT) }.getOrNull()
     }
 
     private fun decodeUrl(path: String): String {
         return try {
-            URLDecoder.decode(path, "UTF-8")
+            URLDecoder.decode(path.replace("+", "%2B"), "UTF-8")
         } catch (_: Exception) {
             path
         }

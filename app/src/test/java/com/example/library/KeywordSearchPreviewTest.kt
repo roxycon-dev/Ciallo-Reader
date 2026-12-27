@@ -30,6 +30,31 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h780dp-420dpi")
 class KeywordSearchPreviewTest {
+    @Test fun rapidKeywordTapsDoNotRestartSearchOrBlockNewTerms() {
+        val taps = KeywordSearchTaps()
+        assertTrue(taps.accept("小说", now = 0))
+        repeat(30) { assertTrue(!taps.accept(" 小说 ", now = it * 10L)) }
+        assertTrue(taps.accept("小说二", now = 300))
+        assertTrue(taps.accept("小说二", retry = true, now = 301))
+        assertTrue(!taps.accept("小说二", retry = true, now = 302))
+        assertTrue(taps.accept("小说二", retry = true, now = 800))
+    }
+
+    @Test fun rapidKeywordExpansionWhileNamesArrive() {
+        val words = mutableStateOf(listOf("原词"))
+        compose.setContent { MyApplicationTheme(darkTheme = false) { Surface {
+            KeywordSearchPreview(words.value, "查询中", emptyMap(), emptyMap())
+        } } }
+        compose.mainClock.autoAdvance = false
+        repeat(20) { i ->
+            compose.onNodeWithText("搜索用词").performClick()
+            if (i == 4) compose.runOnIdle { words.value = listOf("原词", "扩展词") }
+            compose.mainClock.advanceTimeBy(48)
+        }
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithTag("keyword_chips").assertIsDisplayed()
+    }
+
     @Test fun failedProviderDetailsAndManualRetryAreVisible() {
         var retries = 0
         compose.setContent { MyApplicationTheme(darkTheme = false) { Surface {

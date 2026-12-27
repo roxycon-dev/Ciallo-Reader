@@ -1387,8 +1387,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 会晚于"插图"返回并覆盖结果列表 —— 列表里混进不含完整关键词的条目，
         // 点进去自然没有关键词（用户实测的"检索结果没有关键词"即此因）
         searchJob?.cancel()
+        _searchResults.value = emptyList()
         if (query.isBlank()) {
-            _searchResults.value = emptyList()
             _isSearching.value = false
             return
         }
@@ -1418,13 +1418,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val results = com.example.data.SearchLocator.buildResults(matches, query,
                     logicalIndexOf = { order -> mapping?.logicalIndexOf(order) ?: order },
                     logicalTitleOf = { idx -> mapping?.chapters?.getOrNull(idx)?.title })
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (token != readerSelectionToken || _selectedBook.value?.id != bookId) return@launch
-                _searchResults.value = results
-                _isSearching.value = false
+                // Serialize publication with the next keystroke / book switch on Main.
+                withContext(Dispatchers.Main.immediate) {
+                    if (token != readerSelectionToken || _selectedBook.value?.id != bookId) return@withContext
+                    _searchResults.value = results
+                    _isSearching.value = false
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (token == readerSelectionToken && _selectedBook.value?.id == bookId) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (token != readerSelectionToken || _selectedBook.value?.id != bookId) return@withContext
                     android.util.Log.e("BookImport", "Error searching full text", e)
                     _isSearching.value = false
                 }

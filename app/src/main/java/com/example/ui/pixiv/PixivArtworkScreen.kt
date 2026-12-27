@@ -178,6 +178,13 @@ internal fun PixivArtworkScreen(
     }
 }
 
+internal class ArtworkPageModel : androidx.lifecycle.ViewModel() {
+    var detail by mutableStateOf<SourceResult<PixivWork>?>(null)
+    var related by mutableStateOf<List<PixivWork>>(emptyList())
+    var cursor by mutableStateOf<String?>(null)
+    var loaded by mutableStateOf(false)
+}
+
 @Composable
 private fun PixivArtworkSession(
     artworkId: String,
@@ -200,7 +207,9 @@ private fun PixivArtworkSession(
     val muted by muteStore.state.collectAsState()
     val bookmarks by PixivStateStore.bookmarks.collectAsState()
     var request by remember(artworkId, source) { mutableIntStateOf(0) }
-    var result by remember(artworkId, source) { mutableStateOf<SourceResult<PixivWork>?>(null) }
+    val generation = PixivStateStore.snapshot().generation
+    val model: ArtworkPageModel = androidx.lifecycle.viewmodel.compose.viewModel(key = "artwork:$artworkId:$generation")
+    val result = model.detail
     var status by remember(artworkId) { mutableStateOf<String?>(null) }
     var saving by remember(artworkId) { mutableStateOf(false) }
     var shelfDownloading by remember(artworkId) { mutableStateOf(false) }
@@ -221,8 +230,9 @@ private fun PixivArtworkSession(
     }
 
     LaunchedEffect(artworkId, source, request) {
-        result = null
-        result = if (!artworkNumber.matches(artworkId)) SourceResult.Error(SourceException.BookNotFound)
+        if (request == 0 && model.detail is SourceResult.Success) return@LaunchedEffect
+        model.detail = null
+        model.detail = if (!artworkNumber.matches(artworkId)) SourceResult.Error(SourceException.BookNotFound)
         else source.artwork(artworkId)
     }
 
@@ -277,6 +287,7 @@ private fun PixivArtworkSession(
                 }
             }
             else -> PixivArtworkContent(
+                model = model,
                 work = show,
                 actions = actions,
                 onBack = onBack,
@@ -386,6 +397,7 @@ private fun PixivArtworkSession(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun PixivArtworkContent(
+    model: ArtworkPageModel,
     work: PixivWork,
     actions: PixivArtworkActions,
     onBack: () -> Unit,
@@ -420,15 +432,14 @@ private fun PixivArtworkContent(
     var showOriginal by remember(id) { mutableStateOf(false) }
     var sheet by remember(id) { mutableStateOf("") }
     var tagToMute by remember(id) { mutableStateOf<String?>(null) }
-    var selectedPage by remember(id) { mutableIntStateOf(0) }
+    var selectedPage by androidx.compose.runtime.saveable.rememberSaveable(id) { mutableIntStateOf(0) }
     var heartBurst by remember(id) { mutableIntStateOf(0) }
     val animationLoader = actions.loadAnimation
     var animation by remember(id) { mutableStateOf<PixivUgoiraMedia?>(null) }
     var wantsAnimation by remember(id) { mutableStateOf(false) }
     var animWaiting by remember(id) { mutableStateOf(false) }
-    var relatedItems by remember(id) { mutableStateOf<List<PixivWork>>(emptyList()) }
-    var next by remember(id) { mutableStateOf<String?>(null) }
-    var relatedLoaded by remember(id) { mutableStateOf(false) }
+    val relatedItems = model.related
+    val next = model.cursor
     var relatedFailed by remember(id) { mutableStateOf(false) }
     var more by remember(id) { mutableIntStateOf(0) }
     var comments by remember(id) { mutableStateOf<List<String>?>(null) }
@@ -476,13 +487,13 @@ private fun PixivArtworkContent(
     LaunchedEffect(id, actions.loadRelated, more) {
         val load = actions.loadRelated ?: return@LaunchedEffect
         val cursor = next
-        if (relatedLoaded && cursor == null) return@LaunchedEffect
+        if (model.loaded && (more == 0 || cursor == null)) return@LaunchedEffect
         relatedFailed = false
         try {
             val batch = load(id, cursor)
-            relatedItems = (relatedItems + batch.items).distinctBy { it.book.id }.take(180)
-            next = batch.nextCursor?.takeUnless { it == cursor || relatedItems.size >= 180 }
-            relatedLoaded = true
+            model.related = (relatedItems + batch.items).distinctBy { it.book.id }.take(180)
+            model.cursor = batch.nextCursor?.takeUnless { it == cursor || model.related.size >= 180 }
+            model.loaded = true
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {

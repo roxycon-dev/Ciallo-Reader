@@ -299,6 +299,9 @@ fun LibraryScreen(
         listState.requestScrollToItem(0)
     }
 
+    val taps = remember(currentSource?.id, aggregateMode, aggregateKind, multiLangSearch, onlineKeywordLookup) {
+        KeywordSearchTaps()
+    }
     val performSearch: (String) -> Unit = { keyword ->
         if (keyword.isNotBlank() && !viewModel.searchSelectionPending.value) {
             // 新搜索从顶部开始：结果首屏回到中上部（修复视觉重心下移）
@@ -311,8 +314,11 @@ fun LibraryScreen(
             }
         }
     }
+    val searchFromTap: (String) -> Unit = { keyword ->
+        if (!viewModel.searchSelectionPending.value && taps.accept(keyword)) performSearch(keyword)
+    }
     val retryKeywordLookup: () -> Unit = {
-        searchKeywords.firstOrNull()?.let { keyword ->
+        searchKeywords.firstOrNull()?.takeIf { taps.accept(it, retry = true) }?.let { keyword ->
             searchRevision++
             if (aggregateMode) viewModel.aggregateSearch(keyword, forceKeywordRefresh = true)
             else viewModel.search(keyword, forceKeywordRefresh = true)
@@ -325,7 +331,7 @@ fun LibraryScreen(
         when {
             target is PixivSearchTarget.Artwork && onOpenPixivArtwork != null -> onOpenPixivArtwork(target.id)
             target is PixivSearchTarget.Artist && onOpenPixivArtist != null -> onOpenPixivArtist(target.id)
-            else -> performSearch(query)
+            else -> searchFromTap(query)
         }
     }
     val hasSeenWelcome by viewModel.hasSeenWelcome.collectAsStateWithLifecycle()
@@ -536,7 +542,7 @@ fun LibraryScreen(
                             onSuggestion = { tag ->
                                 focusManager.clearFocus()
                                 searchQuery = "#" + tag
-                                performSearch(searchQuery)
+                                searchFromTap(searchQuery)
                             },
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         )
@@ -604,7 +610,7 @@ fun LibraryScreen(
                         onPick = { q ->
                             focusManager.clearFocus()
                             searchQuery = q
-                            performSearch(q)
+                            searchFromTap(q)
                         },
                         onDelete = { q -> viewModel.removeSearchHistory(q) },
                         onClearAll = { viewModel.clearSearchHistory() },
@@ -712,7 +718,7 @@ fun LibraryScreen(
                                             onClickSearch = { word ->
                                                 focusManager.clearFocus()
                                                 searchQuery = word
-                                                performSearch(word)
+                                                searchFromTap(word)
                                             },
                                         )
                                     }
@@ -882,7 +888,7 @@ fun LibraryScreen(
                                     onClickSearch = { keyword ->
                                         focusManager.clearFocus()
                                         searchQuery = keyword
-                                        performSearch(keyword)
+                                        searchFromTap(keyword)
                                     },
                                 )
                             } else {
@@ -1048,4 +1054,20 @@ LibraryLoginDialog(
         }
     }
 }
+}
+
+/** Ignore duplicate taps before they can reset the list and restart every source. */
+internal class KeywordSearchTaps {
+    private var previous: String? = null
+    private var previousRetry = false
+    private var acceptedAt = 0L
+
+    fun accept(keyword: String, retry: Boolean = false, now: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        val term = keyword.trim()
+        if (term.isEmpty() || (term == previous && retry == previousRetry && now - acceptedAt < 450L)) return false
+        previous = term
+        previousRetry = retry
+        acceptedAt = now
+        return true
+    }
 }

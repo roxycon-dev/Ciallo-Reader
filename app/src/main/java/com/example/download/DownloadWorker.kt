@@ -74,6 +74,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 sourceId in com.example.source.impl.WebNovelSources.ids ||
                 sourceId in setOf(
                     com.example.source.impl.IxdzsSource.SOURCE_ID,
+                    "pixiv_novel",
                     com.example.source.impl.AliceSwSource.SOURCE_ID,
                     com.example.source.impl.XbookcnSource.SOURCE_ID,
                     com.example.source.impl.CopyMangaNovelSource.SOURCE_ID,
@@ -247,6 +248,13 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                                         else illustrations.read(chapterId, image)
                                     },
                                 )
+                            }
+                            task.sourceId == "pixiv_novel" -> {
+                                val source = com.example.source.impl.PixivNovelSource(context)
+                                val id = plan?.book?.id ?: DownloadManager.originalBookId(task.id, task.sourceId)
+                                ChapterEpub.write(source, id, task.downloadUrl, temp, plan, progress,
+                                    fetch = { source.getChapterContent(it).downloadValue().asNovelParts() },
+                                    illustration = { _, url -> source.image(url) })
                             }
                             autoChapters -> {
                                 val source = com.example.source.impl.AutoNovelSource(context)

@@ -46,6 +46,27 @@ class NovelInlineImagePipelineTest {
         db.close()
     }
 
+    @Test fun shaftAnchorsAndMixedImageContainers() = runBlocking {
+        val file = File(context.cacheDir, "shaft.epub")
+        val data = "data:image/png;base64," + android.util.Base64.encodeToString(pngBytes, android.util.Base64.NO_WRAP)
+        val entries = mapOf(
+            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>""",
+            "OPS/book.opf" to """<package><manifest><item id="content" href="content.xhtml" media-type="application/xhtml+xml"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="ncx"><itemref idref="content"/></spine></package>""",
+            "OPS/toc.ncx" to """<ncx><navMap><navPoint><navLabel><text>One</text></navLabel><content src="content.xhtml#ch1"/></navPoint><navPoint><navLabel><text>Two</text></navLabel><content src="content.xhtml#ch2"/></navPoint></navMap></ncx>""",
+            "OPS/content.xhtml" to """<html><body><h2 id="ch1">One</h2><p>alpha</p><svg><image href="a+b?x=1"/></svg><object data="a+b"/><h2 id="ch2">Two</h2><p>beta</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 12"><rect width="10" height="12" fill="red"/></svg><picture><source srcset="a+b 1x"/><img src="a+b"/></picture><img src="$data"/><img src="$data"/><img src="data:image/png;base64,!!!"/></body></html>"""
+        )
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            entries.forEach { (path, value) -> zip.putNextEntry(java.util.zip.ZipEntry(path)); zip.write(value.toByteArray()) }
+            zip.putNextEntry(java.util.zip.ZipEntry("OPS/a+b"))
+            zip.write(pngBytes)
+        }
+        val book = EpubParser.importEpub(context, epubFixtureUri(file), file.name, db.bookDao()).getOrThrow()
+        val chapters = db.bookDao().getChaptersListForBook(book.id)
+        assertEquals(listOf("One", "Two"), chapters.map { it.title })
+        assertEquals(listOf(2, 4), chapters.map { NovelInlineImages.TOKEN_REGEX.findAll(it.content).count() })
+        assertTrue("beta" !in chapters.first().content && "alpha" !in chapters.last().content)
+    }
+
     @Test
     fun epubImportExtractsInlineImagesAsEpzipRefs() = runBlocking {
         val epubFile = File(context.cacheDir, "inline_img_test_${System.currentTimeMillis()}.epub")
@@ -68,6 +89,8 @@ class NovelInlineImagePipelineTest {
         val m = withToken?.let { NovelInlineImages.TOKEN_REGEX.find(it.content) }
         assertNotNull("渲染层 TOKEN_REGEX 无法解析导入产出的占位符", m)
         val imgPath = m!!.groupValues[1]
+        assertEquals(imgPath, com.example.ui.reader.illustrationPath(
+            "epzip:file:///moved.epub!" + imgPath.substringAfter('!'), book.filePath))
         assertTrue(
             "EPUB 内图应为 epzip 零副本引用: $imgPath",
             imgPath.startsWith("epzip:") && imgPath.contains("pic.png")

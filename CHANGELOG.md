@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 1.10.5 · 2026-12-27（326）
+
+- **新增 Pixiv 小说源（`pixiv_novel`）与内嵌插图阅读/离线 EPUB 打包**：新增 `PixivNovelSource`，复用 Pixiv 账号登录态（支持 Bearer Token 与作品链接直达搜索），支持在线阅读、章节插图加载及 EPUB 离线打包；`ZLibraryLoginDialog` 与 `UnifiedSourceMaterializer` 完成 `pixiv_novel` 接入；`DownloadWorker` 支持 `pixiv_novel` 离线下载。
+- **爱丽丝书屋（AliceSW）正文内嵌插图解析与离线 EPUB 下载**：`AliceSwSource` 启用 `supportsInlineArtwork`，`AliceSwParser` 新增 `chapterFromApi` / `chapterFromHtml` 保留同源正文插图结构，`AliceSwEpub` 支持将内嵌插图一并写入 EPUB。
+- **EPUB 内嵌图片与 SVG 解析增强、章节锚点拆分修复**：引入 `com.caverock:androidsvg-aar:1.4` 渲染内联 SVG（无嵌套位图时渲染为 PNG），补齐 `<picture>` / `<svg:image>` / `<object>` / `<embed>` / CSS `url()` 及独立位图 spine 项识别；修复目录（TOC）按锚点拆分章节时的标题匹配；`BookRepository` 放宽带 `sourceId` 的本地 EPUB 内嵌图迁移条件并避免清理历史解压图目录；`NovelInlineImages` 支持对已迁移/移动的 EPUB 按当前归档路径重定位 `epzip:` 图片引用而不破坏文本偏移。
+- **阅读器进度拖动与全文搜索稳定性修复**：宽屏 HUD 为进度预览标签预留固定宽度（`136.dp`），避免拖动时数字位数变化引发布局抖动取消手势；`MainViewModel` 在主线程序列化搜索结果发布与清空，防止新旧搜索词竞态；章内/全文搜索弹窗增加结果点击防重与章节越界保护。
+- **发现页与 Pixiv 页面状态缓存及搜索防连点**：`DiscoverViewModel` / `DiscoverScreen` 为 Pixiv 榜单与热门标签增加会话级内存缓存（按账号 `generation` 隔离，禁用 Pixiv 磁盘缓存以防串号）；`PixivArtworkScreen` 与 `PixivArtistScreen` 复用页面模型缓存已加载的详情、关联作品与画师分页，保留 `selectedPage`；`LibraryScreen` 引入 `KeywordSearchTaps` 对搜索词点击与重试进行防抖。
+
 ## 1.10.4 · 2026-12-26（325）
 
 - **重构漫画章节过渡与完结反馈页（对齐阅读连贯性）**：将 `ComicChapterTransitionPage`（450 行精简至 279 行）的非条漫布局重心调整至偏中上（`BiasAlignment(0f, -0.14f)`），移除外层厚重卡片、发光圆盘、多余操作按钮与底部手势说明，改为左对齐简洁排版（保留轻巧 Roxy 陪伴与细框跳章/完结提示），条漫尾部高度收紧至 `0.56f`。
