@@ -39,9 +39,7 @@ object SourceDns {
     }
 
     /** 给 OkHttp 客户端挂上带兜底候选的 DNS。 */
-    fun dns(base: Dns = com.example.source.network.NetworkDns.dns(
-        com.example.source.network.GlobalNetworkPolicy.settings()
-    )): Dns = object : Dns {
+    fun dns(base: Dns = com.example.source.network.NetworkDns.dynamicDns()): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val host = com.example.source.network.DirectRouteRegistry.normalizeHost(hostname)
             val settings = com.example.source.network.GlobalNetworkPolicy.settings()
@@ -54,7 +52,7 @@ object SourceDns {
             if (route.mode == com.example.source.network.DirectRouteMode.REPLACE) {
                 return if (settings.preferIpv4) preferIpv4(route.edgeAddresses) else route.edgeAddresses
             }
-            val cacheKey = "$host|${route.id}|${settings.preferIpv4}|${com.example.source.network.DirectRouteRegistry.generation()}"
+            val cacheKey = "$host|${route.id}|${settings.dohEnabled}|${settings.dohProvider.name}|${settings.preferIpv4}|${com.example.source.network.DirectRouteRegistry.generation()}"
             synchronized(cache) {
                 cache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < CACHE_TTL_MS }
                     ?.let { return it.second }

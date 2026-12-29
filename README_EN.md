@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.1 release notes (328)](docs/release-2.0.1-2026-12-30.md) · Fixes all novel and manga sources failing to connect after turning off a VPN (dynamic proxy/DNS/authenticator policy, automatic connection pool eviction & Cronet rebuild on VPN/network changes, stale JVM `ProxySelector` guard on Android 23+, dead system-proxy cooldown with direct & QUIC fallback, AliDNS `/resolve` endpoint fix with DoH fallback to system DNS, and `JsSourceProxy` / `JsMessageHandler` `Proxy.NO_PROXY` & Cronet fallback fixes).
+
 [2.0.0 release notes (327)](docs/release-2.0.0-2026-12-29.md) · Adds volume-key page turning for local and online ebooks across all turn, scroll, and vertical modes (automatically restoring system volume control while TTS is playing); adds multi-source novel & manga comments (paragraph badges, popular underlines, chapter/book reviews, quick source switching, and optional site login); upgrades TTS to clause-level sync with a bottom-left mini vinyl control bar; hardens external "Open with" & share file imports.
 
 [1.10.4 release notes (325)](docs/release-1.10.4-2026-12-26.md) · Streamlines the comic chapter transition & end-of-comic page: shifts visual focus slightly above center, removes heavy cards and extra buttons while keeping a compact Roxy companion, and routes taps/swipes directly through the reader's personal touch-zone and edge-back settings.

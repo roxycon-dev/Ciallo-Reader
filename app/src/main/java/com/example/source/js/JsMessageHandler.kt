@@ -220,16 +220,51 @@ class JsMessageHandler(
         }
     }
     private val cronetExecutor = Executors.newSingleThreadExecutor()
-    private val cronetEngine: CronetEngine by lazy {
-        CronetEngine.Builder(context)
-            // 部分站点（拷贝漫画/漫画柜）对 HTTP/2 直接断连，强制 HTTP/1.1 与 Venera 一致
-            .enableHttp2(sourceKey in setOf("mycomic", "nhentai", "pufei", "bilimanga", "goda"))
-            .enableBrotli(true)
-            .enableQuic(false)
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.5359.128 Mobile Safari/537.36"
-            )
-            .build()
+    private val cronetGcScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "js-cronet-gc").apply { isDaemon = true }
+    }
+    private val cronetLock = Any()
+    @Volatile private var cronetHolder: Pair<Long, CronetEngine>? = null
+
+    private fun currentCronetEngine(): CronetEngine {
+        val epoch = com.example.source.network.GlobalNetworkPolicy.networkEpoch()
+        cronetHolder?.takeIf { it.first == epoch }?.let { return it.second }
+        var stale: CronetEngine? = null
+        val created = synchronized(cronetLock) {
+            cronetHolder?.takeIf { it.first == epoch }?.let { return@synchronized it.second }
+            stale = cronetHolder?.second
+            val next = CronetEngine.Builder(context)
+                // 部分站点（拷贝漫画/漫画柜）对 HTTP/2 直接断连，强制 HTTP/1.1 与 Venera 一致
+                .enableHttp2(sourceKey in setOf("mycomic", "nhentai", "pufei", "bilimanga", "goda"))
+                .enableBrotli(true)
+                .enableQuic(false)
+                .setUserAgent(
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.5359.128 Mobile Safari/537.36"
+                )
+                .build()
+            cronetHolder = epoch to next
+            next
+        }
+        stale?.let { old ->
+            cronetGcScheduler.schedule({ runCatching { old.shutdown() } }, 30L, TimeUnit.SECONDS)
+        }
+        return created
+    }
+
+    private fun isSafePreSendCronetError(error: String?): Boolean {
+        if (error.isNullOrBlank()) return false
+        return listOf(
+            "ERR_PROXY_CONNECTION_FAILED",
+            "ERR_NAME_NOT_RESOLVED",
+            "ERR_CONNECTION_REFUSED",
+            "ERR_NETWORK_CHANGED",
+            "ERR_TUNNEL_CONNECTION_FAILED",
+            "ERR_ADDRESS_UNREACHABLE",
+            "ERR_CONNECTION_TIMED_OUT",
+            "ERR_INTERNET_DISCONNECTED",
+            "ERR_CONNECTION_RESET",
+            "ERR_SSL_PROTOCOL_ERROR",
+        ).any { error.contains(it, ignoreCase = true) }
     }
 
     @Volatile private var catalogImageQuality: String? = null
@@ -264,7 +299,8 @@ class JsMessageHandler(
             .retryOnConnectionFailure(true)
             // 图床域名被本地 DNS 解析到坏节点时，用已验证边缘 IP 兜底重连
             .dns(SourceDns.dns())
-            // 命中 JS 源代理路由的域名走显式/系统代理，其余直连
+            // 实时跟随 GlobalNetworkPolicy 与系统代理状态（清除固定 proxy 避免屏蔽 proxySelector）
+            .proxy(null)
             .proxySelector(JsSourceProxy.selector(context))
             // Venera(Dio) 默认 HTTP/1.1；部分站点/代理对 HTTP/2 直接断连，禁用 h2 提高兼容性
             .protocols(listOf(Protocol.HTTP_1_1))
@@ -522,14 +558,16 @@ class JsMessageHandler(
                 return handleComicRead(url, effectiveHeaders, bytes, httpMethod, body)
             }
 
-            val proxied = useProxyRoute(url)
-            if (!userImported && !picacgLogin && !proxied && !prefersDirectRouteClient(url) && !AimanhuaTls.route(sourceKey, url) &&
+            val activeProxy = com.example.source.network.GlobalNetworkPolicy.activeProxy(context)
+            val preferOkHttp = useProxyRoute(url) ||
+                com.example.source.network.GlobalNetworkPolicy.settings().dohEnabled ||
+                com.example.source.network.GlobalNetworkPolicy.isExplicitProxy()
+            if (!userImported && !picacgLogin && !preferOkHttp && !prefersDirectRouteClient(url) && !AimanhuaTls.route(sourceKey, url) &&
                 !(sourceKey == "jm" && httpMethod == "GET")) {
                 val res = cronetRequest(httpMethod, url, effectiveHeaders, bodyBytes,
                     timeoutMs = if (sourceKey == "jm") 10_000 else if (httpMethod == "GET" && !bytes) 20_000 else 60_000)
                 refusal(res.status, res.headers)?.let { return it }
-                val systemProxy = com.example.source.zlibrary.network.SystemProxyResolver.resolve(context)
-                val retryViaProxy = systemProxy != null && httpMethod == "GET" &&
+                val retryViaProxy = activeProxy != null && (httpMethod == "GET" || httpMethod == "HEAD") &&
                     (res.error != null || res.status >= 500)
                 val responseProblem = if (!bytes && httpMethod == "GET" && res.status == 200)
                     com.example.source.SourceResponse.problem(com.example.source.SourceResponse.text(res.body ?: ByteArray(0), res.headers),
@@ -538,8 +576,11 @@ class JsMessageHandler(
                     else null
                 if (responseProblem != null && jsAccessDenied(responseProblem))
                     return JSONObject().put("error", responseProblem).toString()
-                val retryViaHttp = httpMethod == "GET" && (responseProblem != null ||
-                    (url.startsWith("https://") && !bytes && requestJob?.isActive != false && res.error != null))
+                val retryViaHttp = (httpMethod == "GET" && responseProblem != null) ||
+                    (res.error != null && requestJob?.isActive != false && (
+                        httpMethod == "GET" || httpMethod == "HEAD" ||
+                            (res.status == -1 && isSafePreSendCronetError(res.error))
+                        ))
                 if (res.error != null || retryViaProxy || retryViaHttp) {
                     if (!retryViaProxy && !retryViaHttp) {
                         return JSONObject().put("error", res.error).toString()
@@ -629,7 +670,8 @@ class JsMessageHandler(
     private fun handleComicRead(url: String, headers: Map<String, String>, bytes: Boolean,
                                 method: String, body: okhttp3.RequestBody?): String {
         val httpFirst = useProxyRoute(url) ||
-            com.example.source.zlibrary.network.SystemProxyResolver.resolve(context) != null
+            com.example.source.network.GlobalNetworkPolicy.activeProxy(context) != null ||
+            com.example.source.network.GlobalNetworkPolicy.settings().dohEnabled
         // Chromium inherits Android's HTTP proxy too. Verified public reading
         // endpoints can work directly while the configured proxy closes TLS.
         // Retry the same HTTPS endpoint, keeping certificate checks and cancellation.
@@ -865,7 +907,7 @@ class JsMessageHandler(
             }
         }
 
-        val builder = cronetEngine.newUrlRequestBuilder(url, callback, cronetExecutor)
+        val builder = currentCronetEngine().newUrlRequestBuilder(url, callback, cronetExecutor)
             .setHttpMethod(method)
             .setPriority(UrlRequest.Builder.REQUEST_PRIORITY_MEDIUM)
         headers.forEach { (k, v) ->

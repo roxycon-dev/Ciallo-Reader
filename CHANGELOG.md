@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 2.0.1 · 2026-12-30（328）
+
+- **修复关闭 VPN 后所有小说源与漫画源连接失败的问题**：
+  - **动态代理 / DNS / 认证策略**：`GlobalNetworkPolicy.apply()` 移除构建 `OkHttpClient` 时静态固化的 `proxy(...)`，改挂实时 `dynamicProxySelector()`、`dynamicProxyAuthenticator()` 与 `NetworkDns.dynamicDns()`（`ProxyMode.HTTP` / `SOCKS5` 严格仅走指定代理，不回退直连），同步移除 `DownloadWorker`、`ZLibraryCoverLoader`、`ZLibraryHttpClient` 中的静态 `SystemProxyResolver` 代理绑定，避免开 VPN 启动后关 VPN 必须重启进程才能联网。
+  - **网络与 VPN 切换自动清理重建**：通过 `ConnectivityManager.registerDefaultNetworkCallback` 监听网络变更、VPN 状态切换及链路代理/DNS 变更，触发 `onNetworkChanged()` 清理 DNS/代理缓存、驱逐 `SharedHttpTransport` 与 `NetworkDns` 连接池，并按 `networkEpoch` 自动重建 `DirectCronetTransport` 与 `JsMessageHandler` 的 Cronet 实例。
+  - **残留系统代理防护与失效代理直连回退**：Android 23+ `SystemProxyResolver` 在 `ConnectivityManager.defaultProxy == null` 时直接返回 `null`，不再泄漏旧 `ProxySelector.getDefault()`；`ProxyMode.SYSTEM` 下将系统代理候选设为 `[proxy, DIRECT]`，检测到失效系统代理后进入 15s 冷却并自动解锁 Cronet QUIC 直连增强通道（网络切换时自动清除冷却）。
+  - **修复 AliDNS JSON 端点与 DoH 回退**：`DohProvider.ALI` 端点修正为 `https://dns.alidns.com/resolve`；DoH 返回空或请求失败时自动回退系统 DNS，不再抛出 `UnknownHostException`；`SourceDns`、`JsSourceProxy` 与 `JsMessageHandler` 修复把 `Proxy.NO_PROXY` 误判为活动代理的问题，并完善 Cronet 到 OkHttp 的 `GET`/`HEAD`（含二进制）与安全预发送错误回退。
+
 ## 2.0.0 · 2026-12-29（327）
 
 - **新增电子书音量键翻页（全阅读模式 + 智能听书退让）**：本地小说与在线小说阅读器（`ReaderScreen` / `OnlineBookReader` / `NovelReaderScreen`）全面支持音量键翻页（音量减下一页、音量加返回上一页，消费 `KEY_UP` 不弹系统音量条），适配仿真 3D 卷页、覆盖、平移、渐变、上下滚动与纵排模式；在阅读排版设置「翻页」分组与主设置页「翻页效果」卡片同步提供开关（默认开启，支持备份与迁移），打开弹窗/设置或正在听书播放时自动放行给系统调节音量。

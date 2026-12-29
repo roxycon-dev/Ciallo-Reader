@@ -30,9 +30,13 @@ object SystemProxyResolver {
         if (context != null && Build.VERSION.SDK_INT >= 23) {
             try {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                val info = cm?.defaultProxy
-                if (info != null && !info.host.isNullOrBlank() && info.port > 0) {
-                    return Proxy(Proxy.Type.HTTP, InetSocketAddress(info.host, info.port))
+                if (cm != null) {
+                    val info = cm.defaultProxy
+                    return if (info != null && !info.host.isNullOrBlank() && info.port > 0) {
+                        Proxy(Proxy.Type.HTTP, InetSocketAddress(info.host, info.port))
+                    } else {
+                        null
+                    }
                 }
             } catch (e: Exception) {
                 // fall through to the java default selector

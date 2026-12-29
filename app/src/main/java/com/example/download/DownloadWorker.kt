@@ -104,7 +104,6 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         val jar = EncryptedCookieJar(ZLibraryCredentialStorage(applicationContext))
         com.example.source.SharedHttpTransport.builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
             .dns(ZLibraryDns.INSTANCE).cookieJar(jar).addInterceptor(DiamWallInterceptor(jar))
-            .apply { SystemProxyResolver.resolve(applicationContext)?.let { proxy(it) } }
             .ensureDirectRouteLast().build()
     }
 
@@ -112,7 +111,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
         com.example.source.SharedHttpTransport.builder()
             .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
             .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-            .apply { SystemProxyResolver.resolve(applicationContext)?.let { proxy(it) } }.build()
+            .build()
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo {

@@ -21,7 +21,7 @@ data class NetworkSettings(
 enum class ProxyMode { SYSTEM, DIRECT, HTTP, SOCKS5 }
 enum class DohProvider(val label: String, val url: String) {
     DNSPOD("腾讯 DNSPod", "https://dns.pub/dns-query"),
-    ALI("阿里 DNS", "https://dns.alidns.com/dns-query"),
+    ALI("阿里 DNS", "https://dns.alidns.com/resolve"),
     CLOUDFLARE("Cloudflare", "https://cloudflare-dns.com/dns-query"),
 }
 

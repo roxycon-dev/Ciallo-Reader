@@ -82,8 +82,7 @@ class ZLibraryHttpClient(
 
                 chain.proceed(requestBuilder.build())
             }
-        // Use the same system proxy as WebView/browsers when one is configured
-        context?.let { SystemProxyResolver.resolve(it)?.let(builder::proxy) }
+        // SharedHttpTransport already applies the live dynamic ProxySelector.
         builder.build()
     }
 
