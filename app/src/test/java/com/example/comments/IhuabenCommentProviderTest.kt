@@ -16,6 +16,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
 class IhuabenCommentProviderTest {
+    @Test fun usesParagraphTextAndKeepsOnlyAQuotedExcerptAsASpan() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = IhuabenCommentProvider(OkHttpClient(), server.url("/"), server.url("/"), 0)
+            server.enqueue(MockResponse().setBody("""{"pageUtil":{"pageList":[
+                {"id":91,"content":"读者的评论","paragraphContent":"他在雨中等了很久，终于看到屋里的灯光。",
+                 "quoteContent":"终于看到屋里的灯光"}
+            ]}}"""))
+            val base = ChapterCommentSummary("ihuaben", "话本", "18", "32",
+                paragraphSummaries = listOf(ParagraphCommentSummary(0, count = 8, anchorId = "a1")))
+            val entry = provider.enrichSummary(base).paragraphSummaries.single()
+            assertEquals("他在雨中等了很久，终于看到屋里的灯光。", entry.anchorText)
+            assertEquals(listOf(QuoteHeat("终于看到屋里的灯光", 1)), entry.quotes)
+            assertEquals("1", server.takeRequest().requestUrl?.queryParameter("page"))
+        }
+    }
+
     @Test fun searchesBothPublicBookResultLayouts() = runBlocking {
         MockWebServer().use { server ->
             val provider = IhuabenCommentProvider(OkHttpClient(), server.url("/"), server.url("/"), 0) { 100L }

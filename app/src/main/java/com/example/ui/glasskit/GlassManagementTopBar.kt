@@ -106,7 +106,7 @@ internal fun GlassManagementTopBar(
             ) {
                 Text(title, Modifier.wenkuTabTitle(0), fontWeight = FontWeight.Bold, color = colors.onSurface, fontSize = 14.sp, lineHeight = titleLine,
                     fontFamily = titleFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (showCode) Text(code, Modifier.wenkuTabTitle(1).clearAndSetSemantics { }, color = colors.onSurfaceVariant,
+                if (showCode && code.isNotBlank()) Text(code, Modifier.wenkuTabTitle(1).clearAndSetSemantics { }, color = colors.onSurfaceVariant,
                     fontFamily = AppFonts.Default, fontSize = 9.sp, lineHeight = codeLine, letterSpacing = .7.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

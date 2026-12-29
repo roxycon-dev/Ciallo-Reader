@@ -38,6 +38,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.components.paperOverscroll
 import com.example.ui.reader.ContinuousNovelBody
 import com.example.ui.reader.ChapterCommentFooter
+import com.example.ui.reader.CommentHitTarget
+import com.example.ui.reader.CommentLocation
+import com.example.ui.reader.CommentRevealHistory
+import com.example.ui.reader.observeCommentPress
+import com.example.ui.reader.rememberCommentHaptic
 import com.example.ui.reader.CommentSheetTarget
 import com.example.ui.reader.CommentSourceMatchSheet
 import com.example.ui.reader.CommentWebLoginDialog
@@ -543,6 +548,12 @@ fun ReaderScreen(
     } else null
     val commentState = remember(commentBook, currentChapterIndex) { ReaderCommentState() }
     val commentHits = remember(commentBook) { ReaderCommentBadgeHits() }
+    val commentHistory = remember(commentBook) { CommentRevealHistory() }
+    val commentHaptic = rememberCommentHaptic(contextClick = true)
+    val commentMotion = com.example.ui.wenku.rememberCommentMotion()
+    var pendingCommentLocate by remember(commentBook) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var locatedComment by remember(commentBook) { mutableStateOf<CommentLocation?>(null) }
+    var locateNonce by remember(commentBook) { mutableLongStateOf(0L) }
     val scrollBadgeKey = remember(commentBook) { Any() }
     var scrubberVisible by remember(readingIdentity, currentChapterIndex) { mutableStateOf(false) }
     val openScrubber: () -> Unit = {
@@ -703,14 +714,23 @@ fun ReaderScreen(
         showBars = false
         commentState.open(index, CommentSheetTarget.Chapter())
     }
-    val openParagraphComments: (ReaderCommentBadgeHits.Target) -> Unit = { target ->
-        showBars = false
-        commentState.open(target.chapter, target.paragraph)
+    val openParagraphComments: (CommentHitTarget) -> Unit = { target ->
+        if (commentHits.interactive && !secondaryOpen) {
+            commentHaptic()
+            showBars = false
+            val quote = target as? CommentHitTarget.Quote
+            commentState.open(target.chapter, CommentSheetTarget.Paragraph(
+                target.paragraphIndex, target.excerpt, quote?.key, quote?.quoteText,
+            ))
+        }
     }
-    val pageComments = if (commentBook != null) ReaderCommentOverlay(currentChapterIndex, currentComments?.comments,
-        prefs.showParagraphCommentBadges, commentHits, openParagraphComments) else null
+    fun commentOverlay(index: Int, data: com.example.ui.reader.ReaderChapterComments?) = ReaderCommentOverlay(
+        index, data, prefs.showCommentUnderlines, prefs.showParagraphCommentBadges, prefs.showCommentHeatRail,
+        commentHits, commentHistory, openParagraphComments, locatedComment,
+    )
+    val pageComments = if (commentBook != null) commentOverlay(currentChapterIndex, currentComments?.comments) else null
     val hitComment by rememberUpdatedState<(Offset) -> Boolean>({ position ->
-        val target = if (commentBook != null && !secondaryOpen) commentHits.hit(position) else null
+        val target = if (commentBook != null && !secondaryOpen) commentHits.hitTest(position) else null
         if (target != null) openParagraphComments(target)
         target != null
     })
@@ -1648,6 +1668,23 @@ fun ReaderScreen(
                 }
             }
 
+            LaunchedEffect(pendingCommentLocate, slotReady, continuous?.current, pagesList, currentChapterIndex) {
+                val (chapter, paragraph) = pendingCommentLocate ?: return@LaunchedEffect
+                if (!slotReady || chapter != currentChapterIndex) return@LaunchedEffect
+                val offset = currentComments?.comments?.index?.paragraph(paragraph)?.offset ?: return@LaunchedEffect
+                if (!isScrollMode && !isVertical &&
+                    offset >= pageAnchors.startOf(pagesList.size) && offset < formattedContent.length) return@LaunchedEffect
+                revealTextOffset(offset, follow = false, force = true)
+                locatedComment = CommentLocation(chapter, paragraph, ++locateNonce)
+                pendingCommentLocate = null
+            }
+            LaunchedEffect(locatedComment) {
+                if (locatedComment != null) {
+                    delay(if (commentMotion.decorative) 1100 else 1600)
+                    locatedComment = null
+                }
+            }
+
             com.example.ui.reader.PendingListeningJump(
                 ttsManager, listeningBookKey, onlineChapterKeys, chapters.size, currentChapterIndex,
                 ready = positionReady && positionRestored && pendingScrollOffset == null && slotReady,
@@ -2256,6 +2293,7 @@ fun ReaderScreen(
 
                                     .fillMaxWidth()
 
+                                    .then(if (commentBook != null) Modifier.observeCommentPress(commentHits) else Modifier)
                                     .onGloballyPositioned { scrubSlot.body = it }
                                     .onSizeChanged { size ->
 
@@ -2307,8 +2345,7 @@ fun ReaderScreen(
                                                 },
                                                 onImage = { fullscreenNovelImage = it }, onSelect = openSelection,
                                                 comments = scrollingComments.mapValues { (index, load) ->
-                                                    ReaderCommentOverlay(index, load.comments, prefs.showParagraphCommentBadges,
-                                                        commentHits, openParagraphComments)
+                                                    commentOverlay(index, load.comments)
                                                 },
                                                 badgeKey = scrollBadgeKey,
                                                 commentFooter = if (commentBook != null && prefs.showChapterCommentFooter) { index ->
@@ -2757,6 +2794,7 @@ fun ReaderScreen(
                                                 }
                                             },
                                             onBadgeTapAt = { hitComment(it) },
+                                            onCommentPageSettled = commentHits::watchSettledPage,
 
                                         )
 
@@ -2814,6 +2852,7 @@ fun ReaderScreen(
                                                 }
                                             },
                                             onBadgeTapAt = { hitComment(it) },
+                                            onCommentPageSettled = commentHits::watchSettledPage,
 
                                             // 卷页背面的纸：跟随阅读主题，纸面/厚度高光/描边一并自适应。
                                             paperColor = bgColor,
@@ -2922,16 +2961,12 @@ fun ReaderScreen(
                                     chapterLength = chapterWordCount,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = runningMargin)
                                         .wenkuReaderLocation(chrome),
-                                    chapterComments = if (horizontalPages && pagesList.isNotEmpty() &&
-                                        leaves.last >= pagesList.lastIndex && !waiting && readerLoadError == null &&
+                                    chapterComments = if (!waiting && readerLoadError == null &&
                                         !secondaryOpen && !isAutoScrolling && !showBars &&
-                                        commentBook != null && prefs.showChapterCommentFooter &&
-                                        availableWidthPx >= with(density) { 280.dp.roundToPx() }) {
-                                        {
-                                            ChapterCommentFooter(currentComments, textColor, compact = true) {
-                            openComments(currentChapterIndex)
-                                            }
-                                        }
+                                        commentBook != null && prefs.showChapterCommentFooter) {
+                                        { ChapterCommentFooter(currentComments, textColor, compact = true) {
+                                            openComments(currentChapterIndex)
+                                        } }
                                     } else null,
                                     localProgress = {
                                         when {
@@ -3582,7 +3617,11 @@ fun ReaderScreen(
                 onRefresh = { commentState.reload(chapter, force = true) },
                 onBindingChanged = commentState::bindingChanged,
                 onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
-                onLoginProvider = { commentLoginProvider = it })
+                onLoginProvider = { commentLoginProvider = it },
+                onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
+                    commentState.close()
+                    pendingCommentLocate = chapter to paragraph
+                } else null)
         }
     }
     if (commentRepository != null) commentLoginProvider?.let { providerId ->

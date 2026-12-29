@@ -12,8 +12,11 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -38,7 +41,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "zh-rCN-w360dp-h480dp-320dpi")
+@Config(sdk = [33], qualifiers = "zh-rCN-w360dp-h780dp-320dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ReaderCommentsSheetTest {
     @get:Rule val compose = createComposeRule()
@@ -79,7 +82,7 @@ class ReaderCommentsSheetTest {
         compose.onNodeWithText("章评").assertIsSelected()
         compose.mainClock.autoAdvance = false
         try {
-            compose.onNodeWithText("热门划线").performClick()
+            compose.onNodeWithText("划线").performClick()
             compose.mainClock.advanceTimeBy(64)
             val enteringLeft = compose.onNodeWithText("这句值得划线").getUnclippedBoundsInRoot().left
             compose.mainClock.advanceTimeBy(400)
@@ -88,9 +91,9 @@ class ReaderCommentsSheetTest {
         } finally {
             compose.mainClock.autoAdvance = true
         }
-        compose.onNodeWithText("热门划线").assertIsSelected()
+        compose.onNodeWithText("划线").assertIsSelected()
         waitForResult("这句值得划线")
-        compose.onNodeWithText("2,669 人划线").assertIsDisplayed()
+        compose.onNodeWithText("2k+").assertIsDisplayed()
         compose.onNodeWithText("微信读书热门划线").assertDoesNotExist()
         compose.onNodeWithText("评论来自微信读书公开接口，仅作只读展示").assertDoesNotExist()
         compose.onNodeWithText("章节留言").assertDoesNotExist()
@@ -103,12 +106,16 @@ class ReaderCommentsSheetTest {
         compose.onNodeWithText("搜索匹配").assertIsDisplayed()
     }
 
-    @Test fun paragraphShowsItsQuoteOnceAndOffersWeReadLogin() {
+    @Test fun guestQuoteFocusShowsOneHighlightWithItsCountAndOffersWeReadLogin() {
         val quote = "深夜下起了雨"
         val highlight = NovelCommentItem("mark", "", content = quote, quoteText = quote,
-            likes = 7882, isHot = true, providerId = "weread")
+            likes = 68882, isHot = true, providerId = "weread", highlightAvatars = listOf(
+                "android.resource://android/drawable/ic_menu_gallery",
+                "android.resource://android/drawable/ic_menu_camera",
+                "android.resource://android/drawable/ic_menu_myplaces",
+            ))
         val summary = ChapterCommentSummary("weread", "微信读书", "book", "12",
-            paragraphSummaries = listOf(ParagraphCommentSummary(null, quote, 7882, "mark")),
+            paragraphSummaries = listOf(ParagraphCommentSummary(null, quote, 68882, "mark")),
             highlights = listOf(highlight))
         val anchors = CommentMatcher.anchorParagraphs(listOf(quote), summary, false)
         val binding = CommentSourceBinding("local", "weread", "微信读书", "book", "测试书")
@@ -122,15 +129,18 @@ class ReaderCommentsSheetTest {
         compose.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
-                    ReaderCommentsSheet(repository, book, CommentSheetTarget.Paragraph(0, quote), load,
+                    ReaderCommentsSheet(repository, book, CommentSheetTarget.Paragraph(0, quote, focusQuoteText = quote), load,
                         {}, {}, {}, {}, onLoginProvider = { loginProvider = it })
                 }
             }
         }
-        waitForResult("登录查看想法")
+        waitForResult("登录")
+        compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
         compose.onAllNodesWithText(quote).assertCountEquals(1)
-        compose.onNodeWithText("7,882 人划线").assertIsDisplayed()
-        compose.onNodeWithText("登录查看想法").performClick()
+        compose.onAllNodesWithTag("comment-highlight-avatars", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithText("6w+").assertCountEquals(1)
+        compose.onNodeWithText("6w+").assertIsDisplayed()
+        compose.onNodeWithText("登录").performClick()
         assertEquals("weread", loginProvider)
     }
 
@@ -169,7 +179,7 @@ class ReaderCommentsSheetTest {
         compose.onNodeWithText("评论").performClick().assertIsSelected()
         waitForResult("漫画作品评论")
         compose.onNodeWithText("想法与书评").assertDoesNotExist()
-        compose.onNodeWithText("热门划线").assertDoesNotExist()
+        compose.onNodeWithText("划线").assertDoesNotExist()
         compose.onNodeWithText("书评").assertDoesNotExist()
         compose.onNodeWithText("Bangumi").performClick()
         compose.onNodeWithText("豆瓣读书").assertIsDisplayed()
@@ -242,12 +252,12 @@ class ReaderCommentsSheetTest {
             }
         }
         if (failFirst) {
-            waitForResult("加载失败")
+            waitForResult("↻")
             compose.onNodeWithText(upstreamError).assertDoesNotExist()
-            compose.onNodeWithText("重试").performClick()
+            compose.onNodeWithText("↻").performClick()
         }
         waitForResult("这是我的回复")
-        compose.onNodeWithText("1 条章评").assertIsDisplayed()
+        compose.onNodeWithText("章评").assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         val excerpt = compose.onNodeWithText(quote).assertIsDisplayed()
         excerpt.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -276,9 +286,9 @@ class ReaderCommentsSheetTest {
         assertEquals(8, lines())
         compose.onNodeWithText("收起").performClick()
         assertEquals(5, lines())
-        compose.onNodeWithText("查看回复（1）").performClick()
+        compose.onNodeWithContentDescription("查看回复（1）").performClick()
         compose.onNodeWithText("同感").assertIsDisplayed()
-        compose.onNodeWithText("收起回复").performClick()
+        compose.onNodeWithContentDescription("收起回复").performClick()
         compose.onNodeWithText("同感").assertDoesNotExist()
     }
 
@@ -319,11 +329,8 @@ class ReaderCommentsSheetTest {
         pending.complete(Unit)
         waitForResult("豆瓣长评")
         compose.onNodeWithText("豆瓣读书").assertIsDisplayed()
-        compose.onNodeWithText("26,693 条书评").assertIsDisplayed()
-        compose.onNodeWithText("章评").assertDoesNotExist()
-        compose.onNodeWithText("热门划线").assertDoesNotExist()
-        compose.onNodeWithText("书评").assertDoesNotExist()
-        compose.onNodeWithText("0").assertDoesNotExist()
+        compose.onNodeWithText("2w+").assertIsDisplayed()
+        compose.onNodeWithText("书评").assertIsSelected()
         compose.onNodeWithText("搜索匹配").assertDoesNotExist()
         assertTrue(manual.isEmpty())
         assertEquals(second.id, runBlocking { bindings.get(book.localBookKey) }?.providerId)

@@ -1,7 +1,12 @@
 package com.example.comments
 
 import com.example.source.SourceResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -187,7 +192,7 @@ class QidianCommentProviderTest {
         }
     }
 
-    @Test fun reloadsRejectedLoginCsrfOnceAndKeepsBookReviewsWhenSummaryIsUnavailable() = runBlocking {
+    @Test fun reloadsRejectedLoginCsrfOnceAndKeepsBookReviewsAvailableSeparately() = runBlocking {
         MockWebServer().use { server ->
             val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
                 readCookies = { "ywguid=123; ywkey=user; _csrfToken=old" }) { 100L }
@@ -195,9 +200,8 @@ class QidianCommentProviderTest {
             server.enqueue(MockResponse().setBody("<html></html>").addHeader("Set-Cookie", "_csrfToken=fresh; Path=/"))
             server.enqueue(json("""{"code":-1}"""))
             server.enqueue(ssr("""{"seoBookCirclePost":{"bookCirclePostCount":5}}"""))
-            val summary = provider.getChapterCommentSummary("10", "32").commentValue()
-            assertEquals(5, summary.bookReviewCount)
-            assertEquals(0, summary.chapterCommentCount)
+            assertTrue(provider.getChapterCommentSummary("10", "32") is com.example.source.SourceResult.Error)
+            assertEquals(5, provider.getBookReviews("10").commentValue().totalCount)
             assertEquals("old", server.takeRequest().requestUrl?.queryParameter("_csrfToken"))
             val bootstrap = server.takeRequest()
             assertEquals("/book/10/", bootstrap.path)
@@ -207,6 +211,87 @@ class QidianCommentProviderTest {
             assertEquals("ywguid=123; ywkey=user; _csrfToken=fresh", retry.getHeader("Cookie"))
             assertEquals("/book/10/", server.takeRequest().path)
             assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun phaseAUsesOnlySummaryAndPhaseBGroupsAndCachesGenuineQuotes() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
+                readCookies = { "_csrfToken=guest" }) { 100L }
+            server.enqueue(json("""{"code":0,"data":{"list":[{"paragraphId":1,"textCount":25}]}}"""))
+            val first = provider.getChapterCommentSummary("10", "32").commentValue()
+            assertEquals(1, server.requestCount)
+            assertNull(first.paragraphSummaries.single().anchorText)
+            server.enqueue(json("""{"code":0,"data":{"list":[
+                {"reviewId":1,"content":"a","quoteContent":"The original sentence is quite long."},
+                {"reviewId":2,"content":"b","quoteContent":"original sentence","avatar":"//example.com/a"},
+                {"reviewId":3,"content":"c","quoteContent":"Ｏriginal sentence","avatar":"//example.com/b"},
+                {"reviewId":4,"content":"d","quoteContent":"The original sentence is quite long"}
+            ]}}"""))
+            val second = provider.enrichSummary(first).paragraphSummaries.single()
+            assertEquals("The original sentence is quite long.", second.anchorText)
+            assertEquals(listOf(QuoteHeat("original sentence", 2, listOf("https://example.com/a",
+                "https://example.com/b"))), second.quotes)
+            assertEquals(second, provider.enrichSummary(first).paragraphSummaries.single())
+            assertEquals(2, server.requestCount)
+            server.takeRequest()
+            val request = server.takeRequest().requestUrl!!
+            assertEquals("1", request.queryParameter("page"))
+            assertEquals("20", request.queryParameter("pageSize"))
+        }
+    }
+
+    @Test fun cancellationStopsEnrichmentAndDoesNotCacheAnIncompletePage() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
+                readCookies = { "_csrfToken=guest" }) { 100L }
+            val first = ChapterCommentSummary("qidian", "起点", "10", "32",
+                paragraphSummaries = listOf(ParagraphCommentSummary(0, count = 8, anchorId = "1")))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val enrichment = async(Dispatchers.Default) { provider.enrichSummary(first) }
+            assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            withTimeout(1_000) { enrichment.cancelAndJoin() }
+            assertTrue(enrichment.isCancelled)
+            server.enqueue(json("""{"code":0,"data":{"list":[
+                {"reviewId":1,"content":"comment","quoteContent":"The next visit has a complete quote."}
+            ]}}"""))
+            val recovered = provider.enrichSummary(first)
+            assertNotNull(recovered.paragraphSummaries.single().anchorText)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun expiredLoginFallsBackToGuestSummaryAndMarksTheSessionStale() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
+                readCookies = { "ywguid=123; ywkey=expired; _csrfToken=old" }) { 100L }
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(ssr("{}").addHeader("Set-Cookie", "_csrfToken=guest; Path=/"))
+            server.enqueue(json("""{"code":0,"data":{"list":[{"paragraphId":1,"textCount":5}]}}"""))
+            val summary = provider.getChapterCommentSummary("10", "32").commentValue()
+            assertTrue(summary.sessionStale)
+            assertEquals(5, summary.paragraphSummaries.single().count)
+            assertNotNull(server.takeRequest().getHeader("Cookie"))
+            assertNull(server.takeRequest().getHeader("Cookie"))
+            assertEquals("_csrfToken=guest", server.takeRequest().getHeader("Cookie"))
+        }
+    }
+
+    @Test fun emptyQuoteFieldsUseVerifiedFreeChapterTextWithoutCreatingSpans() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
+                readCookies = { "_csrfToken=guest" }) { 100L }
+            server.enqueue(json("""{"code":0,"data":{"list":[
+                {"reviewId":1,"content":"读者评论","quoteContent":""}
+            ]}}"""))
+            server.enqueue(ssr("""{"chapterInfo":{"chapterId":"32","price":0}}""",
+                htmlPrefix = """<div id="c-32"><p>公开的正文段落</p></div>"""))
+            val summary = ChapterCommentSummary("qidian", "起点", "10", "32",
+                paragraphSummaries = listOf(ParagraphCommentSummary(0, count = 8, anchorId = "1")))
+            val entry = provider.enrichSummary(summary).paragraphSummaries.single()
+            assertEquals("公开的正文段落", entry.anchorText)
+            assertTrue(entry.quotes.isEmpty())
+            assertEquals(2, server.requestCount)
         }
     }
 

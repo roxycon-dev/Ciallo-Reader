@@ -1,14 +1,37 @@
 package com.example.comments
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class QuoteHeat(val text: String, val count: Int, val avatars: List<String> = emptyList())
+
+enum class CommentHeat { WARM, HOT, BLAZING }
+
+enum class AnchorKind { QUOTE, PARAGRAPH_TEXT, ORDINAL }
+
+@Immutable
+data class QuoteSpan(
+    val range: IntRange,
+    val heat: CommentHeat,
+    val key: String,
+    val count: Int,
+    val quoteText: String,
+    val avatars: List<String> = emptyList(),
+)
+
 enum class CommentAnchorKind { PARAGRAPH_INDEX, QUOTE_TEXT, CHAPTER, BOOK, PARAGRAPH_HASH }
 
 data class ParagraphCommentSummary(
     val paragraphIndex: Int?,
-    val quoteText: String?,
+    val quoteText: String? = null,
     val count: Int,
     val anchorId: String? = null,
     val hotPreview: String? = null,
     val paragraphHash: String? = null,
+    val anchorText: String? = null,
+    val quotes: List<QuoteHeat> = emptyList(),
+    /** A book-wide quote with weak chapter association requires an exact match. */
+    val exactQuoteOnly: Boolean = false,
 ) {
     val anchorKind: CommentAnchorKind
         get() = when {
@@ -62,6 +85,7 @@ data class ChapterCommentSummary(
     val fetchedAtMs: Long = System.currentTimeMillis(),
     val notice: String? = null,
     val quotedComments: List<NovelCommentItem> = emptyList(),
+    val sessionStale: Boolean = false,
 )
 
 data class NovelCommentReplyPage(
@@ -108,6 +132,9 @@ data class ResolvedParagraphComments(
     val summaries: List<ParagraphCommentSummary>,
     /** Inclusive UTF-16 ranges in the original local paragraph. */
     val highlightRanges: List<IntRange> = emptyList(),
+    val heat: CommentHeat = CommentHeat.WARM,
+    val spans: List<QuoteSpan> = emptyList(),
+    val kind: AnchorKind = AnchorKind.ORDINAL,
 )
 
 data class ChapterCommentUiBundle(
@@ -117,6 +144,8 @@ data class ChapterCommentUiBundle(
     val isNativeSource: Boolean = false,
     val notice: String? = summary?.notice,
     val requiresLogin: Boolean = false,
+    val unanchoredSummaries: List<ParagraphCommentSummary> = emptyList(),
+    val sessionStale: Boolean = summary?.sessionStale == true,
 ) {
     val chapterCommentCount: Int get() = summary?.chapterCommentCount ?: 0
     val bookReviewCount: Int get() = summary?.bookReviewCount ?: 0

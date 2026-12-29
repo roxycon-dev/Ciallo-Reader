@@ -1,6 +1,8 @@
 package com.example.ui.reader
 
 import androidx.compose.animation.core.animateFloatAsState
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,7 +25,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
-import com.example.ui.wenku.WenkuMotion
+import com.example.ui.wenku.rememberCommentMotion
+import com.example.ui.feedback.LocalHapticsEnabled
 import com.example.ui.wenku.rememberWenkuAccessibility
 
 private data class CommentBrand(val monogram: String, val ink: Color)
@@ -69,9 +73,10 @@ internal fun Modifier.commentPressScale(
     pressedScale: Float = .96f,
 ): Modifier {
     val pressed by interaction.collectIsPressedAsState()
+    val commentMotion = rememberCommentMotion()
     val scale by animateFloatAsState(
         if (motion && pressed) pressedScale else 1f,
-        if (motion) WenkuMotion.spring() else snap(),
+        if (motion) commentMotion.pillPop() else snap(),
         label = "comment press",
     )
     return graphicsLayer {
@@ -89,5 +94,23 @@ internal fun CommentDialogMotion() {
         val animations = window?.attributes?.windowAnimations
         if (!motion) window?.setWindowAnimations(0)
         onDispose { if (!motion && animations != null) window?.setWindowAnimations(animations) }
+    }
+}
+
+@Composable
+internal fun rememberCommentHaptic(contextClick: Boolean = false): () -> Unit {
+    val enabled = LocalHapticsEnabled.current
+    val view = LocalView.current
+    return remember(view, enabled, contextClick) {
+        {
+            if (enabled) {
+                val effect = when {
+                    contextClick -> HapticFeedbackConstants.CONTEXT_CLICK
+                    Build.VERSION.SDK_INT >= 34 -> HapticFeedbackConstants.SEGMENT_TICK
+                    else -> HapticFeedbackConstants.CLOCK_TICK
+                }
+                view.performHapticFeedback(effect)
+            }
+        }
     }
 }

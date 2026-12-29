@@ -13,6 +13,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
 class TencentComicCommentProviderTest {
+    @Test fun putsFeaturedTopicsFirstAndUsesOnlyAllTopicsAfterPageOne() = runBlocking {
+        MockWebServer().use { server ->
+            fun topic(id: String, content: String) =
+                """<div class="comment-list-content-wr" data-c="$id"><p class="comment-content-detail">$content</p></div>"""
+            var allEmpty = false
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    val body = when {
+                        url.queryParameter("type") == "1" -> topic("pinned", "featured") + topic("dup", "featured copy")
+                        url.queryParameter("page") == "2" -> topic("next", "next page")
+                        allEmpty -> ""
+                        else -> topic("dup", "all copy") + topic("normal", "all topics")
+                    }
+                    return MockResponse().setBody(body)
+                }
+            }
+            val provider = TencentComicCommentProvider(OkHttpClient(), server.url("/"), 0)
+            val first = provider.getBookReviews("42").commentValue()
+            assertEquals(listOf("pinned", "dup", "normal"), first.items.map { it.id })
+            assertEquals("featured copy", first.items[1].content)
+            assertEquals(listOf("next"), provider.getBookReviews("42", first.nextCursor).commentValue().items.map { it.id })
+            assertEquals(3, server.requestCount)
+            allEmpty = true
+            val fallback = provider.getBookReviews("42").commentValue()
+            assertEquals(listOf("pinned", "dup"), fallback.items.map { it.id })
+            assertFalse(fallback.hasMore)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
     @Test fun searchesCardsAndParsesPrefixedDiscussionAndReplyFragments() = runBlocking {
         MockWebServer().use { server ->
             val provider = TencentComicCommentProvider(OkHttpClient(), server.url("/"), 0)
@@ -28,8 +59,7 @@ class TencentComicCommentProviderTest {
                 <span class="comment-content-name">读者</span><p class="comment-content-detail">好看 &amp; 有趣</p>
                 <span class="comment-zan-num">赞 12</span><span class="comment-time">今天</span>
                 <button class="comment-reply-btn">回复 (3)</button></div>"""
-            server.enqueue(MockResponse().setBody(thread))
-            server.enqueue(MockResponse().setBody(thread))
+            repeat(4) { server.enqueue(MockResponse().setBody(thread)) }
             server.enqueue(MockResponse().setBody("2<div class='empty'></div>"))
             server.enqueue(MockResponse().setBody(""" 3<div class="comment-reply-main-wr" data-c="456">
                 <span class="comment-reply-name">访客</span><div class="comment-reply-content">值得一看</div>
@@ -47,15 +77,16 @@ class TencentComicCommentProviderTest {
             assertEquals(listOf("456", "访客", "值得一看", "刚刚"), listOf(reply.id, reply.author, reply.content, reply.createdAtText))
 
             assertEquals("/Comic/searchList/search/%E6%BC%AB%E7%94%BB", server.takeRequest().path)
-            val requests = List(4) { server.takeRequest() }
+            val requests = List(6) { server.takeRequest() }
             for (request in requests) {
                 assertEquals("https://ac.qq.com/Comic/comicInfo/id/42", request.getHeader("Referer"))
                 assertEquals("XMLHttpRequest", request.getHeader("X-Requested-With"))
-                assertEquals("1", request.requestUrl?.queryParameter("type"))
                 assertEquals("0", request.requestUrl?.queryParameter("hd"))
             }
-            assertEquals(listOf("1", "1", "2", "2"), requests.map { it.requestUrl?.queryParameter("page") })
-            assertEquals(listOf("42", "42", "42"), requests.take(3).map { it.requestUrl?.queryParameter("targetId") })
+            assertEquals(listOf("1", "1", "1", "1", "2", "2"), requests.map { it.requestUrl?.queryParameter("page") })
+            assertEquals(List(5) { "42" }, requests.take(5).map { it.requestUrl?.queryParameter("targetId") })
+            assertEquals(listOf("1", "1", "2", "2"), requests.take(4).map { it.requestUrl?.queryParameter("type") }.sortedBy { it })
+            assertEquals("2", requests[4].requestUrl?.queryParameter("type"))
             val replies = requests.last().requestUrl!!
             assertEquals("/Community/loadComment", replies.encodedPath)
             assertEquals("42", replies.queryParameter("comic_id"))

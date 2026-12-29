@@ -100,6 +100,7 @@ class WeReadCommentProviderTest {
             assertEquals(listOf("public", "12"), provider.getChapters(bookId).commentValue().map { it.chapterId })
             val summary = provider.getChapterCommentSummary(bookId, "12").commentValue()
             assertNull(summary.notice)
+            assertTrue(summary.sessionStale)
             assertEquals("mark", summary.highlights.single().id)
             assertTrue(summary.quotedComments.isEmpty())
             assertEquals("长评", provider.getBookReviews(bookId).commentValue().items.single().content)
@@ -164,19 +165,20 @@ class WeReadCommentProviderTest {
             val chapter = provider.getBookHighlightsAndReviews(book.bookId, "第二章 绯红", 8).commentValue()
             assertEquals("12", chapter.remoteChapterId)
             assertEquals("深夜下起了雨", chapter.highlights.first().quoteText)
-            assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c"),
+            assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c", "https://example.com/d"),
                 chapter.highlights.first().highlightAvatars)
-            assertEquals(100, chapter.highlights.map { it.id }.distinct().size)
-            assertEquals(52, chapter.paragraphSummaries.single().count)
+            assertEquals(101, chapter.highlights.map { it.id }.distinct().size)
+            assertEquals(52, chapter.paragraphSummaries.first().count)
+            assertEquals(chapter.highlights.first().highlightAvatars, chapter.paragraphSummaries.first().quotes.single().avatars)
             assertEquals(106215, chapter.bookReviewCount)
             val anchored = CommentMatcher.anchorParagraphs(listOf("终于，深夜下起了雨。"), chapter, false)
             assertEquals("深夜下起了雨", "终于，深夜下起了雨。".substring(anchored.getValue(0).highlightRanges.single()))
             val withoutLocalHighlights = provider.getChapterCommentSummary(book.bookId, "17").commentValue()
-            assertTrue(withoutLocalHighlights.paragraphSummaries.isEmpty())
-            assertEquals(100, withoutLocalHighlights.highlights.size)
+            assertEquals(101, withoutLocalHighlights.paragraphSummaries.size)
+            assertEquals(101, withoutLocalHighlights.highlights.size)
             val public = provider.getChapterCommentSummary(book.bookId, anchor.chapterId).commentValue()
-            assertEquals(40, public.paragraphSummaries.size)
-            assertEquals(100, public.highlights.size)
+            assertEquals(101, public.paragraphSummaries.size)
+            assertEquals(101, public.highlights.size)
             val page = provider.getBookReviews(book.bookId).commentValue()
             assertEquals("长评", page.items.single().content)
             assertEquals(106215, page.totalCount)
@@ -242,13 +244,15 @@ class WeReadCommentProviderTest {
         MockWebServer().use { server ->
             val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0) { 10_000L }
             for (book in listOf("648963|unavailable", "648963")) {
-                server.json(publicWeReadBookmarks)
-                if ('|' in book) server.enqueue(MockResponse().setResponseCode(503))
+                if ('|' in book) {
+                    server.json(publicWeReadBookmarks)
+                    server.enqueue(MockResponse().setResponseCode(503))
+                }
                 val chapter = provider.getChapterCommentSummary(book, "12").commentValue()
                 assertEquals("深夜下起了雨", chapter.highlights.single().content)
                 assertEquals(0, chapter.bookReviewCount)
             }
-            assertEquals(3, server.requestCount)
+            assertEquals(2, server.requestCount)
         }
     }
 
@@ -277,15 +281,43 @@ class WeReadCommentProviderTest {
             server.json(reviews)
             val chapter = provider.getBookHighlightsAndReviews("b123", "Chapter 12 雨夜", 0).commentValue()
             assertEquals("12", chapter.remoteChapterId)
-            assertEquals(listOf(ParagraphCommentSummary(null, "深夜下起了雨", 8, "mark")), chapter.paragraphSummaries)
-            assertEquals("mark", chapter.highlights.single().id)
-            assertEquals(8, chapter.highlights.single().likes)
+            assertEquals(listOf("mark", "foreign"), chapter.paragraphSummaries.map { it.anchorId })
+            assertTrue(chapter.paragraphSummaries.last().exactQuoteOnly)
+            assertEquals("mark", chapter.highlights.first().id)
+            assertEquals(8, chapter.highlights.first().likes)
             assertEquals(36, chapter.bookReviewCount)
             assertEquals("b123", request(server, "/book/chapterinfo").getString("bookId"))
             val marks = request(server, "/book/bestbookmarks")
             assertEquals(12, marks.getInt("chapterUid"))
             assertEquals("b123", marks.getString("bookId"))
             assertEquals(0, request(server, "/review/list").getInt("maxIdx"))
+        }
+    }
+
+    @Test fun emptyAlignedChapterUsesNearbyAndExactGlobalQuotesFromOnePersistedGuestFetch() = runBlocking {
+        MockWebServer().use { server ->
+            val cacheFile = directory.root.resolve("guest-bookmarks.json")
+            fun provider() = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"),
+                server.url("/"), 0, dataCache = CommentCacheStore(cacheFile)) { 10_000L }
+            server.json("""{"bestBookMarks":{"chapters":[
+                {"chapterUid":21,"chapterIdx":1,"title":"第一章"},
+                {"chapterUid":12,"chapterIdx":10,"title":"第十章"},
+                {"chapterUid":13,"chapterIdx":11,"title":"第十一章"}],"items":[
+                {"bookmarkId":"other","chapterUid":21,"markText":"雨后的深夜里看见了月亮","totalCount":6},
+                {"bookmarkId":"near","chapterUid":13,"markText":"他终于听见屋外的脚步声","totalCount":9},
+                {"bookmarkId":"short","chapterUid":21,"markText":"脚步声","totalCount":16}
+            ]}}""")
+            val provider = provider()
+            assertTrue(provider.getChapters("b123").commentValue().any { it.chapterId == "12" })
+            val body = listOf("有一天，他终于听见屋外的脚步声。", "雨后的深夜里看见了月亮。")
+            val summary = provider.getChapterCommentSummary("b123", "12").commentValue()
+            val anchored = CommentMatcher.anchorParagraphsDetailed(body, summary, false)
+            assertEquals(listOf(9, 6), anchored.anchored.values.map { it.totalCount })
+            assertEquals(listOf("short"), anchored.unanchored.map { it.anchorId })
+            assertEquals(listOf("near", "other", "short"), summary.highlights.map { it.id })
+            val public = provider().getChapterCommentSummary("b123", "public").commentValue()
+            assertEquals(3, public.paragraphSummaries.size)
+            assertEquals(1, server.requestCount)
         }
     }
 

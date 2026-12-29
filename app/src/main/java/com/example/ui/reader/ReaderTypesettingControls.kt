@@ -178,7 +178,7 @@ internal fun ReaderTypesettingControls(editor: ReaderTypeEditor, accent: Color) 
     TypeSlider(tr("段间距"), draft.paragraph, 0f..24f, 23, accent, dpLabel) {
         editor.edit(deferred = true) { copy(paragraph = it.roundToInt().toFloat()) }
     }
-    TypeSlider(tr("左右边距"), draft.horizontal.toFloat(), 8f..48f, 39, accent, dpLabel) {
+    TypeSlider(tr("左右边距"), draft.horizontal.toFloat(), 12f..48f, 35, accent, dpLabel) {
         editor.edit(deferred = true) { copy(horizontal = it.roundToInt()) }
     }
     TypeSlider(tr("上下边距"), draft.vertical.toFloat(), 8f..40f, 31, accent, dpLabel) {

@@ -28,14 +28,17 @@ class WeReadCommentProvider internal constructor(
     private val webHost: HttpUrl = "https://weread.qq.com/".toHttpUrl(),
     minimumIntervalMs: Long = 400,
     private val readCookies: suspend () -> String? = { null },
+    private val dataCache: CommentCacheStore? = null,
     private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : NovelCommentProvider {
-    constructor(secretStore: CommentSecretStore) : this(
+    constructor(secretStore: CommentSecretStore) : this(secretStore, null)
+
+    internal constructor(secretStore: CommentSecretStore, dataCache: CommentCacheStore?) : this(
         secretStore::readWeReadApiKey,
         SharedHttpTransport.builder().callTimeout(15, TimeUnit.SECONDS).build(),
         "https://i.weread.qq.com/api/agent/gateway".toHttpUrl(),
         "https://weread.qq.com/".toHttpUrl(),
-        readCookies = { secretStore.readCookies("weread") },
+        readCookies = { secretStore.readCookies("weread") }, dataCache = dataCache,
     )
 
     override val id = "weread"
@@ -48,6 +51,7 @@ class WeReadCommentProvider internal constructor(
     private val reviewCounts = LinkedHashMap<String, Pair<Long, Int>>(16, 0.75f, true)
     private val publicDetailLock = Mutex()
     private val publicDetails = LinkedHashMap<String, Pair<Long, PublicBookSnapshot>>(16, 0.75f, true)
+    private val publicMarks = LinkedHashMap<String, Pair<Long, JSONObject>>(16, 0.75f, true)
     private val reviewRevision = AtomicLong(0)
     private var countsRevision = 0L
 
@@ -74,9 +78,6 @@ class WeReadCommentProvider internal constructor(
             reviewCounts.clear()
             countsRevision = current
         }
-        publicDetailLock.withLock {
-            publicDetails.clear()
-        }
     }
 
     internal suspend fun invalidateReviewCount(bookId: String) {
@@ -84,10 +85,6 @@ class WeReadCommentProvider internal constructor(
         reviewCountLock.withLock {
             reviewCounts.remove(rawBookId)
             reviewCounts.remove(bookId)
-        }
-        publicDetailLock.withLock {
-            publicDetails.remove(bookId)
-            publicDetails.remove(rawBookId)
         }
     }
 
@@ -194,6 +191,7 @@ class WeReadCommentProvider internal constructor(
             if (cookies != null) {
                 val result = commentResult("微信读书想法") { webSummary(bookId, chapterId, cookies) }
                 result.getOrNull()?.let { return@commentResult it }
+                return@commentResult guestFallback(bookId, chapterId, result)
             }
             return@commentResult publicSummary(bookId, chapterId, loadPublicBookSnapshot(bookId))
         }
@@ -202,36 +200,31 @@ class WeReadCommentProvider internal constructor(
         val rawId = rawBookId(bookId)
         val revision = reviewRevision.get()
         var notice: String? = null
-        val items = try {
+        val marks = try {
             gateway("/book/bestbookmarks", bookParams(rawId).put("chapterUid", chapterUid), key)
-                .getJSONArray("items").objects().filter { it.intOrNull("chapterUid")?.let { uid -> uid == chapterUid } != false }
         } catch (e: CancellationException) {
             throw e
         } catch (_: org.json.JSONException) {
             notice = "微信读书热门划线响应格式异常"
-            emptyList()
+            null
         } catch (e: SourceException) {
-            if (e is SourceException.LoginError) throw e
+            if (SourceResult.Error(e).isCredentialError()) {
+                return@commentResult guestFallback(bookId, chapterId, SourceResult.Error(e))
+            }
             notice = e.message
-            emptyList()
+            null
         }
-        val bookmarks = items.mapNotNull { row ->
-            val quote = row.stringOrNull("markText") ?: return@mapNotNull null
-            val bookmarkId = row.stringOrNull("bookmarkId") ?: row.stringOrNull("range") ?: return@mapNotNull null
-            val count = row.count("totalCount")
-            ParagraphCommentSummary(null, quote, count, bookmarkId) to
-                NovelCommentItem(bookmarkId, "", content = quote, quoteText = quote, likes = count, isHot = true, providerId = id)
-        }.distinctBy { it.second.id }
         val reviewCount = when (val result = reviewCount(rawId, key, revision)) {
             is SourceResult.Success -> result.data
             is SourceResult.Error -> {
+                if (result.isCredentialError()) return@commentResult guestFallback(bookId, chapterId, result)
                 if (notice != null) throw result.exception
                 notice = result.exception.message
                 null
             }
         }
-        ChapterCommentSummary(id, name, bookId, chapterId, paragraphSummaries = bookmarks.map { it.first },
-            highlights = bookmarks.map { it.second }, bookReviewCount = reviewCount ?: 0, notice = notice)
+        val summary = publicSummary(bookId, chapterId, loggedInSnapshot(bookId, chapterId, marks, null, fetchGuestIfEmpty = false))
+        summary.copy(bookReviewCount = reviewCount ?: summary.bookReviewCount, notice = notice)
     }
 
     override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> {
@@ -300,7 +293,7 @@ class WeReadCommentProvider internal constructor(
             result.getOrNull().orEmpty()
         }
         val snapshot = if (marks is SourceResult.Success) {
-            parsePublicSnapshot(marks.data, publicDetail(bookId)?.getOrNull(), chapterUid?.toString())
+            loggedInSnapshot(bookId, chapterId, marks.data, publicDetail(bookId)?.getOrNull())
         } else {
             val public = commentResult("微信读书热门划线") { loadPublicBookSnapshot(bookId) }
             public.getOrNull() ?: if (thoughts.isNotEmpty()) parsePublicSnapshot(null, null) else public.commentValue()
@@ -310,7 +303,10 @@ class WeReadCommentProvider internal constructor(
         val reviewCount = if (summary.bookReviewCount > 0) summary.bookReviewCount else {
             cachedReviewCount(rawId, revision) {
                 commentResult("微信读书书评") { webBookReviews(rawId, null, cookies) }
-            }.getOrNull() ?: 0
+            }.let { result ->
+                if (result.isCredentialError()) result.commentValue()
+                result.getOrNull() ?: 0
+            }
         }
         return summary.copy(
             paragraphSummaries = quoted.map { ParagraphCommentSummary(null, it.quoteText, 1, it.id) } +
@@ -364,36 +360,80 @@ class WeReadCommentProvider internal constructor(
             }.build()
         val json = webSessionTransport.json(request)
         val code = json.intOrNull("errcode")
-        if (code == -2012 || code == -2010) {
+        if (code in STALE_CODES) {
             throw SourceException.LoginError(SourceException.LoginFailureKind.CREDENTIALS, "请重新登录微信读书")
         }
         if (code != null && code != 0) throw SourceException.ParseError("微信读书暂时不可用")
         return json.optJSONObject("data") ?: json
     }
 
+    private suspend fun guestFallback(
+        bookId: String, chapterId: String, failure: SourceResult<*>,
+    ): ChapterCommentSummary {
+        val stale = failure.isCredentialError()
+        val snapshot = commentResult(name) { loadPublicBookSnapshot(bookId) }
+        if (snapshot is SourceResult.Error && stale && failure is SourceResult.Error) throw failure.exception
+        return publicSummary(bookId, chapterId, snapshot.commentValue()).copy(sessionStale = stale)
+    }
+
+    private suspend fun loggedInSnapshot(
+        bookId: String, chapterId: String, marks: JSONObject?, detail: JSONObject?, fetchGuestIfEmpty: Boolean = true,
+    ): PublicBookSnapshot {
+        val rows = marks?.optJSONArray("items")?.objects().orEmpty()
+        val filtered = rows.isNotEmpty() && rows.all { it.stringOrNull("chapterUid") == chapterId }
+        val loggedIn = parsePublicSnapshot(marks, detail)
+        val public = if (rows.isEmpty() && fetchGuestIfEmpty && loggedIn.allHighlights.isEmpty()) {
+            commentResult(name) { loadPublicBookSnapshot(bookId) }.getOrNull()
+        } else {
+            publicDetailLock.withLock { publicDetails[bookId]?.takeIf { clock() < it.first }?.second }
+        } ?: return loggedIn
+        val highlights = ((if (filtered) loggedIn.highlightsByChapter[chapterId].orEmpty() else loggedIn.allHighlights) +
+            public.allHighlights + loggedIn.allHighlights).distinctBy { it.item.id }
+        return loggedIn.copy(
+            chapters = (loggedIn.chapters + public.chapters).distinctBy { it.chapterId },
+            highlightsByChapter = highlights.filter { it.chapterId != null }.groupBy { checkNotNull(it.chapterId) },
+            allHighlights = highlights,
+            reviews = loggedIn.reviews.ifEmpty { public.reviews },
+            totalReviews = maxOf(loggedIn.totalReviews, public.totalReviews),
+        )
+    }
+
     private fun publicSummary(bookId: String, chapterId: String, snapshot: PublicBookSnapshot): ChapterCommentSummary {
-        val publicChapter = chapterId.isBlank() || chapterId == PUBLIC_CHAPTER_ID
-        val chapterItems = snapshot.highlightsByChapter[chapterId].orEmpty()
-        val anchors = if (publicChapter) snapshot.allHighlights.take(40) else chapterItems
-        val highlights = when {
-            publicChapter -> snapshot.allHighlights
-            chapterItems.size < 10 -> (chapterItems + snapshot.allHighlights).distinctBy { it.item.id }
-            else -> chapterItems
+        val aligned = snapshot.highlightsByChapter[chapterId].orEmpty()
+        val chapterOrder = snapshot.chapters.associate { it.chapterId to it.order }
+        val order = chapterOrder[chapterId]
+        val nearby = if (order == null) emptyList() else snapshot.allHighlights.filter { highlight ->
+            highlight.chapterId != chapterId &&
+                chapterOrder[highlight.chapterId]?.let { kotlin.math.abs(it.toLong() - order) <= 3 } == true
         }
+        val local = (aligned + nearby).distinctBy { it.item.id }
+        val localIds = local.mapTo(HashSet()) { it.item.id }
+        val rest = snapshot.allHighlights.filter { it.item.id !in localIds }
         return ChapterCommentSummary(id, name, bookId, chapterId.ifBlank { PUBLIC_CHAPTER_ID },
-            paragraphSummaries = anchors.map { it.paragraph }, highlights = highlights.map { it.item },
-            bookReviewCount = snapshot.totalReviews)
+            paragraphSummaries = local.map { it.paragraph } + rest.map { it.paragraph.copy(exactQuoteOnly = true) },
+            highlights = (local + rest).map { it.item }, bookReviewCount = snapshot.totalReviews)
     }
 
     private suspend fun loadPublicBookSnapshot(bookId: String): PublicBookSnapshot = publicDetailLock.withLock {
         publicDetails[bookId]?.takeIf { clock() < it.first }?.let { return@withLock it.second }
-        val bookmarks = commentResult("微信读书热门划线") {
-            transport.json(webRequest(bookmarksUrl(rawBookId(bookId)).build())).getJSONObject("bestBookMarks")
+        val raw = rawBookId(bookId)
+        val key = JSONArray(listOf("bookmarks", "weread-public", raw)).toString()
+        val cached = publicMarks[raw]?.takeIf { clock() < it.first }
+            ?: dataCache?.getProviderDataWithTtl(key)?.let { (remaining, marks) -> (clock() + remaining) to marks }
+        val bookmarks = cached?.let { SourceResult.Success(it.second) } ?: commentResult("微信读书热门划线") {
+            transport.json(webRequest(bookmarksUrl(raw).build())).getJSONObject("bestBookMarks")
         }
         val detail = publicDetail(bookId)
         if (bookmarks is SourceResult.Error && detail !is SourceResult.Success) throw bookmarks.exception
-        val snapshot = parsePublicSnapshot(bookmarks.getOrNull(), detail?.getOrNull())
-        publicDetails[bookId] = (clock() + 15 * 60_000L) to snapshot
+        val marks = bookmarks.getOrNull() ?: JSONObject()
+        val expiresAt = cached?.first ?: clock() + PUBLIC_TTL_MS
+        if (cached == null) {
+            dataCache?.putProviderData(key, marks, PUBLIC_TTL_MS)
+        }
+        publicMarks[raw] = expiresAt to marks
+        if (publicMarks.size > 24) publicMarks.remove(publicMarks.keys.first())
+        val snapshot = parsePublicSnapshot(marks, detail?.getOrNull())
+        publicDetails[bookId] = expiresAt to snapshot
         if (publicDetails.size > 24) publicDetails.remove(publicDetails.keys.first())
         snapshot
     }
@@ -411,23 +451,25 @@ class WeReadCommentProvider internal constructor(
                     ?: throw SourceException.ParseError("微信读书公开页面缺少书籍数据")
             }
         }
-    private fun parsePublicSnapshot(bookmarks: JSONObject?, detail: JSONObject?, requestedChapter: String? = null): PublicBookSnapshot {
+    private fun parsePublicSnapshot(bookmarks: JSONObject?, detail: JSONObject?): PublicBookSnapshot {
         val fallback = detail?.optJSONObject("bestBookMarks")
         val chapterRows = bookmarks?.optJSONArray("chapters")?.objects().orEmpty() +
             fallback?.optJSONArray("chapters")?.objects().orEmpty()
         val chapters = parseChapters(chapterRows)
-        fun parseHighlights(data: JSONObject?, defaultChapter: String?) = data?.optJSONArray("items")?.objects().orEmpty().mapNotNull { row ->
+        fun parseHighlights(data: JSONObject?) = data?.optJSONArray("items")?.objects().orEmpty().mapNotNull { row ->
             val quote = row.stringOrNull("markText") ?: return@mapNotNull null
-            val chapterId = row.intOrNull("chapterUid")?.takeIf { it > 0 }?.toString() ?: defaultChapter
+            val chapterId = row.intOrNull("chapterUid")?.takeIf { it > 0 }?.toString()
             val bookmarkId = row.stringOrNull("bookmarkId") ?: row.stringOrNull("range")?.let { "$chapterId:$it" }
                 ?: return@mapNotNull null
             val count = row.count("totalCount")
-            PublicHighlight(chapterId, ParagraphCommentSummary(null, quote, count, bookmarkId),
-                NovelCommentItem(bookmarkId, "", content = quote, quoteText = quote, likes = count, isHot = true, providerId = id,
-                    highlightAvatars = row.optJSONArray("users")?.objects().orEmpty()
-                        .mapNotNull { it.stringOrNull("avatar") }.distinct().take(3)))
+            val avatars = row.optJSONArray("users")?.objects().orEmpty()
+                .mapNotNull { it.stringOrNull("avatar") }.distinct().take(5)
+            PublicHighlight(chapterId, ParagraphCommentSummary(null, quote, count, bookmarkId,
+                quotes = listOf(QuoteHeat(quote, count, avatars))),
+                NovelCommentItem(bookmarkId, "", content = quote, quoteText = quote, likes = count, isHot = true,
+                    providerId = id, highlightAvatars = avatars))
         }.distinctBy { it.item.id }.take(100)
-        val highlights = parseHighlights(bookmarks, requestedChapter).ifEmpty { parseHighlights(fallback, null) }
+        val highlights = (parseHighlights(bookmarks) + parseHighlights(fallback)).distinctBy { it.item.id }
 
         val rd = detail?.optJSONObject("reviewData")
         val reviews = rd?.optJSONArray("reviews")?.objects().orEmpty().mapNotNull { review(it) }.distinctBy { it.id }
@@ -522,6 +564,9 @@ class WeReadCommentProvider internal constructor(
         val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $token")
             .post(params.toString().toRequestBody("application/json".toMediaType())).build()
         val json = transport.json(request)
+        if (json.intOrNull("errcode") in STALE_CODES) {
+            throw SourceException.LoginError(SourceException.LoginFailureKind.CREDENTIALS, "微信读书")
+        }
         if (listOf("errcode", "code", "status_code").mapNotNull(json::intOrNull).any { it != 0 && it != 200 } ||
             json.optBoolean("success", true).not()) {
             throw SourceException.ParseError("微信读书未能处理请求，请检查授权或稍后重试")
@@ -531,6 +576,8 @@ class WeReadCommentProvider internal constructor(
 
     internal companion object {
         const val PUBLIC_CHAPTER_ID = "public"
+        private const val PUBLIC_TTL_MS = 6 * 60 * 60_000L
+        private val STALE_CODES = setOf(-2010, -2012)
         private val BOOK_SCOPES = setOf(0, 3, 10, 16, 17)
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

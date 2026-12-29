@@ -1,5 +1,9 @@
 # releases
 
+**2.0.2 / 329（待发布）** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.2) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.2/Ciallo-Reader-v2.0.2.apk) · [SHA-256](SHA256SUMS-v2.0.2.txt) · [发布说明](../docs/release-2.0.2-2026-12-30.md)
+
+重构小说与漫画评论体验，加入纯绘制热力划线、五级段评气泡、引用定位，以及评论源容灾与熔断。
+
 **2.0.1 / 328** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.1) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.1/Ciallo-Reader-v2.0.1.apk) · [SHA-256](SHA256SUMS-v2.0.1.txt) · [发布说明](../docs/release-2.0.1-2026-12-30.md)
 
 修复关闭 VPN 后所有小说源与漫画源连接失败（动态代理/DNS/认证、VPN/网络切换自动清理与重建 Cronet、失效系统代理冷却回退直连与 QUIC、AliDNS `/resolve` 与 DoH 失败回退系统 DNS）。

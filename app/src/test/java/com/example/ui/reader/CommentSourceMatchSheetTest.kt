@@ -69,7 +69,7 @@ class CommentSourceMatchSheetTest {
 
         compose.onNodeWithText(first.name).assertIsSelected()
         waitForResult(first.resultTitle(book.title))
-        compose.onNodeWithText("找到 1 本匹配书籍").assertIsDisplayed()
+        compose.onNodeWithText("1").assertIsDisplayed()
         assertEquals(listOf(book.title), first.queries.toList())
 
         val field = compose.onNode(hasSetTextAction())

@@ -3,6 +3,8 @@ package com.example.comments
 import com.example.source.SharedHttpTransport
 import com.example.source.SourceException
 import com.example.source.SourceResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -21,7 +23,7 @@ class TencentComicCommentProvider internal constructor(
     override val id = "tencentcomic"
     override val name = "腾讯动漫"
     override val supportsAutoMatch = true
-    private val transport = CommentHttp(client, name, minimumIntervalMs)
+    private val transport = CommentHttp(client, name, minimumIntervalMs, concurrency = 2)
 
     override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> = commentResult(name) {
         val query = keyword.trim().take(120)
@@ -61,9 +63,30 @@ class TencentComicCommentProvider internal constructor(
     override suspend fun getBookReviews(bookId: String, cursor: String?) = commentResult(name) {
         val subject = requireNumericCommentId(bookId, name)
         val page = commentPageNumber(cursor, name)
-        val url = topicUrl("topicList", page).addQueryParameter("targetId", subject).build()
+        val all: List<NovelCommentItem>
+        val featured: List<NovelCommentItem>
+        if (page == 1) {
+            val (allResult, featuredResult) = coroutineScope {
+                val normal = async { commentResult(name) { topics(subject, page, type = 2) } }
+                val pinned = async { commentResult(name) { topics(subject, page, type = 1) } }
+                normal.await() to pinned.await()
+            }
+            all = allResult.getOrNull().orEmpty()
+            featured = featuredResult.getOrNull().orEmpty()
+            if (featured.isEmpty() && allResult is SourceResult.Error) allResult.commentValue()
+        } else {
+            all = topics(subject, page, type = 2)
+            featured = emptyList()
+        }
+        val items = (featured + all).distinctBy { it.id }
+        val next = (page + 1).toString().takeIf { all.isNotEmpty() }
+        NovelCommentPage(items, next != null, next)
+    }
+
+    internal suspend fun topics(subject: String, page: Int, type: Int): List<NovelCommentItem> {
+        val url = topicUrl("topicList", page, type).addQueryParameter("targetId", subject).build()
         val doc = fragment(url, subject)
-        val items = doc.select(".comment-list-content-wr[data-c]").mapNotNull { row ->
+        return doc.select(".comment-list-content-wr[data-c]").mapNotNull { row ->
             val content = row.textAt(".comment-content-detail") ?: return@mapNotNull null
             val topicId = row.attr("data-c").trim()
             val reply = row.selectFirst(".comment-reply-num, [data-reply-count]") ?: row.selectFirst(".comment-reply-btn")
@@ -75,9 +98,6 @@ class TencentComicCommentProvider internal constructor(
                 replyCount = replyCount, createdAtText = row.textAt(".comment-time"), providerId = id,
                 hasReplies = hasReplies, canLoadMoreReplies = topicId.isNotBlank() && hasReplies)
         }.distinctBy { it.id }
-        // The fragment carries no total. An empty fragment terminates pagination.
-        val next = (page + 1).toString().takeIf { items.isNotEmpty() }
-        NovelCommentPage(items, next != null, next)
     }
 
     override suspend fun getCommentReplies(
@@ -99,8 +119,8 @@ class TencentComicCommentProvider internal constructor(
         NovelCommentReplyPage(items, (page + 1).toString().takeIf { items.isNotEmpty() })
     }
 
-    private fun topicUrl(path: String, page: Int) = host.newBuilder().addPathSegment("Community").addPathSegment(path)
-        .addQueryParameter("page", page.toString()).addQueryParameter("type", "1").addQueryParameter("hd", "0")
+    private fun topicUrl(path: String, page: Int, type: Int = 1) = host.newBuilder().addPathSegment("Community").addPathSegment(path)
+        .addQueryParameter("page", page.toString()).addQueryParameter("type", type.toString()).addQueryParameter("hd", "0")
 
     private suspend fun fragment(url: HttpUrl, bookId: String): Element {
         val request = Request.Builder().url(url).header("Referer", "${WEB_HOST}Comic/comicInfo/id/$bookId")

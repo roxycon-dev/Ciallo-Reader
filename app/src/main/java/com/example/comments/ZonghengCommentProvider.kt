@@ -2,6 +2,8 @@ package com.example.comments
 
 import com.example.source.SharedHttpTransport
 import com.example.source.SourceResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -27,7 +29,7 @@ class ZonghengCommentProvider internal constructor(
     override val id = "zongheng"
     override val name = "纵横中文网"
     override val supportsAutoMatch = true
-    private val transport = CommentHttp(client, name, minimumIntervalMs)
+    private val transport = CommentHttp(client, name, minimumIntervalMs, concurrency = 3)
     private val forumIds = ConcurrentHashMap<String, String>()
 
     override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> = commentResult(name) {
@@ -65,32 +67,27 @@ class ZonghengCommentProvider internal constructor(
         requireNumericCommentId(chapterId, name)
         val codes = commentResult(name) { paragraphCodes(bookId, chapterId) }
         var paragraphs = codes.getOrNull().orEmpty()
-        val opaqueCodes = paragraphs.any { it.paragraphIndex == null && it.quoteText == null }
-        val chapter = if (opaqueCodes || forumIds[bookId] == null) {
-            commentResult(name) { chapterMetadata(bookId, chapterId) }
-        } else null
+        val chapter = commentResult(name) { chapterMetadata(bookId, chapterId) }
         val forumId = forumIds[bookId]
         val feed = forumId?.let { commentResult(name) { comments(bookId, chapterId, it, 0, null, null) } }
         val page = feed?.getOrNull()
         if (codes is SourceResult.Error && page == null) codes.commentValue()
-        val quotes = chapter?.getOrNull().orEmpty()
+        val texts = chapter.getOrNull().orEmpty()
         paragraphs = paragraphs.map { entry ->
-            entry.copy(quoteText = entry.quoteText ?: quotes[entry.anchorId])
+            entry.copy(anchorText = texts[entry.anchorId] ?: entry.anchorText)
         }
 
-        // For opaque codes, ask for a quote from the most active paragraphs when the
-        // reader markup has no matching text. Bound these additional summary requests.
-        if (forumId != null) {
-            val missing = paragraphs.filter { it.paragraphIndex == null && it.quoteText == null }
-                .sortedByDescending { it.count }.take(MAX_QUOTE_LOOKUPS)
-            val recoveredQuotes = missing.associate { entry ->
+        val summary = ChapterCommentSummary(id, name, bookId, chapterId,
+            chapterCommentCount = page?.let { it.totalCount ?: it.items.size } ?: 0, paragraphSummaries = paragraphs)
+        val opaque = paragraphs.filter { it.anchorText == null || it.paragraphIndex == null && it.anchorId !in texts }
+        if (forumId == null || opaque.isEmpty()) return@commentResult summary
+        val enriched = withContext(Dispatchers.Default) {
+            summary.copy(paragraphSummaries = opaque).enrichParagraphs(MAX_QUOTE_LOOKUPS) { entry ->
                 val result = commentResult(name) { comments(bookId, chapterId, forumId, 2, entry.anchorId, null) }
-                entry.anchorId to result.getOrNull()?.items?.firstNotNullOfOrNull { it.quoteText }
+                entry.withCommentQuotes(result.getOrNull()?.items.orEmpty())
             }
-            paragraphs = paragraphs.map { entry -> entry.copy(quoteText = entry.quoteText ?: recoveredQuotes[entry.anchorId]) }
-        }
-        ChapterCommentSummary(id, name, bookId, chapterId, chapterCommentCount = page?.let { it.totalCount ?: it.items.size } ?: 0,
-            paragraphSummaries = paragraphs)
+        }.paragraphSummaries.associateBy { it.anchorId }
+        summary.copy(paragraphSummaries = paragraphs.map { enriched[it.anchorId] ?: it })
     }
 
     override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) = commentResult(name) {
@@ -127,11 +124,16 @@ class ZonghengCommentProvider internal constructor(
         val digest = MessageDigest.getInstance("MD5")
         return buildMap {
             for (node in doc.select("p")) {
-                val quote = node.wholeText().trim()
+                val quote = node.text()
                 if (quote.isBlank()) continue
                 val hash = digest.digest(quote.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
                 // The discussion API uses the full MD5 of the public paragraph text as its ID.
                 put(hash, quote)
+                val raw = node.wholeText().trim()
+                if (raw != quote) {
+                    val rawHash = digest.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                    put(rawHash, quote)
+                }
                 val code = node.attr("data-pid").ifBlank { node.attr("data-paragraph-code") }
                     .ifBlank { node.attr("data-ref-paragraph-code") }
                 if (code.isNotBlank()) put(code, quote)
@@ -146,7 +148,7 @@ class ZonghengCommentProvider internal constructor(
             val count = row.count("count").takeIf { it > 0 } ?: return@mapNotNull null
             val index = row.intOrNull("paragraphIndex")?.takeIf { it >= 0 }
             val quote = plainText(row.stringOrNull("refChapterContent") ?: row.stringOrNull("paragraphContent"))
-            ParagraphCommentSummary(index, quote, count, anchor)
+            ParagraphCommentSummary(index, count = count, anchorId = anchor, anchorText = quote)
         }.distinctBy { it.anchorId }
     }
 
@@ -191,6 +193,6 @@ class ZonghengCommentProvider internal constructor(
         val COVER_HOST = "https://static.zongheng.com/upload/".toHttpUrl()
         val CHAPTER_PATH = Regex("""/chapter/([0-9]+)/([0-9]+)\.html""")
         val FORUM_ID = Regex("""\bforumId["':=\s]+([0-9]+)""")
-        const val MAX_QUOTE_LOOKUPS = 4
+        const val MAX_QUOTE_LOOKUPS = 10
     }
 }

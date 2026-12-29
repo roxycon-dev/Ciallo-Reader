@@ -3,6 +3,8 @@ package com.example.comments
 import com.example.source.SharedHttpTransport
 import com.example.source.SourceException
 import com.example.source.SourceResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -28,7 +30,7 @@ class IhuabenCommentProvider internal constructor(
     override val id = "ihuaben"
     override val name = "话本小说"
     override val supportsAutoMatch = true
-    private val transport = CommentHttp(client, name, minimumIntervalMs, clock)
+    private val transport = CommentHttp(client, name, minimumIntervalMs, clock, concurrency = 3)
 
     override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> =
         commentResult("话本搜索") {
@@ -109,20 +111,47 @@ class IhuabenCommentProvider internal constructor(
         val anchor = anchorId?.takeIf(String::isNotBlank)
             ?: paragraphIndex(subjectId, chapter).firstOrNull { it.paragraphIndex == paragraphIndex }?.anchorId
             ?: return@commentResult NovelCommentPage(emptyList())
+        paragraphFeed(subjectId, chapter, anchor, page).page
+    }
+
+    private data class ParagraphFeed(val page: NovelCommentPage, val anchorText: String?)
+
+    private suspend fun paragraphFeed(subjectId: String, chapter: String, anchor: String, page: Int): ParagraphFeed {
         val url = bookHost.newBuilder().addPathSegments("function/cosplay/getCosPlay")
             .addQueryParameter("bookId", subjectId).addQueryParameter("cosPlayIndexId", anchor)
             .addQueryParameter("pageSize", PARAGRAPH_PAGE_SIZE.toString()).addQueryParameter("page", page.toString()).build()
         val paging = transport.json(jsonRequest(url, chapterReferer(subjectId, chapter))).getJSONObject("pageUtil")
-        val rows = paging.getJSONArray("pageList")
-        val items = rows.objects().mapNotNull { row ->
+        val pageRows = paging.getJSONArray("pageList")
+        val rows = pageRows.objects()
+        val items = rows.mapNotNull { row ->
             val reply = toReply(row) ?: return@mapNotNull null
             NovelCommentItem(reply.id, reply.author, avatar(row.optJSONObject("marks")?.stringOrNull("picUrl")),
                 reply.content, likes = reply.likes, createdAtText = reply.createdAtText, providerId = id,
-                paragraphAnchorId = anchor)
+                paragraphAnchorId = anchor, quoteText = quotedText(row))
         }
-        val next = nextPage(paging, page, rows.length(), PARAGRAPH_PAGE_SIZE)
-        NovelCommentPage(items, next != null, next, paging.intOrNull("totalCount") ?: paging.intOrNull("total"))
+        val next = nextPage(paging, page, pageRows.length(), PARAGRAPH_PAGE_SIZE)
+        val text = paragraphText(paging) ?: rows.mapNotNull(::paragraphText).maxByOrNull { it.length }
+        return ParagraphFeed(NovelCommentPage(items, next != null, next, paging.intOrNull("totalCount") ?: paging.intOrNull("total")), text)
     }
+
+    override suspend fun enrichSummary(summary: ChapterCommentSummary): ChapterCommentSummary =
+        withContext(Dispatchers.Default) {
+            val chapter = chapterNumber(summary.remoteBookId, summary.remoteChapterId) ?: return@withContext summary
+            summary.enrichParagraphs(8) { entry ->
+                if (entry.anchorText != null && entry.quotes.isNotEmpty()) return@enrichParagraphs entry
+                val anchor = entry.anchorId ?: return@enrichParagraphs entry
+                val feed = commentResult(name) { paragraphFeed(summary.remoteBookId, chapter, anchor, 1) }.getOrNull()
+                    ?: return@enrichParagraphs entry
+                entry.copy(anchorText = feed.anchorText ?: entry.anchorText).withCommentQuotes(feed.page.items)
+            }
+        }
+
+    private fun quotedText(row: JSONObject): String? =
+        row.stringOrNull("quoteContent") ?: row.stringOrNull("quoteText") ?: row.optJSONObject("marks")?.stringOrNull("quoteContent")
+
+    private fun paragraphText(row: JSONObject): String? =
+        row.stringOrNull("paragraphContent") ?: row.stringOrNull("paragraphText")
+            ?: row.optJSONObject("marks")?.stringOrNull("paragraphContent")
 
     override suspend fun getCommentReplies(
         bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
@@ -160,7 +189,8 @@ class IhuabenCommentProvider internal constructor(
             val preview = row.stringOrNull("prominentCosplay")
                 ?: row.optJSONObject("prominentCosplay")?.stringOrNull("content")
                 ?: row.optJSONArray("prominentCosplay")?.optJSONObject(0)?.stringOrNull("content")
-            ParagraphCommentSummary(index, null, count, anchor, hotPreview = preview)
+            ParagraphCommentSummary(index, count = count, anchorId = anchor, hotPreview = preview,
+                anchorText = paragraphText(row))
         }.sortedBy { it.paragraphIndex }.toList()
     }
 

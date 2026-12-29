@@ -35,6 +35,8 @@ interface NovelCommentProvider : NovelCommentCapable {
     val supportsAutoMatch: Boolean get() = false
     override val supportsNovelComments: Boolean get() = true
 
+    suspend fun enrichSummary(summary: ChapterCommentSummary): ChapterCommentSummary = summary
+
     suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>>
     suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>>
 }

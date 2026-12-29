@@ -8,26 +8,42 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.Proxy
+import java.net.SocketTimeoutException
 import java.nio.charset.Charset
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 class Wenku8CommentProvider internal constructor(
     client: OkHttpClient,
     private val searchHost: HttpUrl,
-    private val forumHost: HttpUrl,
+    forumHost: HttpUrl,
     minimumIntervalMs: Long = 400,
+    private val failover: HostFailover = HostFailover("wenku8", listOf(forumHost.toString())),
     clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : NovelCommentProvider {
-    constructor() : this(
+    constructor() : this(null)
+
+    internal constructor(cache: CommentCacheStore?) : this(
         SharedHttpTransport.builder().callTimeout(15, TimeUnit.SECONDS).build(),
         "https://wenku8.ywy.moe/".toHttpUrl(),
         "https://www.wenku8.net/".toHttpUrl(),
+        failover = HostFailover("wenku8", listOf("https://www.wenku8.net/", "https://www.wenku8.cc/"), cache),
     )
 
     override val id = "wenku8"
     override val name = "轻小说文库"
     override val supportsAutoMatch = true
     private val transport = CommentHttp(client, name, minimumIntervalMs, clock)
+    private val forumClient = failover.client(client)
+    private val forumTransport = CommentHttp(forumClient, name, minimumIntervalMs, clock, retryUpstream = true)
+    private val directForumTransport by lazy {
+        CommentHttp(forumClient.newBuilder().proxy(Proxy.NO_PROXY).build(), name, minimumIntervalMs, clock,
+            retryUpstream = true)
+    }
 
     override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> =
         commentResult("轻小说文库搜索") {
@@ -63,15 +79,14 @@ class Wenku8CommentProvider internal constructor(
         commentResult("吐槽吧书评") {
             val subjectId = requireNumericCommentId(bookId, name)
             val page = commentPageNumber(cursor, name)
-            val url = forumUrl("reviews.php", "aid", subjectId, page)
-            val document = forumPage(url)
+            val (url, document) = forumPage("reviews.php", "aid", subjectId, page)
             val items = document.select("table.grid tr").mapNotNull { row ->
                 val cells = row.children().filter { it.normalName() == "td" }
                 val titleIndex = cells.indexOfFirst { it.selectFirst("a[href*=reviewshow.php?rid=]") != null }
                 if (titleIndex < 0) return@mapNotNull null
                 val link = cells[titleIndex].selectFirst("a[href*=reviewshow.php?rid=]") ?: return@mapNotNull null
                 if (link.closest("tr") != row) return@mapNotNull null
-                val threadId = url.resolve(link.attr("href"))?.queryParameter("rid")
+                val threadId = failover.resolve(url, link.attr("href"))?.queryParameter("rid")
                     ?.takeIf(::isNumericCommentId) ?: return@mapNotNull null
                 val content = link.text().takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val details = cells.drop(titleIndex + 1)
@@ -93,8 +108,7 @@ class Wenku8CommentProvider internal constructor(
         requireNumericCommentId(bookId, name)
         val threadId = requireNumericCommentId(commentId, name)
         val page = commentPageNumber(cursor, name)
-        val url = forumUrl("reviewshow.php", "rid", threadId, page)
-        val document = forumPage(url)
+        val (url, document) = forumPage("reviewshow.php", "rid", threadId, page)
         val items = document.select("table.grid").mapIndexedNotNull { index, table ->
             val cells = table.select("tr").asSequence().filter { it.closest("table") == table }
                 .map { row -> row.children().filter { it.normalName() == "td" } }
@@ -116,18 +130,26 @@ class Wenku8CommentProvider internal constructor(
         NovelCommentReplyPage(items, nextPage(document, url, "rid", threadId, page))
     }
 
-    private suspend fun forumPage(url: HttpUrl): Element =
-        Jsoup.parse(transport.html(Request.Builder().url(url).build(), GB18030), url.toString())
-
-    private fun forumUrl(file: String, key: String, itemId: String, page: Int): HttpUrl =
-        forumHost.newBuilder().addPathSegments("modules/article/$file")
-            .addQueryParameter(key, itemId).addQueryParameter("page", page.toString()).build()
+    private suspend fun forumPage(file: String, key: String, itemId: String, page: Int): Pair<HttpUrl, Element> =
+        failover.tryHosts { origin ->
+            val url = origin.newBuilder().addPathSegments("modules/article/$file")
+                .addQueryParameter(key, itemId).addQueryParameter("page", page.toString()).build()
+            val request = Request.Builder().url(url).build()
+            val html = try {
+                forumTransport.html(request, GB18030)
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (!allowsWenku8DirectRetry(url, error)) throw error
+                directForumTransport.html(request, GB18030)
+            }
+            url to Jsoup.parse(html, url.toString())
+        }
 
     private fun nextPage(document: Element, url: HttpUrl, key: String, itemId: String, page: Int): String? {
         val next = (page + 1).toString()
         return next.takeIf {
             page < Int.MAX_VALUE - 1 && document.select("a[href]").any { link ->
-                val target = url.resolve(link.attr("href"))
+                val target = failover.resolve(url, link.attr("href"))
                 target != null && target.host == url.host && target.encodedPath == url.encodedPath &&
                     target.queryParameter(key) == itemId &&
                     (target.queryParameter("page") == next || (link.hasClass("next") && target.queryParameter("page") == null))
@@ -144,3 +166,9 @@ class Wenku8CommentProvider internal constructor(
         val QUOTE_HEADER = Regex("""^(?:引用(?:自|第|内容|[：:])|原帖由)""")
     }
 }
+
+internal fun allowsWenku8DirectRetry(url: HttpUrl, error: IOException): Boolean =
+    (url.host == "www.wenku8.net" || url.host == "www.wenku8.cc") &&
+        generateSequence<Throwable>(error) { it.cause }.any {
+            it is SocketTimeoutException || it is InterruptedIOException && it.message == "timeout"
+        }

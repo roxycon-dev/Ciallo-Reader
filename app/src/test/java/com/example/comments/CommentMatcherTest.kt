@@ -92,17 +92,51 @@ class CommentMatcherTest {
         assertEquals(edition, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(jjwxc, edition)))
         assertEquals(jjwxc, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(other, bangumi, jjwxc)))
         assertEquals(bangumi, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(other, bangumi)))
-        assertNull(CommentMatcher.chooseBook("剑来", "", candidates))
+        assertEquals(clean, CommentMatcher.chooseBook("剑来", "", candidates))
     }
 
     @Test fun prioritizesAllPublicProvidersForEquallyConfidentMatches() {
-        val priority = listOf("weread", "qidian", "jjwxc", "zongheng", "douban", "wenku8", "ihuaben", "17k",
+        val priority = listOf("weread", "qidian", "jjwxc", "zongheng", "ihuaben", "douban", "wenku8", "17k",
             "bangumi", "tencentcomic", "anilist", "kitsu", "other")
         val candidates = priority.map { CommentRemoteBook(it, it, "1", "测试书", "作者") }
         for (index in priority.indices) {
             val remaining = candidates.drop(index).reversed()
             assertEquals(priority[index], CommentMatcher.chooseBook("测试书", "作者", remaining)?.providerId)
         }
+    }
+
+    @Test fun placeholderAuthorsUseTitleOnlyScoring() {
+        val book = CommentRemoteBook("qidian", "起点", "1", "诡秘之主", "爱潜水的乌贼")
+        val placeholders = listOf("未知作者", "未知", "佚名", "無名", "不詳", "暫無", " UNKNOWN ", "Anonymous",
+            "none", "NULL", "N/A", "未知作者 著")
+        for (author in placeholders) {
+            assertEquals(author, 1.0, CommentMatcher.rankBooks("诡秘之主.txt", author, listOf(book)).single().score, 0.0)
+            assertEquals(author, book, CommentMatcher.chooseBook("诡秘之主.txt", author, listOf(book)))
+        }
+    }
+
+    @Test fun authorlessNovelsPreferExactInlineSourcesOverBookReviewsAndSequels() {
+        val qidian = CommentRemoteBook("qidian", "起点", "1", "诡秘之主", "爱潜水的乌贼")
+        val bangumi = qidian.copy(providerId = "bangumi", author = "")
+        val sequel = qidian.copy(providerId = "weread", title = "诡秘之主2")
+        assertEquals(qidian, CommentMatcher.chooseBook("诡秘之主", "未知作者", listOf(bangumi, sequel, qidian)))
+
+        val weread = CommentRemoteBook("weread", "微信读书", "2", "三体全集（全三册）", "刘慈欣")
+        val douban = weread.copy(providerId = "douban", title = "三体")
+        val review = bangumi.copy(title = "三体")
+        assertEquals(weread, CommentMatcher.chooseBook("三体.txt", "未知作者", listOf(review, douban, weread)))
+        assertEquals(douban, CommentMatcher.chooseBook("三体.txt", "未知作者", listOf(review, douban)))
+        val popularReview = review.copy(bookId = "3", title = "三体全集（全三册）")
+        assertEquals(popularReview, CommentMatcher.chooseBook("三体.txt", "未知作者", listOf(popularReview, review)))
+    }
+
+    @Test fun authorlessExactTitleCollisionAtThePreferredProviderRequiresAnAuthor() {
+        val first = CommentRemoteBook("weread", "微信读书", "1", "三体", "刘慈欣")
+        val second = first.copy(bookId = "2", title = "三体（全本）", author = "另一位作者")
+        val douban = first.copy(providerId = "douban")
+        val candidates = listOf(douban, first, first, second)
+        assertNull(CommentMatcher.chooseBook("三体", "未知作者", candidates))
+        assertEquals(first, CommentMatcher.chooseBook("三体", "刘慈欣", candidates))
     }
 
     @Test fun rejectsDisagreementInCloseMatchesAndKeepsFanficBelowThreshold() {
@@ -149,7 +183,7 @@ class CommentMatcherTest {
         assertEquals("ＡＢＣ café", compatibility.substring(range))
     }
 
-    @Test fun fuzzyMatchingUsesNearestWindowAndRejectsUnrelatedOrAmbiguousText() {
+    @Test fun fuzzyMatchingUsesNearestWindowAndRejectsUnrelatedText() {
         val text = "前缀。后来他们在月光之下聊天直到天亮。番外"
         val summary = chapter(
             ParagraphCommentSummary(null, "后来他们在月光之下谈话直到天亮", 2),
@@ -159,7 +193,7 @@ class CommentMatcherTest {
         assertEquals(2, result.totalCount)
         assertEquals("后来他们在月光之下聊天直到天亮", text.substring(result.highlightRanges.single()))
         val duplicate = chapter(ParagraphCommentSummary(null, "后来他们在月光之下聊天直到天亮", 8))
-        assertTrue(CommentMatcher.anchorParagraphs(listOf(text, text), duplicate, false).isEmpty())
+        assertEquals(setOf(0), CommentMatcher.anchorParagraphs(listOf(text, text), duplicate, false).keys)
     }
 
     @Test fun crossSourcePrefersTextAndSkipsDuplicateHeadingAndBlankLines() {
@@ -171,22 +205,22 @@ class CommentMatcherTest {
         )
         val paragraphs = listOf(" ", "第一章：再会", "  ", "第一个自然段", "这是第二个自然段的正文。")
         val result = CommentMatcher.anchorParagraphs(paragraphs, summary, false, "第1章 再会")
-        assertEquals(setOf(3, 4), result.keys)
-        assertEquals(2, result.getValue(3).totalCount)
-        assertEquals(7, result.getValue(4).totalCount)
+        // A wildly different maximum ordinal invalidates every remote index.
+        assertEquals(setOf(4), result.keys)
+        assertEquals(4, result.getValue(4).totalCount)
         assertEquals(1, result.getValue(4).highlightRanges.size)
     }
 
-    @Test fun nativeUsesItsIndicesAndDropsOutOfBoundsEntries() {
+    @Test fun nativeUsesTextFirstAndDropsOutOfBoundsOrdinals() {
         val paragraphs = listOf("第一章", "第二段文字")
         val summary = chapter(
             ParagraphCommentSummary(-1, null, 3), ParagraphCommentSummary(2, "第二段文字", 5),
             ParagraphCommentSummary(0, "第二段文字", 1),
         )
         val anchors = CommentMatcher.anchorParagraphs(paragraphs, summary, true, "第一章")
-        assertEquals(setOf(0), anchors.keys)
-        assertEquals(1, anchors.getValue(0).totalCount)
-        assertTrue(anchors.getValue(0).highlightRanges.isEmpty())
+        assertEquals(setOf(1), anchors.keys)
+        assertEquals(6, anchors.getValue(1).totalCount)
+        assertEquals(listOf(0..4), anchors.getValue(1).highlightRanges)
     }
 
     @Test fun qidianBodyIndicesAnchorWithOrWithoutARepeatedTitleInNativeAndLocalChapters() {
@@ -201,6 +235,62 @@ class CommentMatcherTest {
                 assertEquals(entries, result.values.flatMap { it.summaries })
             }
         }
+    }
+
+    @Test fun normalizesInvisiblesCompatibilityCharactersAndEllipsesAndSplitsAcrossParagraphs() {
+        val body = listOf("引子……『Ａ\u200B风，𠮷』", "「明\u200D天」……回家。")
+        val quote = QuoteHeat("a风𠮷「明天」...回家", 24, listOf("https://example.com/a"))
+        val result = CommentMatcher.anchorParagraphsDetailed(body,
+            chapter(ParagraphCommentSummary(null, count = 24, anchorId = "mark", quotes = listOf(quote))), false)
+        assertTrue(result.unanchored.isEmpty())
+        val first = result.anchored.getValue(0).spans.single()
+        val second = result.anchored.getValue(1).spans.single()
+        assertEquals("Ａ\u200B风，𠮷", body[0].substring(first.range))
+        assertEquals("明\u200D天」……回家", body[1].substring(second.range))
+        assertEquals(first.key, second.key)
+        assertEquals(quote.avatars, first.avatars)
+        assertEquals(quote.count, second.count)
+    }
+
+    @Test fun selectsNearestDuplicateAndBreaksTiesByLocalOrder() {
+        val body = List(20) { if (it == 1 || it == 9 || it == 11) "重複的句子" else "无关文本" }
+        val entry = ParagraphCommentSummary(10, "重复的句子", 8)
+        assertEquals(setOf(9), CommentMatcher.anchorParagraphs(body, chapter(entry), false).keys)
+        assertEquals(setOf(11), CommentMatcher.anchorParagraphs(body, chapter(entry.copy(paragraphIndex = 13)), false).keys)
+    }
+
+    @Test fun paragraphTextUsesFourGramSimilarityWithoutCreatingHighlights() {
+        val local = "abcdefghijklmnopqrstuvwxyz"
+        val entry = ParagraphCommentSummary(0, count = 7, anchorText = "abcdefghijklmnXpqrstuvwxyz")
+        val result = CommentMatcher.anchorParagraphs(listOf("unrelated", local), chapter(entry), false)
+        val paragraph = result.getValue(1)
+        assertEquals(AnchorKind.PARAGRAPH_TEXT, paragraph.kind)
+        assertTrue(paragraph.spans.isEmpty())
+        assertTrue(paragraph.highlightRanges.isEmpty())
+    }
+
+    @Test fun requiresFivePercentAgreementForOrdinalAndAllowsOneParagraphInShortChapters() {
+        val body = List(20) { "正文$it" }
+        val a = ParagraphCommentSummary(0, count = 1)
+        val b = ParagraphCommentSummary(18, count = 2)
+        assertEquals(setOf(0, 18), CommentMatcher.anchorParagraphs(body, chapter(a, b), false).keys)
+        val shifted = b.copy(paragraphIndex = 17)
+        val rejected = CommentMatcher.anchorParagraphsDetailed(body, chapter(a, shifted), false)
+        assertTrue(rejected.anchored.isEmpty())
+        assertEquals(listOf(a, shifted), rejected.unanchored)
+        assertEquals(AnchorKind.ORDINAL, CommentMatcher.anchorParagraphs(body.take(19), chapter(a, shifted), false)
+            .getValue(0).kind)
+    }
+
+    @Test fun ranksParagraphAndQuoteHeatStablyAcrossTheChapter() {
+        val body = List(20) { "独一无二的原文第${it}段" }
+        val counts = listOf(30, 30, 29, 12, 12, 4) + List(14) { 1 }
+        val summaries = body.mapIndexed { index, text -> ParagraphCommentSummary(index, text, counts[index]) }
+        val result = CommentMatcher.anchorParagraphs(body, chapter(*summaries.reversed().toTypedArray()), false)
+        val expected = listOf(CommentHeat.BLAZING, CommentHeat.BLAZING, CommentHeat.BLAZING, CommentHeat.HOT,
+            CommentHeat.WARM, CommentHeat.WARM)
+        assertEquals(expected, result.values.take(6).map { it.heat })
+        assertEquals(expected, result.values.take(6).map { it.spans.single().heat })
     }
 
     private fun chapter(vararg paragraphs: ParagraphCommentSummary) =

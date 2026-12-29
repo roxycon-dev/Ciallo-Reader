@@ -75,8 +75,12 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit().putBoolean("show_ruby", value).apply()
 
     var marginHorizontal: Int
-        get() = prefs.getInt("margin_horizontal", 22).coerceIn(8, 48)
-        set(value) = prefs.edit().putInt("margin_horizontal", value.coerceIn(8, 48)).apply()
+        get() {
+            val stored = prefs.getInt("margin_horizontal", 22)
+            if (stored < 12) marginHorizontal = 12
+            return stored.coerceIn(12, 48)
+        }
+        set(value) = prefs.edit().putInt("margin_horizontal", value.coerceIn(12, 48)).apply()
 
     var marginVertical: Int
         get() = prefs.getInt("margin_vertical", 16).coerceIn(8, 40)
@@ -315,6 +319,14 @@ class PreferencesManager(context: Context) {
     var novelCommentsEnabled: Boolean
         get() = prefs.getBoolean("novel_comments_enabled", true)
         set(value) = prefs.edit().putBoolean("novel_comments_enabled", value).apply()
+
+    var showCommentUnderlines: Boolean
+        get() = prefs.getBoolean("show_comment_underlines", true)
+        set(value) = prefs.edit().putBoolean("show_comment_underlines", value).apply()
+
+    var showCommentHeatRail: Boolean
+        get() = prefs.getBoolean("show_comment_heat_rail", true)
+        set(value) = prefs.edit().putBoolean("show_comment_heat_rail", value).apply()
 
     var showParagraphCommentBadges: Boolean
         get() = prefs.getBoolean("show_paragraph_comment_badges", true)

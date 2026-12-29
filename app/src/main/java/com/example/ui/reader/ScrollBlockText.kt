@@ -1,6 +1,9 @@
 package com.example.ui.reader
 
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -26,11 +29,10 @@ internal fun rememberScrollBlockText(
     query: String?,
     searchStyle: SpanStyle,
     body: TextStyle? = null, gap: TextUnit = TextUnit.Unspecified, autoSpace: Boolean = true,
-    commentRanges: List<IntRange> = emptyList(),
 ): AnnotatedString {
     val term = query?.takeIf { it.isNotEmpty() }
     val localStyle = if (term == null) null else searchStyle
-    return remember(text, offset, spans, marks, term, localStyle, body, gap, autoSpace, commentRanges) {
+    return remember(text, offset, spans, marks, term, localStyle, body, gap, autoSpace) {
         if (body == null && spans.isEmpty() && marks.isEmpty() && term == null) {
             AnnotatedString(text)
         } else buildAnnotatedString {
@@ -38,7 +40,6 @@ internal fun rememberScrollBlockText(
                 append(text)
                 if (spans.isNotEmpty()) addBookSpans(spans, offset, text.length)
             } else append(scrollParagraphText(text, offset, spans, body, gap, autoSpace))
-            addCommunityHighlights(commentRanges, body?.color ?: Color.Unspecified)
             // The real reader paints ink once, after shaping. The plain-string helper
             // has no layout or draw modifier and retains its attributed representation.
             if (body == null && marks.isNotEmpty()) addReaderMarks(marks, offset, text.length)
@@ -82,4 +83,33 @@ internal fun scrollParagraphText(
         }
         start = end + 1
     }
+}
+
+@Composable
+internal fun ScrollBlockText(
+    text: String, offset: Int, spans: List<BookTextSpan>, marks: List<ReaderMark>, query: String?,
+    searchStyle: SpanStyle, body: TextStyle, gap: TextUnit, autoSpace: Boolean,
+    modifier: Modifier = Modifier, onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+    commentDecor: CommentDecor? = null, ink: CommentInk? = null, textLeft: Float = 0f,
+    rightPadding: Float = textLeft, gapBelow: Float = 0f, overlay: ReaderCommentOverlay? = null,
+    hitKey: Any = Unit, interactive: Boolean = false,
+) {
+    if (commentDecor == null && onTextLayout == null && spans.isEmpty() && marks.isEmpty() &&
+        query.isNullOrEmpty() && gap == TextUnit.Unspecified && !autoSpace && '\n' !in text) {
+        BasicText(text, modifier, style = body)
+        return
+    }
+    var layout by remember(text, offset, body) { mutableStateOf<TextLayoutResult?>(null) }
+    val annotated = rememberScrollBlockText(text, offset, spans, marks, null, Color.Unspecified, query,
+        searchStyle, body, gap, autoSpace)
+    val painted = if (ink != null && commentDecor != null) {
+        Modifier.commentDecor(layout, commentDecor, ink,
+            clipHeight = (layout?.size?.height ?: 0) + gapBelow, textLeft = textLeft,
+            rightPadding = rightPadding, gapBelow = gapBelow, overlay = overlay,
+            hitKey = hitKey, interactive = interactive)
+    } else Modifier
+    BasicText(annotated, painted.then(modifier), style = body, onTextLayout = {
+        if (commentDecor != null) layout = it
+        onTextLayout?.invoke(it)
+    })
 }

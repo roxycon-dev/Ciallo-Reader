@@ -48,9 +48,9 @@ internal fun ContinuousNovelBody(
     val active = window.active
     val rail = window.rail
     val interactive = onChapter != null
-    val hits = comments[active]?.hits
+    val hits = comments.values.firstOrNull()?.hits
     if (interactive && hits != null) {
-        SideEffect { hits.activate(badgeKey) }
+        SideEffect { hits.watchSettledPage { true }; hits.activate(badgeKey) }
         DisposableEffect(hits, badgeKey) { onDispose { hits.deactivate(badgeKey) } }
     }
     if (interactive) {
@@ -118,54 +118,41 @@ internal fun ContinuousNovelBody(
                             }
                         }
                         is NovelInlineImages.InlineBlock.Text -> {
-                            val ranges = remember(chapterComments?.comments, item.offset, item.text) {
-                                chapterComments?.ranges(item.offset, item.text.length).orEmpty()
+                            val decor = remember(chapterComments?.comments, chapterComments?.showUnderlines,
+                                chapterComments?.showPills, chapterComments?.showHeatRail, item.offset, item.text) {
+                                chapterComments?.decor(item.offset, item.text.length)
                             }
-                            val badges = remember(chapterComments?.comments, chapterComments?.showBadges, item.offset, item.text) {
-                                chapterComments?.badges(item.offset, item.text.length).orEmpty()
-                            }
-                            val annotated = rememberScrollBlockText(
-                                text = item.text, offset = item.offset,
-                                spans = chapter.spans, marks = marks[id].orEmpty(),
-                                spoken = null, spokenColor = Color.Unspecified,
-                                query = if (focused && index == searchBlock) query else null,
-                                searchStyle = searchStyle, body = body, gap = chapter.gap, autoSpace = chapter.autoSpace,
-                                commentRanges = ranges,
-                            )
+                            val direction = androidx.compose.ui.unit.LayoutDirection.Ltr
+                            val left = with(density) { padding.calculateLeftPadding(direction).toPx() }
+                            val right = with(density) { padding.calculateRightPadding(direction).toPx() }
+                            val commentInk = if (decor != null && paper != null) {
+                                remember(paper.base, ink) { commentInkFor(paper.base, ink) }
+                            } else null
                             DisposableEffect(chapter, index) {
                                 onDispose { chapter.mounted.remove(index) }
                             }
-                            Box(Modifier.fillMaxWidth()) {
-                                BasicText(
-                                    text = annotated, style = body,
-                                    onTextLayout = { chapter.mounted[index] = it },
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
-                                        .scrollQuoteRules(chapter, index, body.color)
-                                        .listeningHighlight(spoken.takeIf { focused }, item.offset, item.text.length, spokenColor,
-                                            sentence = spokenSentence.takeIf { focused }, playing = spokenPlaying) {
-                                            chapter.mounted[index]
-                                        }
-                                        .readerTextLongPress(
-                                            item.text, item.offset, { chapter.mounted[index] },
-                                            chapter.selectionSurface, marks[id].orEmpty(),
-                                            onSelect?.let { select ->
-                                                { selected -> select(selected.copy(sourceChapter = id)) }
-                                            },
-                                        ),
-                                )
-                                val layout = if (badges.isNotEmpty()) chapter.mounted[index] else null
-                                if (layout != null && chapterComments != null && paper != null) {
-                                    Box(Modifier.matchParentSize()) {
-                                        val direction = androidx.compose.ui.unit.LayoutDirection.Ltr
-                                        val gutter = minOf(padding.calculateLeftPadding(direction),
-                                            padding.calculateRightPadding(direction))
-                                        for (badge in badges) key(badge.target) {
-                                            ParagraphBadgeOverlay(badge, layout, 0, gutter, ink, paper.base,
-                                                badgeKey, chapterComments, interactive)
-                                        }
+                            ScrollBlockText(
+                                text = item.text, offset = item.offset, spans = chapter.spans,
+                                marks = marks[id].orEmpty(), query = if (focused && index == searchBlock) query else null,
+                                searchStyle = searchStyle, body = body, gap = chapter.gap, autoSpace = chapter.autoSpace,
+                                onTextLayout = { chapter.mounted[index] = it },
+                                modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
+                                    .scrollQuoteRules(chapter, index, body.color)
+                                    .listeningHighlight(spoken.takeIf { focused }, item.offset, item.text.length, spokenColor,
+                                        sentence = spokenSentence.takeIf { focused }, playing = spokenPlaying) {
+                                        chapter.mounted[index]
                                     }
-                                }
-                            }
+                                    .readerTextLongPress(
+                                        item.text, item.offset, { chapter.mounted[index] },
+                                        chapter.selectionSurface, marks[id].orEmpty(),
+                                        onSelect?.let { select ->
+                                            { selected -> select(selected.copy(sourceChapter = id)) }
+                                        },
+                                    ),
+                                commentDecor = decor, ink = commentInk, textLeft = left, rightPadding = right,
+                                gapBelow = item.afterPx.toFloat(), overlay = chapterComments,
+                                hitKey = badgeKey, interactive = interactive,
+                            )
                         }
                     }
                 }

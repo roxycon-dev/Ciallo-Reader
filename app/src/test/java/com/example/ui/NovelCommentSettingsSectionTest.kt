@@ -65,7 +65,7 @@ class NovelCommentSettingsSectionTest {
         val prefs = PreferencesManager(context).apply { novelCommentsEnabled = true }
         val values = mutableMapOf<String, String>()
         val secrets = CommentSecretStore(values::get, values::set, { values.remove(it) })
-        if (loggedIn != null) runBlocking { secrets.saveCookies(loggedIn, "test=value") }
+        if (loggedIn != null) runBlocking { secrets.saveCookies(loggedIn, "ywguid=12; ywkey=session") }
         val repository = NovelCommentRepository(
             CommentBindingStore(directory.root.resolve("bindings.json")),
             CommentCacheStore(directory.root.resolve("cache.json")),

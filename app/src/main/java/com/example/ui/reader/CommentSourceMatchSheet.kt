@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.rounded.Book
@@ -247,11 +248,11 @@ internal fun CommentSourceMatchSheet(
                                     }
                                 }, compact = true, enabled = !busy)
                             }
-                            if (editError) Text(tr("评论源设置保存失败"), color = colors.error, style = style.bodySmall)
+                            if (editError) Icon(Icons.Filled.CloudOff, tr("保存失败"), tint = colors.error)
                         }
                     }
                 }
-                if (!canSearch) item("no-providers") { CommentStatus(tr("暂无评论源")) }
+                if (!canSearch) item("no-providers") { CommentStatus() }
                 if (canSearch) item("search-status") {
                     AnimatedContent(status, transitionSpec = {
                         if (motion) fadeIn(tween(180)) togetherWith fadeOut(tween(100))
@@ -260,10 +261,10 @@ internal fun CommentSourceMatchSheet(
                         when (displayed) {
                             CommentSearchStatus.Idle -> Unit
                             CommentSearchStatus.Loading -> CommentLoading()
-                            CommentSearchStatus.Empty -> CommentStatus(tr("未找到匹配的书籍"))
-                            CommentSearchStatus.Failed -> CommentStatus(tr("搜索失败"),
-                                action = tr("重试"), onAction = submit)
-                            is CommentSearchStatus.Found -> Text(tr("找到 %d 本匹配书籍").format(displayed.count),
+                            CommentSearchStatus.Empty -> CommentStatus()
+                            CommentSearchStatus.Failed -> CommentStatus(Icons.Filled.CloudOff,
+                                action = "↻", onAction = submit)
+                            is CommentSearchStatus.Found -> Text(formatPillCount(displayed.count),
                                 Modifier.padding(top = 4.dp), style = style.labelLarge, color = colors.onSurfaceVariant)
                         }
                     }

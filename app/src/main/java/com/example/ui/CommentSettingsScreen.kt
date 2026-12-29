@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -23,14 +22,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,23 +36,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import com.example.comments.CommentProviderDescriptor
 import com.example.comments.NovelCommentRepository
 import com.example.data.PreferencesManager
@@ -65,7 +53,16 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.paperOverscroll
 import com.example.ui.glasskit.GlassManagementPage
 import com.example.ui.reader.CommentBrandBadge
-import com.example.ui.reader.commentHighlightAccent
+import com.example.ui.reader.CommentDecor
+import com.example.ui.reader.commentDecor
+import com.example.ui.reader.commentInkFor
+import com.example.ui.reader.readerPaperColors
+import com.example.comments.AnchorKind
+import com.example.comments.CommentHeat
+import com.example.comments.QuoteSpan
+import com.example.comments.ResolvedParagraphComments
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import com.example.ui.reader.commentPressScale
 import com.example.ui.wenku.PaperCrystal
 import com.example.ui.wenku.WenkuMotion
@@ -81,7 +78,7 @@ internal fun CommentSettingsScreen(
     repository: NovelCommentRepository,
     onBack: () -> Unit,
 ) {
-    GlassManagementPage(tr("小说评论"), "READING / COMMENTS", onBack) { insets ->
+    GlassManagementPage(tr("小说评论"), "", onBack) { insets ->
         val direction = LocalLayoutDirection.current
         val motion = rememberWenkuAccessibility().decorativeMotion
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -156,6 +153,9 @@ internal fun CommentSettingsContent(
     inline: Boolean = false,
 ) {
     val availability = rememberCommentAvailability(prefs)
+    var underlines by remember(prefs) { mutableStateOf(prefs.showCommentUnderlines) }
+    var rail by remember(prefs) { mutableStateOf(prefs.showCommentHeatRail) }
+    val (previewPaper, previewInk) = readerPaperColors(prefs.readerTheme, prefs.customBgColor, prefs.customTextColor)
     var badges by remember(prefs) { mutableStateOf(prefs.showParagraphCommentBadges) }
     var footer by remember(prefs) { mutableStateOf(prefs.showChapterCommentFooter) }
     var autoMatch by remember(prefs) { mutableStateOf(prefs.autoMatchCommentsForLocalBooks) }
@@ -165,7 +165,6 @@ internal fun CommentSettingsContent(
     val hero: @Composable () -> Unit = {
         GlassCard(Modifier.fillMaxWidth().wenkuPagePart(1), shape = PaperCrystal.Panel) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                CommentReadingPreview(availability.enabled, badges, footer, motion)
                 CommentSwitch(
                     tr("小说评论"), availability.enabled, icon = null,
                     titleStyle = MaterialTheme.typography.titleMedium,
@@ -198,14 +197,22 @@ internal fun CommentSettingsContent(
     }
     val display: @Composable () -> Unit = {
         CommentSettingsPart(availability.enabled, 3, motion) {
+            CommentSettingsLabel(tr("段评"))
+            CommentDisplayCard(tr("下划线"), underlines, PreviewDecoration.Underline, previewPaper, previewInk) {
+                underlines = it
+                prefs.showCommentUnderlines = it
+            }
+            CommentDisplayCard(tr("段尾气泡"), badges, PreviewDecoration.Pill, previewPaper, previewInk) {
+                badges = it
+                prefs.showParagraphCommentBadges = it
+            }
+            CommentDisplayCard(tr("热力边条"), rail, PreviewDecoration.Rail, previewPaper, previewInk) {
+                rail = it
+                prefs.showCommentHeatRail = it
+            }
             GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                    CommentSwitch(tr("文内划线与段评气泡"), badges, icon = Icons.Rounded.FormatQuote) {
-                        badges = it
-                        prefs.showParagraphCommentBadges = it
-                    }
-                    CommentSettingsDivider()
-                    CommentSwitch(tr("章末评论入口"), footer, icon = Icons.Rounded.ChatBubbleOutline) {
+                    CommentSwitch(tr("页脚气泡"), footer, icon = Icons.Rounded.ChatBubbleOutline) {
                         footer = it
                         prefs.showChapterCommentFooter = it
                     }
@@ -328,73 +335,36 @@ private fun CommentSourceTile(
     }
 }
 
-private const val PreviewQuote = "“池瑶，我待你如挚爱，你为何要杀我？”"
-private const val PreviewBadge = "commentBadge"
+private enum class PreviewDecoration { Underline, Pill, Rail }
 
 @Composable
-private fun CommentReadingPreview(enabled: Boolean, badges: Boolean, footer: Boolean, motion: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    val ink = colors.onSurface
-    val parchment = lerp(colors.surface, commentHighlightAccent, .075f)
-    val opacity by animateFloatAsState(if (enabled) 1f else .42f,
-        if (motion) tween(180) else snap(), label = "reading preview opacity")
-    val underline by animateFloatAsState(if (badges) 1f else 0f,
-        if (motion) tween(180) else snap(), label = "reading preview underline")
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val excerpt = remember {
-        buildAnnotatedString {
-            append(PreviewQuote)
-            appendInlineContent(PreviewBadge, alternateText = "\u200B")
-        }
-    }
-    Column(
-        Modifier.fillMaxWidth().graphicsLayer { alpha = if (motion) opacity else if (enabled) 1f else .42f }
-            .background(parchment, PaperCrystal.Inset).border(.5.dp, colors.outlineVariant, PaperCrystal.Inset)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            excerpt,
-            modifier = Modifier.drawBehind {
-                val text = layout ?: return@drawBehind
-                val last = PreviewQuote.lastIndex
-                val lastLine = text.getLineForOffset(last)
-                for (line in 0..lastLine) {
-                    val y = text.getLineBottom(line) - 2.dp.toPx()
-                    val right = if (line == lastLine) text.getBoundingBox(last).right else text.getLineRight(line)
-                    drawLine(commentHighlightAccent.copy(alpha = underline * .8f),
-                        Offset(text.getLineLeft(line), y), Offset(right, y), strokeWidth = 1.dp.toPx())
-                }
-            },
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Serif),
-            color = ink,
-            onTextLayout = { layout = it },
-            inlineContent = mapOf(PreviewBadge to InlineTextContent(Placeholder(2.9.em, 1.25.em, PlaceholderVerticalAlign.TextCenter)) {
-                Box(Modifier.fillMaxSize().padding(start = 3.dp), contentAlignment = Alignment.Center) {
-                    androidx.compose.animation.AnimatedVisibility(badges,
-                        enter = if (motion) fadeIn() + scaleIn(WenkuMotion.spring(), initialScale = .72f) else EnterTransition.None,
-                        exit = if (motion) fadeOut() + scaleOut(targetScale = .72f) else ExitTransition.None) {
-                        Text("(99+)", Modifier.background(commentHighlightAccent.copy(alpha = .20f), CircleShape)
-                            .padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall,
-                            color = ink, maxLines = 1)
-                    }
-                }
-            }),
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            for (width in listOf(1f, .64f)) {
-                Spacer(Modifier.fillMaxWidth(width).height(5.dp).background(ink.copy(alpha = .10f), CircleShape))
+private fun CommentDisplayCard(
+    title: String, enabled: Boolean, decoration: PreviewDecoration, paper: Color, ink: Color,
+    onChange: (Boolean) -> Unit,
+) {
+    GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
+        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = 10.dp)) {
+            CommentSwitch(title, enabled, onChange = onChange)
+            val excerpt = tr("风吹过窗前的树梢。")
+            val palette = remember(paper, ink) { commentInkFor(paper, ink) }
+            val gutter = with(LocalDensity.current) { 12.dp.toPx() }
+            val decor = remember(decoration, enabled, excerpt) {
+                val span = QuoteSpan(excerpt.indices, CommentHeat.BLAZING, "preview", 123, excerpt)
+                CommentDecor("preview", 0, mapOf(0 to ResolvedParagraphComments(
+                    0, 123, emptyList(), heat = CommentHeat.BLAZING, spans = if (decoration == PreviewDecoration.Underline)
+                        listOf(span) else emptyList(), kind = if (decoration == PreviewDecoration.Underline)
+                        AnchorKind.QUOTE else AnchorKind.PARAGRAPH_TEXT,
+                )), mapOf(0 to 0), 0, showUnderlines = enabled && decoration == PreviewDecoration.Underline,
+                    showPills = enabled && decoration == PreviewDecoration.Pill,
+                    showHeatRail = enabled && decoration == PreviewDecoration.Rail, paragraphText = mapOf(0 to excerpt))
             }
-        }
-        AnimatedVisibility(footer,
-            enter = if (motion) expandVertically() + fadeIn() else EnterTransition.None,
-            exit = if (motion) shrinkVertically() + fadeOut() else ExitTransition.None) {
-            Column(horizontalAlignment = Alignment.End) {
-                CommentSettingsDivider()
-                Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("483", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                    Icon(Icons.Rounded.ChevronRight, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
-                }
+            var layout by remember(excerpt) { mutableStateOf<TextLayoutResult?>(null) }
+            Box(Modifier.fillMaxWidth().background(paper, PaperCrystal.Inset)
+                .padding(horizontal = 12.dp, vertical = 5.dp)) {
+                Text(excerpt, Modifier.fillMaxWidth().testTag("comment-preview-${decoration.name}")
+                    .commentDecor(layout, decor, palette, textLeft = gutter, animateReveal = false),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Serif),
+                    color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, onTextLayout = { layout = it })
             }
         }
     }

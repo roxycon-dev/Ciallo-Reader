@@ -36,10 +36,10 @@ class NativeSourceCommentsTest {
             val summary = source.getChapterCommentSummary("10", "10/31").commentValue()
             assertEquals("31", summary.remoteChapterId)
             assertEquals(5, summary.chapterCommentCount)
-            assertEquals(7, summary.bookReviewCount)
+            assertEquals(0, summary.bookReviewCount)
+            assertEquals("Book review", source.getBookReviews("10").commentValue().items.single().content)
             assertEquals("10", source.getParagraphComments("10", "10/31", 0).commentValue().items.single().id)
             assertEquals("10", source.getChapterComments("10", "10/31").commentValue().items.single().id)
-            assertEquals("Book review", source.getBookReviews("10").commentValue().items.single().content)
             val requests = List(5) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)) }
             assertEquals(listOf("31", "31", "31"), listOf(1, 3, 4).map { requests[it].requestUrl?.queryParameter("chapterId") })
             assertEquals("1", requests[3].requestUrl?.queryParameter("paragraphId"))
@@ -55,8 +55,7 @@ class NativeSourceCommentsTest {
                 CommentCacheStore(directory.root.resolve("cache.json")), listOf(provider))
             server.enqueue(MockResponse().setBody("""{"code":0,"data":{"list":[
                 {"paragraphId":1,"textCount":4},{"paragraphId":2,"textCount":1},{"paragraphId":3,"textCount":2}]}}"""))
-            server.enqueue(MockResponse().setBody("""<script id="vite-plugin-ssr_pageContext">
-                {"pageContext":{"pageProps":{"pageData":{}}}}</script>"""))
+            repeat(3) { server.enqueue(MockResponse().setBody("""{"code":0,"data":{"list":[]}}""")) }
             val bundle = repository.loadChapterSummary("book", "Book", "Author", 100, "第一章 雨",
                 listOf("第一章 雨", "甲正文", "乙正文", "丙正文"), "qidian", "10", "10/31")
             assertTrue(bundle.isNativeSource)

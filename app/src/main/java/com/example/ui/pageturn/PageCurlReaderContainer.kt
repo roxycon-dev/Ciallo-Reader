@@ -90,9 +90,13 @@ fun PageCurlReaderContainer(
     narrationTurn: Boolean = false,
     onNarrationTurn: () -> Unit = onNextPage,
     volumeTurnRequest: Pair<Int, Boolean>? = null,
+    onCommentPageSettled: ((() -> Boolean) -> Unit)? = null,
 ) {
     val state = rememberPageCurlState(initialCurrent = 1)
     val scope = rememberCoroutineScope()
+    fun commentPageSettled() = state.internalState?.animateJob?.isActive != true &&
+        state.progress == 0f && state.committedFromContentKey == null
+    androidx.compose.runtime.SideEffect { onCommentPageSettled?.invoke(::commentPageSettled) }
     val hold = com.example.ui.reader.LocalReaderHold.current
     val haptic = LocalHapticFeedback.current
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
@@ -225,7 +229,7 @@ fun PageCurlReaderContainer(
                         else -> touchBinding.onAction(action)
                     }
                 }, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + containerOffsetInWindow) == true },
-                    badgeTap = { latestOnBadgeTapAt?.invoke(it + containerOffsetInWindow) == true },
+                    badgeTap = { commentPageSettled() && latestOnBadgeTapAt?.invoke(it + containerOffsetInWindow) == true },
                     onLongPress = onLongPressCenter, legacyPageCurl = true,
                     defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) })
                 .pointerInput(hold, touchBinding.zones) {
@@ -292,7 +296,7 @@ fun PageCurlReaderContainer(
                                 // 子 clickable（Main pass）与 pagecurl 都不会再触发 → 不翻页
                                 if (customZones == null && !isDrag && !longPressFired) {
                                     val position = down.position + containerOffsetInWindow
-                                    tapOnImage = latestOnBadgeTapAt?.invoke(position) == true ||
+                                    tapOnImage = (commentPageSettled() && latestOnBadgeTapAt?.invoke(position) == true) ||
                                         (!latestMenuVisible && latestOnImageTapAt?.invoke(position) == true)
                                     if (tapOnImage) ch.consume()
                                 }

@@ -1,6 +1,5 @@
 package com.example.comments
 
-import com.example.ui.reader.CommentLoginTarget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -9,19 +8,19 @@ class CommentSecretStoreTest {
     @Test fun mergesCookieHeadersAndRequiresNonEmptyLoginValues() {
         assertEquals(mapOf("x" to "a=b", "empty" to "", "wr_skey" to "last"),
             parseCookieMap("x=a=b; invalid; empty=; wr_skey=first; wr_skey=last"))
-        val weread = CommentLoginTarget.WEREAD
+        val weread = CommentLoginTarget.WEREAD.spec
         assertNull(weread.loginCookies { "wr_skey=; wr_vid=9" })
         assertNull(weread.loginCookies { "not_wr_skey=token; wr_vid=9" })
         val (web, reader) = weread.cookieUrls
         val cookies = mapOf(web to "wr_skey=first; wr_vid=9", reader to "wr_skey=last; other=1")
-        assertEquals("wr_skey=last; wr_vid=9; other=1", weread.loginCookies(cookies::get))
-        val qidian = CommentLoginTarget.QIDIAN
+        assertEquals("wr_skey=first; wr_vid=9; other=1", weread.loginCookies(cookies::get))
+        val qidian = CommentLoginTarget.QIDIAN.spec
         assertNull(qidian.loginCookies { "ywguid=9; ywkey=; qidian_token=; e1=" })
         assertNull(qidian.loginCookies { "ywguid=; ywkey=token" })
         for (name in listOf("ywkey", "qidian_token", "e1")) {
             assertEquals("ywguid=9; $name=token", qidian.loginCookies { "ywguid=9; $name=token" })
         }
-        val douban = CommentLoginTarget.DOUBAN
+        val douban = CommentLoginTarget.DOUBAN.spec
         assertNull(douban.loginCookies { "dbcl2= " })
         assertEquals("dbcl2=token", douban.loginCookies { "dbcl2=token" })
         assertNull(CommentLoginTarget.forProvider("unknown"))

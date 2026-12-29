@@ -7,16 +7,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -69,8 +73,6 @@ class CommentSettingsScreenTest {
         val prefs = preferences()
         val repository = repository()
         show { CommentSettingsScreen(prefs, repository, onBack = {}) }
-        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("483").assertIsDisplayed()
 
         val grid = repository.providerDescriptors.map { source ->
             compose.onNode(hasText(source.name) and hasClickAction()).assertIsOn().fetchSemanticsNode().boundsInRoot
@@ -82,18 +84,19 @@ class CommentSettingsScreenTest {
         }
         assertTrue(grid.zipWithNext().all { (first, second) -> first.first().bottom < second.first().top })
 
-        compose.onNodeWithContentDescription("文内划线与段评气泡").assertIsOn().performClick().assertIsOff()
-        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("483").assertIsDisplayed()
-        compose.onNodeWithContentDescription("章末评论入口").assertIsOn().performClick().assertIsOff()
-        compose.onNodeWithText("483").assertDoesNotExist()
+        val list = compose.onNode(hasScrollAction())
+        for ((label, tag) in listOf("下划线" to "Underline", "段尾气泡" to "Pill", "热力边条" to "Rail")) {
+            list.performScrollToNode(hasText(label))
+            compose.onNodeWithContentDescription(label).assertIsOn().performClick().assertIsOff()
+            compose.onNodeWithTag("comment-preview-$tag").assertExists()
+        }
+        assertFalse(prefs.showCommentUnderlines)
         assertFalse(prefs.showParagraphCommentBadges)
+        assertFalse(prefs.showCommentHeatRail)
+        list.performScrollToNode(hasText("页脚气泡"))
+        compose.onNodeWithContentDescription("页脚气泡").assertIsOn().performClick().assertIsOff()
         assertFalse(prefs.showChapterCommentFooter)
-        compose.onNodeWithContentDescription("文内划线与段评气泡").performClick()
-        compose.onNodeWithContentDescription("章末评论入口").performClick()
-        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("483").assertIsDisplayed()
-
+        list.performScrollToNode(hasText("晋江文学城"))
         val tile = compose.onNode(hasText("晋江文学城") and hasClickAction())
         compose.onNode(hasText("AniList") and hasClickAction()).assertIsOn()
         tile.assertIsOn().performClick().assertIsOff()
@@ -112,22 +115,26 @@ class CommentSettingsScreenTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("账号"))
         compose.onNodeWithText("账号").assertIsDisplayed()
         compose.onNodeWithText("微信读书 API Key").assertDoesNotExist()
-        compose.onNodeWithContentDescription("API Key").performClick()
-        compose.onNodeWithText("微信读书 API Key").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription("API Key"))
+        compose.onNodeWithContentDescription("API Key").assertIsDisplayed().performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("微信读书 API Key").assertExists()
         compose.onNode(hasSetTextAction()).performTextInput("wrk-example1234")
         compose.onNodeWithText("保存").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("密钥已保存")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("密钥已保存")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("wrk-example1234").assertDoesNotExist()
         compose.onNodeWithText("wrk-****1234").assertIsDisplayed()
         compose.onNodeWithText("测试连接").assertIsEnabled()
         compose.onNodeWithText("清除").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("密钥已清除")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("密钥已清除")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(null, runBlocking { secrets.readWeReadApiKey() })
     }
 
     private fun preferences() = PreferencesManager(RuntimeEnvironment.getApplication()).apply {
         novelCommentsEnabled = true
         showParagraphCommentBadges = true
+        showCommentUnderlines = true
+        showCommentHeatRail = true
         showChapterCommentFooter = true
         disabledCommentProviders = emptySet()
     }

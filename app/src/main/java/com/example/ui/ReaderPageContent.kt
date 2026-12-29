@@ -27,6 +27,7 @@ import com.example.ui.reader.readerParagraphText
 import com.example.ui.reader.readerQuoteRule
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -47,9 +48,9 @@ import com.example.ui.reader.ReaderTextSelection
 import com.example.ui.reader.listeningHighlight
 import com.example.ui.reader.readerTextLongPress
 import com.example.ui.reader.illustrationHold
-import com.example.ui.reader.ParagraphBadgeOverlay
 import com.example.ui.reader.ReaderCommentOverlay
-import com.example.ui.reader.addCommunityHighlights
+import com.example.ui.reader.commentDecor
+import com.example.ui.reader.commentInkFor
 
 /** 与章节排版及后台朗读共用同一个规范化器。 */
 
@@ -135,7 +136,7 @@ internal fun RenderSinglePage(
                 val firstPageOpening = opening?.takeIf { leafIndex == 0 }
                 if (firstPageOpening != null) ChapterOpeningHeader(firstPageOpening)
 
-                val pageClip = if (comments?.showBadges == true && comments.comments?.bundle?.paragraphs?.isNotEmpty() == true) {
+                val pageClip = if (comments != null && comments.comments?.bundle?.paragraphs?.isNotEmpty() == true) {
                     Modifier.drawWithContent {
                         val gutter = sidePadding.toPx()
                         clipRect(left = -gutter, right = size.width + gutter) { this@drawWithContent.drawContent() }
@@ -206,20 +207,18 @@ internal fun RenderSinglePage(
                                 val text = window.text
                                 val paragraphStyle = readerParagraphStyle(bodyStyle, bookSpans, offset, text.length)
                                 var selectionLayout by remember(text, offset) { mutableStateOf<TextLayoutResult?>(null) }
-                                val ranges = remember(comments?.comments, offset, text.length) {
-                                    comments?.ranges(offset, text.length).orEmpty()
+                                val decor = remember(comments?.comments, comments?.showUnderlines,
+                                    comments?.showPills, comments?.showHeatRail, offset, text.length) {
+                                    comments?.decor(offset, text.length)
                                 }
-                                val badge = remember(comments?.comments, comments?.showBadges, offset, text.length, window.endChar) {
-                                    if (window.endChar == text.length) comments?.badges(offset, text.length)?.lastOrNull()
-                                        ?.takeIf { it.endChar == window.endChar }
-                                    else null
-                                }
+                                val ink = remember(paper.base, bodyStyle.color) { commentInkFor(paper.base, bodyStyle.color) }
+                                val gutter = with(blockDensity) { sidePadding.toPx() }
+                                val gap = blocks.getOrNull(blockIndex + 1)?.beforePx?.toFloat() ?: 0f
                                 val annotated = remember(text, offset, bookSpans,
-                                    highlightQuery, highlightStyle, paragraphStyle, measured?.cjkLatinAutoSpace, ranges, bodyStyle.color) {
+                                    highlightQuery, highlightStyle, paragraphStyle, measured?.cjkLatinAutoSpace) {
                                     buildAnnotatedString {
                                         append(readerParagraphText(text, paragraphStyle, bookSpans, offset,
                                             measured?.cjkLatinAutoSpace ?: true))
-                                        addCommunityHighlights(ranges, bodyStyle.color)
                                         if (!highlightQuery.isNullOrBlank() && highlightStyle != null) {
                                             var at = text.indexOf(highlightQuery, ignoreCase = true)
                                             while (at >= 0) {
@@ -232,8 +231,13 @@ internal fun RenderSinglePage(
                                 // Measure the *original* paragraph and move it behind a clipped
                                 // viewport. Android keeps the same suffix, hyphenation, line
                                 // balancing and justification. No anchor glyph enters selection.
-                                Box(Modifier.fillMaxWidth()) {
-                                    Box(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+                                var visibleHeight by remember(window) { mutableIntStateOf(window.heightPx) }
+                                Box(Modifier.fillMaxWidth().commentDecor(
+                                    selectionLayout, decor, ink, clipTop = window.topPx.toFloat(),
+                                    clipHeight = visibleHeight + gap, textLeft = gutter, gapBelow = gap,
+                                    overlay = comments, hitKey = badgeKey, interactive = registerBadgeHit,
+                                )) {
+                                    Box(Modifier.fillMaxWidth().clipToBounds().onSizeChanged { visibleHeight = it.height }.layout { measurable, constraints ->
                                         val child = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
                                         val h = if (window.heightPx > 0) window.heightPx else child.height
                                         layout(child.width, h.coerceAtMost(constraints.maxHeight)) {
@@ -255,14 +259,6 @@ internal fun RenderSinglePage(
                                                 .readerTextLongPress(text, offset, { selectionLayout },
                                                     selectionSurface, marks, onSelect)
                                         )
-                                    }
-                                    val layout = if (badge != null) selectionLayout else null
-                                    if (badge != null && layout != null && comments != null) {
-                                        // matchParentSize keeps the capsule out of the paragraph measurement.
-                                        Box(Modifier.matchParentSize()) {
-                                            ParagraphBadgeOverlay(badge, layout, window.topPx, sidePadding,
-                                                bodyStyle.color, paper.base, badgeKey, comments, registerBadgeHit)
-                                        }
                                     }
                                 }
                             }

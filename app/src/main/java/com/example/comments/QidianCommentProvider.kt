@@ -3,7 +3,12 @@ package com.example.comments
 import com.example.source.SharedHttpTransport
 import com.example.source.SourceException
 import com.example.source.SourceResult
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Cookie
 import okhttp3.HttpUrl
@@ -16,29 +21,38 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
 
 class QidianCommentProvider internal constructor(
     client: OkHttpClient,
     private val host: HttpUrl,
     minimumIntervalMs: Long = 400,
     private val readCookies: suspend () -> String? = { null },
+    private val dataCache: CommentCacheStore? = null,
     private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : NovelCommentProvider {
-    constructor(readCookies: suspend () -> String? = { null }) : this(
+    constructor(readCookies: suspend () -> String? = { null }) : this(readCookies, null)
+
+    internal constructor(readCookies: suspend () -> String?, dataCache: CommentCacheStore?) : this(
         SharedHttpTransport.builder().callTimeout(25, TimeUnit.SECONDS).build(),
         "https://m.qidian.com/".toHttpUrl(),
-        readCookies = readCookies,
+        readCookies = readCookies, dataCache = dataCache,
     )
 
     override val id = "qidian"
     override val name = "起点"
     override val supportsAutoMatch = true
-    private val transport = CommentHttp(client, name, minimumIntervalMs, clock)
-    private val publicTransport = CommentHttp(client, name, minimumIntervalMs, clock)
+    private val transport = CommentHttp(client, name, minimumIntervalMs, clock, concurrency = 3)
+    private val publicTransport = CommentHttp(client, name, minimumIntervalMs, clock, concurrency = 3)
+    private val quoteLocks = Array(32) { Mutex() }
+    private val quotePages = LinkedHashMap<String, Pair<Long, NovelCommentPage>>(16, .75f, true)
+    private var quoteRevision = 0L
     private val snapshotLock = Mutex()
     private val snapshots = LinkedHashMap<String, Pair<Long, NovelCommentPage>>(16, .75f, true)
     private val sessionLock = Mutex()
     private var session: Session? = null
+    private var guestSession: Session? = null
 
     private class Session(val stored: String?, val cookies: Map<String, String>) {
         val csrf get() = cookies["_csrfToken"]?.takeIf { it.isNotBlank() }
@@ -107,9 +121,15 @@ class QidianCommentProvider internal constructor(
     override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
         commentResult("起点评论") {
             val subjectId = requireNumericCommentId(bookId, name)
-            val rows = if (isNumericCommentId(chapterId)) {
-                commentResult("起点评论") { chapterReview("reviewSummary", subjectId, chapterId) }
-                    .getOrNull()?.optJSONArray("list")?.objects().orEmpty()
+            var stale = false
+            val isChapter = isNumericCommentId(chapterId)
+            val rows = if (isChapter) {
+                val result = commentResult(name) { chapterReview("reviewSummary", subjectId, chapterId) }
+                stale = result.isCredentialError() && CommentLoginSpec.QIDIAN.isLoggedIn(parseCookieMap(readCookies()))
+                val data = if (stale) {
+                    commentResult(name) { chapterReview("reviewSummary", subjectId, chapterId, guest = true) }.getOrNull()
+                } else result.commentValue()
+                data?.optJSONArray("list")?.objects().orEmpty()
             } else emptyList()
             val chapterCount = rows.firstOrNull { it.intOrNull("paragraphId") == -1 }?.count("textCount") ?: 0
             val paragraphs = rows.mapNotNull { row ->
@@ -117,10 +137,85 @@ class QidianCommentProvider internal constructor(
                 val count = row.count("textCount").takeIf { it > 0 } ?: return@mapNotNull null
                 ParagraphCommentSummary(paragraphId - 1, null, count, paragraphId.toString())
             }
-            val page = commentResult("起点书友圈") { snapshot(subjectId) }.getOrNull()
+            val page = if (isChapter) snapshotLock.withLock {
+                snapshots[subjectId]?.takeIf { clock() < it.first }?.second
+            } else snapshot(subjectId)
             ChapterCommentSummary(id, name, subjectId, chapterId, chapterCount, paragraphs,
-                bookReviewCount = page?.totalCount ?: page?.items?.size ?: 0)
+                bookReviewCount = page?.totalCount ?: page?.items?.size ?: 0, sessionStale = stale)
         }
+
+    override suspend fun enrichSummary(summary: ChapterCommentSummary): ChapterCommentSummary =
+        withContext(Dispatchers.Default) {
+            coroutineScope {
+                val stale = AtomicBoolean(summary.sessionStale)
+                val publicText = async(start = CoroutineStart.LAZY) {
+                    commentResult(name) { publicParagraphs(summary) }.getOrNull().orEmpty()
+                }
+                try {
+                    val enriched = summary.enrichParagraphs(10) { entry ->
+                        val paragraph = entry.anchorId?.toIntOrNull()?.takeIf { it > 0 } ?: return@enrichParagraphs entry
+                        if (entry.anchorText != null) return@enrichParagraphs entry
+                        val page = cachedQuotePage(summary, paragraph, stale) ?: return@enrichParagraphs entry
+                        val fromQuotes = entry.withCommentQuotes(page.items)
+                        val text = if (fromQuotes.anchorText == null && page.items.isNotEmpty()) {
+                            publicText.await()[paragraph]
+                        } else null
+                        if (text == null) fromQuotes else fromQuotes.copy(anchorText = text)
+                    }
+                    enriched.copy(sessionStale = stale.get())
+                } finally {
+                    publicText.cancel()
+                }
+            }
+        }
+
+    /** Public chapter text covers review feeds whose quoteContent fields are empty. */
+    private suspend fun publicParagraphs(summary: ChapterCommentSummary): Map<Int, String> {
+        val book = requireNumericCommentId(summary.remoteBookId, name)
+        val chapter = requireNumericCommentId(summary.remoteChapterId, name)
+        val url = host.resolve("chapter/$book/$chapter/")!!
+        val html = publicTransport.html(pageRequest(url, emptyMap()), Charsets.UTF_8)
+        val document = Jsoup.parse(html)
+        val info = parsePageData(document).getJSONObject("chapterInfo")
+        if (info.stringOrNull("chapterId") != chapter || info.intOrNull("price") != 0) return emptyMap()
+        val paragraphs = document.getElementById("c-$chapter")?.select("p").orEmpty().filter { it.text().isNotBlank() }
+        val explicit = paragraphs.mapNotNull { para ->
+            val id = para.attr("data-pid").toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            id to para.text()
+        }
+        if (explicit.isNotEmpty() && explicit.map { it.first }.distinct().size == explicit.size) return explicit.toMap()
+        val sourceCount = summary.paragraphSummaries.mapNotNull { it.paragraphIndex }.maxOrNull()?.toLong()?.plus(1)
+        if (sourceCount != paragraphs.size.toLong()) return emptyMap()
+        return paragraphs.mapIndexed { index, para -> index + 1 to para.text() }.toMap()
+    }
+
+    private suspend fun cachedQuotePage(
+        summary: ChapterCommentSummary, paragraph: Int, stale: AtomicBoolean,
+    ): NovelCommentPage? {
+        val guest = stale.get()
+        val key = JSONArray(listOf("quote-list", id, summary.remoteBookId, summary.remoteChapterId, paragraph, guest)).toString()
+        val cacheRevision = dataCache?.revision(id)
+        val revision = synchronized(quotePages) { quoteRevision }
+        return quoteLocks[(key.hashCode() and Int.MAX_VALUE) % quoteLocks.size].withLock {
+            synchronized(quotePages) { quotePages[key]?.takeIf { clock() < it.first }?.second }
+                ?.let { return@withLock it }
+            dataCache?.getProviderData(key)?.let { return@withLock CommentJson.page(it, id) }
+            val page = reviewList(summary.remoteBookId, summary.remoteChapterId, paragraph, null, guest) { stale.set(true) }
+                .getOrNull() ?: return@withLock null
+            if (guest == stale.get() && dataCache?.revision(id) == cacheRevision) {
+                synchronized(quotePages) {
+                    if (quoteRevision == revision) {
+                        quotePages[key] = clock() + QUOTE_TTL_MS to page
+                        if (quotePages.size > 160) quotePages.remove(quotePages.keys.first())
+                    }
+                }
+                dataCache?.putProviderData(key, CommentJson.page(page), QUOTE_TTL_MS) {
+                    synchronized(quotePages) { quoteRevision == revision }
+                }
+            }
+            page
+        }
+    }
 
     override suspend fun getParagraphComments(
         bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?,
@@ -131,20 +226,26 @@ class QidianCommentProvider internal constructor(
     override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) =
         reviewList(bookId, chapterId, -1, cursor)
 
-    private suspend fun reviewList(bookId: String, chapterId: String, paragraphId: Int, cursor: String?) =
+    private suspend fun reviewList(
+        bookId: String, chapterId: String, paragraphId: Int, cursor: String?, guest: Boolean = false,
+        onSessionStale: () -> Unit = {},
+    ) =
         commentResult("起点评论") {
             val subjectId = requireNumericCommentId(bookId, name)
             if (!isNumericCommentId(chapterId) || paragraphId == 0 || paragraphId < -1) {
                 return@commentResult NovelCommentPage(emptyList())
             }
             val page = commentPageNumber(cursor, name)
-            val data = commentResult("起点评论") {
-                chapterReview("reviewList", subjectId, chapterId) {
-                    addQueryParameter("paragraphId", paragraphId.toString())
-                    addQueryParameter("page", page.toString())
-                    addQueryParameter("pageSize", PAGE_SIZE.toString())
-                }
-            }.getOrNull() ?: return@commentResult NovelCommentPage(emptyList())
+            suspend fun load(anonymous: Boolean) = chapterReview("reviewList", subjectId, chapterId, anonymous) {
+                addQueryParameter("paragraphId", paragraphId.toString())
+                addQueryParameter("page", page.toString())
+                addQueryParameter("pageSize", PAGE_SIZE.toString())
+            }
+            val result = commentResult(name) { load(guest) }
+            val data = if (!guest && result.isCredentialError() && CommentLoginSpec.QIDIAN.isLoggedIn(parseCookieMap(readCookies()))) {
+                onSessionStale()
+                load(true)
+            } else result.commentValue()
             val rows = data.optJSONArray("list")
             val items = rows?.objects().orEmpty().mapNotNull { row ->
                 val reviewId = row.stringOrNull("reviewId") ?: return@mapNotNull null
@@ -160,9 +261,10 @@ class QidianCommentProvider internal constructor(
         }
 
     private suspend fun chapterReview(
-        endpoint: String, bookId: String, chapterId: String, query: HttpUrl.Builder.() -> Unit = {},
+        endpoint: String, bookId: String, chapterId: String, guest: Boolean = false,
+        query: HttpUrl.Builder.() -> Unit = {},
     ): JSONObject {
-        var active = reviewSession(bookId)
+        var active = reviewSession(bookId, guest = guest)
         repeat(2) { attempt ->
             val token = active.csrf ?: throw SourceException.ParseError("起点评论暂时不可用")
             val url = host.newBuilder().addPathSegments("majax/chapterReview/$endpoint")
@@ -171,28 +273,37 @@ class QidianCommentProvider internal constructor(
             val request = Request.Builder().url(url).header("User-Agent", COMMENT_MOBILE_USER_AGENT)
                 .header("Referer", host.resolve("chapter/$bookId/$chapterId/").toString())
                 .header("Cookie", active.cookies.toCookieHeader()).header("Accept", "application/json").build()
-            val json = transport.json(request, checkServiceCodes = false)
-            if (json.intOrNull("code") == 0) return json.getJSONObject("data")
-            if (attempt == 0) active = reviewSession(bookId, rejected = active)
+            val json = (if (guest) publicTransport else transport).json(request, checkServiceCodes = false)
+            val code = json.intOrNull("code")
+            if (code == 0) return json.getJSONObject("data")
+            val message = json.stringOrNull("msg") ?: json.stringOrNull("message").orEmpty()
+            if (code in AUTH_CODES || message.contains("登录") || message.contains("login", ignoreCase = true)) {
+                throw SourceException.LoginError(SourceException.LoginFailureKind.CREDENTIALS, "起点")
+            }
+            if (attempt == 0) active = reviewSession(bookId, rejected = active, guest = guest)
         }
         throw SourceException.ParseError("起点评论暂时不可用")
     }
 
-    private suspend fun reviewSession(bookId: String, rejected: Session? = null): Session = sessionLock.withLock {
-        val stored = readCookies()
-        val current = session?.takeIf { it.stored == stored }
+    private suspend fun reviewSession(bookId: String, rejected: Session? = null, guest: Boolean = false): Session =
+        sessionLock.withLock {
+        val stored = if (guest) null else readCookies()
+        val current = (if (guest) guestSession else session)?.takeIf { it.stored == stored }
         if (current != null && current !== rejected && current.csrf != null) return@withLock current
         val cookies = (current?.cookies ?: parseCookieMap(stored)).toMutableMap()
         if (rejected == null && !cookies["_csrfToken"].isNullOrBlank()) {
             return@withLock Session(stored, cookies).also { session = it }
         }
         cookies.remove("_csrfToken")
-        bootstrapSession(bookId, stored, cookies).also { session = it }
+        bootstrapSession(bookId, stored, cookies, guest).also {
+            if (guest) guestSession = it else session = it
+        }
     }
 
-    private suspend fun bootstrapSession(bookId: String, stored: String?, cookies: Map<String, String>): Session {
+    private suspend fun bootstrapSession(bookId: String, stored: String?, cookies: Map<String, String>, guest: Boolean): Session {
         val url = host.resolve("book/$bookId/")!!
-        val (html, headers) = transport.htmlWithHeaders(pageRequest(url, cookies), Charsets.UTF_8)
+        val client = if (guest) publicTransport else transport
+        val (html, headers) = client.htmlWithHeaders(pageRequest(url, cookies), Charsets.UTF_8)
         val merged = cookies.toMutableMap()
         for (header in headers.values("Set-Cookie")) {
             val cookie = Cookie.parse(url, header) ?: continue
@@ -236,7 +347,9 @@ class QidianCommentProvider internal constructor(
 
     internal suspend fun invalidateCaches() {
         transport.credentialsChanged()
-        sessionLock.withLock { session = null }
+        sessionLock.withLock { session = null; guestSession = null }
+        synchronized(quotePages) { quotePages.clear(); quoteRevision++ }
+        dataCache?.invalidateProvider(id) {}
         invalidateSnapshot()
     }
 
@@ -287,8 +400,10 @@ class QidianCommentProvider internal constructor(
             if (cookies.isNotEmpty()) header("Cookie", cookies.toCookieHeader())
         }.build()
 
-    private fun parsePageData(html: String): JSONObject {
-        val scripts = Jsoup.parse(html).select("script")
+    private fun parsePageData(html: String): JSONObject = parsePageData(Jsoup.parse(html))
+
+    private fun parsePageData(document: org.jsoup.nodes.Document): JSONObject {
+        val scripts = document.select("script")
         val data = scripts.firstOrNull { it.id() == "vite-plugin-ssr_pageContext" }?.data()?.trim()
             ?: scripts.asSequence().map { it.data().trim() }.firstOrNull { it.startsWith("{\"pageContext\"") }
             ?: throw SourceException.ParseError("起点公开页面缺少书籍数据")
@@ -300,6 +415,8 @@ class QidianCommentProvider internal constructor(
     companion object {
         internal const val BOOK_CHAPTER_ID = "book"
         private const val PAGE_SIZE = 20
+        private const val QUOTE_TTL_MS = 24 * 60 * 60_000L
+        private val AUTH_CODES = setOf(401, 1001, -2010, -2012)
         private const val CATALOG_MAX_BYTES = 8L * 1024 * 1024
     }
 }

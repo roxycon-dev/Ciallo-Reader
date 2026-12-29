@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Key
@@ -54,7 +56,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.LocalRenderQuality
 import com.example.ui.components.PaperTextField
 import com.example.ui.reader.CommentBrandBadge
-import com.example.ui.reader.CommentLoginTarget
+import com.example.comments.CommentLoginTarget
 import com.example.ui.reader.CommentWebLoginDialog
 import com.example.ui.reader.logoutCommentProvider
 import com.example.ui.wenku.PaperCrystal
@@ -138,7 +140,7 @@ internal fun CommentAccountSettings(repository: NovelCommentRepository, motion: 
                         })
                 }
             }
-            status?.let { Text(tr(it), Modifier.padding(vertical = 4.dp), color = colors.error, style = style.bodySmall) }
+            status?.let { Icon(Icons.Filled.CloudOff, tr(it), Modifier.padding(vertical = 4.dp), tint = colors.error) }
         }
     }
     loginProvider?.let { providerId ->
@@ -260,8 +262,12 @@ private fun WeReadApiKeyDialog(
                 else Box(Modifier.fillMaxWidth().height(2.dp).background(colors.primary.copy(alpha = .35f))
                     .semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate })
             }
-            status?.let { Text(tr(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = style.bodySmall, color = colors.onSurfaceVariant) }
+            status?.let {
+                val ok = it == "密钥已清除" || it == "密钥已保存" || it == "连接成功"
+                Icon(if (ok) Icons.Filled.CheckCircle else Icons.Filled.CloudOff, tr(it),
+                    Modifier.size(20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    tint = if (ok) colors.primary else colors.error)
+            }
         }
     }
 }

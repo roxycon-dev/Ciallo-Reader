@@ -29,6 +29,9 @@ class NovelCommentRepository(
     private val providerEnabled: (String) -> Boolean = { true },
     internal val secretStore: CommentSecretStore? = null,
 ) {
+    val healthRegistry = ProviderHealthRegistry(now)
+    val openCircuitProviders = healthRegistry.openProviders
+
     private val providerMap = providers.associateBy { it.id }
     val providerDescriptors: List<CommentProviderDescriptor> = providerMap.values.filter { it.supportsAutoMatch }.map {
         CommentProviderDescriptor(it.id, it.name)
@@ -37,7 +40,10 @@ class NovelCommentRepository(
         if (isComic) providerDescriptors.sortedBy { it.id !in COMIC_AUTO_MATCH_PROVIDERS } else providerDescriptors
 
     fun isProviderEnabled(providerId: String): Boolean = providerEnabled(providerId)
-    suspend fun isProviderLoggedIn(providerId: String): Boolean = secretStore?.hasCookies(providerId) == true
+    suspend fun isProviderLoggedIn(providerId: String): Boolean {
+        val spec = CommentLoginTarget.forProvider(providerId)?.spec ?: return secretStore?.hasCookies(providerId) == true
+        return spec.isLoggedIn(parseCookieMap(secretStore?.readCookies(providerId)))
+    }
     private val searchLocks = providerMap.mapValues { Mutex() }
     internal val providerRevisions = cache.providerRevisions
     internal val weReadProvider get() = providerMap["weread"] as? WeReadCommentProvider
@@ -78,7 +84,7 @@ class NovelCommentRepository(
 
     private suspend fun resolve(
         localBookKey: String, bookTitle: String, author: String, nativeSourceId: String?, nativeBookId: String?,
-        preferNative: Boolean = true, isComic: Boolean = false,
+        preferNative: Boolean = true, isComic: Boolean = false, forceRefresh: Boolean = false,
     ): Resolution? {
         if (!enabled()) return null
         suspend fun resolveSaved(binding: CommentSourceBinding): Resolution? {
@@ -125,16 +131,21 @@ class NovelCommentRepository(
                 (preferNative || it.id != nativeSourceId && !(nativeSourceId == "wenku8_library" && it.id == "wenku8"))
             }.map { provider ->
                 async {
-                    withTimeoutOrNull(6_000L) { searchRemoteBooks(provider.id, searchTitle).getOrNull() }.orEmpty()
+                    withTimeoutOrNull(6_000L) { searchRemoteBooks(provider.id, searchTitle, forceRefresh).getOrNull() }.orEmpty()
                 }
             }.awaitAll().flatten()
         }
         val active = candidates.filter { providerEnabled(it.providerId) }
-        val book = CommentMatcher.chooseBook(bookTitle, author, active) ?: run {
-            // Bangumi's authorless exact matches are ordered by collection count.
+        val priority: (String) -> Int = if (isComic) {
+            { COMIC_AUTO_MATCH_PROVIDERS.indexOf(it) }
+        } else CommentMatcher::providerPriority
+        val book = CommentMatcher.chooseBook(bookTitle, author, active, priority) ?: run {
+            // The matcher already considered every exact title for a local book without an author.
+            if (CommentMatcher.normalizeAuthor(author).isEmpty()) return null
             val title = CommentMatcher.normalizeBookTitle(bookTitle)
-            active.firstOrNull { title.isNotEmpty() && it.providerId == "bangumi" && it.author.isBlank() &&
+            active.filter { title.isNotEmpty() && CommentMatcher.normalizeAuthor(it.author).isEmpty() &&
                 CommentMatcher.normalizeBookTitle(it.title) == title }
+                .minByOrNull { priority(it.providerId) }
         } ?: return null
         if (!enabled() || !autoMatch()) return null
         val binding = CommentSourceBinding(localBookKey, book.providerId, book.providerName, book.bookId, book.title,
@@ -156,7 +167,27 @@ class NovelCommentRepository(
         if (!providerEnabled(providerId)) throw SourceException.ParseError(PROVIDER_DISABLED)
     }
 
-    suspend fun searchRemoteBooks(providerId: String, query: String): SourceResult<List<CommentRemoteBook>> =
+    private suspend fun <T> trackedCall(
+        providerId: String, forceRefresh: Boolean = false, fetch: suspend () -> SourceResult<T>,
+    ): SourceResult<T> {
+        if (!forceRefresh && healthRegistry.isCircuitOpen(providerId)) {
+            return SourceResult.Error(SourceException.NetworkError("评论源暂不可用"))
+        }
+        val result = withContext(Dispatchers.IO) { commentResult("评论源") { fetch().commentValue() } }
+        when (result) {
+            is SourceResult.Success -> healthRegistry.recordSuccess(providerId)
+            is SourceResult.Error -> {
+                val error = result.exception
+                if (error is SourceException.NetworkError || error is SourceException.LoginError &&
+                    error.kind in UPSTREAM_FAILURES) healthRegistry.recordFailure(providerId)
+            }
+        }
+        return result
+    }
+
+    suspend fun searchRemoteBooks(
+        providerId: String, query: String, forceRefresh: Boolean = false,
+    ): SourceResult<List<CommentRemoteBook>> =
         commentResult("评论源搜索") {
             requireProviderEnabled(providerId)
             val provider = providerMap[providerId] ?: throw SourceException.ParseError("评论源不可用")
@@ -165,9 +196,9 @@ class NovelCommentRepository(
             val keyword = query.trim().take(150)
             if (keyword.isEmpty()) return@commentResult emptyList()
             val key = key("search", providerId, keyword)
-            val books = recent(searches, key, 5 * 60_000L, revision, mutex = searchLocks.getValue(providerId)) {
+            val books = recent(searches, key, 5 * 60_000L, revision, forceRefresh, searchLocks.getValue(providerId)) {
                 requireProviderEnabled(providerId)
-                provider.searchBooks(keyword)
+                trackedCall(providerId, forceRefresh) { provider.searchBooks(keyword) }
             }.commentValue()
             requireProviderEnabled(providerId)
             books
@@ -231,10 +262,43 @@ class NovelCommentRepository(
         localBookKey: String, bookTitle: String, author: String, chapterIndex: Int, chapterTitle: String,
         paragraphs: List<String>, nativeSourceId: String? = null, nativeBookId: String? = null,
         nativeChapterId: String? = null, forceRefresh: Boolean = false, isComic: Boolean = false,
+        onUpdate: (suspend (ChapterCommentUiBundle) -> Unit)? = null,
+    ): ChapterCommentUiBundle {
+        val revisions = providerRevisions.value
+        val first = loadInitialChapter(localBookKey, bookTitle, author, chapterIndex, chapterTitle, paragraphs,
+            nativeSourceId, nativeBookId, nativeChapterId, forceRefresh, isComic)
+        onUpdate?.invoke(first)
+        val summary = first.summary ?: return first
+        val provider = providerMap[summary.providerId] ?: return first
+        if (summary.paragraphSummaries.isEmpty() || !available(provider) ||
+            !forceRefresh && healthRegistry.isCircuitOpen(provider.id)) return first
+        val revision = revisions[provider.id] ?: 0L
+        if (revision != cache.revision(provider.id)) return first
+        val enriched = withContext(Dispatchers.IO) {
+            commentResult("章节评论") { provider.enrichSummary(summary) }.getOrNull()
+        } ?: return first
+        if (enriched == summary || !available(provider) || revision != cache.revision(provider.id)) return first
+        val sameEdition = summary.providerId == nativeSourceId && summary.remoteBookId == nativeBookId &&
+            summary.remoteChapterId == nativeAnchorId(summary.providerId, nativeChapterId)
+        val updated = resolveAnchors(first, enriched, paragraphs, sameEdition, chapterTitle)
+        val cacheKey = key("summary", summary.providerId, summary.remoteBookId, summary.remoteChapterId)
+        lock(cacheKey).withLock {
+            val cached = cache.getSummary(cacheKey)
+            if (cached == summary) cache.putSummary(cacheKey, enriched, revision)
+        }
+        if (revision != cache.revision(provider.id)) return first
+        onUpdate?.invoke(updated)
+        return updated
+    }
+
+    private suspend fun loadInitialChapter(
+        localBookKey: String, bookTitle: String, author: String, chapterIndex: Int, chapterTitle: String,
+        paragraphs: List<String>, nativeSourceId: String?, nativeBookId: String?, nativeChapterId: String?,
+        forceRefresh: Boolean, isComic: Boolean,
     ): ChapterCommentUiBundle = withContext(Dispatchers.IO) {
         if (!enabled()) return@withContext ChapterCommentUiBundle()
         val resolution = when (val result = commentResult("评论来源") {
-            resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, isComic = isComic)
+            resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, isComic = isComic, forceRefresh = forceRefresh)
         }) {
             is SourceResult.Success -> result.data ?: return@withContext ChapterCommentUiBundle()
             is SourceResult.Error -> return@withContext ChapterCommentUiBundle(notice = result.exception.message)
@@ -249,11 +313,28 @@ class NovelCommentRepository(
         if (resolution.defaultNative && (isComic || nativeSourceId in NATIVE_FALLBACK_SOURCES) &&
             providerEnabled(resolution.binding.providerId) && autoMatch() && noComments) {
             val fallback = commentResult("评论来源") {
-                resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, preferNative = false, isComic = isComic)
+                resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId,
+                    preferNative = false, isComic = isComic, forceRefresh = forceRefresh)
             }.getOrNull()
             if (fallback != null) return@withContext load(fallback)
         }
         bundle
+    }
+
+    private fun nativeAnchorId(providerId: String, chapterId: String?): String? =
+        chapterId?.takeIf { it.isNotBlank() }?.let {
+            if (providerId in setOf("qidian", "ihuaben")) it.substringBefore('?').trimEnd('/')
+                .substringAfterLast('/').removeSuffix(".html").takeIf(::isNumericCommentId) ?: it else it
+        }
+
+    private suspend fun resolveAnchors(
+        bundle: ChapterCommentUiBundle, summary: ChapterCommentSummary, paragraphs: List<String>,
+        sameEdition: Boolean, chapterTitle: String,
+    ): ChapterCommentUiBundle = withContext(Dispatchers.Default) {
+        val context = currentCoroutineContext()
+        val anchors = CommentMatcher.anchorParagraphsDetailed(paragraphs, summary, sameEdition, chapterTitle, context::ensureActive)
+        bundle.copy(summary = summary, paragraphs = anchors.anchored, unanchoredSummaries = anchors.unanchored,
+            sessionStale = summary.sessionStale)
     }
 
     private suspend fun loadResolvedChapter(
@@ -264,18 +345,16 @@ class NovelCommentRepository(
         if (binding.disabled) return ChapterCommentUiBundle(binding = binding)
         val revision = cache.revision(binding.providerId)
         val sameEdition = binding.providerId == nativeSourceId && binding.remoteBookId == nativeBookId
-        val nativeAnchorId = nativeChapterId?.takeIf { it.isNotBlank() }?.let {
-            if (binding.providerId == "qidian") it.substringAfterLast('/').takeIf(::isNumericCommentId) else it
-        }
+        val nativeAnchorId = nativeAnchorId(binding.providerId, nativeChapterId)
             ?: binding.remoteBookId.takeIf { native?.id == "pixiv_novel" }
             ?: "".takeIf { isComic && native != null }
-        val directQidian = sameEdition && binding.chapterOffset == 0 &&
-            binding.providerId == "qidian" && providerMap["qidian"] != null
-        val direct = (native != null || directQidian) && nativeAnchorId != null
+        val directProvider = sameEdition && binding.chapterOffset == 0 &&
+            binding.providerId in setOf("qidian", "ihuaben") && providerMap[binding.providerId]?.let(::available) == true
+        val direct = (native != null || directProvider) && nativeAnchorId != null
         val result = commentResult("章节评论") {
             requireProviderEnabled(binding.providerId)
-            val provider = if (direct && native != null && !directQidian) null else providerFor(binding.providerId)
-            val source = native?.takeIf { direct && !directQidian } ?: provider?.takeIf { available(it) }
+            val provider = if (direct && native != null && !directProvider) null else providerFor(binding.providerId)
+            val source = native?.takeIf { direct && !directProvider } ?: provider?.takeIf { available(it) }
                 ?: throw SourceException.ParseError("绑定的评论源当前不可用")
             if (forceRefresh) (provider as? WeReadCommentProvider)?.invalidateReviewCount(binding.remoteBookId)
             val catalogueKey = key("catalogue", binding.providerId, binding.remoteBookId)
@@ -285,7 +364,7 @@ class NovelCommentRepository(
             } else {
                 val chapters = recent(catalogues, catalogueKey, 30 * 60_000L, revision, forceRefresh) {
                     requireProviderEnabled(binding.providerId)
-                    checkNotNull(provider).getChapters(binding.remoteBookId)
+                    trackedCall(binding.providerId, forceRefresh) { checkNotNull(provider).getChapters(binding.remoteBookId) }
                 }.commentValue()
                 val public = chapters.firstOrNull()?.takeIf {
                     binding.providerId == "weread" && it.chapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID
@@ -309,8 +388,8 @@ class NovelCommentRepository(
                 failures.get(cacheKey, now(), revision)?.let {
                     return@withLock cached?.copy(notice = it.exception.message) ?: it.commentValue()
                 }
-                when (val fresh = commentResult("章节评论") {
-                    source.getChapterCommentSummary(binding.remoteBookId, chapterId).commentValue()
+                when (val fresh = trackedCall(binding.providerId, forceRefresh) {
+                    source.getChapterCommentSummary(binding.remoteBookId, chapterId)
                 }) {
                     is SourceResult.Success -> fresh.data.copy(
                         providerId = binding.providerId, providerName = binding.providerName,
@@ -331,15 +410,14 @@ class NovelCommentRepository(
             is SourceResult.Success -> {
                 val summary = result.data
                 val nativeAnchor = sameEdition && summary.remoteChapterId == nativeAnchorId
-                val anchors = withContext(Dispatchers.Default) {
-                    val context = currentCoroutineContext()
-                    CommentMatcher.anchorParagraphs(paragraphs, summary, nativeAnchor, chapterTitle, context::ensureActive)
-                }
-                ChapterCommentUiBundle(summary, anchors, binding, native != null || directQidian)
+                val bundle = ChapterCommentUiBundle(summary = summary, binding = binding,
+                    isNativeSource = native != null || directProvider)
+                resolveAnchors(bundle, summary, paragraphs, nativeAnchor, chapterTitle)
             }
             is SourceResult.Error -> ChapterCommentUiBundle(
                 binding = binding, isNativeSource = native != null, notice = result.exception.message,
-                requiresLogin = result.exception is SourceException.LoginError || result.exception == SourceException.LoginRequired,
+                requiresLogin = result.isCredentialError(),
+                sessionStale = result.isCredentialError() && isProviderLoggedIn(binding.providerId),
             )
         }
     }
@@ -350,7 +428,9 @@ class NovelCommentRepository(
     ): SourceResult<NovelCommentPage> = commentResult("段落评论") {
         val summary = activeSummary(bundle) ?: return@commentResult NovelCommentPage(emptyList())
         val resolved = bundle.paragraphs[paragraphIndex] ?: return@commentResult NovelCommentPage(emptyList())
-        val targets = resolved.summaries.filter { it.paragraphIndex != null }.distinctBy { it.paragraphIndex to it.anchorId }
+        val targets = resolved.summaries.filter {
+            it.paragraphIndex != null || summary.providerId == "zongheng" && it.anchorId != null
+        }.distinctBy { it.paragraphIndex to it.anchorId }
         val quotes = resolved.summaries.mapNotNull { it.quoteText }.toSet()
         val ids = resolved.summaries.mapNotNull { it.anchorId }.toSet()
         val thoughts = summary.quotedComments.filter { it.id in ids || it.quoteText in quotes }
@@ -362,7 +442,7 @@ class NovelCommentRepository(
         val targetIndex = position?.getInt(0) ?: 0
         val target = targets.getOrNull(targetIndex) ?: throw SourceException.ParseError("段评分页游标无效")
         val remoteCursor = position?.takeUnless { it.isNull(1) }?.getString(1)
-        val page = loadParagraphComments(summary, checkNotNull(target.paragraphIndex), remoteCursor,
+        val page = loadParagraphComments(summary, target.paragraphIndex ?: paragraphIndex, remoteCursor,
             target.anchorId, forceRefresh).commentValue()
         val next = when {
             page.hasMore && page.nextCursor != null -> JSONArray(listOf(targetIndex, page.nextCursor)).toString()
@@ -383,6 +463,13 @@ class NovelCommentRepository(
                 if (item.paragraphAnchorId == null) item.copy(paragraphAnchorId = anchorId) else item
             })
         }
+    }
+
+    internal suspend fun loadUnanchoredParagraphComments(
+        bundle: ChapterCommentUiBundle, paragraph: ParagraphCommentSummary, cursor: String?, forceRefresh: Boolean,
+    ): SourceResult<NovelCommentPage> = commentResult("段落评论") {
+        val summary = activeSummary(bundle) ?: return@commentResult NovelCommentPage(emptyList())
+        loadParagraphComments(summary, paragraph.paragraphIndex ?: 0, cursor, paragraph.anchorId, forceRefresh).commentValue()
     }
 
     suspend fun loadChapterComments(
@@ -418,9 +505,9 @@ class NovelCommentRepository(
         val native = if (bundle.isNativeSource) findNative(summary.providerId) else null
         val provider = if (native == null) providerFor(summary.providerId)?.takeIf { available(it) } else null
         val source = native ?: provider ?: throw SourceException.ParseError("绑定的评论源当前不可用")
-        val page = source.getCommentReplies(
-            summary.remoteBookId, summary.remoteChapterId, commentId, paragraphAnchorId, cursor,
-        ).commentValue()
+        val page = trackedCall(summary.providerId) {
+            source.getCommentReplies(summary.remoteBookId, summary.remoteChapterId, commentId, paragraphAnchorId, cursor)
+        }.commentValue()
         requireProviderEnabled(summary.providerId)
         page.copy(nextCursor = page.nextCursor?.takeIf { it.isNotBlank() && it != cursor })
     }
@@ -458,7 +545,7 @@ class NovelCommentRepository(
             }
             cache.getPage(key, summary.providerId)?.let { return@withLock it }
             failures.get(key, now(), revision)?.let { return@withLock it.commentValue() }
-            when (val result = commentResult("评论列表") { fetch(source).commentValue() }) {
+            when (val result = trackedCall(summary.providerId, forceRefresh) { fetch(source) }) {
                 is SourceResult.Success -> {
                     val page = result.data
                     val validCursor = page.nextCursor?.takeIf { page.hasMore && it.isNotBlank() && it != cursor }
@@ -477,7 +564,10 @@ class NovelCommentRepository(
     }
 
     companion object {
-        val COMIC_AUTO_MATCH_PROVIDERS = setOf("bangumi", "douban", "tencentcomic", "anilist", "kitsu")
+        val COMIC_AUTO_MATCH_PROVIDERS = setOf("bangumi", "tencentcomic", "douban", "anilist", "kitsu")
+        private val UPSTREAM_FAILURES = setOf(SourceException.LoginFailureKind.RATE_LIMITED,
+            SourceException.LoginFailureKind.SERVER_ERROR, SourceException.LoginFailureKind.NO_REACHABLE_NODE,
+            SourceException.LoginFailureKind.NETWORK)
         private const val PROVIDER_DISABLED = "该评论源已在设置中关闭"
         private val NATIVE_FALLBACK_SOURCES = setOf("fanqie", "sfacg", "qidian", "ihuaben", "wenku8_library")
         private val JSONObjectNull = org.json.JSONObject.NULL
@@ -487,17 +577,19 @@ class NovelCommentRepository(
             val app = context.applicationContext
             val preferences = com.example.data.PreferencesManager(app)
             val secrets = CommentSecretStore(app)
+            val cache = CommentCacheStore(File(app.cacheDir, "novel_comments.json"))
+            val providerCache = CommentCacheStore(File(app.cacheDir, "novel_comment_providers.json"))
             return NovelCommentRepository(
                 CommentBindingStore(File(app.filesDir, "novel_comment_bindings.json")),
-                CommentCacheStore(File(app.cacheDir, "novel_comments.json")),
+                cache,
                 listOf(
-                    WeReadCommentProvider(secrets),
+                    WeReadCommentProvider(secrets, providerCache),
                     DoubanCommentProvider { secrets.readCookies("douban") },
-                    QidianCommentProvider { secrets.readCookies("qidian") },
+                    QidianCommentProvider({ secrets.readCookies("qidian") }, providerCache),
                     JjwxcCommentProvider(),
                     ZonghengCommentProvider(),
                     K17CommentProvider(),
-                    Wenku8CommentProvider(),
+                    Wenku8CommentProvider(providerCache),
                     IhuabenCommentProvider(),
                     BangumiCommentProvider(),
                     TencentComicCommentProvider(),

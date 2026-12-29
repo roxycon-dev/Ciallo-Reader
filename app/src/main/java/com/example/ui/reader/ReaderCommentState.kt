@@ -28,7 +28,10 @@ internal fun defaultChapterCommentTab(summary: ChapterCommentSummary?): ChapterC
 }
 
 internal sealed interface CommentSheetTarget {
-    data class Paragraph(val paragraphIndex: Int, val excerpt: String) : CommentSheetTarget
+    data class Paragraph(
+        val paragraphIndex: Int, val excerpt: String,
+        val focusQuoteKey: String? = null, val focusQuoteText: String? = null,
+    ) : CommentSheetTarget
     data class Chapter(val initialTab: ChapterCommentTab? = null) : CommentSheetTarget
     data class MatchSource(val initialProviderId: String? = null) : CommentSheetTarget
 }
@@ -96,6 +99,10 @@ internal fun rememberReaderChapterComments(
             val bundle = repository.loadChapterSummary(
                 book.localBookKey, book.title, book.author, chapter.index, chapter.title, index.paragraphs,
                 book.nativeSourceId, book.nativeBookId, chapter.nativeChapterId, forceRefresh = force, isComic = isComic,
+                onUpdate = { update ->
+                    load.comments = ReaderChapterComments(index, update)
+                    load.loading = false
+                },
             )
             load.comments = ReaderChapterComments(index, bundle)
             load.loading = false
@@ -160,6 +167,8 @@ internal data class CommentParagraph(val index: Int, val offset: Int, val text: 
 
 internal class ChapterCommentParagraphs(private val entries: List<CommentParagraph>) {
     val paragraphs: List<String> = entries.map { it.text }
+
+    fun paragraph(index: Int): CommentParagraph? = entries.getOrNull(index)
 
     fun at(offset: Int): CommentParagraph? {
         val match = entries.binarySearchBy(offset) { it.offset }

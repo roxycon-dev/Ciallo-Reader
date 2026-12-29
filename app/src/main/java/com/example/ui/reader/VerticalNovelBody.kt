@@ -589,7 +589,7 @@ internal fun verticalDocument(
     val cssMode = if (mode == "vertical-lr") mode else "vertical-rl"
     val dark = isDarkReaderTheme(paperTheme, background)
     val weight = (typography.fontWeightValue.coerceIn(300, 600) - if (dark) 35 else 0).coerceAtLeast(300)
-    val horizontal = typography.marginHorizontal.coerceIn(8, 48)
+    val horizontal = typography.marginHorizontal.coerceIn(12, 48)
     val vertical = typography.marginVertical.coerceIn(8, 40)
     val spacing = typography.paragraphSpacingDp.coerceIn(0f, 24f)
     val tracking = typography.letterSpacingEm.coerceIn(-.02f, .15f)

@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 328
-    versionName = "2.0.1"
+    versionCode = 329
+    versionName = "2.0.2"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -221,6 +221,17 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        val liveProbe = project.providers.gradleProperty("liveProbe").orElse("false").get()
+        it.systemProperty("liveProbe", liveProbe)
+        if (liveProbe == "true") {
+          it.systemProperty("liveProbe.report", layout.buildDirectory.file("reports/comment-health.md").get().asFile)
+          for (scheme in listOf("http", "https")) {
+            for (setting in listOf("proxyHost", "proxyPort")) {
+              val key = "$scheme.$setting"
+              System.getProperty(key)?.let { value -> it.systemProperty(key, value) }
+            }
+          }
+        }
         // MOBI regression fixtures need more heap than Gradle's default test worker.
         it.maxHeapSize = "2g"
         if (project.providers.gradleProperty("ciUnitTestDiagnostics").orNull == "true") {

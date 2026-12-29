@@ -16,6 +16,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
 class DoubanCommentProviderTest {
+    @Test fun expiredLoginKeepsGuestShortReviewsAndFlagsTheSession() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = DoubanCommentProvider(OkHttpClient(), server.url("/"), server.url("/"), 0,
+                readCookies = { "dbcl2=expired" }) { 100L }
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody("""{"total":5,"interests":[{"id":1,"comment":"公开短评"}]}"""))
+            val summary = provider.getChapterCommentSummary("42", "42").commentValue()
+            assertTrue(summary.sessionStale)
+            assertEquals(5, summary.bookReviewCount)
+            assertEquals("dbcl2=expired", server.takeRequest().getHeader("Cookie"))
+            assertNull(server.takeRequest().getHeader("Cookie"))
+        }
+    }
+
     @Test fun ranksExactEditionsByRatingCountAndExtractsTheAuthor() = runBlocking {
         MockWebServer().use { server ->
             val provider = DoubanCommentProvider(OkHttpClient(), server.url("/"), server.url("/"), 0) { 100L }

@@ -98,28 +98,37 @@ class DoubanCommentProvider internal constructor(
     override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
         commentResult("豆瓣短评摘要") {
             val subjectId = requireNumericCommentId(bookId, name)
-            val page = getBookReviews(subjectId, null).commentValue()
-            ChapterCommentSummary(id, name, subjectId, chapterId, bookReviewCount = page.totalCount ?: page.items.size)
+            val (page, stale) = reviews(subjectId, null)
+            ChapterCommentSummary(id, name, subjectId, chapterId,
+                bookReviewCount = page.totalCount ?: page.items.size, sessionStale = stale)
         }
 
     override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> =
-        commentResult("豆瓣短评") {
-            val subjectId = requireNumericCommentId(bookId, name)
-            val offset = if (cursor == null) 0 else cursor.toIntOrNull()?.takeIf { it in 1..Int.MAX_VALUE - PAGE_SIZE }
-                ?: throw SourceException.ParseError("豆瓣短评分页游标无效")
-            val url = mobileHost.newBuilder().addPathSegments("rexxar/api/v2/book/$subjectId/interests")
-                .addQueryParameter("count", PAGE_SIZE.toString()).addQueryParameter("order_by", "hot")
-                .addQueryParameter("start", offset.toString()).build()
-            val json = transport.json(request(url, "https://m.douban.com/book/subject/$subjectId/"))
-            val total = json.intOrNull("total")?.coerceAtLeast(0)
-            val rows = json.getJSONArray("interests")
-            val items = rows.objects().mapNotNull(::toComment).distinctBy { it.id }
-            val nextOffset = offset.toLong() + rows.length()
-            val next = nextOffset.takeIf {
-                rows.length() >= PAGE_SIZE && it <= Int.MAX_VALUE - PAGE_SIZE && (total == null || it < total)
-            }?.toString()
-            NovelCommentPage(items, hasMore = next != null, nextCursor = next, totalCount = total)
-        }
+        commentResult("豆瓣短评") { reviews(bookId, cursor).first }
+
+    private suspend fun reviews(bookId: String, cursor: String?): Pair<NovelCommentPage, Boolean> {
+        val subjectId = requireNumericCommentId(bookId, name)
+        val offset = if (cursor == null) 0 else cursor.toIntOrNull()?.takeIf { it in 1..Int.MAX_VALUE - PAGE_SIZE }
+            ?: throw SourceException.ParseError("豆瓣短评分页游标无效")
+        val url = mobileHost.newBuilder().addPathSegments("rexxar/api/v2/book/$subjectId/interests")
+            .addQueryParameter("count", PAGE_SIZE.toString()).addQueryParameter("order_by", "hot")
+            .addQueryParameter("start", offset.toString()).build()
+        val request = request(url, "https://m.douban.com/book/subject/$subjectId/")
+        val result = commentResult(name) { transport.json(request) }
+        val stale = result.isCredentialError() && CommentLoginSpec.DOUBAN.isLoggedIn(parseCookieMap(request.header("Cookie")))
+        val json = if (stale) {
+            val guest = commentResult(name) { transport.json(request.newBuilder().removeHeader("Cookie").build()) }
+            guest.getOrNull() ?: result.commentValue()
+        } else result.commentValue()
+        val total = json.intOrNull("total")?.coerceAtLeast(0)
+        val rows = json.getJSONArray("interests")
+        val items = rows.objects().mapNotNull(::toComment).distinctBy { it.id }
+        val nextOffset = offset.toLong() + rows.length()
+        val next = nextOffset.takeIf {
+            rows.length() >= PAGE_SIZE && it <= Int.MAX_VALUE - PAGE_SIZE && (total == null || it < total)
+        }?.toString()
+        return NovelCommentPage(items, hasMore = next != null, nextCursor = next, totalCount = total) to stale
+    }
 
     private fun toComment(row: JSONObject): NovelCommentItem? {
         val commentId = row.stringOrNull("id") ?: return null

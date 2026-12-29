@@ -36,7 +36,7 @@ class CommentCacheStore(
 
     suspend fun putSummary(key: String, summary: ChapterCommentSummary, revision: Long = revision(summary.providerId)) = disk {
         if (revision != revision(summary.providerId)) return@disk
-        val ttl = if (summary.notice == null) summaryTtlMs else minOf(summaryTtlMs, 60_000L)
+        val ttl = if (summary.notice == null && !summary.sessionStale) summaryTtlMs else minOf(summaryTtlMs, 60_000L)
         put("summary:$key", CommentJson.summary(summary), ttl)
     }
 
@@ -48,6 +48,18 @@ class CommentCacheStore(
         if (!isCurrent()) return@disk
         put("page:$key", CommentJson.page(page), pageTtlMs)
     }
+
+    internal suspend fun getProviderData(key: String): JSONObject? = disk { get("provider:$key") }
+
+    internal suspend fun getProviderDataWithTtl(key: String): Pair<Long, JSONObject>? = disk {
+        val stored = "provider:$key"
+        val value = get(stored) ?: return@disk null
+        val entry = entries.getValue(stored)
+        (entry.ttl - (now() - entry.savedAt)) to value
+    }
+
+    internal suspend fun putProviderData(key: String, value: JSONObject, ttlMs: Long, isCurrent: () -> Boolean = { true }) =
+        disk { if (isCurrent()) put("provider:$key", value, ttlMs) }
 
     internal suspend fun removePage(key: String) = disk {
         if (entries.remove("page:$key") != null) persist()

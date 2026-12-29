@@ -10,12 +10,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.nio.charset.Charset
 import java.util.concurrent.atomic.AtomicLong
 
@@ -29,9 +32,15 @@ internal suspend fun <T> commentResult(label: String, block: suspend () -> T): S
 } catch (_: org.json.JSONException) {
     currentCoroutineContext().ensureActive()
     SourceResult.Error(SourceException.ParseError("${label}响应格式异常"))
-} catch (_: Exception) {
+} catch (e: Exception) {
     currentCoroutineContext().ensureActive()
-    SourceResult.Error(SourceException.NetworkError("${label}暂时无法加载，请稍后重试"))
+    SourceResult.Error(SourceException.NetworkError("${label}暂时无法加载，请稍后重试", e))
+}
+
+internal fun SourceResult<*>.isCredentialError(): Boolean {
+    val error = (this as? SourceResult.Error)?.exception
+    return error == SourceException.LoginRequired ||
+        error is SourceException.LoginError && error.kind == SourceException.LoginFailureKind.CREDENTIALS
 }
 
 internal fun <T> SourceResult<T>.commentValue(): T = when (this) {
@@ -62,6 +71,8 @@ internal class CommentHttp(
     private val label: String,
     private val minimumIntervalMs: Long = 400,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    concurrency: Int = 1,
+    private val retryUpstream: Boolean = false,
 ) {
     private val http = client.newBuilder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
@@ -71,6 +82,8 @@ internal class CommentHttp(
     private var blockedError: SourceException? = null
     private val credentialRevision = AtomicLong()
     private var blockedRevision = 0L
+    private val requests = Semaphore(concurrency)
+    private val backoffLock = Any()
 
     fun credentialsChanged() { credentialRevision.incrementAndGet() }
 
@@ -113,15 +126,17 @@ internal class CommentHttp(
     ): T {
         val revision = credentialRevision.get()
         return withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val backoff = blockedError
-                // A new credential may recover from an authorization response. Service rate
-                // limits still apply across credentials and to explicitly refreshed requests.
-                if (clock() < blockedUntil && (blockedRevision == revision || backoff is SourceException.LoginError)) {
-                    throw checkNotNull(backoff)
+            requests.withPermit {
+                mutex.withLock {
+                    delay((nextRequestAt - clock()).coerceAtLeast(0))
+                    synchronized(backoffLock) {
+                        val backoff = blockedError
+                        if (clock() < blockedUntil && (blockedRevision == revision || backoff is SourceException.LoginError)) {
+                            throw checkNotNull(backoff)
+                        }
+                    }
+                    nextRequestAt = clock() + minimumIntervalMs
                 }
-                delay((nextRequestAt - clock()).coerceAtLeast(0))
-                nextRequestAt = clock() + minimumIntervalMs
                 http.newCall(request).executeCancellable().use { response ->
                     if (response.code == 401) throw SourceException.LoginError(
                         SourceException.LoginFailureKind.CREDENTIALS, "${label}授权无效或已过期",
@@ -131,6 +146,9 @@ internal class CommentHttp(
                             SourceException.ParseError("${label}拒绝访问或需要站点验证，请稍后重试")
                         pause(error, response.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 600) ?: 60, revision)
                         throw error
+                    }
+                    if (retryUpstream && response.code in 500..599 && response.code != 515) {
+                        throw IOException("$label HTTP ${response.code}")
                     }
                     if (!response.isSuccessful) throw SourceException.NetworkError("${label}暂时不可用（HTTP ${response.code}）")
                     val body = response.body?.source()
@@ -143,7 +161,7 @@ internal class CommentHttp(
         }
     }
 
-    private fun pause(error: SourceException, seconds: Long, revision: Long) {
+    private fun pause(error: SourceException, seconds: Long, revision: Long) = synchronized(backoffLock) {
         blockedError = error
         blockedUntil = clock() + seconds * 1_000
         blockedRevision = revision

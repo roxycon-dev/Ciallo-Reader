@@ -641,3 +641,40 @@ fun WenkuLoadingHandoff(
         WenkuLoadedContentSequence(contentKey = contentKey, loading = loading) { content() }
     }
 }
+
+@Composable
+internal fun rememberCommentMotion(): CommentMotion {
+    val decorative = rememberWenkuAccessibility().decorativeMotion
+    return remember(decorative) { CommentMotion(decorative) }
+}
+
+internal class CommentMotion(val decorative: Boolean) {
+    fun <T> emphasized(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (decorative) tween(400, easing = emphasizedDecelerate) else androidx.compose.animation.core.snap()
+
+    fun <T> standard(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        tween(if (decorative) 300 else 120)
+
+    fun <T> sheetSpring(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (decorative) androidx.compose.animation.core.spring(.86f, 380f) else androidx.compose.animation.core.snap()
+
+    fun pillPop() = if (decorative) androidx.compose.animation.core.spring<Float>(.7f, 700f)
+        else androidx.compose.animation.core.snap()
+
+    fun reveal(index: Int) = if (decorative) tween<Float>(420, (index * 40).coerceAtMost(180), emphasizedDecelerate)
+        else androidx.compose.animation.core.snap()
+
+    fun <T> indicator(): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (decorative) androidx.compose.animation.core.spring(.8f, 500f) else androidx.compose.animation.core.snap()
+
+    fun press() = tween<Float>(90)
+    fun glow() = tween<Float>(450, easing = WenkuMotion.ease)
+    fun locate() = tween<Float>(1000, easing = emphasizedDecelerate)
+    fun footer() = if (decorative) tween<Float>(200) else androidx.compose.animation.core.snap()
+    fun shimmer() = androidx.compose.animation.core.infiniteRepeatable(tween<Float>(1200, easing = LinearEasing))
+    fun refresh() = androidx.compose.animation.core.infiniteRepeatable(tween<Float>(1400, easing = LinearEasing))
+
+    private companion object {
+        val emphasizedDecelerate = CubicBezierEasing(.2f, 0f, 0f, 1f)
+    }
+}

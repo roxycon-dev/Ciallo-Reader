@@ -40,6 +40,7 @@ internal object CommentJson {
             json.optLong("fetchedAtMs", System.currentTimeMillis()),
             json.stringOrNull("notice"),
             json.optJSONArray("quotedComments")?.objects().orEmpty().mapNotNull { item(it, providerId) },
+            json.flag("sessionStale"),
         )
 
     fun summary(value: ChapterCommentSummary): JSONObject = JSONObject()
@@ -50,6 +51,7 @@ internal object CommentJson {
         .put("paragraphSummaries", JSONArray(value.paragraphSummaries.map(::paragraph)))
         .put("highlights", JSONArray(value.highlights.map(::item)))
         .put("quotedComments", JSONArray(value.quotedComments.map(::item)))
+        .put("sessionStale", value.sessionStale)
 
     fun page(json: JSONObject, providerId: String): NovelCommentPage {
         val items = json.getJSONArray("items")
@@ -69,14 +71,23 @@ internal object CommentJson {
         val preview = json.stringOrNull("hotPreview")
         val hash = json.stringOrNull("paragraphHash")
         val anchor = json.stringOrNull("anchorId")
-        if (index == null && quote == null && preview == null && hash == null && anchor == null) return null
-        return ParagraphCommentSummary(index, quote, json.count("count"), anchor, preview, hash)
+        val anchorText = json.stringOrNull("anchorText")
+        val quotes = json.optJSONArray("quotes")?.objects().orEmpty().mapNotNull { row ->
+            row.stringOrNull("text")?.let { QuoteHeat(it, row.count("count"), row.strings("avatars")) }
+        }
+        if (listOf(index, quote, preview, hash, anchor, anchorText).all { it == null } && quotes.isEmpty()) return null
+        return ParagraphCommentSummary(index, quote, json.count("count"), anchor, preview, hash,
+            anchorText, quotes, json.flag("exactQuoteOnly"))
     }
 
     private fun paragraph(value: ParagraphCommentSummary): JSONObject = JSONObject()
         .put("paragraphIndex", value.paragraphIndex).put("quoteText", value.quoteText)
         .put("count", value.count).put("anchorId", value.anchorId).put("hotPreview", value.hotPreview)
-        .put("paragraphHash", value.paragraphHash)
+        .put("paragraphHash", value.paragraphHash).put("anchorText", value.anchorText)
+        .put("exactQuoteOnly", value.exactQuoteOnly)
+        .put("quotes", JSONArray(value.quotes.map {
+            JSONObject().put("text", it.text).put("count", it.count).put("avatars", JSONArray(it.avatars))
+        }))
 
     private fun item(json: JSONObject, providerId: String): NovelCommentItem? {
         val id = json.stringOrNull("id") ?: return null
@@ -90,11 +101,12 @@ internal object CommentJson {
             json.stringOrNull("paragraphAnchorId"),
             json.intOrNull("ratingOutOfTen")?.takeIf { it in 1..10 },
             json.flag("hasReplies"),
-            json.optJSONArray("highlightAvatars")?.let { urls ->
-                (0 until urls.length()).mapNotNull { urls.opt(it) as? String }
-            }.orEmpty(),
+            json.strings("highlightAvatars"),
         )
     }
+
+    private fun JSONObject.strings(key: String): List<String> =
+        optJSONArray(key)?.let { values -> (0 until values.length()).mapNotNull { values.opt(it) as? String } }.orEmpty()
 
     private fun item(value: NovelCommentItem): JSONObject = JSONObject()
         .put("id", value.id).put("author", value.author).put("avatarUrl", value.avatarUrl)

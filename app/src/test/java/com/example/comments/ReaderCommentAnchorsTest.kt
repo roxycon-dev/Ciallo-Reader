@@ -1,15 +1,10 @@
 package com.example.comments
 
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import com.example.ui.reader.CommentSheetTarget
 import com.example.ui.reader.ChapterCommentTab
-import com.example.ui.reader.ReaderCommentBadgeHits
 import com.example.ui.reader.chapterCommentParagraphs
 import com.example.ui.reader.defaultChapterCommentTab
 import com.example.ui.reader.readerParagraphBlocks
 import com.example.ui.reader.readerScrollChunkRanges
-import com.example.ui.reader.placeCommentBadge
 import com.example.ui.maskWeReadApiKey
 import org.junit.Assert.*
 import org.junit.Test
@@ -76,52 +71,10 @@ class ReaderCommentAnchorsTest {
         assertEquals(listOf(0, 1, 2), index.inRange(first.length - 2, chapter.length).map { it.index }.toList())
     }
 
-    @Test fun hitRegistryRejectsPreviewAndStaleGenerationsAndUnregistersBothLeaves() {
-        val hits = ReaderCommentBadgeHits()
-        val current = Any()
-        val next = Any()
-        val preview = ReaderCommentBadgeHits.Target(1, CommentSheetTarget.Paragraph(0, "预览"))
-        val first = ReaderCommentBadgeHits.Target(0, CommentSheetTarget.Paragraph(4, "左页"))
-        val second = ReaderCommentBadgeHits.Target(0, CommentSheetTarget.Paragraph(5, "右页"))
-        val left = Rect(10f, 20f, 34f, 34f)
-        val right = left.translate(Offset(300f, 0f))
-        hits.activate(current)
-        hits.register("left", current, left, first, interactive = true)
-        hits.register("right", current, right, second, interactive = true)
-        hits.register("preview", current, left, preview, interactive = false)
-        hits.register("future", next, right, preview, interactive = true)
-        assertEquals(first, hits.hit(left.center))
-        assertEquals(second, hits.hit(right.center))
-        assertNull(hits.hit(Offset.Zero))
-        hits.unregister("left")
-        assertNull(hits.hit(left.center))
-        hits.activate(next)
-        hits.register("stale", current, right, second, interactive = true)
-        assertNull(hits.hit(right.center))
-        hits.register("visible", next, left, preview, interactive = true)
-        hits.deactivate(current)
-        assertEquals(preview, hits.hit(left.center))
-        hits.deactivate(next)
-        assertNull(hits.hit(left.center))
-    }
-
     @Test fun keyMaskNeverRevealsAShortKeyOrFullToken() {
         assertEquals("wrk-****1234", maskWeReadApiKey("wrk-secret1234"))
         assertEquals("wrk-****", maskWeReadApiKey("wrk-1234"))
         assertEquals("****", maskWeReadApiKey("wrk-"))
         assertEquals("****", maskWeReadApiKey("x"))
-    }
-
-    @Test fun badgeUsesFreeLineSpaceOrGutterWithoutCoveringText() {
-        val inline = requireNotNull(placeCommentBadge(10f, 30f, 90f, 16f, 2f, 23f, 6f, false))
-        assertEquals(32f, inline.x, 0f)
-        assertFalse(inline.compact)
-        val tight = requireNotNull(placeCommentBadge(0f, 90f, 90f, 16f, 2f, 23f, 6f, false))
-        assertEquals(92f, tight.x, 0f)
-        assertEquals(106f, tight.x + tight.width, 0f)
-        assertTrue(tight.compact)
-        val rtl = requireNotNull(placeCommentBadge(0f, 90f, 90f, 16f, 2f, 23f, 6f, true))
-        assertEquals(-2f, rtl.x + rtl.width, 0f)
-        assertNull(placeCommentBadge(0f, 90f, 90f, 4f, 2f, 23f, 6f, false))
     }
 }

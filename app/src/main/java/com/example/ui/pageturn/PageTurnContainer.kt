@@ -95,6 +95,7 @@ internal fun PageTurnContainer(
     narrationTurn: Boolean = false,
     onNarrationTurn: () -> Unit = onNextPage,
     volumeTurnRequest: Pair<Int, Boolean>? = null,
+    onCommentPageSettled: ((() -> Boolean) -> Unit)? = null,
 ) {
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val minimalMode = com.example.ui.components.LocalRenderQuality.current.minimal
@@ -113,6 +114,7 @@ internal fun PageTurnContainer(
         pageTurnMode == PageTurnType.SCROLL.id, onToggleBookmark,
     )
     if (minimalMode) {
+        androidx.compose.runtime.SideEffect { onCommentPageSettled?.invoke { true } }
         val narrated by rememberUpdatedState(onNarrationTurn)
         LaunchedEffect(narrationTurn, pageKey) { if (narrationTurn) narrated() }
         val next by rememberUpdatedState(onNextPage)
@@ -178,6 +180,7 @@ internal fun PageTurnContainer(
     var turnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var activeTurn by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
+    androidx.compose.runtime.SideEffect { onCommentPageSettled?.invoke { !activeTurn && !isDragging } }
     val latestPageKey by rememberUpdatedState(pageKey)
 
     // Always keep latest references to callbacks for pointerInput gesture loop

@@ -11,6 +11,7 @@ import com.example.source.SourceException
 import com.example.source.SourceManager
 import com.example.source.SourceResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -446,9 +447,9 @@ class NovelCommentRepositoryTest {
             val weread = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0) { clock }
             val repo = repository(listOf(weread))
             server.enqueue(MockResponse().setBody(publicWeReadSearch))
-            server.enqueue(MockResponse().setBody(publicWeReadBookmarks))
+            server.enqueue(MockResponse().setBody(publicWeReadBookmarks.replace("深夜下起了雨", "深夜下起了雨，窗边亮起了灯")))
             server.enqueue(MockResponse().setBody(publicWeReadDetail))
-            val bundle = repo.loadChapterSummary("local", "长夜", "作者", 84, "第八十五章 新章", listOf("深夜下起了雨。"))
+            val bundle = repo.loadChapterSummary("local", "长夜", "作者", 84, "第八十五章 新章", listOf("深夜下起了雨，窗边亮起了灯。"))
             assertEquals("weread", bundle.binding?.providerId)
             assertEquals("b123|publicToken", bundle.binding?.remoteBookId)
             assertEquals("public", bundle.summary?.remoteChapterId)
@@ -499,6 +500,48 @@ class NovelCommentRepositoryTest {
         assertEquals("p", loadNative(repo).summary?.providerId)
         assertEquals(2, provider.searches)
         assertEquals(2, provider.summaries)
+    }
+
+    @Test fun firstLocalChapterUsesQidianParagraphsWhenTheImportedAuthorIsUnknown() = runBlocking {
+        autoMatch = true
+        val title = "诡秘之主"
+        val qidian = TestProvider("qidian", remoteAuthor = "爱潜水的乌贼", remoteTitle = title)
+        val bangumi = TestProvider("bangumi", remoteAuthor = "", remoteTitle = title)
+        val repo = repository(listOf(bangumi, qidian))
+
+        val chapter = repo.loadChapterSummary("local-guimi", "$title.txt", "未知作者", 0, "第一章 雨", listOf("正文"))
+        assertEquals(qidian.id, chapter.binding?.providerId)
+        assertEquals(5, chapter.paragraphs.getValue(0).totalCount)
+        assertEquals(qidian.id, repo.resolveBinding("local-guimi", title, "未知作者", null, null)?.providerId)
+        assertEquals(0, bangumi.summaries)
+    }
+
+    @Test fun exactTitleFallbackUsesNovelAndComicProviderOrders() = runBlocking {
+        autoMatch = true
+        val providers = listOf("douban", "tencentcomic", "bangumi", "qidian").map {
+            TestProvider(it, remoteAuthor = "不详")
+        }
+        val repo = repository(providers)
+
+        assertEquals("qidian", repo.resolveBinding("novel", "测试书", "作者", null, null)?.providerId)
+        assertEquals("bangumi", repo.resolveBinding("comic", "测试书", "作者", null, null, isComic = true)?.providerId)
+        assertEquals("bangumi", repo.resolveBinding("comic-no-author", "测试书", "未知作者", null, null, isComic = true)?.providerId)
+
+        val noBangumi = repository(providers, providerEnabled = { it != "bangumi" })
+        assertEquals("tencentcomic", noBangumi.resolveBinding("comic-without-bangumi", "测试书", "作者", null, null,
+            isComic = true)?.providerId)
+    }
+
+    @Test fun unknownAuthorCollisionDoesNotFallBackToBookReviews() = runBlocking {
+        autoMatch = true
+        val weread = object : NovelCommentProvider by TestProvider("weread") {
+            override suspend fun searchBooks(keyword: String) = SourceResult.Success(listOf(
+                CommentRemoteBook(id, name, "one", keyword, "作者甲"),
+                CommentRemoteBook(id, name, "two", keyword, "作者乙"),
+            ))
+        }
+        val repo = repository(listOf(TestProvider("bangumi", remoteAuthor = ""), weread))
+        assertNull(repo.resolveBinding("novel", "测试书", "未知作者", null, null))
     }
 
     @Test fun firstBangumiExactTitleMatchesWithoutRemoteAuthorAndUsesSingleBookAnchor() = runBlocking {
@@ -562,6 +605,33 @@ class NovelCommentRepositoryTest {
         }
     }
 
+    @Test fun progressiveUpdatesEmitBeforeEnrichmentAndCancelWithTheChapter() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val provider = object : NovelCommentProvider by provider {
+            override suspend fun enrichSummary(summary: ChapterCommentSummary): ChapterCommentSummary {
+                started.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+        }
+        val repo = repository(listOf(provider))
+        repo.saveBinding(binding())
+        val updates = mutableListOf<ChapterCommentUiBundle>()
+        val job = async {
+            repo.loadChapterSummary("local", "测试书", "作者", 0, "第一章 雨", listOf("正文"),
+                onUpdate = { updates.add(it) })
+        }
+        withTimeout(3_000) { started.await() }
+        assertEquals(5, updates.single().paragraphs.getValue(0).totalCount)
+        job.cancel()
+        withTimeout(3_000) { cancelled.await(); job.join() }
+        assertEquals(1, updates.size)
+    }
+
     private fun repository(providers: List<NovelCommentProvider> = listOf(provider),
         providerEnabled: (String) -> Boolean = { true },
         directSource: TestNative = native,
@@ -615,6 +685,7 @@ class NovelCommentRepositoryTest {
 
     private class TestProvider(
         override val id: String = "p", val remoteAuthor: String = "作者", override val supportsAutoMatch: Boolean = true,
+        private val remoteTitle: String = "测试书",
     ) : NovelCommentProvider {
         override val name = "远端"
         var searches = 0
@@ -628,7 +699,7 @@ class NovelCommentRepositoryTest {
         var lastAnchor: String? = null
         override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> {
             searches++
-            return SourceResult.Success(listOf(CommentRemoteBook(id, name, "remote-book", "测试书", remoteAuthor)))
+            return SourceResult.Success(listOf(CommentRemoteBook(id, name, "remote-book", remoteTitle, remoteAuthor)))
         }
         override suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>> {
             catalogues++

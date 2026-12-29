@@ -32,6 +32,10 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.2", "12-30", "全面重构小说与漫画评论体验：修复起点内置登录直达官方阅文登录页并支持第三方 Cookie 自动识别；升级纯绘制层微信读书风热力分级虚线下划线、永不消失的 5 级段评气泡与热门段热力边条，翻页与滚动模式均可直接点击划线句子查看段评；修复微信读书跨章文本锚定、起点双阶段热门句提纯、轻小说文库双域名容灾、腾讯动漫全讨论读取；新增爱丽丝书屋、Novelia、ComicK、漫蛙吧、绅士漫画原生评论及纵横、17K、AniList、Kitsu 等共 12 个跨源评论源（含 12 源实网探针与熔断保护）"),
+    ReleaseSummary("2.0.1", "12-30", "修复无 VPN 直连环境下部分小说与漫画书源连接失败问题，完善全局网络策略、DNS 与代理回退机制"),
+    ReleaseSummary("2.0.0", "12-29", "新增全栈小说与漫画多源评论系统（专属小说评论设置页、微信读书/起点/豆瓣内置登录、段评气泡与评论抽屉）、电子书音量键翻页、句级听书迷你栏与外部文件导入"),
+    ReleaseSummary("1.10.5", "12-27", "新增 Pixiv 小说原生书源，支持爱丽丝书屋与 EPUB 章节内嵌插图与 SVG 渲染，修复阅读器进度跳转、搜索与 Pixiv 缓存问题"),
     ReleaseSummary("1.10.4", "12-26", "重构漫画章节过渡与完结反馈页：视觉重心移至偏中上、移除多余卡片与按钮，点击/滑动完全沿用用户个人翻页与触控分区设置"),
     ReleaseSummary("1.10.3", "12-26", "修复本地 Venera JS 源大尺寸 AVIF 无法显示（#23），修复听书清后台进度丢失并新增句级位置高亮与断点续听，漫画全阅读模式新增 Roxy 章节过渡与完结反馈页（可开关），修复 Pixiv 收藏不显示成年人作品并新增已关注画师列表"),
     ReleaseSummary("1.10.2", "12-25", "修复 E-Hentai 多页画廊打不开在线阅读器与图片重试，修复 MYCOMIC 直连 QUIC 协议头冲突与章节解析，修复哔哩漫画被误判登录、桌面端拦截与验证后搜索失效"),
