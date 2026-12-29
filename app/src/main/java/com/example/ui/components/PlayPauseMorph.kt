@@ -73,6 +73,7 @@ fun PlayPauseMorphButton(
     enabled: Boolean = true,
     description: String = com.example.i18n.tr(if (isPlaying) "暂停" else "播放"),
     motion: Boolean = true,
+    haptic: Boolean = true,
 ) {
     val reduce = LocalReduceMotion.current || !motion
     val colors = MaterialTheme.colorScheme
@@ -85,7 +86,7 @@ fun PlayPauseMorphButton(
         role = Role.Button
         contentDescription = description
     }.clip(CircleShape).drawBehind { drawCircle(background.value, alpha = if (enabled) 1f else .38f) }
-        .clickableWithFeedback(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        .clickableWithFeedback(enabled = enabled, haptic = haptic, onClick = onClick), contentAlignment = Alignment.Center) {
         PlayPauseGlyph({ morph.value }, sizeDp, { ink })
     }
 }

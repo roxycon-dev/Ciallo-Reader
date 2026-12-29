@@ -1,6 +1,12 @@
 package com.example.source.impl
 
 import android.content.Context
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.NovelCommentPage
+import com.example.comments.NovelCommentReplyPage
+import com.example.comments.commentPageNumber
+import com.example.comments.commentValue
+import com.example.comments.requireNumericCommentId
 import com.example.data.EncryptedSecretStore
 import com.example.i18n.tr
 import com.example.discover.DiscoverCatalog
@@ -83,6 +89,7 @@ class AliceSwSource internal constructor(
 
     override val id: String = SOURCE_ID
     override val name: String = "爱丽丝书屋"
+    override val supportsNovelComments: Boolean = true
 
     // 纯文字站：在线阅读与整本 EPUB 打包都可用，没有图片章节，不参与漫画分类。
     override val capabilities: SourceCapabilities = SourceCapabilities(
@@ -234,6 +241,63 @@ class AliceSwSource internal constructor(
         if (json.optJSONArray(profile?.get("catalogListKey") ?: "data") == null)
             throw SourceException.ParseError(tr("爱丽丝书屋返回的目录格式无法识别。"))
         AliceSwParser.chaptersFromApi(json, this@AliceSwSource.id, profile)
+    }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
+        result {
+            val chapter = if (runCatching { requireChapterId(chapterId) }.isSuccess) {
+                getChapterComments(bookId, chapterId, null)
+            } else null
+            val book = getBookReviews(bookId, null)
+            val chapterPage = chapter?.getOrNull()
+            val bookPage = book.getOrNull()
+            if (chapterPage == null && bookPage == null) (chapter ?: book).commentValue()
+            ChapterCommentSummary(
+                id, name, bookId, chapterId,
+                chapterCommentCount = chapterPage?.totalCount ?: 0,
+                bookReviewCount = bookPage?.totalCount ?: 0,
+            )
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        result {
+            val page = commentPageNumber(cursor, name)
+            loadComments("?target_type=chapter&target_id=${requireChapterId(chapterId)}", page).comments(id)
+        }
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> = result {
+        val page = commentPageNumber(cursor, name)
+        val cachedBase = endpoints.currentBase()
+        val targetId = AliceSwParser.internalIdForBookNo(bookId) ?: when {
+            AliceSwParser.isBookId(bookId) -> cachedBase?.let { resolvedBookIds["$it:$bookId"] } ?: bookId
+            bookId.matches(Regex("[a-zA-Z0-9_-]{1,64}")) ->
+                resolveInternalId(cachedBase ?: baseUrlOrThrow(), bookId)
+            else -> bookId
+        }
+        val comments = try {
+            loadComments("?target_type=book&target_id=${requireBookId(targetId)}", page)
+        } catch (missing: SourceException.BookNotFound) {
+            if (targetId != bookId) throw missing
+            val base = endpoints.currentBase() ?: baseUrlOrThrow()
+            val resolved = resolveInternalId(base, targetId)
+            if (resolved == targetId) throw missing
+            loadComments("?target_type=book&target_id=${requireBookId(resolved)}", page)
+        }
+        comments.comments(id)
+    }
+
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentReplyPage> = result {
+        val page = commentPageNumber(cursor, name)
+        val commentNo = requireNumericCommentId(commentId, name)
+        loadComments("/$commentNo/replies", page).replies()
+    }
+
+    private suspend fun loadComments(path: String, page: Int): AliceSwComments {
+        val separator = if (path.startsWith('?')) '&' else '?'
+        val (raw, base) = fetchOnMirror("/api/v1/comments$path${separator}page=$page&page_size=20")
+        return AliceSwComments(raw, base, page)
     }
 
     private suspend fun bookMetadata(id: String, directory: Boolean): Pair<JSONObject, String> = try {
@@ -845,12 +909,16 @@ class AliceSwSource internal constructor(
             // A denied or redirected metadata GET never enters the mirror retry loop.
             return request(target, requireNotNull(metadataBase), metadataId = metadataId)
         }
+        return fetchOnMirror(target, extraHeaders).first
+    }
+
+    private suspend fun fetchOnMirror(target: String, extraHeaders: Map<String, String> = emptyMap()): Pair<String, String> {
         var last: Exception? = null
         for (attempt in 0..1) {
             val base = endpoints.baseUrl(forceRefresh = attempt > 0)
                 ?: throw SourceException.NetworkError("爱丽丝书屋当前所有线路都无法连接，请稍后重试")
             try {
-                return request(absoluteUrl(base, target), base, extraHeaders = extraHeaders)
+                return request(absoluteUrl(base, target), base, extraHeaders = extraHeaders) to base
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SourceException.BookNotFound) {
@@ -918,8 +986,21 @@ class AliceSwSource internal constructor(
         }
         var refreshRetry = false
         val chapter = target.encodedPath.startsWith("/api/v1/chapters/") || target.encodedPath.startsWith("/read/")
-        val client = if (chapter) publicBookMetadataHttp else http
+        val comments = target.encodedPathSegments.take(3) == listOf("api", "v1", "comments")
+        val client = if (chapter || comments) publicBookMetadataHttp else http
         val bodyText = client.newCall(request).executeCancellable().use { response ->
+            if (comments) {
+                val barrier = AliceSwOfficialMetadata.status(response.code, response.header("cf-mitigated"))
+                if (barrier == AliceSwOfficialMetadata.Barrier.VERIFICATION) throw SourceException.LoginError(
+                    SourceException.LoginFailureKind.NEEDS_VERIFICATION, "爱丽丝书屋拒绝评论请求或要求验证",
+                )
+                if (response.code == 429) throw SourceException.LoginError(
+                    SourceException.LoginFailureKind.RATE_LIMITED, "爱丽丝书屋评论请求过于频繁",
+                )
+                if (response.code in 300..399 || response.code == 407 || response.code == 451) {
+                    throw SourceException.ParseError("爱丽丝书屋评论请求受限（HTTP ${response.code}）")
+                }
+            }
             if (response.code == 404) throw SourceException.BookNotFound
             if (response.code == 401) {
                 val errBody = response.body?.byteStream()?.use { it.readImportBytes(64 * 1024) }

@@ -1,0 +1,138 @@
+package com.example.comments
+
+import com.example.source.SharedHttpTransport
+import com.example.source.SourceException
+import com.example.source.SourceResult
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
+
+class JjwxcCommentProvider internal constructor(
+    client: OkHttpClient,
+    private val searchHost: HttpUrl,
+    private val apiHost: HttpUrl,
+    minimumIntervalMs: Long = 400,
+    clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+) : NovelCommentProvider {
+    constructor() : this(
+        SharedHttpTransport.builder().callTimeout(15, TimeUnit.SECONDS).build(),
+        "https://www.jjwxc.net/".toHttpUrl(),
+        "https://app-cdn.jjwxc.net/".toHttpUrl(),
+    )
+
+    override val id = "jjwxc"
+    override val name = "晋江文学城"
+    override val supportsAutoMatch = true
+    private val transport = CommentHttp(client, name, minimumIntervalMs, clock)
+
+    override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> =
+        commentResult("晋江搜索") {
+            val query = keyword.trim().take(150)
+            if (query.isEmpty()) return@commentResult emptyList()
+            val url = searchHost.newBuilder().addPathSegment("search.php")
+                .addEncodedQueryParameter("kw", URLEncoder.encode(query, GB18030.name()))
+                .addQueryParameter("t", "1").build()
+            val document = Jsoup.parse(transport.html(Request.Builder().url(url).build(), GB18030))
+            val links = document.select("#search_result > div > h3.title > a[href*=onebook.php]")
+                .ifEmpty { document.select("tr > td > a[href*=onebook.php]") }
+            links.mapNotNull { link ->
+                val bookId = BOOK_ID.find(link.attr("href"))?.groupValues?.get(1) ?: return@mapNotNull null
+                val title = link.text().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val result = link.closest("h3.title")?.parent() ?: link.closest("tr") ?: return@mapNotNull null
+                val author = result.selectFirst("a[href*=oneauthor.php]")?.text().orEmpty()
+                val intro = result.selectFirst(".intro")?.text().orEmpty()
+                CommentRemoteBook(id, name, bookId, title, author, intro = intro)
+            }.distinctBy { it.bookId }
+        }
+
+    override suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>> =
+        commentResult("晋江目录") {
+            val url = apiHost.newBuilder().addPathSegments("androidapi/chapterList")
+                .addQueryParameter("novelId", requireId(bookId)).addQueryParameter("more", "0")
+                .addQueryParameter("whole", "1").build()
+            val response = json(url)
+            val data = response.optJSONObject("data") ?: response
+            data.getJSONArray("chapterlist").objects().mapNotNull { row ->
+                val chapterId = row.stringOrNull("chapterid")?.takeIf(::isId) ?: return@mapNotNull null
+                val title = row.stringOrNull("chaptername") ?: return@mapNotNull null
+                if (row.intOrNull("chaptertype") == 1) return@mapNotNull null
+                chapterId to title
+            }.distinctBy { it.first }.mapIndexed { index, (chapterId, title) ->
+                CommentRemoteChapter(chapterId, title, index)
+            }
+        }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
+        commentResult("晋江评论摘要") {
+            val page = getChapterComments(bookId, chapterId).commentValue()
+            val quoted = page.items.filter { it.quoteText != null }
+            ChapterCommentSummary(
+                id, name, bookId, chapterId, chapterCommentCount = page.totalCount ?: page.items.size,
+                paragraphSummaries = quoted.groupingBy { checkNotNull(it.quoteText) }.eachCount().map { (quote, count) ->
+                    ParagraphCommentSummary(paragraphIndex = null, quoteText = quote, count = count)
+                },
+                quotedComments = quoted,
+            )
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        commentResult("晋江章评") {
+            val offset = cursor?.let {
+                it.toIntOrNull()?.takeIf { value -> value in 1..Int.MAX_VALUE - PAGE_SIZE }
+                    ?: throw SourceException.ParseError("晋江章评分页游标无效")
+            } ?: 0
+            val url = apiHost.newBuilder().addPathSegments("comment/getCommentList")
+                .addQueryParameter("novelId", requireId(bookId)).addQueryParameter("chapterId", requireId(chapterId))
+                .addQueryParameter("limit", PAGE_SIZE.toString()).addQueryParameter("offset", offset.toString())
+                .addQueryParameter("versionCode", "353").build()
+            val data = json(url).getJSONObject("data")
+            val total = data.intOrNull("commentTotal")?.coerceAtLeast(0)
+            val rows = data.getJSONArray("commentList")
+            val items = rows.objects().mapNotNull(::comment).distinctBy { it.id }
+            val next = rows.length().takeIf { it in 1..PAGE_SIZE }
+                ?.let { offset + it }?.takeIf { it < (total ?: 0) }
+            NovelCommentPage(items, hasMore = next != null, nextCursor = next?.toString(), totalCount = total)
+        }
+
+    private fun comment(row: JSONObject): NovelCommentItem? {
+        val commentId = row.stringOrNull("commentId") ?: return null
+        val body = row.stringOrNull("commentBody") ?: return null
+        val replies = row.optJSONArray("replyAll")?.objects().orEmpty().mapNotNull(::reply).distinctBy { it.id }
+        return NovelCommentItem(
+            commentId, row.optString("commentAuthor", ""), row.stringOrNull("userCover"), body,
+            quoteText = row.stringOrNull("paragraph_content")?.trim(),
+            likes = row.count("agreenum"), replyCount = maxOf(row.count("replyTotal"), replies.size),
+            createdAtText = row.stringOrNull("commentDate"), isAuthor = row.flag("isAuthor"), providerId = id,
+            replies = replies,
+        )
+    }
+
+    private fun reply(row: JSONObject): NovelCommentReply? {
+        return NovelCommentReply(
+            row.stringOrNull("replyId") ?: return null,
+            row.optString("replyAuthor", ""),
+            content = row.stringOrNull("replyBody") ?: return null,
+            likes = row.count("agreenum"), createdAtText = row.stringOrNull("replyDate"),
+        )
+    }
+
+    private suspend fun json(url: HttpUrl): JSONObject = transport.json(Request.Builder().url(url).build())
+
+    private fun requireId(value: String): String = value.takeIf(::isId)
+        ?: throw SourceException.ParseError("晋江书籍或章节 ID 无效")
+
+    private fun isId(value: String): Boolean = value.toLongOrNull()?.let { it > 0 } == true &&
+        value.all { it in '0'..'9' }
+
+    private companion object {
+        val GB18030: Charset = Charset.forName("GB18030")
+        val BOOK_ID = Regex("""[?&]novelid=([0-9]+)(?:[&#]|$)""", RegexOption.IGNORE_CASE)
+        const val PAGE_SIZE = 20
+    }
+}

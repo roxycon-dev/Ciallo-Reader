@@ -44,7 +44,7 @@ private class AvifCoilDecoder(
         val bmp = ImageBytes.decodeAvifBitmap(
             bytes = bytes,
             maxEdge = maxEdge,
-            requireSoftware = options.config != android.graphics.Bitmap.Config.HARDWARE,
+            requireSoftware = Build.VERSION.SDK_INT < 26 || options.config != android.graphics.Bitmap.Config.HARDWARE,
         ) ?: throw java.io.IOException("Failed to decode AVIF image (${bytes.size} bytes)")
         return DecodeResult(
             drawable = BitmapDrawable(options.context.resources, bmp),

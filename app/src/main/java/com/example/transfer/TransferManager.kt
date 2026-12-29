@@ -29,14 +29,6 @@ class TransferManager private constructor(private val context:Context) {
     companion object {
         @Volatile private var instance:TransferManager?=null
         fun get(context:Context):TransferManager=instance?:synchronized(this) { instance?:TransferManager(context.applicationContext).also { instance=it } }
-        fun sharedUri(intent:Intent):Uri? {
-            val uri=when(intent.action) {
-                Intent.ACTION_SEND -> @Suppress("DEPRECATION") (intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri)
-                Intent.ACTION_VIEW -> intent.data
-                else -> null
-            }
-            return uri?.takeIf { it.scheme in setOf("content","file") && intent.data?.scheme!="ciallo" }
-        }
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val backup=BackupManager(context,PreferencesManager(context))
@@ -532,17 +524,25 @@ class TransferManager private constructor(private val context:Context) {
         mutableState.value=TransferSessionState(TransferPhase.CANCELLED,message=tr("传输已取消，本机原有数据保留"))
         stopServiceIfIdle()
     }
+    fun openShared(uri: Uri) = openSharedFile(uri, null)
+
+    /** Transfer takes ownership of the private copy only after accepting the request. */
+    internal fun openShared(staged: File): Boolean = openSharedFile(Uri.fromFile(staged), staged)
+
     @Synchronized
-    fun openShared(uri:Uri) {
-        if(state.value.busy || claimed || state.value.phase == TransferPhase.RECEIVED) { show(); return }
+    private fun openSharedFile(uri: Uri, staged: File?): Boolean {
+        if(state.value.busy || claimed || state.value.phase == TransferPhase.RECEIVED) { show(); return false }
         show()
         change(TransferPhase.VERIFYING, "正在识别分享的数据")
-        task = scope.launch {
+        task = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val target = File(directory, "shared_${UUID.randomUUID()}.ciallo")
             val decision = TransferImportDecision()
             try {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
+                    if (staged != null) {
+                        require(staged.length() in 1..MAX_ARCHIVE_BYTES) { tr("数据包体积超过安全上限") }
+                        check(staged.renameTo(target)) { tr("无法保存分享文件") }
+                    } else context.contentResolver.openInputStream(uri)?.use { input ->
                         target.outputStream().use { output ->
                             com.example.data.ArchiveBudget(MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES, 1).copyEntry(input, output)
                         }
@@ -573,11 +573,13 @@ class TransferManager private constructor(private val context:Context) {
             } catch (error: Exception) {
                 fail(error)
             } finally {
+                staged?.delete()
                 target.delete()
                 if (importDecision === decision) importDecision = null
                 stopServiceIfIdle()
             }
         }
+        return true
     }
     internal fun importShared(target: TransferSessionState, mode: ImportMode) {
         val decision = importDecision ?: return

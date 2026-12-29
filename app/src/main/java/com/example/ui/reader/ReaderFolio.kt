@@ -29,6 +29,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.example.ui.design.DesignTokens
 import com.example.ui.theme.AppFonts
+import com.example.i18n.tr
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +75,7 @@ internal fun ReaderFolio(
     ink: Color,
     progress: () -> Float,
     modifier: Modifier = Modifier,
+    chapterComments: (@Composable () -> Unit)? = null,
 ) {
     val current by rememberUpdatedState(progress)
     val percent by remember {
@@ -90,6 +92,7 @@ internal fun ReaderFolio(
     }.padding(vertical = DesignTokens.SpaceCompact)) {
         Text(label, style = folioStyle(ink), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 8.dp))
+        chapterComments?.invoke()
         Text("$percent%", style = folioStyle(ink), maxLines = 1)
     }
 }

@@ -26,23 +26,22 @@ internal fun rememberScrollBlockText(
     query: String?,
     searchStyle: SpanStyle,
     body: TextStyle? = null, gap: TextUnit = TextUnit.Unspecified, autoSpace: Boolean = true,
+    commentRanges: List<IntRange> = emptyList(),
 ): AnnotatedString {
-    val localSpeech = spoken?.takeIf { it.start < offset + text.length && it.end > offset }
-    val localColor = if (localSpeech == null) Color.Unspecified else spokenColor
     val term = query?.takeIf { it.isNotEmpty() }
     val localStyle = if (term == null) null else searchStyle
-    return remember(text, offset, spans, marks, localSpeech, localColor, term, localStyle, body, gap, autoSpace) {
-        if (body == null && spans.isEmpty() && marks.isEmpty() && localSpeech == null && term == null) {
+    return remember(text, offset, spans, marks, term, localStyle, body, gap, autoSpace, commentRanges) {
+        if (body == null && spans.isEmpty() && marks.isEmpty() && term == null) {
             AnnotatedString(text)
         } else buildAnnotatedString {
             if (body == null) {
                 append(text)
                 if (spans.isNotEmpty()) addBookSpans(spans, offset, text.length)
             } else append(scrollParagraphText(text, offset, spans, body, gap, autoSpace))
+            addCommunityHighlights(commentRanges, body?.color ?: Color.Unspecified)
             // The real reader paints ink once, after shaping. The plain-string helper
             // has no layout or draw modifier and retains its attributed representation.
             if (body == null && marks.isNotEmpty()) addReaderMarks(marks, offset, text.length)
-            if (localSpeech != null) addListeningHighlight(localSpeech, offset, text.length, localColor)
             // Empty queries must never enter indexOf(query, at + query.length).
             if (term != null && localStyle != null) {
                 var at = text.indexOf(term, ignoreCase = true)

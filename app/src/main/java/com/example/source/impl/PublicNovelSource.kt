@@ -3,6 +3,8 @@ package com.example.source.impl
 import com.example.i18n.tr
 
 import android.content.Context
+import com.example.comments.IhuabenCommentProvider
+import com.example.comments.unsupportedComments
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
 import com.example.source.sync.ManagedNativeNovel
@@ -70,6 +72,47 @@ class PublicNovelSource(
             .connectTimeout(12, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS)
             .callTimeout(40, TimeUnit.SECONDS).build())
     private val fanqie by lazy { FanqieGateway(http, client) }
+    private val sfComments by lazy { SfacgCommentGateway(http) }
+    private val ihuabenComments by lazy {
+        if (client == null && baseUrl.toString() == site.home) IhuabenCommentProvider()
+        else IhuabenCommentProvider(http, "https://so.ihuaben.com/".toHttpUrl(), baseUrl)
+    }
+
+    override val supportsNovelComments: Boolean
+        get() = site == PublicNovelSite.FANQIE || site == PublicNovelSite.SFACG || site == PublicNovelSite.IHUABEN
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) = when (site) {
+        PublicNovelSite.FANQIE -> fanqie.commentSummary(bookId, chapterId)
+        PublicNovelSite.SFACG -> sfComments.summary(bookId, chapterId)
+        PublicNovelSite.IHUABEN -> ihuabenComments.getChapterCommentSummary(bookId, chapterId)
+        else -> unsupportedComments()
+    }
+
+    override suspend fun getParagraphComments(bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?) =
+        when (site) {
+            PublicNovelSite.FANQIE -> fanqie.paragraphComments(bookId, chapterId, paragraphIndex, anchorId, cursor)
+            PublicNovelSite.SFACG -> sfComments.paragraph(chapterId, paragraphIndex, anchorId, cursor)
+            PublicNovelSite.IHUABEN -> ihuabenComments.getParagraphComments(bookId, chapterId, paragraphIndex, anchorId, cursor)
+            else -> unsupportedComments()
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) = when (site) {
+        PublicNovelSite.SFACG -> sfComments.chapterComments(chapterId, cursor)
+        PublicNovelSite.FANQIE -> unsupportedComments("番茄小说暂未提供可公开访问的章评列表")
+        else -> unsupportedComments()
+    }
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?) = when (site) {
+        PublicNovelSite.SFACG -> sfComments.bookReviews(bookId, cursor)
+        PublicNovelSite.IHUABEN -> ihuabenComments.getBookReviews(bookId, cursor)
+        else -> unsupportedComments()
+    }
+
+    override suspend fun getCommentReplies(bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?) =
+        when (site) {
+            PublicNovelSite.IHUABEN -> ihuabenComments.getCommentReplies(bookId, chapterId, commentId, paragraphAnchorId, cursor)
+            else -> unsupportedComments()
+        }
     private val publicHosts = setOf(baseUrl.host) + when (site) {
         PublicNovelSite.IHUABEN -> setOf("so.ihuaben.com")
         PublicNovelSite.SFACG -> setOf("s.sfacg.com", "book.sfacg.com")

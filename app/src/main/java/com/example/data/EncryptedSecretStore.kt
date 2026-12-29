@@ -33,5 +33,9 @@ internal class EncryptedSecretStore(context: Context) {
         if (secure.getString(key, null) != value) check(secure.edit().putString(key, value).commit()) { "API 密钥保存失败" }
     }
     fun remove(key: String) { runCatching { prefs?.edit()?.remove(key)?.apply() } }
+    fun removeChecked(key: String) = synchronized(lock) {
+        val secure = prefs ?: error("系统安全存储不可用，无法清除 API 密钥")
+        if (secure.contains(key)) check(secure.edit().remove(key).commit()) { "API 密钥清除失败" }
+    }
     private companion object { val lock = Any() }
 }

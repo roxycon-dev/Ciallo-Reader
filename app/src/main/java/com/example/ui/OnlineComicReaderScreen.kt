@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.comments.NovelCommentRepository
 import com.example.data.ReadingSession
 import com.example.library.ImageBytes
 import com.example.library.MhttuImageDecryptor
@@ -40,6 +41,9 @@ import com.example.ui.comic.ComicTocEntry
 import com.example.ui.comic.comicRemoteCacheKey
 import com.example.ui.comic.ComicTransfers
 import com.example.ui.comic.ComicStreamPreview
+import com.example.ui.reader.ComicReaderCommentHost
+import com.example.ui.reader.ReaderCommentBook
+import com.example.ui.reader.ReaderCommentChapter
 import coil.ImageLoader
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -87,6 +91,9 @@ fun OnlineComicReaderScreen(
     sourceId: String? = null,
     comicId: String? = null,
     websiteAction: com.example.source.SourceWebsiteAction? = null,
+    commentRepository: NovelCommentRepository? = null,
+    bookAuthor: String = "",
+    nativeChapterId: String? = null,
 ) {
     val websiteContext = LocalContext.current
     // 在线阅读计时：只在 App 前台 + 屏幕亮着时累计
@@ -215,7 +222,15 @@ fun OnlineComicReaderScreen(
                     pages = godPages,
                     currentPage = { currentPageIndex },
                 )
-                Box(Modifier.fillMaxSize()) {
+                val commentBook = ReaderCommentBook(
+                    bookKey ?: "online_${sourceId.orEmpty()}_${comicId ?: bookTitle ?: title}",
+                    bookTitle ?: title, bookAuthor, sourceId, comicId,
+                )
+                val commentChapter = ReaderCommentChapter(
+                    currentChapterIndex.coerceAtLeast(0), title, "",
+                    nativeChapterId ?: chapters.getOrNull(currentChapterIndex)?.id,
+                )
+                ComicReaderCommentHost(commentRepository, commentBook, commentChapter) { onComments, commentCount ->
                     ComicReaderCore(
                         pages = pages,
                         title = bookTitle ?: title,
@@ -236,6 +251,8 @@ fun OnlineComicReaderScreen(
                             onPageChanged(currentPageIndex, pages.size, unread)
                         },
                         onGodMoment = godBinding.onOpenCurrent,
+                        onComments = onComments,
+                        commentCount = commentCount,
                         onPageCover = if (!sourceId.isNullOrBlank() && !comicId.isNullOrBlank() &&
                             editor.canOpenOnline(sourceId, comicId)) ({ raw ->
                             val page = godPages.getOrNull(raw)

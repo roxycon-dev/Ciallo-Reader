@@ -4,6 +4,7 @@ package com.example.ui
 
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.selection.toggleable
 import com.example.ui.reader.tabletopKeyboardVisible
 import com.example.ui.wenku.LocalFoldPosture
 import com.example.ui.reader.ReaderTabletop
@@ -28,8 +29,27 @@ import com.example.ui.components.PullOutBottomSheet
 import com.example.ui.components.PullOutDropdownMenu
 import com.example.ui.components.PullOutVisibility
 import com.example.ui.reader.ReaderListeningPanel
+import com.example.ui.reader.ReaderListeningMiniBar
+import com.example.ui.reader.listening.listeningChrome
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import com.example.ui.reader.rememberReaderScrollInput
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.components.paperOverscroll
 import com.example.ui.reader.ContinuousNovelBody
+import com.example.ui.reader.ChapterCommentFooter
+import com.example.ui.reader.CommentSheetTarget
+import com.example.ui.reader.CommentSourceMatchSheet
+import com.example.ui.reader.CommentWebLoginDialog
+import com.example.ui.reader.ReaderCommentBadgeHits
+import com.example.ui.reader.ReaderCommentBook
+import com.example.ui.reader.ReaderCommentChapter
+import com.example.ui.reader.ReaderCommentLoad
+import com.example.ui.reader.ReaderCommentOverlay
+import com.example.ui.reader.ReaderCommentState
+import com.example.ui.reader.ReaderCommentsSheet
+import com.example.ui.reader.rememberReaderChapterComments
+import com.example.comments.NovelCommentRepository
 import com.example.ui.reader.ContinuousProgressEffect
 import com.example.ui.reader.ContinuousScrollState
 import com.example.ui.reader.DelayedChapterProgress
@@ -334,6 +354,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 
 import java.util.*
@@ -430,6 +452,12 @@ fun ReaderScreen(
     onAddPageBookmark: ((Bookmark) -> Unit)? = null,
     onOpenOfficialChapter: (() -> Unit)? = null,
     onOpenOfficialChapterLabel: String = "在番茄官网打开",
+    commentRepository: NovelCommentRepository? = null,
+    localBookKey: String? = null,
+    commentAuthor: String = book?.author.orEmpty(),
+    nativeSourceId: String? = null,
+    nativeBookId: String? = null,
+    nativeChapterId: String? = null,
 
 ) {
 
@@ -510,6 +538,12 @@ fun ReaderScreen(
     var reachedBookEnd by remember(book?.id) { mutableStateOf(false) }
 
     var showBars by remember { mutableStateOf(false) }
+    val commentBook = if (prefs.novelCommentsEnabled && localBookKey != null && commentRepository != null) {
+        ReaderCommentBook(localBookKey, bookTitle, commentAuthor, nativeSourceId, nativeBookId)
+    } else null
+    val commentState = remember(commentBook, currentChapterIndex) { ReaderCommentState() }
+    val commentHits = remember(commentBook) { ReaderCommentBadgeHits() }
+    val scrollBadgeKey = remember(commentBook) { Any() }
     var scrubberVisible by remember(readingIdentity, currentChapterIndex) { mutableStateOf(false) }
     val openScrubber: () -> Unit = {
         showBars = false
@@ -517,7 +551,8 @@ fun ReaderScreen(
         scrubberVisible = true
     }
     val secondaryOpen = scrubberVisible || showTouchEditor || showTocSheet || showSettingsSheet || showSearchDialog ||
-        showAnnotationsSheet || showTtsBar || showRestDialog || textSelection != null || activeLookup != null
+        showAnnotationsSheet || showTtsBar || showRestDialog || textSelection != null || activeLookup != null ||
+        commentState.sheet != null
     val hudVisible = showBars && !secondaryOpen && readerLoadError == null
     val chrome = rememberWenkuReaderChrome(hudVisible)
     LaunchedEffect(readerLoadError) {
@@ -590,6 +625,16 @@ fun ReaderScreen(
     }
 
     var pageTurnMode by remember { mutableIntStateOf(prefs.pageTurnMode) }
+    var novelVolumeKeyTurn by remember(prefs) { mutableStateOf(prefs.novelVolumeKeyTurn) }
+    DisposableEffect(prefs) {
+        val unregister = prefs.observeNovelVolumeKeyTurn { novelVolumeKeyTurn = prefs.novelVolumeKeyTurn }
+        novelVolumeKeyTurn = prefs.novelVolumeKeyTurn
+        onDispose { unregister() }
+    }
+    val readerLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val readerResumed = readerLifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val rawTtsState by ttsManager.state.collectAsStateWithLifecycle()
+    val ttsAudioActive = rawTtsState.playing || rawTtsState.preparing
 
     var readerBrightness by remember { mutableFloatStateOf(prefs.readerBrightness) }
     var followSystemBrightness by remember { mutableStateOf(prefs.readerFollowSystemBrightness) }
@@ -601,6 +646,7 @@ fun ReaderScreen(
         else writingPreference
     val isVertical = writingMode == "vertical-rl" || writingMode == "vertical-lr"
     val isScrollMode = !isVertical && pageTurnMode == PageTurnType.SCROLL.id
+    var volumeTurnRequest by remember(pageTurnMode, isVertical) { mutableStateOf<Pair<Int, Boolean>?>(null) }
     val touchProfile = if (isVertical) "novel_${writingMode}" else "novel_page_$pageTurnMode"
     var savedTouchZones by remember(touchProfile) { mutableStateOf<List<TouchZone>?>(null) }
     var touchZonesLoaded by remember(touchProfile) { mutableStateOf(false) }
@@ -633,6 +679,41 @@ fun ReaderScreen(
     val chapterTitle = remember(chapters.getOrNull(currentChapterIndex)?.title, type.conversion) {
         convertReaderChinese(chapters.getOrNull(currentChapterIndex)?.title.orEmpty(), type.conversion)
     }
+    fun commentInput(index: Int): ReaderCommentChapter? {
+        val layout = chapterLayouts[index] ?: return null
+        val row = chapters.getOrNull(index) ?: return null
+        val sourceChapter = onlineChapterKeys?.getOrNull(index) ?: nativeChapterId.takeIf { index == currentChapterIndex }
+        return ReaderCommentChapter(index, row.title, layout.formatted, sourceChapter)
+    }
+    val commentRevisions = if (commentBook != null && commentRepository != null) {
+        commentRepository.providerRevisions.collectAsStateWithLifecycle().value
+    } else emptyMap()
+    val currentComments = if (commentBook != null && commentRepository != null) {
+        rememberReaderChapterComments(commentRepository, commentBook, commentInput(currentChapterIndex),
+            commentState, commentRevisions, commentState.refresh?.takeIf { it.chapter == currentChapterIndex })
+    } else null
+    val commentSheet = commentState.sheet
+    var commentLoginProvider by remember { mutableStateOf<String?>(null) }
+    val sheetComments = if (commentSheet != null && commentSheet.chapter != currentChapterIndex &&
+        commentBook != null && commentRepository != null) {
+        rememberReaderChapterComments(commentRepository, commentBook, commentInput(commentSheet.chapter),
+            commentState, commentRevisions, commentState.refresh?.takeIf { it.chapter == commentSheet.chapter })
+    } else currentComments
+    fun openComments(index: Int) {
+        showBars = false
+        commentState.open(index, CommentSheetTarget.Chapter())
+    }
+    val openParagraphComments: (ReaderCommentBadgeHits.Target) -> Unit = { target ->
+        showBars = false
+        commentState.open(target.chapter, target.paragraph)
+    }
+    val pageComments = if (commentBook != null) ReaderCommentOverlay(currentChapterIndex, currentComments?.comments,
+        prefs.showParagraphCommentBadges, commentHits, openParagraphComments) else null
+    val hitComment by rememberUpdatedState<(Offset) -> Boolean>({ position ->
+        val target = if (commentBook != null && !secondaryOpen) commentHits.hit(position) else null
+        if (target != null) openParagraphComments(target)
+        target != null
+    })
 
     // Keep Room's legacy chapter offsets distinct from both display characters and scroll pixels.
     val positionKey = chapters.isNotEmpty()
@@ -1171,6 +1252,25 @@ fun ReaderScreen(
             ) else null
             val railMarks = if (continuous != null) rememberRailMarks(continuous, chapters, chapterLayouts, highlights)
                 else emptyMap()
+            val scrollingComments = if (continuous != null && commentBook != null && commentRepository != null) {
+                val rail = continuous.rail
+                val visible by remember(rail, scrollState) {
+                    derivedStateOf {
+                        scrollState.list.layoutInfo.visibleItemsInfo.mapNotNull { rail.sectionFor(it.key)?.chapter }.toSet()
+                    }
+                }
+                buildMap {
+                    if (currentComments != null) put(currentChapterIndex, currentComments)
+                    for (index in visible.sorted()) if (index != currentChapterIndex) key(index) {
+                        val load = if (commentSheet?.chapter == index) sheetComments else {
+                            rememberReaderChapterComments(commentRepository, commentBook, commentInput(index),
+                                commentState, commentRevisions)
+                        }
+                        if (load != null) put(index, load)
+                    }
+                }
+            } else emptyMap()
+            var scrollTouchOrigin by remember { mutableStateOf(Offset.Zero) }
             val slotReady = contentReady && !restoringFont && (if (isScrollMode) continuous != null else pagesList.isNotEmpty())
             val positionReady = book != null && currentChapter != null && !readerLoading && slotReady &&
                 currentChapterIndex in loadedChapterIndices && readerLoadError == null
@@ -1354,6 +1454,19 @@ fun ReaderScreen(
             }
             val ownsListening = listening.chapter?.bookKey == listeningBookKey
             val isTtsPlaying = ownsListening && (listening.playing || listening.preparing)
+            var userScrolledAway by remember(listeningBookKey, ownsListening) { mutableStateOf(false) }
+            var returnToListening by remember(listeningBookKey, ownsListening) { mutableStateOf(false) }
+            var listeningHudSize by remember { mutableStateOf(IntSize.Zero) }
+            var lastListeningManualTurn by remember { mutableLongStateOf(Long.MIN_VALUE / 2) }
+            var listeningPointerDown by remember { mutableStateOf(false) }
+            fun movedByUser() {
+                if (ownsListening) {
+                    if (!isScrollMode) lastListeningManualTurn = android.os.SystemClock.elapsedRealtime()
+                    userScrolledAway = true
+                    returnToListening = false
+                }
+            }
+            val listeningScrollInput = rememberReaderScrollInput(::movedByUser)
             val listeningOrigin = remember(onlineBookKey, book?.sourceId, book?.comicId, book?.coverUri) {
                 val source = book?.sourceId
                 val work = book?.comicId
@@ -1362,47 +1475,47 @@ fun ReaderScreen(
                         .takeIf { it.key == onlineBookKey }
                 else null
             }
-            val listeningChapter by remember(listeningBookKey, currentChapterIndex, chapterTitle, formattedContent, listeningOrigin) {
+            val listeningCover = book?.effectiveCoverUri?.takeIf { book.isCoverValid || it.startsWith("content://") }
+            val listeningChapter by remember(listeningBookKey, currentChapterIndex, chapterTitle, formattedContent, listeningOrigin, listeningCover) {
                 val title = chapterTitle
                 val chapterKey = listeningChapterKey
                 lazy {
-                    ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent), listeningOrigin)
+                    ListeningChapter(listeningBookKey, chapterKey, bookTitle, title, spokenParagraphs(formattedContent), listeningOrigin, listeningCover, book?.author)
                 }
             }
             // The speech service may have started with a different indent, script or ruby setting.
             // Rebind the spoken paragraph by index to the visible projection and never reuse its old range.
-            val checkpointRevision by ttsManager.checkpointRevision.collectAsStateWithLifecycle()
-            val savedCheckpoint = remember(listeningBookKey, checkpointRevision) {
-                ttsManager.savedCheckpoint(listeningBookKey)
+            val activeParagraph = listening.activeParagraph.takeIf { it >= 0 }?.let {
+                listeningChapter.paragraphs.getOrNull(it)
             }
-            val spoken = if (ownsListening && listening.chapter?.chapterKey == listeningChapterKey &&
-                listening.paragraph >= 0) listeningChapter.paragraphs.getOrNull(listening.paragraph) else null
-            val activeListeningHighlight = spoken?.takeIf { isTtsPlaying && followListening && textSelection == null }?.let {
-                com.example.data.spokenParagraphSpan(it, listening.chunkStart, listening.chunkEnd)
+            val activeHighlight = activeParagraph?.let {
+                val (start, end) = listening.highlightRange
+                com.example.data.spokenParagraphSpan(it, start, end)
             }
-            val savedListeningHighlight = if (!isTtsPlaying && textSelection == null &&
-                savedCheckpoint != null && savedCheckpoint.chapterKey == listeningChapterKey) {
-                listeningChapter.paragraphs.getOrNull(savedCheckpoint.paragraphIndex)?.let {
-                    com.example.data.spokenParagraphSpan(it, savedCheckpoint.charStart, savedCheckpoint.charEnd)
-                }
-            } else null
-            val listeningHighlight = activeListeningHighlight ?: savedListeningHighlight
-            val isLightPaper = bgColor.luminance() > 0.45f
-            val listeningHighlightColor = when {
-                activeListeningHighlight != null && isLightPaper -> androidx.compose.ui.graphics.Color(0xFFDFB985).copy(alpha = 0.42f)
-                activeListeningHighlight != null -> textColor.copy(alpha = 0.22f)
-                savedListeningHighlight != null && isLightPaper -> androidx.compose.ui.graphics.Color(0xFFDFB985).copy(alpha = 0.26f)
-                else -> textColor.copy(alpha = 0.14f)
+            val listeningHighlight = activeHighlight.takeIf { listening.paragraph >= 0 }
+            val listeningSentence = activeParagraph?.takeIf { listening.paragraph >= 0 }?.let {
+                com.example.data.spokenParagraphSpan(it, listening.sentenceStart, listening.sentenceEnd)
             }
+            val listeningPrimary = MaterialTheme.colorScheme.primary
+            val listeningChrome = remember(bgColor, textColor, listeningPrimary) {
+                listeningChrome(bgColor, textColor, listeningPrimary)
+            }
+            val listeningHighlightColor = listeningChrome.band
             var pendingCheckpointResume by remember(listeningBookKey) {
                 mutableStateOf<com.example.data.ListeningCheckpoint?>(null)
             }
             fun readingOffset(): Int = if (!isScrollMode) currentCharOffset
                 else continuous?.current?.offsetAt(scrollState.value) ?: 0
 
-            fun startListening(from: Int? = null, useReadingPosition: Boolean = false) {
+            fun startListening(from: Int? = null, useReadingPosition: Boolean = false, atOffset: Int? = null) {
                 isAutoScrolling = false
+                if (useReadingPosition) {
+                    userScrolledAway = false
+                    returnToListening = false
+                }
                 val existing = listening.chapter?.takeIf { ownsListening && !useReadingPosition }
+                val savedCheckpoint = if (!useReadingPosition && from == null && existing == null)
+                    ttsManager.savedCheckpoint(listeningBookKey) else null
                 if (!useReadingPosition && from == null && existing == null && savedCheckpoint != null) {
                     if (savedCheckpoint.chapterKey != listeningChapterKey) {
                         val targetIndex = onlineChapterKeys?.indexOf(savedCheckpoint.chapterKey)
@@ -1429,14 +1542,14 @@ fun ReaderScreen(
                 val target = existing ?: listeningChapter
                 val start = when {
                     from != null -> from
-                    useReadingPosition -> target.paragraphs.paragraphAt(readingOffset())
+                    useReadingPosition -> target.paragraphs.paragraphAt(atOffset ?: readingOffset())
                     existing != null -> null
                     ttsManager.savedParagraph(target) != null -> null
                     else -> target.paragraphs.paragraphAt(readingOffset())
                 }
                 val startChar = if (useReadingPosition && from == null) {
-                    val off = readingOffset()
-                    target.paragraphs.getOrNull(start ?: 0)?.let { p -> (off - p.start).coerceIn(0, (p.text.length - 1).coerceAtLeast(0)) }
+                    val off = atOffset ?: readingOffset()
+                    target.paragraphs.getOrNull(start ?: 0)?.speechOffset(off)
                 } else null
                 ttsManager.play(target, start, prefs.ttsSpeed, prefs.ttsPitch, listeningContinuation?.invoke(firstLineIndent), fromCharOffset = startChar)
             }
@@ -1462,6 +1575,25 @@ fun ReaderScreen(
                 followListening = ttsManager.followText
                 showTtsBar = true
             }
+            val quickListen: () -> Unit = {
+                if (ownsListening) openListening()
+                else if (contentReady && listeningChapter.paragraphs.isNotEmpty()) {
+                    AppToast.makeText(context, tr("即将从当前位置开始朗读"), Toast.LENGTH_SHORT).show()
+                    startListening(useReadingPosition = true)
+                }
+            }
+
+            fun openChapterFromListening(index: Int) {
+                if (index !in chapters.indices) return
+                if (ownsListening) {
+                    ttsManager.awaitReaderChapter(listeningBookKey)
+                    pendingListeningChapter = index
+                }
+                userScrolledAway = false
+                currentChapterIndex = index
+                currentCharOffset = 0
+                pendingScrollOffset = if (isScrollMode) 0 else null
+            }
 
             var observedListeningChapter by remember(listeningBookKey) { mutableStateOf<String?>(null) }
             LaunchedEffect(listening.chapter?.chapterKey, ownsListening) {
@@ -1469,7 +1601,7 @@ fun ReaderScreen(
                 val next = listening.chapter?.chapterKey?.takeIf { ownsListening }
                 observedListeningChapter = next
                 val index = onlineChapterKeys?.indexOf(next) ?: next?.toIntOrNull() ?: return@LaunchedEffect
-                if (textSelection == null && previous == listeningChapterKey &&
+                if (followListening && !userScrolledAway && textSelection == null && previous == listeningChapterKey &&
                     index != currentChapterIndex && index in chapters.indices) {
                     currentChapterIndex = index
                     currentCharOffset = 0
@@ -1503,15 +1635,16 @@ fun ReaderScreen(
                     ttsManager.finishBook()
                 }
             }
-            suspend fun revealTextOffset(offset: Int, follow: Boolean) {
+            suspend fun revealTextOffset(offset: Int, follow: Boolean, force: Boolean = false) {
                 if (isVertical) {
-                    currentCharOffset = offset
+                    if (!follow || force) currentCharOffset = offset
                 } else if (!isScrollMode) {
-                    if (pagesList.isNotEmpty() && (!follow || pageAnchors.pageAt(offset) != focusedLeaf)) {
-                        currentCharOffset = offset
-                    }
+                    if (pagesList.isEmpty()) return
+                    if (!follow || force) currentCharOffset = offset
                 } else {
-                    continuous?.current?.let { scrollState.reveal(it, offset, follow) }
+                    continuous?.current?.let { scrollState.reveal(it, offset, follow, smooth = follow && !reduceMotion, force = force,
+                        msSinceUserScroll = android.os.SystemClock.elapsedRealtime() - listeningScrollInput.lastUserScrollElapsed,
+                        userScrolledAway = follow && userScrolledAway) }
                 }
             }
 
@@ -1529,49 +1662,101 @@ fun ReaderScreen(
                     }
                 },
             )
-            LaunchedEffect(activeListeningHighlight?.start, isScrollMode, isVertical, slotReady, continuous?.current) {
-                val offset = activeListeningHighlight?.start ?: return@LaunchedEffect
-                if (slotReady) revealTextOffset(offset, follow = true)
+            val liveHighlight by rememberUpdatedState(listeningHighlight?.start)
+            val liveActiveOffset by rememberUpdatedState(activeHighlight?.start)
+            val revealListening by rememberUpdatedState<suspend (Int, Boolean) -> Unit>(
+                { offset, force -> revealTextOffset(offset, follow = true, force = force) }
+            )
+            var scrollFollowGraceElapsed by remember { mutableStateOf(false) }
+            LaunchedEffect(isScrollMode, userScrolledAway, listeningScrollInput) {
+                if (!isScrollMode || !userScrolledAway) return@LaunchedEffect
+                snapshotFlow { listeningScrollInput.lastUserScrollElapsed }.collectLatest { lastScroll ->
+                    val remaining = 4_000 - (android.os.SystemClock.elapsedRealtime() - lastScroll)
+                    scrollFollowGraceElapsed = remaining <= 0
+                    if (remaining > 0) kotlinx.coroutines.delay(remaining)
+                    scrollFollowGraceElapsed = true
+                }
             }
-            var initialCheckpointRestored by remember(readingIdentity) { mutableStateOf(false) }
-            LaunchedEffect(
-                readingIdentity,
-                positionReady,
-                positionRestored,
-                slotReady,
-                currentChapterIndex,
-                listeningChapterKey,
-                continuous?.current,
-            ) {
-                if (initialCheckpointRestored || !positionReady || !positionRestored || !slotReady) return@LaunchedEffect
-                val cp = savedCheckpoint
-                if (cp == null) {
-                    initialCheckpointRestored = true
-                    return@LaunchedEffect
-                }
-                val lastRead = book?.lastReadTime ?: 0L
-                val isRecent = cp.updatedAt > 0L && (lastRead == 0L || cp.updatedAt >= lastRead - 10_000L)
-                if (!isRecent) {
-                    initialCheckpointRestored = true
-                    return@LaunchedEffect
-                }
-                if (cp.chapterKey != listeningChapterKey) {
-                    val idx = onlineChapterKeys?.indexOf(cp.chapterKey) ?: cp.chapterKey.toIntOrNull()
-                    if (idx != null && idx in chapters.indices && idx != currentChapterIndex) {
-                        currentChapterIndex = idx
-                        currentCharOffset = 0
-                        pendingScrollOffset = if (isScrollMode) 0 else null
-                        return@LaunchedEffect
+            LaunchedEffect(isTtsPlaying, slotReady, userScrolledAway, returnToListening, isScrollMode, listeningPointerDown,
+                isVertical, continuous?.current, listeningChapterKey) {
+                if (!slotReady || listeningPointerDown || !isTtsPlaying && !returnToListening) return@LaunchedEffect
+                snapshotFlow {
+                    val canFollowNudge = isScrollMode && userScrolledAway && scrollFollowGraceElapsed && !scrollState.isScrollInProgress
+                    liveHighlight to canFollowNudge
+                }.collect { (offset, _) ->
+                    if (offset != null) {
+                        val force = returnToListening
+                        if (force && isScrollMode) snapshotFlow { scrollState.isScrollInProgress }.first { !it }
+                        if (!userScrolledAway || force || isScrollMode) revealListening(offset, force)
+                        if (force) returnToListening = false
                     }
-                    initialCheckpointRestored = true
-                    return@LaunchedEffect
                 }
-                initialCheckpointRestored = true
-                if (!isTtsPlaying && isScrollMode) {
-                    listeningChapter.paragraphs.getOrNull(cp.paragraphIndex)?.let { p ->
-                        val span = com.example.data.spokenParagraphSpan(p, cp.charStart, cp.charEnd)
-                        revealTextOffset(span.start, follow = false)
+            }
+            LaunchedEffect(userScrolledAway, isScrollMode, continuous?.current) {
+                if (!userScrolledAway || !isScrollMode) return@LaunchedEffect
+                snapshotFlow {
+                    val chapter = continuous?.current
+                    val y = liveActiveOffset?.let { offset ->
+                        chapter?.takeIf { it.mounted[it.blockAt(offset)] != null }?.pixelAt(offset)
                     }
+                    val viewport = scrollState.viewportSize
+                    y != null && !scrollState.isScrollInProgress && viewport > 0 &&
+                        y - scrollState.value in (viewport * .18f).toInt()..(viewport * .60f).toInt()
+                }.first { it }
+                userScrolledAway = false
+            }
+            var narrationGrace by remember { mutableStateOf(true) }
+            LaunchedEffect(lastListeningManualTurn) {
+                val left = 6_000 - (android.os.SystemClock.elapsedRealtime() - lastListeningManualTurn)
+                narrationGrace = left <= 0
+                if (left > 0) kotlinx.coroutines.delay(left)
+                narrationGrace = true
+            }
+            val activePage = activeHighlight?.let { pageAnchors.pageAt(it.start) }
+            var verticalNarrationVisible by remember(listeningChapterKey, ownsListening) { mutableStateOf<Boolean?>(null) }
+            LaunchedEffect(leaves.first, listeningChapterKey, slotReady) {
+                if (slotReady && !isVertical && !isScrollMode && activePage != null && activePage in leaves.first..leaves.last) {
+                    userScrolledAway = false
+                }
+            }
+            val narrationTurn = slotReady && isTtsPlaying && !isScrollMode && !isVertical && !listeningPointerDown &&
+                textSelection == null && narrationGrace && !userScrolledAway && leaves.next in pagesList.indices &&
+                listeningHighlight?.let { pageAnchors.pageAt(it.start) == leaves.next } == true
+            val narrationGesture = Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    listeningPointerDown = true
+                    try {
+                        do {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                        } while (event.changes.any { it.pressed })
+                    } finally { listeningPointerDown = false }
+                }
+            }
+            val continuousChapter = continuous?.current
+            val outsideScrollViewport by remember(isScrollMode, continuousChapter, scrollState) {
+                derivedStateOf {
+                    val y = liveActiveOffset?.let { continuousChapter?.pixelAt(it) }
+                    val viewport = scrollState.viewportSize
+                    isScrollMode && y != null && viewport > 0 && y - scrollState.value !in 0 until viewport
+                }
+            }
+            val needsListeningReturn = ownsListening && (userScrolledAway || outsideScrollViewport ||
+                listening.chapter?.chapterKey != listeningChapterKey ||
+                (isVertical && activeHighlight != null && verticalNarrationVisible == false) ||
+                (!isVertical && !isScrollMode && activePage?.let { it !in leaves.first..leaves.last } == true))
+            fun jumpToListening() {
+                val key = listening.chapter?.chapterKey ?: return
+                val index = onlineChapterKeys?.indexOf(key) ?: key.toIntOrNull() ?: return
+                if (index !in chapters.indices) return
+                followListening = true
+                ttsManager.followText = true
+                userScrolledAway = false
+                returnToListening = true
+                if (index != currentChapterIndex) {
+                    currentChapterIndex = index
+                    currentCharOffset = 0
+                    pendingScrollOffset = if (isScrollMode) 0 else null
                 }
             }
             LaunchedEffect(pendingBookmark, currentChapterIndex, positionReady, positionRestored, continuous?.current) {
@@ -1690,6 +1875,7 @@ fun ReaderScreen(
 
 
             val handleNextPage = {
+                movedByUser()
 
                 if (isScrollMode) {
 
@@ -1734,6 +1920,7 @@ fun ReaderScreen(
 
 
             val handlePrevPage = {
+                movedByUser()
 
                 if (isScrollMode) {
 
@@ -1770,33 +1957,72 @@ fun ReaderScreen(
 
             val touchBinding = ReaderTouchBinding(touchZones, onViewport = { touchViewport = it }) { action ->
                 when (action) {
-                    TouchAction.PREVIOUS -> if (isScrollMode && scrollState.value > 0) scope.launch { scrollState.animateScrollTo((scrollState.value - (touchViewport?.height ?: (700 * context.resources.displayMetrics.density)) * .9f).toInt().coerceAtLeast(0)) } else handlePrevPage()
-                    TouchAction.NEXT -> if (isScrollMode && scrollState.value < scrollState.maxValue) scope.launch { scrollState.animateScrollTo((scrollState.value + (touchViewport?.height ?: (700 * context.resources.displayMetrics.density)) * .9f).toInt().coerceAtMost(scrollState.maxValue)) } else handleNextPage()
+                    TouchAction.PREVIOUS -> {
+                        movedByUser()
+                        if (isScrollMode && scrollState.value > 0) scope.launch { scrollState.animateScrollTo((scrollState.value - (touchViewport?.height ?: (700 * context.resources.displayMetrics.density)) * .9f).toInt().coerceAtLeast(0)) } else handlePrevPage()
+                    }
+                    TouchAction.NEXT -> {
+                        movedByUser()
+                        if (isScrollMode && scrollState.value < scrollState.maxValue) scope.launch { scrollState.animateScrollTo((scrollState.value + (touchViewport?.height ?: (700 * context.resources.displayMetrics.density)) * .9f).toInt().coerceAtMost(scrollState.maxValue)) } else handleNextPage()
+                    }
                     TouchAction.CONTROLS -> showBars = !showBars
                     TouchAction.SETTINGS -> showSettingsSheet = true
                     TouchAction.CONTENTS -> showTocSheet = true
-                    TouchAction.LISTEN -> {
-                        openListening()
-                        if (!isTtsPlaying && contentReady) startListening()
-                    }
+                    TouchAction.LISTEN -> quickListen()
                     TouchAction.EXIT -> onBack()
                     TouchAction.NONE -> Unit
                 }
             }
 
+            // 电子书音量键翻页：音量减=下一页，音量加=上一页；
+            // 仅在阅读页前台且无弹窗/全屏图、未在听书播放时拦截（听书时交回系统调音量）。
+            val latestVolumeKeyTurn by rememberUpdatedState<(Boolean) -> Unit> { next ->
+                if (showBars) showBars = false
+                movedByUser()
+                if (isScrollMode) {
+                    touchBinding.onAction(if (next) TouchAction.NEXT else TouchAction.PREVIOUS)
+                } else {
+                    volumeTurnRequest = ((volumeTurnRequest?.first ?: 0) + 1) to next
+                }
+            }
+            val volumeKeyEligible = novelVolumeKeyTurn && readerResumed && !secondaryOpen &&
+                fullscreenNovelImage == null && readerLoadError == null && !ttsAudioActive
+            DisposableEffect(volumeKeyEligible) {
+                if (!volumeKeyEligible) return@DisposableEffect onDispose {}
+                val registration: (Boolean, Boolean) -> Boolean = { isVolumeUp, isDownAction ->
+                    if (!isDownAction) {
+                        true
+                    } else {
+                        latestVolumeKeyTurn(!isVolumeUp)
+                        true
+                    }
+                }
+                com.example.ui.reader.NovelVolumeKeyBridge.handler = registration
+                onDispose {
+                    if (com.example.ui.reader.NovelVolumeKeyBridge.handler === registration) {
+                        com.example.ui.reader.NovelVolumeKeyBridge.handler = null
+                    }
+                }
+            }
+
             if (showTtsBar) {
+                val playbackChapterIndex = listening.chapter?.chapterKey?.takeIf { ownsListening }?.let { key ->
+                    onlineChapterKeys?.indexOf(key) ?: key.toIntOrNull()
+                }?.takeIf { it in chapters.indices } ?: currentChapterIndex
                 ReaderListeningPanel(
                     manager = ttsManager,
                     bookKey = listeningBookKey,
                     chapter = listeningChapter,
-                    coverUri = book?.effectiveCoverUri?.takeIf {
-                        !it.startsWith("http", ignoreCase = true) && (book.isCoverValid || it.startsWith("content://"))
-                    },
+                    coverUri = listeningCover,
                     prefs = prefs,
                     follow = followListening,
                     onFollow = { followListening = it; ttsManager.followText = it },
                     onPlay = { startListening(it) },
                     onPlayFromReading = { startListening(useReadingPosition = true) },
+                    canPreviousChapter = playbackChapterIndex > 0 && pendingListeningChapter == null,
+                    canNextChapter = playbackChapterIndex < chapters.lastIndex && pendingListeningChapter == null,
+                    onPreviousChapter = { openChapterFromListening(playbackChapterIndex - 1) },
+                    onNextChapter = { openChapterFromListening(playbackChapterIndex + 1) },
                     onDismiss = { showTtsBar = false }
                 )
             }
@@ -1825,6 +2051,24 @@ fun ReaderScreen(
                     ReaderSelectionSheet(selected, bookTitle, source.title,
                         onDismiss = { textSelection = null },
                         onDictionary = { word -> openLookup(owner, word, word) },
+                        onListen = { offset ->
+                            if (owner == currentChapterIndex) startListening(useReadingPosition = true, atOffset = offset)
+                            else {
+                                val target = ListeningChapter(listeningBookKey, sourceKey ?: owner.toString(),
+                                    bookTitle, source.title, spokenParagraphs(layout.formatted), listeningOrigin, book?.effectiveCoverUri, book?.author)
+                                val index = target.paragraphs.paragraphAt(offset)
+                                val paragraph = target.paragraphs.getOrNull(index)
+                                if (paragraph != null) {
+                                    isAutoScrolling = false
+                                    userScrolledAway = false
+                                    currentChapterIndex = owner
+                                    currentCharOffset = 0
+                                    pendingScrollOffset = if (isScrollMode) 0 else null
+                                    ttsManager.play(target, index, prefs.ttsSpeed, prefs.ttsPitch,
+                                        listeningContinuation?.invoke(firstLineIndent), fromCharOffset = paragraph.speechOffset(offset))
+                                }
+                            }
+                        },
                         onMark = if (addMark == null || bookId == null) null else { start, end, _, note, underline ->
                             val rawStart = layout.coordinates.raw(start).coerceIn(0, raw.length)
                             val rawEnd = layout.coordinates.raw(end, endExclusive = true).coerceIn(rawStart, raw.length)
@@ -2039,6 +2283,7 @@ fun ReaderScreen(
                                                 restored = pendingScrollOffset, margin = marginHorizontal, textLane = spread,
                                                 body = bodyTextStyle, ink = textColor, marks = railMarks, paper = readerPaper,
                                                 spoken = listeningHighlight, spokenColor = listeningHighlightColor,
+                                                spokenSentence = listeningSentence, spokenPlaying = isTtsPlaying,
                                                 searchBlock = searchHighlightChunk, query = searchHighlightQuery,
                                                 searchStyle = searchHighlightStyle, onChapter = { index ->
                                                     if (index in loadedChapterIndices && currentChapterIndex == shown) {
@@ -2061,12 +2306,28 @@ fun ReaderScreen(
                                                     }
                                                 },
                                                 onImage = { fullscreenNovelImage = it }, onSelect = openSelection,
+                                                comments = scrollingComments.mapValues { (index, load) ->
+                                                    ReaderCommentOverlay(index, load.comments, prefs.showParagraphCommentBadges,
+                                                        commentHits, openParagraphComments)
+                                                },
+                                                badgeKey = scrollBadgeKey,
+                                                commentFooter = if (commentBook != null && prefs.showChapterCommentFooter) { index ->
+                                                    ChapterCommentFooter(scrollingComments[index], textColor) {
+                        openComments(index)
+                                                    }
+                                                } else null,
                                                 modifier = Modifier.fillMaxSize()
-                                                    .onGloballyPositioned { touchBinding.onViewport(androidx.compose.ui.geometry.Rect(it.positionInWindow(), androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
+                                                    .nestedScroll(listeningScrollInput)
+                                                    .then(narrationGesture)
+                                                    .onGloballyPositioned {
+                                                        scrollTouchOrigin = it.positionInWindow()
+                                                        touchBinding.onViewport(androidx.compose.ui.geometry.Rect(scrollTouchOrigin, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())))
+                                                    }
                                                     .touchZoneGestures(touchZones, { it * .15f }, touchBinding.onAction,
                                                         vertical = true, menuVisible = showBars,
                                                         defaultTap = { _, _ -> TouchAction.CONTROLS }, prioritizeChildTap = true,
-                                                        nativePageDrag = true, swipesWithChrome = true)
+                                                        nativePageDrag = true, swipesWithChrome = true,
+                                                        badgeTap = { hitComment(it + scrollTouchOrigin) })
                                                     // Only unloaded edges pull; the lazy list owns all interior swipes.
                                                     .readerBoundaryPull(
                                                         pull = chapterPull, scroll = scrollState, chapter = shown,
@@ -2081,7 +2342,9 @@ fun ReaderScreen(
 
                                                     .pointerInput(touchZones == null) {
 
-                                                        if (touchZones == null) detectTapGestures(onTap = { showBars = !showBars })
+                                                        if (touchZones == null) detectTapGestures(onTap = {
+                                                            if (!hitComment(it + scrollTouchOrigin)) showBars = !showBars
+                                                        })
 
                                                     }
 
@@ -2090,7 +2353,7 @@ fun ReaderScreen(
                                         } else {
 
                                             RenderSinglePage(
-                                            interactive = false,
+                                                interactive = true,
 
                                                 pageIndex = activeSubPageIndex,
                                                 pages = pagesList, spread = spread, facingText = if (paired) pagesList.getOrNull(activeSubPageIndex + 1) else null,
@@ -2103,6 +2366,7 @@ fun ReaderScreen(
                                                 // next/prev 层与快速翻页预览层同屏叠放（PageCurl
                                                 // 三页同位），全注册会让点击命中前/后一层的图
                                                 registerImageHit = true,
+                                                comments = pageComments,
 
                                                 paper = readerPaper,
 
@@ -2124,7 +2388,7 @@ fun ReaderScreen(
                                                 marks = chapterMarks,
                                                 onSelect = openSelection,
                                                 spokenColor = listeningHighlightColor,
-
+                                                spokenSentence = listeningSentence, spokenPlaying = isTtsPlaying,
                                             )
 
                                         }
@@ -2166,6 +2430,11 @@ fun ReaderScreen(
                                                     bookSpans = bookSpans,
                                                     marks = chapterMarks,
                                                     pageOffset = pageAnchors.startOf(leaves.next),
+                                                    spokenParagraph = listeningHighlight,
+                                                    spokenSentence = listeningSentence,
+                                                    spokenColor = listeningHighlightColor,
+                                                    spokenPlaying = isTtsPlaying,
+                                                    comments = pageComments,
 
                                                 )
 
@@ -2182,6 +2451,7 @@ fun ReaderScreen(
                                                     maxImageHeightPx = textHeightPx.toFloat(), onImageClick = {},
                                                     pageOffset = pageAnchors.startOf(activeSubPageIndex),
                                                     bookSpans = bookSpans, marks = chapterMarks,
+                                                    comments = pageComments,
                                                 )
                                             } else if (nextChapter != null) {
 
@@ -2284,6 +2554,11 @@ fun ReaderScreen(
                                                     bookSpans = bookSpans,
                                                     marks = chapterMarks,
                                                     pageOffset = pageAnchors.startOf(leaves.previous),
+                                                    spokenParagraph = listeningHighlight,
+                                                    spokenSentence = listeningSentence,
+                                                    spokenColor = listeningHighlightColor,
+                                                    spokenPlaying = isTtsPlaying,
+                                                    comments = pageComments,
 
                                                 )
 
@@ -2395,7 +2670,15 @@ fun ReaderScreen(
                                             mode = writingMode.orEmpty(), fontSize = fontSize, lineHeight = effectiveLineHeight,
                                             foreground = textColor, offset = currentCharOffset,
                                             background = bgColor,
-                                            highlight = listeningHighlight?.start, onOffset = { currentCharOffset = it },
+                                            highlight = listeningHighlight, highlightColor = listeningHighlightColor,
+                                            sentence = listeningSentence, speaking = isTtsPlaying,
+                                            followNarration = narrationGrace && !userScrolledAway && isTtsPlaying,
+                                            activeNarration = activeHighlight,
+                                            onNarrationVisible = { visible ->
+                                                if (visible && verticalNarrationVisible == false) userScrolledAway = false
+                                                verticalNarrationVisible = visible
+                                            },
+                                            onOffset = { currentCharOffset = it }, onUserNavigation = ::movedByUser,
                                             onToggleChrome = { showBars = !showBars }, onSelect = openSelection,
                                             onImage = { fullscreenNovelImage = it },
                                             touchBinding = touchBinding, menuVisible = showBars,
@@ -2416,6 +2699,7 @@ fun ReaderScreen(
                                                 marginHorizontal, marginVertical, type.paragraph, type.tracking, type.weight,
                                                 fontFamilyIndex, customFontPath, type.justify, localeTag,
                                             ),
+                                            volumeTurnRequest = volumeTurnRequest,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         ReaderBookmarkRibbon(ribbon, ribbonMarked, ribbonBlocked, bgColor, marginHorizontal)
@@ -2434,6 +2718,10 @@ fun ReaderScreen(
                                             prevContent = prevSlot,
 
                                             onNextPage = handleNextPage,
+                                            modifier = narrationGesture,
+                                            narrationTurn = narrationTurn,
+                                            onNarrationTurn = { updateSubPage(leaves.next); userScrolledAway = false },
+                                            volumeTurnRequest = volumeTurnRequest,
 
                                             onPrevPage = handlePrevPage,
 
@@ -2467,7 +2755,8 @@ fun ReaderScreen(
                                                     NovelInlineImages.ImageHitRegistry.purgeStale()
                                                     false
                                                 }
-                                            }
+                                            },
+                                            onBadgeTapAt = { hitComment(it) },
 
                                         )
 
@@ -2489,6 +2778,10 @@ fun ReaderScreen(
                                             prevContent = prevSlot,
 
                                             onNextPage = handleNextPage,
+                                            modifier = narrationGesture,
+                                            narrationTurn = narrationTurn,
+                                            onNarrationTurn = { updateSubPage(leaves.next); userScrolledAway = false },
+                                            volumeTurnRequest = volumeTurnRequest,
 
                                             onPrevPage = handlePrevPage,
 
@@ -2520,6 +2813,7 @@ fun ReaderScreen(
                                                     false
                                                 }
                                             },
+                                            onBadgeTapAt = { hitComment(it) },
 
                                             // 卷页背面的纸：跟随阅读主题，纸面/厚度高光/描边一并自适应。
                                             paperColor = bgColor,
@@ -2628,6 +2922,17 @@ fun ReaderScreen(
                                     chapterLength = chapterWordCount,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = runningMargin)
                                         .wenkuReaderLocation(chrome),
+                                    chapterComments = if (horizontalPages && pagesList.isNotEmpty() &&
+                                        leaves.last >= pagesList.lastIndex && !waiting && readerLoadError == null &&
+                                        !secondaryOpen && !isAutoScrolling && !showBars &&
+                                        commentBook != null && prefs.showChapterCommentFooter &&
+                                        availableWidthPx >= with(density) { 280.dp.roundToPx() }) {
+                                        {
+                                            ChapterCommentFooter(currentComments, textColor, compact = true) {
+                            openComments(currentChapterIndex)
+                                            }
+                                        }
+                                    } else null,
                                     localProgress = {
                                         when {
                                             isScrollMode -> when (val limit = scrollState.maxValue) {
@@ -2704,9 +3009,7 @@ fun ReaderScreen(
                 scrolling = isAutoScrolling,
                 canAdvance = if (isScrollMode) canScroll || currentChapterIndex < chapters.lastIndex
                     else leaves.next < pagesList.size || (complete && currentChapterIndex < chapters.lastIndex),
-                onListen = {
-                    if (isTtsPlaying) ttsManager.pause() else startListening()
-                },
+                onListen = quickListen,
                 onListeningSettings = openListening,
                 onPrevious = { touchBinding.onAction(TouchAction.PREVIOUS) },
                 onNext = { touchBinding.onAction(TouchAction.NEXT) },
@@ -2772,7 +3075,7 @@ fun ReaderScreen(
 
             Surface(
 
-                onClick = { scope.launch { scrollState.animateScrollTo(0) } },
+                    onClick = { movedByUser(); scope.launch { scrollState.animateScrollTo(0) } },
 
                 shape = CircleShape,
 
@@ -2936,6 +3239,23 @@ fun ReaderScreen(
 
                                             val currentBookmarked = visibleBookmark != null
 
+                                            if (commentBook != null) {
+                                                val bundle = currentComments?.comments?.bundle
+                                                val count = bundle?.chapterCommentCount ?: 0
+                                                val highlights = bundle?.summary?.highlights?.size ?: 0
+                                                Box {
+                                                    AppIconButton(Icons.Filled.ChatBubbleOutline,
+                                                        tr("评论，章评 %d 条，热门划线 %d 条").format(count, highlights),
+                        onClick = { openComments(currentChapterIndex) },
+                                                        tint = barContentColor)
+                                                    if (count > 0 || highlights > 0 || !bundle?.paragraphs.isNullOrEmpty()) {
+                                                        Box(Modifier.align(Alignment.TopEnd)
+                                                            .padding(top = 10.dp, end = 10.dp).size(5.dp)
+                                                            .background(barGold, androidx.compose.foundation.shape.CircleShape))
+                                                    }
+                                                }
+                                            }
+
                                             AppIconButton(
                                                 icon = if (currentBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                                                 contentDescription = com.example.i18n.AppLocale.t("书签"),
@@ -3061,7 +3381,9 @@ fun ReaderScreen(
                         icon = if (isTtsPlaying) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Headphones,
                         contentDescription = if (isTtsPlaying) readerStringResource(R.string.reader_speaking) else readerStringResource(R.string.reader_listening),
                         tint = if (isTtsPlaying) barGold else barContentColor,
-                        active = isTtsPlaying, onClick = openListening
+                        enabled = ownsListening || (contentReady && listeningChapter.paragraphs.isNotEmpty()),
+                        active = ownsListening, onClick = quickListen,
+                        onLongClickLabel = tr("播放设置"), onLongClick = openListening,
                     )
                     AppIconButton(
                         icon = if (readingAtNight) Icons.Filled.LightMode else Icons.Filled.DarkMode,
@@ -3078,6 +3400,7 @@ fun ReaderScreen(
                     Modifier.align(Alignment.BottomCenter)
                         .widthIn(max = readerDockWidth()).fillMaxWidth()
                         .navigationBarsPadding()
+                        .onSizeChanged { listeningHudSize = it }
                         .padding(horizontal = DesignTokens.SpaceLg, vertical = DesignTokens.SpaceSm),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -3108,6 +3431,7 @@ fun ReaderScreen(
                                 enabled = currentChapterIndex > 0,
                                 onClick = {
                                     if (currentChapterIndex > 0) {
+                                        movedByUser()
                                         currentChapterIndex--
                                         currentCharOffset = 0
                                         pendingScrollOffset = null
@@ -3128,6 +3452,7 @@ fun ReaderScreen(
                                     val target = dragPos
                                     dragPos = null
                                     if (target != null) {
+                                        movedByUser()
                                         if (isScrollMode) {
                                             scope.launch { scrollState.scrollTo((target * scrollState.maxValue).toInt()) }
                                         } else if (isVertical) {
@@ -3154,6 +3479,7 @@ fun ReaderScreen(
                                 enabled = currentChapterIndex < chapters.lastIndex,
                                 onClick = {
                                     if (currentChapterIndex < chapters.lastIndex) {
+                                        movedByUser()
                                         currentChapterIndex++
                                         currentCharOffset = 0
                                         pendingScrollOffset = null
@@ -3186,6 +3512,28 @@ fun ReaderScreen(
                     }
                 }
             }
+            if (!secondaryOpen && fullscreenNovelImage == null && readerLoadError == null) {
+                val listenedKey = listening.chapter?.chapterKey
+                val returnUpward by remember(activeHighlight, isScrollMode, continuousChapter, scrollState,
+                    boundCursor, listenedKey, onlineChapterKeys, currentChapterIndex) {
+                    derivedStateOf(structuralEqualityPolicy()) {
+                        activeHighlight?.let { it.start < readingOffset() }
+                            ?: ((onlineChapterKeys?.indexOf(listenedKey) ?: listenedKey?.toIntOrNull()
+                                ?: currentChapterIndex) < currentChapterIndex)
+                    }
+                }
+                ReaderListeningMiniBar(
+                    bookKey = listeningBookKey, title = bookTitle, cover = listeningCover,
+                    playing = isTtsPlaying, playback = ttsManager.state, paper = bgColor, ink = textColor,
+                    hudHeight = with(density) { listeningHudSize.height.toDp() },
+                    chrome = listeningChrome, hudProgress = { chrome.value }, manager = ttsManager,
+                    returnUpward = returnUpward,
+                    onToggle = { ttsManager.toggleFromMiniPlayer(listeningBookKey) },
+                    onSettings = openListening,
+                    onStop = ttsManager::stop,
+                    onReturn = if (needsListeningReturn) ({ jumpToListening() }) else null,
+                )
+            }
         } // reader chrome
 
         // The cylinder is a sibling of the entire reader, not a descendant of the
@@ -3213,13 +3561,39 @@ fun ReaderScreen(
                             )
                         },
                         onDismiss = { scrubberVisible = false },
-                        onPageSelected = { turn -> updateSubPage(turn * leaves.stride) },
+                        onPageSelected = { turn -> movedByUser(); updateSubPage(turn * leaves.stride) },
                     )
                 }
             } else LaunchedEffect(Unit) { scrubberVisible = false }
         }
         } // viewport
     } // reading surface
+
+    if (commentSheet != null && sheetComments != null && commentBook != null && commentRepository != null) {
+        val chapter = commentSheet.chapter
+        val target = commentSheet.target
+        if (target is CommentSheetTarget.MatchSource) {
+            CommentSourceMatchSheet(commentRepository, commentBook, sheetComments, onChanged = { showComments ->
+                commentState.bindingChanged()
+                if (showComments) commentState.open(chapter, CommentSheetTarget.Chapter())
+            }, onClose = commentState::close, initialProviderId = target.initialProviderId)
+        } else {
+            ReaderCommentsSheet(commentRepository, commentBook, target, sheetComments,
+                onRefresh = { commentState.reload(chapter, force = true) },
+                onBindingChanged = commentState::bindingChanged,
+                onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
+                onLoginProvider = { commentLoginProvider = it })
+        }
+    }
+    if (commentRepository != null) commentLoginProvider?.let { providerId ->
+        CommentWebLoginDialog(providerId, commentRepository, onOutcome = { ok, _ ->
+            commentLoginProvider = null
+            if (ok) {
+                commentState.bindingChanged()
+                commentSheet?.let { commentState.reload(it.chapter, force = true) }
+            }
+        }, onDismiss = { commentLoginProvider = null })
+    }
 
     if (showTocSheet) {
 
@@ -3945,6 +4319,42 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
                         }
                         Spacer(modifier = Modifier.weight(1f))
                     }
+                }
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
+                val toggleNovelVolumeKey: (Boolean) -> Unit = { enabled ->
+                    novelVolumeKeyTurn = enabled
+                    prefs.novelVolumeKeyTurn = enabled
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("reader-volume-key-turn-row")
+                        .toggleable(
+                            value = novelVolumeKeyTurn,
+                            role = androidx.compose.ui.semantics.Role.Switch,
+                            onValueChange = toggleNovelVolumeKey,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            tr("音量键翻页"),
+                            color = textColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            tr("音量减下一页，音量加返回上一页；听书播放时自动恢复调节音量"),
+                            fontSize = DesignTokens.TypeCaptionSmall,
+                            color = textColor.copy(alpha = 0.62f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    com.example.ui.components.AppSwitch(
+                        checked = novelVolumeKeyTurn,
+                        onCheckedChange = toggleNovelVolumeKey,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceSm))

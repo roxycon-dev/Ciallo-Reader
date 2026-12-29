@@ -143,6 +143,8 @@ fun SettingsTabScreen(
     onPrivacySetupHandled: () -> Unit = {},
     sourceCatalogAutoSync: Boolean = true,
     onSourceCatalogAutoSyncChange: ((Boolean) -> Unit)? = null,
+    commentRepository: com.example.comments.NovelCommentRepository? = null,
+    onOpenCommentSettings: (() -> Unit)? = null,
 ) {
     val posture = rememberWindowPosture()
     var group by rememberSaveable { mutableStateOf(SettingsWorkspaceGroup.Appearance) }
@@ -174,6 +176,12 @@ fun SettingsTabScreen(
     var blueLightFilter by remember(blueLightFilterVal) { mutableStateOf(blueLightFilterVal) }
     var blueLightAlpha by remember(blueLightAlphaVal) { mutableStateOf(blueLightAlphaVal) }
     var pageTurnMode by remember { mutableStateOf(prefs.pageTurnMode) }
+    var novelVolumeKeyTurn by remember(prefs) { mutableStateOf(prefs.novelVolumeKeyTurn) }
+    DisposableEffect(prefs) {
+        val unregister = prefs.observeNovelVolumeKeyTurn { novelVolumeKeyTurn = prefs.novelVolumeKeyTurn }
+        novelVolumeKeyTurn = prefs.novelVolumeKeyTurn
+        onDispose { unregister() }
+    }
 
     var splashPosterUri by remember { mutableStateOf(prefs.customSplashPosterUri) }
     var splashPureMode by remember { mutableStateOf(prefs.splashPureMode) }
@@ -719,7 +727,43 @@ fun SettingsTabScreen(
                                          }
                                      }
                                  } else PageTurnType.entries.forEach { renderChoice(it) }
+                                 HorizontalDivider(
+                                     modifier = Modifier.padding(vertical = 4.dp),
+                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                 )
+                                 Row(
+                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                         .testTag("settings_novel_volume_key_row"),
+                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                     verticalAlignment = Alignment.CenterVertically,
+                                 ) {
+                                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                         Text(str.t("音量键翻页"), fontWeight = FontWeight.SemiBold)
+                                         Text(
+                                             str.t("音量减下一页，音量加返回上一页；听书播放时自动恢复调节音量"),
+                                             style = MaterialTheme.typography.bodySmall,
+                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                         )
+                                     }
+                                     AppSwitch(
+                                         checked = novelVolumeKeyTurn,
+                                         onCheckedChange = { enabled ->
+                                             novelVolumeKeyTurn = enabled
+                                             prefs.novelVolumeKeyTurn = enabled
+                                         },
+                                     )
+                                 }
                             }
+                        }
+                    }
+                }
+
+                if (commentRepository != null) {
+                    item(key = "novel-comment-settings", span = { GridItemSpan(maxLineSpan) }) {
+                        if (onOpenCommentSettings == null) {
+                            NovelCommentSettingsSection(prefs, commentRepository)
+                        } else {
+                            NovelCommentSettingsEntry(prefs, commentRepository, onClick = onOpenCommentSettings)
                         }
                     }
                 }

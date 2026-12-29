@@ -146,6 +146,7 @@ internal fun ReaderPeekFooter(
     label: String, ink: Color, enabled: Boolean, chrome: State<Float>,
     chapterIndex: Int, chapterCount: Int, chapterLength: Int, localProgress: () -> Float,
     modifier: Modifier = Modifier, page: NovelPaper? = null,
+    chapterComments: (@Composable () -> Unit)? = null,
 ) {
     val uncovered by remember(chrome) { derivedStateOf { chrome.value <= .01f } }
     val active = enabled && uncovered
@@ -165,7 +166,7 @@ internal fun ReaderPeekFooter(
     }
     Box(if (active) Modifier.peekTap({ side, holding -> show(side, holding) }, { hide() }) else Modifier) {
         ReaderFolio(label = label, ink = ink, modifier = modifier,
-            progress = { bookReadFraction(chapterIndex, chapterCount, current()) })
+            progress = { bookReadFraction(chapterIndex, chapterCount, current()) }, chapterComments = chapterComments)
         if (active) {
             val reduced = LocalReduceMotion.current || !LocalRenderQuality.current.enhancedMotion
             val lift = animateFloatAsState(if (request == 0) 0f else 1f,

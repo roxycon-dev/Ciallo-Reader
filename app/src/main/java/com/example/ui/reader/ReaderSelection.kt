@@ -183,7 +183,8 @@ internal fun ReaderSelectionSheet(
     chapter: String,
     onDismiss: () -> Unit,
     onDictionary: (String) -> Unit,
-    onMark: ((Int, Int, String, String, Boolean) -> Unit)? = null
+    onMark: ((Int, Int, String, String, Boolean) -> Unit)? = null,
+    onListen: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -200,7 +201,7 @@ internal fun ReaderSelectionSheet(
     }
     var editor by remember(selection) { mutableStateOf<SelectionAction?>(null) }
     if (anchor != null && editor == null) {
-        InlineSelectionOverlay(anchor, allowMark = onMark != null, dismiss = onDismiss) { operation, range ->
+        InlineSelectionOverlay(anchor, allowMark = onMark != null, dismiss = onDismiss, allowListening = onListen != null) { operation, range ->
             val excerpt = selection.passage.substring(range.min, range.max)
             if (excerpt.isBlank()) return@InlineSelectionOverlay
             when (operation) {
@@ -210,6 +211,7 @@ internal fun ReaderSelectionSheet(
                 }
                 SelectionAction.NOTE, SelectionAction.CARD -> editor = operation
                 SelectionAction.LOOKUP -> { onDismiss(); onDictionary(excerpt) }
+                SelectionAction.LISTEN -> { onDismiss(); onListen?.invoke(selection.sourceOffset + range.min) }
                 SelectionAction.COPY -> {
                     val copied = try {
                         context.getSystemService(ClipboardManager::class.java)?.let {
@@ -332,6 +334,11 @@ internal fun ReaderSelectionSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     PullOutTextButton(onClick = { exit { onDictionary(excerpt) } }, enabled = excerpt.isNotBlank()) {
                         Text(tr("查词"))
+                    }
+                    if (onListen != null && editor == null) {
+                        PullOutTextButton(onClick = { exit { onListen(selection.sourceOffset + start) } }, enabled = excerpt.isNotBlank()) {
+                            Text(tr("从此处听书"))
+                        }
                     }
                     PullOutTextButton(onClick = {
                         val clipboard = context.getSystemService(ClipboardManager::class.java)

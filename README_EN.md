@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.0 release notes (327)](docs/release-2.0.0-2026-12-29.md) · Adds volume-key page turning for local and online ebooks across all turn, scroll, and vertical modes (automatically restoring system volume control while TTS is playing); adds multi-source novel & manga comments (paragraph badges, popular underlines, chapter/book reviews, quick source switching, and optional site login); upgrades TTS to clause-level sync with a bottom-left mini vinyl control bar; hardens external "Open with" & share file imports.
+
 [1.10.4 release notes (325)](docs/release-1.10.4-2026-12-26.md) · Streamlines the comic chapter transition & end-of-comic page: shifts visual focus slightly above center, removes heavy cards and extra buttons while keeping a compact Roxy companion, and routes taps/swipes directly through the reader's personal touch-zone and edge-back settings.
 
 [1.10.3 release notes (324)](docs/release-1.10.3-2026-12-26.md) · Fixes large AVIF display failures in local Venera JS sources (#23); fixes TTS progress loss after clearing the app from recents and adds sentence-level persistent highlight & checkpoint resume; adds a Roxy mascot chapter transition, skipped-chapter warning, and end-of-comic celebration page across all comic reader modes (with a settings toggle); fixes Pixiv bookmarks hiding R-18 works (default show all) and adds a Followed Artists list screen (`public` / `private`).

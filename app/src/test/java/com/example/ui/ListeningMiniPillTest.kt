@@ -2,8 +2,16 @@ package com.example.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -11,6 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.data.*
+import com.example.i18n.AppLanguage
+import com.example.i18n.AppLocale
+import com.example.ui.components.PlayPauseMorphButton
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.reader.*
 import com.example.ui.theme.MyApplicationTheme
@@ -20,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "zh-rCN-w320dp-h640dp-320dpi")
@@ -38,6 +50,145 @@ class ListeningMiniPillTest {
     private val visible = requireNotNull(fixtureTarget(
         paused.identity()!!, listOf(book), emptyList(), false, false, false,
     ))
+
+    @Config(qualifiers = "en-rUS-w360dp-h640dp-320dpi")
+    @Test fun listeningTransportFitsAt360DpWithShortCaptionsAndFullDescriptions() {
+        val previousLanguage = AppLocale.language
+        val manager = compose.runOnUiThread {
+            AppLocale.language = AppLanguage.EN
+            TtsManager(compose.activity)
+        }
+        try {
+            val captionLayouts = mutableMapOf<String, TextLayoutResult>()
+            compose.setContent {
+                MyApplicationTheme {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+                        ListeningTransportRow(manager, true, true, {}, {}, Modifier.testTag("transport"),
+                            onCaptionLayout = { captionLayouts[it.layoutInput.text.text] = it }) {
+                            PlayPauseMorphButton(false, {}, sizeDp = 64, motion = false, haptic = false)
+                        }
+                    }
+                }
+            }
+            val row = compose.onNodeWithTag("transport").getUnclippedBoundsInRoot()
+            assertEquals(316f, (row.right - row.left).value, 1f)
+            val descriptions = listOf("Previous chapter", "Previous sentence", "Play", "Next sentence", "Next chapter")
+            val buttons = descriptions.map { description ->
+                compose.onNodeWithContentDescription(description).assertHasClickAction().assertIsDisplayed()
+                    .getUnclippedBoundsInRoot().also { bounds ->
+                        assertTrue(bounds.left >= row.left && bounds.right <= row.right)
+                        assertTrue(bounds.right - bounds.left >= 48.dp)
+                    }
+            }
+            assertTrue(buttons.zipWithNext().all { (first, second) -> first.right <= second.left })
+
+            fun assertCaptions(captions: List<String>) {
+                compose.runOnIdle {
+                    assertEquals(captions.toSet(), captionLayouts.keys)
+                    for ((caption, layout) in captionLayouts) {
+                        assertEquals(caption, 1, layout.lineCount)
+                        assertFalse(caption, layout.hasVisualOverflow)
+                    }
+                }
+                for (caption in captions) {
+                    compose.onNodeWithText(caption, useUnmergedTree = true).assertDoesNotExist()
+                }
+            }
+            assertCaptions(listOf("Prev ch.", "Prev sent.", "Next sent.", "Next ch."))
+            compose.runOnIdle {
+                captionLayouts.clear()
+                AppLocale.language = AppLanguage.ZH
+            }
+            assertCaptions(listOf("上一章", "上一句", "下一句", "下一章"))
+        } finally {
+            compose.runOnUiThread {
+                AppLocale.language = previousLanguage
+                manager.release()
+            }
+        }
+    }
+
+    @Test fun readerMiniBarMovesAboveTheHudAndStopsInPlace() {
+        val state = MutableStateFlow(paused)
+        var hud by mutableStateOf(false)
+        var openCount = 0
+        var returnCount = 0
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalReduceMotion provides true) {
+                    val playback by state.collectAsState()
+                    Box(Modifier.fillMaxSize()) {
+                        if (playback.chapter != null) {
+                            ReaderListeningMiniBar(chapter.bookKey, book.title, null, playback.playing, state,
+                                MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.onBackground,
+                                hudHeight = if (hud) 110.dp else 0.dp,
+                                onToggle = { state.value = playback.copy(playing = !playback.playing) },
+                                onSettings = { openCount++ },
+                                onStop = { state.value = playback.stopped() },
+                                onReturn = { returnCount++ },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val pill = compose.onNodeWithTag("reader_listening_mini_bar")
+        val resting = pill.getUnclippedBoundsInRoot()
+        compose.runOnIdle { hud = true }
+        assertEquals(110f, (resting.bottom - pill.getUnclippedBoundsInRoot().bottom).value, .5f)
+        compose.onNodeWithContentDescription("继续听书").performClick()
+        compose.onNodeWithContentDescription("暂停").assertExists()
+        compose.onNodeWithContentDescription("播放设置").performClick()
+        compose.onNodeWithText("回到朗读").performClick()
+        compose.runOnIdle { assertEquals(1, openCount); assertEquals(1, returnCount) }
+        compose.onNodeWithContentDescription("停止听书").performClick()
+        pill.assertDoesNotExist()
+    }
+
+    @Test fun readerMiniBarCollapsesExpandsAndUndoesPanelStopAtTheSameAnchor() {
+        val manager = compose.runOnUiThread {
+            TtsManager(compose.activity).apply {
+                persistHistory = { false }
+                play(chapter, 1, 1f, 1f)
+                pause()
+            }
+        }
+        try {
+            compose.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalReduceMotion provides true) {
+                        Box(Modifier.fillMaxSize()) {
+                            ReaderListeningMiniBar(chapter.bookKey, book.title, null, false, manager.state,
+                                MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.onBackground,
+                                hudHeight = 0.dp, onToggle = { manager.toggleFromMiniPlayer(chapter.bookKey) },
+                                onSettings = {}, onStop = manager::stop, onReturn = {}, manager = manager)
+                        }
+                    }
+                }
+            }
+            val bar = compose.onNodeWithTag("reader_listening_mini_bar")
+            val expanded = bar.getUnclippedBoundsInRoot()
+            bar.performTouchInput { swipeLeft() }
+            compose.onNodeWithContentDescription("展开听书控件").assertExists()
+            val collapsed = bar.getUnclippedBoundsInRoot()
+            assertTrue(collapsed.right - collapsed.left < expanded.right - expanded.left)
+            compose.onNodeWithContentDescription("展开听书控件").performClick()
+            compose.onNodeWithContentDescription("继续听书").assertExists()
+
+            // The listening panel sends the same manager command directly.
+            compose.runOnIdle { manager.stop() }
+            val undo = compose.onNodeWithTag("listening_undo")
+            undo.assertExists()
+            val stopped = undo.getUnclippedBoundsInRoot()
+            assertEquals(expanded.left.value, stopped.left.value, 1f)
+            assertEquals(expanded.bottom.value - 2f, stopped.bottom.value, 1f)
+            undo.performClick()
+            bar.assertExists()
+            compose.runOnIdle { assertEquals(1, manager.state.value.paragraph) }
+        } finally {
+            compose.runOnUiThread { manager.release() }
+        }
+    }
 
     @Test fun identityIsOpaqueAndPrivacyChecksFailClosed() {
         val locked = listOf(CategoryEntity(id = 7, name = "A", isProtected = true))
@@ -96,7 +247,9 @@ class ListeningMiniPillTest {
     @Test fun shortDragsCancelAndBothDirectionsStopOnlyOnce() {
         assertFalse(dismissListeningPill(30f, 400, 1f))
         assertFalse(dismissListeningPill(80f, 640, 2f))
-        assertTrue(dismissListeningPill(-164f, 640, 2f))
+        assertFalse(dismissListeningPill(-164f, 640, 2f))
+        assertTrue(dismissListeningPill(-205f, 640, 2f))
+        assertTrue(dismissListeningPill(-40f, 640, 2f, -2300f))
         assertFalse(dismissListeningPill(Float.NaN, 640, 2f))
         assertEquals(2f / 3f, paused.paragraphProgress(), .0001f)
         val state = mutableStateOf(paused)

@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
 
 internal enum class SelectionAction(val label: String, val requiresMark: Boolean = false) {
     HIGHLIGHT("高亮", true), UNDERLINE("下划线", true), NOTE("批注", true),
-    LOOKUP("查词"), COPY("复制"), CARD("摘录卡"),
+    LOOKUP("查词"), LISTEN("从此处听书"), COPY("复制"), CARD("摘录卡"),
 }
 
 @Composable
@@ -62,6 +62,7 @@ internal fun InlineSelectionOverlay(
     anchor: InlineSelectionAnchor,
     allowMark: Boolean,
     dismiss: () -> Unit,
+    allowListening: Boolean = false,
     action: (SelectionAction, TextRange) -> Unit,
 ) {
     val haptics = rememberAppHaptics()
@@ -152,7 +153,7 @@ internal fun InlineSelectionOverlay(
                     .horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SelectionAction.entries.forEach { command ->
+                SelectionAction.entries.filter { it != SelectionAction.LISTEN || allowListening }.forEach { command ->
                     val allowed = enabled && (!command.requiresMark || allowMark)
                     if (command == SelectionAction.LOOKUP) {
                         Spacer(Modifier.width(1.dp).height(16.dp).background(surface.ink.copy(alpha = .25f)))

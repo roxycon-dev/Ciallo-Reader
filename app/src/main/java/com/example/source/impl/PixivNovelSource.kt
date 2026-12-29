@@ -1,6 +1,18 @@
 package com.example.source.impl
 
 import android.content.Context
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.CommentHttp
+import com.example.comments.NovelCommentItem
+import com.example.comments.NovelCommentPage
+import com.example.comments.NovelCommentReply
+import com.example.comments.NovelCommentReplyPage
+import com.example.comments.commentPageNumber
+import com.example.comments.commentResult
+import com.example.comments.flag
+import com.example.comments.intOrNull
+import com.example.comments.objects
+import com.example.comments.stringOrNull
 import com.example.data.readImportBytes
 import com.example.discover.*
 import com.example.source.*
@@ -8,6 +20,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -17,10 +31,14 @@ internal class PixivNovelSource(
     context: Context? = null,
     private val api: suspend (String) -> JSONObject = PixivApi::getJson,
     private val html: suspend (String) -> String = PixivApi::novelHtml,
+    private val commentHost: HttpUrl = "https://www.pixiv.net/".toHttpUrl(),
+    commentClient: () -> OkHttpClient = PixivAuth::httpClient,
 ) : ComicSource, UpdatableNovelSource {
     private val account = PixivSource(context)
     override val id = "pixiv_novel"
     override val name = "Pixiv 小说"
+    override val supportsNovelComments = true
+    private val commentTransport by lazy { CommentHttp(commentClient(), name) }
     override val capabilities = SourceCapabilities(searchRequiresLogin = true, downloadRequiresLogin = true,
         supportEbook = true, supportOnlineText = true)
     override val supportsInlineArtwork = true
@@ -35,6 +53,65 @@ internal class PixivNovelSource(
     private val number = Regex("[1-9][0-9]{0,19}")
     private fun checked(value: String) = value.takeIf(number::matches)
         ?: throw SourceException.ParseError("Pixiv 小说编号无效")
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
+        getBookReviews(bookId, null).map { page ->
+            ChapterCommentSummary(id, name, bookId, chapterId, bookReviewCount = page.totalCount ?: page.items.size)
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        SourceResult.Success(NovelCommentPage(emptyList()))
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        commentResult("Pixiv 小说评论") {
+            val novelId = checked(bookId)
+            val offset = if (cursor == null) 0 else cursor.toIntOrNull()?.takeIf { it in 1..Int.MAX_VALUE - 20 }
+                ?: throw SourceException.ParseError("Pixiv 小说评论分页无效")
+            val url = commentHost.newBuilder().addPathSegments("ajax/novels/comments/roots")
+                .addQueryParameter("novel_id", novelId).addQueryParameter("offset", offset.toString())
+                .addQueryParameter("limit", "20").addQueryParameter("lang", "zh").build()
+            val body = commentBody(url, novelId)
+            val rows = body.getJSONArray("comments")
+            val items = rows.objects().mapNotNull { row ->
+                if (row.flag("deleted") || row.flag("isDeleted")) return@mapNotNull null
+                val commentId = row.stringOrNull("id") ?: return@mapNotNull null
+                val content = row.stringOrNull("comment")?.trim() ?: return@mapNotNull null
+                NovelCommentItem(commentId, row.stringOrNull("userName").orEmpty(), row.stringOrNull("img"),
+                    content, createdAtText = row.stringOrNull("commentDate"), providerId = id,
+                    canLoadMoreReplies = row.flag("hasReplies"), hasReplies = row.flag("hasReplies"))
+            }.distinctBy { it.id }
+            val next = (offset + rows.length()).toString().takeIf { rows.length() > 0 && body.flag("hasNext") }
+            NovelCommentPage(items, next != null, next, body.intOrNull("totalCount")?.coerceAtLeast(items.size))
+        }
+
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentReplyPage> = commentResult("Pixiv 小说回复") {
+        val novelId = checked(bookId)
+        val page = commentPageNumber(cursor, name)
+        val url = commentHost.newBuilder().addPathSegments("ajax/novels/comments/replies")
+            .addQueryParameter("comment_id", checked(commentId)).addQueryParameter("page", page.toString())
+            .addQueryParameter("lang", "zh").build()
+        val body = commentBody(url, novelId)
+        val replies = body.getJSONArray("comments").objects().mapNotNull { row ->
+            if (row.flag("deleted") || row.flag("isDeleted")) return@mapNotNull null
+            val replyId = row.stringOrNull("id") ?: return@mapNotNull null
+            val content = row.stringOrNull("comment")?.trim() ?: return@mapNotNull null
+            NovelCommentReply(replyId, row.stringOrNull("userName").orEmpty(), row.stringOrNull("replyToUserName"),
+                content, createdAtText = row.stringOrNull("commentDate"))
+        }.distinctBy { it.id }
+        NovelCommentReplyPage(replies, (page + 1).toString().takeIf { body.flag("hasNext") })
+    }
+
+    private suspend fun commentBody(url: HttpUrl, novelId: String): JSONObject {
+        val request = Request.Builder().url(url).header("Accept", "application/json")
+            .header("Referer", getShareUrl(novelId))
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36").build()
+        val result = commentTransport.json(request)
+        if (result.optBoolean("error", true)) throw SourceException.ParseError("Pixiv 小说评论暂时不可用")
+        return result.getJSONObject("body")
+    }
 
     private suspend fun <T> request(block: suspend () -> T): SourceResult<T> = withContext(Dispatchers.IO) {
         val session = PixivStateStore.snapshot()

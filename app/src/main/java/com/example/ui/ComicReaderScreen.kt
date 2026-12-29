@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.example.comments.NovelCommentRepository
 import com.example.data.Book
 import com.example.data.Chapter
 import com.example.data.ReadingSession
@@ -23,13 +24,15 @@ import com.example.ui.cover.artworkSource
 import com.example.data.CoverTarget
 import com.example.ui.comic.ComicPageRef
 import com.example.ui.comic.ComicReaderCore
+import com.example.ui.reader.ComicReaderCommentHost
+import com.example.ui.reader.ReaderCommentBook
+import com.example.ui.reader.ReaderCommentChapter
 
 /**
  * 本地漫画阅读页（升级版）：
  * 由统一阅读引擎 [ComicReaderCore] 驱动 —— 单页/双页/条漫/无缝滚动/磁吸、
  * 三方向、缩放手势、裁边/拆页/合页、画质增强、滤镜、背景/场景、自动阅读、
  * 预设与每漫画独立配置、进度缩略图目录、连续阅读上一本/下一本。
- * 对外签名保持不变，MainActivity 无需感知内部升级。
  */
 @androidx.compose.animation.ExperimentalSharedTransitionApi
 @Composable
@@ -53,6 +56,9 @@ fun ComicReaderScreen(
     chapterLabel: (Book) -> String? = { null },
     /** 神回保存成功回调（弹出 Toast / Snackbar） */
     onGodMomentSaved: ((com.example.god.GodMomentEntity) -> Unit)? = null,
+    commentRepository: NovelCommentRepository? = null,
+    bookAuthor: String = "",
+    nativeChapterId: String? = null,
 ) {
     if (book == null || chapters.isEmpty()) {
         Box(
@@ -116,13 +122,20 @@ fun ComicReaderScreen(
 
     // 引擎每次翻页已保存真实进度；无需 dispose 兜底（旧兜底会用过期 initialPage 覆盖进度）
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    // 本地漫画目录 = 页缩略图网格（toc 传空触发页网格模式）
-    Box(modifier = Modifier.fillMaxSize()) {
+    val chapterTitle = if (series) chapterLabel(book) ?: book.title else null
+    val commentBook = ReaderCommentBook(
+        "local_${book.id}", book.comicWorkTitle?.takeIf { it.isNotBlank() } ?: book.title,
+        bookAuthor.ifBlank { book.author.takeUnless { it == "未知作者" }.orEmpty() }, book.sourceId, book.comicId,
+    )
+    val commentChapter = ReaderCommentChapter(
+        book.comicChapterIndex ?: 0, book.comicChapterTitle ?: chapterTitle ?: book.title, "",
+        nativeChapterId ?: book.comicChapterId,
+    )
+    ComicReaderCommentHost(commentRepository, commentBook, commentChapter) { onComments, commentCount ->
         ComicReaderCore(
             pages = pages,
             title = book.title,
-            chapterTitle = if (series) chapterLabel(book) ?: book.title else null,
+            chapterTitle = chapterTitle,
             bookKey = "local_${book.id}",
             initialPage = initialPage,
             toc = emptyList(),
@@ -140,6 +153,8 @@ fun ComicReaderScreen(
             },
             onExit = onBack,
             onGodMoment = godBinding.onOpenCurrent,
+            onComments = onComments,
+            commentCount = commentCount,
             onPageCover = if (book.id > 0 && editor.canOpen(target)) ({ raw ->
                 val page = chapters.getOrNull(raw)
                 if (page != null && page.bookId == book.id && editor.canOpen(target)) {
@@ -151,11 +166,9 @@ fun ComicReaderScreen(
         )
     }
 
-    // 神回窗口（覆盖在阅读页之上）
     com.example.god.GodMomentHost(
         binding = godBinding,
         ctx = godContext,
         onSaved = { entity -> onGodMomentSaved?.invoke(entity) },
     )
-    }
 }

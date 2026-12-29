@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -109,17 +110,18 @@ class LocalNovelListeningDeviceTest {
             compose.onNodeWithText("The reader returned", substring = true).performTouchInput {
                 longClick(Offset(width * .28f, 24f))
             }
-            compose.onNodeWithText("正文选段").assertIsDisplayed()
+            compose.onNodeWithText("从此处听书").assertIsDisplayed()
             compose.onNodeWithText("查词").performClick()
             compose.onNodeWithText("输入单词或短语").assertIsDisplayed()
             compose.onNodeWithContentDescription("关闭").performClick()
             compose.onRoot().performTouchInput { click(center) }
             compose.onAllNodesWithContentDescription("听书模式").onFirst().performClick()
-            compose.onNodeWithText("从阅读位置听起").assertIsDisplayed()
-            compose.onNodeWithText("播放设置").performClick()
-            compose.onNodeWithText("语速").assertIsDisplayed()
-            compose.onNodeWithContentDescription("关闭").performClick()
-            compose.onNodeWithText("从阅读位置听起").assertDoesNotExist()
+            compose.onNodeWithTag("reader_listening_mini_bar").assertIsDisplayed()
+            compose.onNodeWithContentDescription("播放设置").performClick()
+            compose.onNodeWithText("从当前页听起").assertIsDisplayed()
+            compose.onNodeWithText("语速", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("停止听书").performClick()
+            compose.onNodeWithTag("reader_listening_mini_bar").assertDoesNotExist()
             compose.onNodeWithContentDescription("更多").performClick()
             compose.onNodeWithText("词典查词").performClick()
             compose.onNodeWithText("从正文选词").assertIsDisplayed()

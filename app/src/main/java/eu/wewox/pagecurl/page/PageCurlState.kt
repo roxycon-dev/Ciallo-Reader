@@ -228,11 +228,16 @@ public class PageCurlState(
     /**
      * Go forward with an animation.
      *
+     * @param commitOnCancel Whether cancellation should land on the next page.
      * @param block The animation block to animate a change.
      */
-    public suspend fun next(block: suspend Animatable<Edge, AnimationVector4D>.(Size) -> Unit = DefaultNext) {
+    public suspend fun next(
+        commitOnCancel: Boolean = true,
+        block: suspend Animatable<Edge, AnimationVector4D>.(Size) -> Unit = DefaultNext,
+    ) {
         internalState?.animateTo(
             target = { current + 1 },
+            commitOnCancel = commitOnCancel,
             animate = { forward.block(it) }
         )
     }
@@ -277,6 +282,7 @@ public class PageCurlState(
 
         suspend fun animateTo(
             target: () -> Int,
+            commitOnCancel: Boolean = true,
             animate: suspend InternalState.(Size) -> Unit
         ) {
             animateJob?.cancel()
@@ -290,14 +296,18 @@ public class PageCurlState(
 
             coroutineScope {
                 animateJob = launch {
+                    var completed = false
                     try {
                         reset()
                         animate(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()))
+                        completed = true
                     } finally {
                         withContext(NonCancellable) {
                             // 落点必须用调用时捕获的值，并在同一快照内完成翻页提交与边线归位，
                             // 消除翻页动画结束后的单帧剧烈跳变与快速连点漂移。
-                            if (onAtomicTurnCommit != null) {
+                            if (!completed && !commitOnCancel) {
+                                reset()
+                            } else if (onAtomicTurnCommit != null) {
                                 commitTurnAndReset(delta) { reset() }
                             } else {
                                 landOn(targetIndex)

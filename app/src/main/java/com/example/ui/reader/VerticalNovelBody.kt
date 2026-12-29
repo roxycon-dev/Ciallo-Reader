@@ -73,8 +73,10 @@ internal fun VerticalNovelBody(
     foreground: Color,
     background: Color,
     offset: Int,
-    highlight: Int?,
+    highlight: com.example.data.SpokenParagraph?,
+    highlightColor: Color,
     onOffset: (Int) -> Unit,
+    onUserNavigation: () -> Unit = {},
     onToggleChrome: () -> Unit,
     onSelect: (ReaderTextSelection) -> Unit,
     onImage: (String) -> Unit,
@@ -88,8 +90,15 @@ internal fun VerticalNovelBody(
     paperTextureStrength: Int = 0,
     paperBleedThrough: Int = 0,
     typography: VerticalTypography = VerticalTypography(),
+    sentence: com.example.data.SpokenParagraph? = null,
+    speaking: Boolean = true,
+    followNarration: Boolean = false,
+    activeNarration: com.example.data.SpokenParagraph? = null,
+    onNarrationVisible: (Boolean) -> Unit = {},
+    volumeTurnRequest: Pair<Int, Boolean>? = null,
 ) {
     val archive = LocalIllustrationArchive.current
+    val reducedMotion = com.example.ui.feedback.LocalReduceMotion.current
     // WebView CSS pixels match dp. Convert sp using Compose's scale curve, including
     // Android 14's non-linear accessibility scaling, and disable a second WebView zoom.
     val density = LocalDensity.current
@@ -101,6 +110,7 @@ internal fun VerticalNovelBody(
             foreground, background, tabletMeasure, paperTheme, paperTextureStrength, paperBleedThrough, typography)
         VerticalDocument(page.html, page.images.map { illustrationPath(it, archive) }, page.text, typography)
     }
+    val lastVolumeTurnId = remember { intArrayOf(0) }
     AndroidView(
         factory = { VerticalTextView(it) },
         modifier = modifier.onGloballyPositioned {
@@ -111,6 +121,8 @@ internal fun VerticalNovelBody(
             view.paperBleedThrough = paperBleedThrough
             view.setBackgroundColor(background.toArgb())
             view.onOffset = onOffset
+            view.onNarrationVisible = onNarrationVisible
+            view.onUserNavigation = onUserNavigation
             view.onToggleChrome = onToggleChrome
             view.touchZones = touchBinding.zones
             view.updateTextLane(textLane)
@@ -120,6 +132,7 @@ internal fun VerticalNovelBody(
                     touchBinding.zones.zoneAt(point, size)?.tap ?: TouchAction.CONTROLS
                 when (action) {
                     TouchAction.NEXT, TouchAction.PREVIOUS -> {
+                        onUserNavigation()
                         val next = action == TouchAction.NEXT
                         val direction = if (next.xor(mode == "vertical-rl")) 1 else -1
                         view.turnColumns(direction) { if (it) onTurnAtEdge(next) }
@@ -130,14 +143,31 @@ internal fun VerticalNovelBody(
             }
             view.onSelect = onSelect
             view.onImage = onImage
-            view.updateDocument(document, offset, highlight)
+            view.updateDocument(document, offset, highlight?.let {
+                VerticalSpeech(it.start, it.end, highlightColor.toArgb(), sentence?.start ?: it.start,
+                    sentence?.end ?: it.end, speaking, followNarration)
+            }, activeNarration?.let { it.start until it.end }, reducedMotion)
+            if (volumeTurnRequest != null && volumeTurnRequest.first != lastVolumeTurnId[0]) {
+                lastVolumeTurnId[0] = volumeTurnRequest.first
+                onUserNavigation()
+                val next = volumeTurnRequest.second
+                val direction = if (next.xor(mode == "vertical-rl")) 1 else -1
+                view.turnColumns(direction) { if (it) onTurnAtEdge(next) }
+            }
         },
         onRelease = { view -> view.dispose() }
     )
 }
 
+private data class VerticalSpeech(
+    val start: Int, val end: Int, val color: Int, val sentenceStart: Int, val sentenceEnd: Int,
+    val speaking: Boolean, val follow: Boolean,
+)
+
 private class VerticalTextView(context: Context) : WebView(context) {
     var onOffset: (Int) -> Unit = {}
+    var onNarrationVisible: (Boolean) -> Unit = {}
+    var onUserNavigation: () -> Unit = {}
     var onToggleChrome: () -> Unit = {}
     var onTap: ((Offset, IntSize) -> Unit)? = null
     var touchZones: List<TouchZone>? = null
@@ -151,7 +181,10 @@ private class VerticalTextView(context: Context) : WebView(context) {
     private var generation = 0L
     private var loaded = false
     private var offset = 0
-    private var highlight: Int? = null
+    private var highlight: VerticalSpeech? = null
+    private var reduceHighlightMotion = false
+    private var narrationRange: IntRange? = null
+    private var reportedDrag = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downPoint = Offset.Zero
     private var downZone: TouchZone? = null
@@ -244,6 +277,14 @@ private class VerticalTextView(context: Context) : WebView(context) {
                     }
                 }
             }
+            @JavascriptInterface
+            fun narrationVisible(url: String, start: Int, visible: Boolean) {
+                post {
+                    if (loaded && url == requestedUrl && narrationRange?.first == start) {
+                        onNarrationVisible(visible)
+                    }
+                }
+            }
         }, "ReaderPosition")
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -283,15 +324,23 @@ private class VerticalTextView(context: Context) : WebView(context) {
                 loaded = true
                 applyTextLane()
                 jump(offset)
-                highlightParagraph(highlight)
+                highlightParagraph(highlight, reduceHighlightMotion)
+                observeNarration()
             }
         }
     }
 
+    private var narrationTouch = false
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> narrationTouch = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> narrationTouch = false
+        }
         val point = Offset(event.x, event.y)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                reportedDrag = false
                 downPoint = point
                 downZone = touchZones.zoneAt(point, IntSize(width, height))
                 zoneOwnsSwipe = false
@@ -304,6 +353,12 @@ private class VerticalTextView(context: Context) : WebView(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 val zone = downZone
+                if (!reportedDrag && event.pointerCount == 1 && zone.allowsNativeSwipe() &&
+                    kotlin.math.abs(point.x - downPoint.x) > touchSlop &&
+                    kotlin.math.abs(point.x - downPoint.x) > kotlin.math.abs(point.y - downPoint.y)) {
+                    reportedDrag = true
+                    onUserNavigation()
+                }
                 val lane = textLane
                 val canStartLaneDrag = lane != null && zone.allowsNativeSwipe() && !zoneOwnsSwipe &&
                     (downPoint.x < lane.leftEnd - lane.leafWidth || downPoint.x >= lane.leftEnd) &&
@@ -366,11 +421,23 @@ private class VerticalTextView(context: Context) : WebView(context) {
         return super.dispatchTouchEvent(event)
     }
 
-    fun updateDocument(value: VerticalDocument, requestedOffset: Int, spoken: Int?) {
+    private fun observeNarration() {
+        val range = narrationRange
+        val start = range?.first ?: -1
+        val end = range?.last?.plus(1) ?: -1
+        evaluateJavascript("observeNarration($start, $end)", null)
+    }
+
+    fun updateDocument(
+        value: VerticalDocument, requestedOffset: Int, spoken: VerticalSpeech?, narration: IntRange?, reducedMotion: Boolean,
+    ) {
+        val highlightChanged = spoken != highlight || reducedMotion != reduceHighlightMotion
+        reduceHighlightMotion = reducedMotion
         if (document !== value) {
             document = value
             offset = requestedOffset
             highlight = spoken
+            narrationRange = narration
             loaded = false
             requestedUrl = verticalOrigin + "document/" + (++generation)
             loadUrl(requestedUrl)
@@ -379,9 +446,13 @@ private class VerticalTextView(context: Context) : WebView(context) {
                 offset = requestedOffset
                 if (loaded) jump(requestedOffset)
             }
-            if (spoken != highlight) {
+            if (highlightChanged) {
                 highlight = spoken
-                if (loaded) highlightParagraph(spoken)
+                if (loaded) highlightParagraph(spoken, reducedMotion)
+            }
+            if (narrationRange != narration) {
+                narrationRange = narration
+                if (loaded) observeNarration()
             }
         }
     }
@@ -390,8 +461,16 @@ private class VerticalTextView(context: Context) : WebView(context) {
         evaluateJavascript("locate(" + index.coerceAtLeast(0) + ")") { }
     }
 
-    private fun highlightParagraph(index: Int?) {
-        evaluateJavascript("speakAt(" + (index ?: -1) + ")") { }
+    private fun highlightParagraph(span: VerticalSpeech?, reducedMotion: Boolean) {
+        if (span == null) {
+            evaluateJavascript("speakAt(-1, -1, '', -1, -1, false, $reducedMotion, false)", null)
+            return
+        }
+        val color = span.color
+        val css = "rgba(${android.graphics.Color.red(color)},${android.graphics.Color.green(color)}," +
+            "${android.graphics.Color.blue(color)},${android.graphics.Color.alpha(color) / 255f})"
+        evaluateJavascript("speakAt(${span.start}, ${span.end}, '$css', ${span.sentenceStart}, ${span.sentenceEnd}, " +
+            "${span.speaking}, $reducedMotion, ${span.follow && !narrationTouch})", null)
     }
 
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? =
@@ -456,13 +535,18 @@ private class VerticalTextView(context: Context) : WebView(context) {
     }
 }
 
+// Resources opens a packaged font file as a stream so WebView can load its bytes.
+@android.annotation.SuppressLint("ResourceType")
+private fun openVerticalFont(context: Context, @androidx.annotation.FontRes id: Int): java.io.InputStream =
+    context.resources.openRawResource(id)
+
 // The only font resource is an opaque virtual URL. No path from the document,
 // query strings or book contents is ever resolved on the filesystem.
 internal fun verticalFontResponse(context: Context, type: VerticalTypography): WebResourceResponse? = runCatching {
     val variable = android.os.Build.VERSION.SDK_INT >= 26
     val stream = when (type.fontFamilyIndex) {
-        1 -> context.resources.openRawResource(if (variable) R.font.noto_serif_sc_variable else R.font.noto_serif_sc_regular)
-        2 -> context.resources.openRawResource(if (variable) R.font.noto_sans_sc_variable else R.font.noto_sans_sc_regular)
+        1 -> openVerticalFont(context, if (variable) R.font.noto_serif_sc_variable else R.font.noto_serif_sc_regular)
+        2 -> openVerticalFont(context, if (variable) R.font.noto_sans_sc_variable else R.font.noto_sans_sc_regular)
         4 -> readerFontFile(context, type.customFontPath.orEmpty())?.inputStream() ?: return null
         else -> return null
     }.buffered()
@@ -587,7 +671,6 @@ internal fun verticalDocument(
             .quoted{border-inline-start:2px solid currentColor;padding-inline-start:1em;
                 border-inline-start-color:rgba(${(ink ushr 16) and 255},${(ink ushr 8) and 255},${ink and 255},.26);}
             .center{text-align:center;}.end{text-align:end;}
-            .spoken{background:rgba(92,172,151,.22)}
             img{max-height:82vh;max-width:86vw;object-fit:contain;margin:0 10px;}
             """.trimIndent())
         append("</style></head><body><main id='reader'>")
@@ -712,9 +795,16 @@ private val verticalScript = """
       const part = [...node.querySelectorAll('[data-offset]')].reverse().find(it => +it.dataset.offset <= at);
       if (part && part.firstChild) {
         const range = document.createRange();
-        const index = Math.max(0, Math.min(at - +part.dataset.offset, part.textContent.length - 1));
-        range.setStart(part.firstChild, index);
-        range.setEnd(part.firstChild, index + 1);
+        let index = Math.max(0, Math.min(at - +part.dataset.offset, part.textContent.length - 1));
+        const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+        let text = walk.nextNode();
+        while (text && index >= text.length) {
+          index -= text.length;
+          text = walk.nextNode();
+        }
+        if (!text) return;
+        range.setStart(text, index);
+        range.setEnd(text, index + 1);
         const r = range.getBoundingClientRect();
         const box = reader.getBoundingClientRect(), pad = parseFloat(getComputedStyle(reader).paddingLeft);
         reader.scrollLeft += rightFirst ? r.right - box.right + pad : r.left - box.left - pad;
@@ -747,8 +837,122 @@ private val verticalScript = """
       const end = absoluteOffset(range.endContainer,range.endOffset);
       return {start:start,end:end};
     }
-    function speakAt(at) {
-      document.querySelector('.spoken')?.classList.remove('spoken');
-      if (at >= 0) paragraph(at)?.classList.add('spoken');
+    const speechOverlay = document.createElement('div');
+    speechOverlay.setAttribute('aria-hidden', 'true');
+    speechOverlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden';
+    document.body.appendChild(speechOverlay);
+    let speakingTarget = null, sentenceLayer = null, clauseLayer = null, outgoing = null;
+    function speechRects(start, end) {
+      const node = paragraph(start);
+      if (!node) return [];
+      const rects = [];
+      for (const part of node.querySelectorAll('[data-offset]')) {
+        const text = part.firstChild, from = +part.dataset.offset;
+        if (!text || text.nodeType !== Node.TEXT_NODE) continue;
+        const left = Math.max(0, start - from), right = Math.min(text.length, end - from);
+        if (left >= right) continue;
+        const range = document.createRange();
+        range.setStart(text, left); range.setEnd(text, right);
+        rects.push(...range.getClientRects());
+      }
+      return rects;
     }
+    function paintBand(layer) {
+      if (!layer) return;
+      const bounds = reader.getBoundingClientRect();
+      const bands = [];
+      for (const rect of speechRects(layer.start, layer.end)) {
+        const x = Math.max(bounds.left - 2, rect.left - 1.5), y = Math.max(bounds.top - 2, rect.top - 3);
+        const w = Math.min(bounds.right + 2, rect.right + 1.5) - x;
+        const h = Math.min(bounds.bottom + 2, rect.bottom + 3) - y;
+        if (w <= 0 || h <= 0) continue;
+        const band = document.createElement('div');
+        band.style.cssText = 'position:absolute;left:' + x + 'px;top:' + y + 'px;width:' + w + 'px;height:' + h +
+          'px;border-radius:' + Math.min(6,w/2.6) + 'px;background:' + layer.color;
+        bands.push(band);
+      }
+      layer.element.replaceChildren(...bands);
+    }
+    function makeBand(start, end, color, opacity, duration) {
+      const element = document.createElement('div');
+      speechOverlay.appendChild(element);
+      const band = {element, start, end, color};
+      paintBand(band);
+      if (duration && element.animate) element.animate([{opacity:0},{opacity}], duration);
+      element.style.opacity = opacity;
+      return band;
+    }
+    function fadeBand(layer, opacity, duration) {
+      if (!layer) return;
+      const element = layer.element;
+      if (duration && element.animate) element.animate([{opacity:getComputedStyle(element).opacity},{opacity}], duration);
+      element.style.opacity = opacity;
+      if (!opacity) setTimeout(() => element.remove(), duration);
+    }
+    function speakAt(start, end, color, sentenceStart, sentenceEnd, speaking, reduced, following) {
+      const last = speakingTarget;
+      if (start < 0 || end <= start) {
+        const fadeDuration = reduced ? 0 : 220;
+        fadeBand(sentenceLayer, 0, fadeDuration);
+        fadeBand(clauseLayer, 0, fadeDuration);
+        fadeBand(outgoing, 0, fadeDuration);
+        speakingTarget = null;
+        setTimeout(() => {
+          if (speakingTarget === null) {
+            speechOverlay.style.transition = '';
+            speechOverlay.style.opacity = '1';
+          }
+        }, fadeDuration);
+        sentenceLayer = clauseLayer = outgoing = null;
+        return;
+      }
+      speakingTarget = {start, end, sentenceStart, sentenceEnd};
+      const dim = speaking ? 1 : .45;
+      speechOverlay.style.transition = reduced ? '' : 'opacity ' + (speaking ? 180 : 240) + 'ms';
+      speechOverlay.style.opacity = dim;
+      const sentenceIsClause = sentenceStart === start && sentenceEnd === end;
+      if (sentenceIsClause || !sentenceLayer || last.sentenceStart !== sentenceStart || last.sentenceEnd !== sentenceEnd) {
+        if (sentenceLayer) sentenceLayer.element.remove();
+        sentenceLayer = sentenceIsClause ? null : makeBand(sentenceStart, sentenceEnd, color, .30, reduced ? 0 : 160);
+      }
+      if (!last || last.start !== start || last.end !== end) {
+        if (outgoing) outgoing.element.remove();
+        outgoing = clauseLayer;
+        fadeBand(outgoing, 0, reduced ? 0 : 120);
+        clauseLayer = makeBand(start, end, color, 1, reduced ? 0 : 160);
+      }
+      if (following && (!last || last.start !== start)) {
+        const rect = speechRects(start, end)[0], box = reader.getBoundingClientRect();
+        if (rect && rect.left < box.left) reader.scrollBy({left: -reader.clientWidth, behavior: reduced ? 'instant' : 'smooth'});
+        else if (rect && rect.right > box.right) reader.scrollBy({left: reader.clientWidth, behavior: reduced ? 'instant' : 'smooth'});
+      }
+    }
+    let narrationRange = null, lastNarrationVisible = null;
+    function reportNarrationVisibility() {
+      if (!narrationRange) return;
+      const viewport = reader.getBoundingClientRect();
+      const visible = speechRects(narrationRange.start, narrationRange.end).some(rect =>
+        rect.right > viewport.left && rect.left < viewport.right &&
+        rect.bottom > viewport.top && rect.top < viewport.bottom
+      );
+      if (visible !== lastNarrationVisible) {
+        lastNarrationVisible = visible;
+        ReaderPosition.narrationVisible(location.href, narrationRange.start, visible);
+      }
+    }
+    function observeNarration(start, end) {
+      narrationRange = start >= 0 && end > start ? {start, end} : null;
+      lastNarrationVisible = null;
+      reportNarrationVisibility();
+    }
+    let narrationVisibilityTimer;
+    function redrawSpeech() {
+      paintBand(sentenceLayer); paintBand(outgoing); paintBand(clauseLayer);
+      if (narrationRange) {
+        clearTimeout(narrationVisibilityTimer);
+        narrationVisibilityTimer = setTimeout(reportNarrationVisibility, 120);
+      }
+    }
+    reader.addEventListener('scroll', redrawSpeech, {passive:true});
+    window.addEventListener('resize', redrawSpeech, {passive:true});
 """.trimIndent()

@@ -143,6 +143,19 @@ class PreferencesManager(context: Context) {
         get() = prefs.getInt("page_turn_mode", 0) // 0: 3D仿真, 1: 覆盖, 2: 平移, 3: 渐变, 4: 滚动
         set(value) = prefs.edit().putInt("page_turn_mode", value).apply()
 
+    /** 电子书阅读器音量键翻页开关：默认开启；听书播放时自动放行给系统调音量。 */
+    var novelVolumeKeyTurn: Boolean
+        get() = prefs.getBoolean("novel_volume_key_turn", true)
+        set(value) = prefs.edit().putBoolean("novel_volume_key_turn", value).apply()
+
+    internal fun observeNovelVolumeKeyTurn(onChange: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "novel_volume_key_turn") onChange()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     var customSplashPosterUri: String?
         get() = prefs.getString("custom_splash_poster_uri", null)
         set(value) = prefs.edit().putString("custom_splash_poster_uri", value).apply()
@@ -298,6 +311,41 @@ class PreferencesManager(context: Context) {
     var showOverlayHeaderFooter: Boolean
         get() = prefs.getBoolean("show_overlay_header_footer", true)
         set(value) = prefs.edit().putBoolean("show_overlay_header_footer", value).apply()
+
+    var novelCommentsEnabled: Boolean
+        get() = prefs.getBoolean("novel_comments_enabled", true)
+        set(value) = prefs.edit().putBoolean("novel_comments_enabled", value).apply()
+
+    var showParagraphCommentBadges: Boolean
+        get() = prefs.getBoolean("show_paragraph_comment_badges", true)
+        set(value) = prefs.edit().putBoolean("show_paragraph_comment_badges", value).apply()
+
+    var showChapterCommentFooter: Boolean
+        get() = prefs.getBoolean("show_chapter_comment_footer", true)
+        set(value) = prefs.edit().putBoolean("show_chapter_comment_footer", value).apply()
+
+    var autoMatchCommentsForLocalBooks: Boolean
+        get() = prefs.getBoolean("auto_match_comments_for_local_books", true)
+        set(value) = prefs.edit().putBoolean("auto_match_comments_for_local_books", value).apply()
+
+    var disabledCommentProviders: Set<String>
+        get() = prefs.getStringSet("disabled_comment_providers_v1", null).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("disabled_comment_providers_v1", value.toSet()).apply()
+
+    fun isCommentProviderEnabled(providerId: String): Boolean = providerId !in disabledCommentProviders
+
+    fun setCommentProviderEnabled(providerId: String, enabled: Boolean) = synchronized(prefs) {
+        val disabled = disabledCommentProviders
+        disabledCommentProviders = if (enabled) disabled - providerId else disabled + providerId
+    }
+
+    internal fun observeCommentAvailability(onChange: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "novel_comments_enabled" || key == "disabled_comment_providers_v1") onChange()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     var clickZoneLeftAction: Int
         get() = prefs.getInt("click_zone_left_action", 0) // 0: prev, 1: toggle bars, 2: next

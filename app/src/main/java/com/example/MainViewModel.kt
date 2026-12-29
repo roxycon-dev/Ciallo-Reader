@@ -18,6 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -778,7 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val paragraphs = spokenParagraphs(com.example.ui.reader.convertReaderChinese(display, prefs.chineseConversion))
                     if (paragraphs.isNotEmpty()) {
                         return@withContext ListeningChapter(previous.bookKey, next.toString(), title,
-                            mapping.chapters[next].title, paragraphs)
+                            mapping.chapters[next].title, paragraphs, cover = previous.cover, author = previous.author)
                     }
                     next++
                 }
@@ -787,8 +789,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun restoreReader(bookId: Int): Boolean {
+    suspend fun restoreReader(bookId: Int): Boolean = restoreReader(bookId, null)
+
+    internal suspend fun restoreReader(bookId: Int, expected: Book?): Boolean {
         val book = database.bookDao().getBookById(bookId) ?: return false
+        if (expected != null && (book.addedTime != expected.addedTime || book.filePath != expected.filePath)) return false
         val access = categoryGrants()
         if (book.id in access.hiddenBookIds) return false
         if (access.privacyEnabled && !ShelfMembershipAccess(database.bookDao().coverCategories())
@@ -965,34 +970,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearImportReport() { _importReport.value = null }
 
     private var importJob: kotlinx.coroutines.Job? = null
+    private val shelfImportMutex = Mutex()
+
+    internal sealed interface ExternalImportDestination {
+        class Open(val book: Book, val existing: Boolean) : ExternalImportDestination
+        class Shelf : ExternalImportDestination
+        class Failure(val message: String) : ExternalImportDestination
+    }
+
+    private val _externalImportDestinations = MutableStateFlow<List<ExternalImportDestination>>(emptyList())
+    internal val externalImportDestinations = _externalImportDestinations.asStateFlow()
+
+    internal fun consumeExternalImport(destination: ExternalImportDestination) {
+        _externalImportDestinations.update { it - destination }
+    }
+
+    internal fun importExternal(request: IncomingIntentRouter.Request) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val staged = mutableListOf<IncomingIntentRouter.Staged>()
+            try {
+                // Take ownership of every temporary URI before waiting for another shelf import.
+                val files = withContext(Dispatchers.IO) {
+                    val directory = java.io.File(app.cacheDir, "incoming-books")
+                    request.uris.map { uri ->
+                        try {
+                            val file = IncomingIntentRouter.stage(app.contentResolver, directory, uri, request.mime)
+                            staged.add(file)
+                            Result.success(file)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            Result.failure(failure)
+                        }
+                    }
+                }
+                val books = files.filter { it.getOrNull()?.backup != true }.toMutableList()
+                staged.filter { it.backup }.forEach { backup ->
+                    if (com.example.transfer.TransferManager.get(app).openShared(backup.file)) staged.remove(backup)
+                    else books += Result.failure(IllegalStateException(tr("正在处理另一份设备迁移文件")))
+                }
+                if (books.isEmpty()) return@launch
+                shelfImportMutex.withLock {
+                    if (request.batch) _externalImportDestinations.update { it + ExternalImportDestination.Shelf() }
+                    var opened: ExternalImportDestination.Open? = null
+                    try {
+                        repository.ensureDefaultCategory()
+                        val report = importBookBatch(books, onProgress = {
+                            if (request.batch) _importProgress.value = it
+                        }) { result, reportName ->
+                            val file = result.getOrThrow()
+                            reportName(file.name)
+                            var existing = false
+                            val book = repository.importBookFromUri(Uri.fromFile(file.file), file.name,
+                                externalDigest = file.digest, onExisting = { existing = true },
+                            ).getOrThrow()
+                            if (!request.batch) opened = ExternalImportDestination.Open(book, existing)
+                        }
+                        if (request.batch) _importReport.value = report
+                        else {
+                            val destination = opened ?: ExternalImportDestination.Failure(report.message())
+                            _externalImportDestinations.update { it + destination }
+                        }
+                    } catch (failure: CategoryDenied) {
+                        _externalImportDestinations.update {
+                            it + ExternalImportDestination.Failure(failure.message.orEmpty())
+                        }
+                    } finally {
+                        _importProgress.value = null
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { staged.forEach { it.file.delete() } }
+            }
+        }
+    }
 
     fun importBooks(uris: List<Uri>, category: String = "") {
         if (uris.isEmpty() || importJob?.isActive == true) return
         val files = uris.distinct()
         importJob = viewModelScope.launch {
-            try {
-                repository.ensureDefaultCategory()
-                val destination = categoryUi.first(CategoryBoard.SHELF, category.takeUnless { it in setOf("全部", "未分类") })
-                    ?: return@launch
-                _importProgress.value = BookImportProgress(0, files.size, "准备导入")
-                val report = withContext(Dispatchers.IO) {
-                    importBookBatch(files, onProgress = { _importProgress.value = it }) { uri, reportName ->
-                        val resolver = getApplication<Application>().contentResolver
-                        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "book.txt"
-                        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                            if (cursor.moveToFirst() && index >= 0) name = cursor.getString(index) ?: name
+            shelfImportMutex.withLock {
+                try {
+                    repository.ensureDefaultCategory()
+                    val destination = categoryUi.first(CategoryBoard.SHELF, category.takeUnless { it in setOf("全部", "未分类") })
+                        ?: return@launch
+                    _importProgress.value = BookImportProgress(0, files.size, "准备导入")
+                    val report = withContext(Dispatchers.IO) {
+                        importBookBatch(files, onProgress = { _importProgress.value = it }) { uri, reportName ->
+                            val resolver = getApplication<Application>().contentResolver
+                            var name = uri.lastPathSegment?.substringAfterLast('/') ?: "book.txt"
+                            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (cursor.moveToFirst() && index >= 0) name = cursor.getString(index) ?: name
+                            }
+                            reportName(name)
+                            repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
                         }
-                        reportName(name)
-                        repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
                     }
+                    if (files.size > 1) _importReport.value = report
+                    else _importStatusMessage.value = report.message()
+                } catch (failure: CategoryDenied) {
+                    _importStatusMessage.value = failure.message
+                } finally {
+                    _importProgress.value = null
                 }
-                if (files.size > 1) _importReport.value = report
-                else _importStatusMessage.value = report.message()
-            } catch (failure: CategoryDenied) {
-                _importStatusMessage.value = failure.message
-            } finally {
-                _importProgress.value = null
             }
         }
     }
@@ -1081,7 +1163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?.takeIf { it.bookKey == checkpoint.bookKey && it.chapterKey == checkpoint.chapterKey }
         val isScrollMode = prefs.pageTurnMode == 4
         val charOffset = activeChapter?.paragraphs?.getOrNull(checkpoint.paragraphIndex)?.let { p ->
-            (p.start + checkpoint.charStart).coerceAtLeast(0)
+            p.documentOffset(checkpoint.charStart).coerceAtLeast(0)
         } ?: 0
         viewModelScope.launch(Dispatchers.IO) {
             if (epoch != ContentMutationGate.epoch || prefs.incognitoBrowsingEnabled) return@launch
@@ -1303,6 +1385,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _incognitoBrowsingEnabled = MutableStateFlow(prefs.incognitoBrowsingEnabled)
     val incognitoBrowsingEnabled: StateFlow<Boolean> = _incognitoBrowsingEnabled.asStateFlow()
+
+    init {
+        ttsManager.persistHistory = { !incognitoBrowsingEnabled.value }
+        ttsManager.redactMedia = { privacyModeEnabled.value || incognitoBrowsingEnabled.value }
+        viewModelScope.launch {
+            combine(privacyModeEnabled, incognitoBrowsingEnabled) { privacy, incognito -> privacy || incognito }
+                .collect { ttsManager.refreshMediaPrivacy() }
+        }
+    }
 
     fun setIncognitoBrowsing(enabled: Boolean) {
         _incognitoBrowsingEnabled.value = enabled

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -73,9 +74,11 @@ class OnlineNovelReaderDeviceTest {
         compose.runOnIdle { state.value = OnlineNovelChapterState(initial, first) }
         compose.onNodeWithText("旧段落 0").assertIsDisplayed()
         compose.onNodeWithContentDescription("听书模式").performClick()
-        compose.onNodeWithText("从阅读位置听起").assertIsDisplayed()
-        compose.onNodeWithContentDescription("关闭").performClick()
-        compose.onNodeWithText("从阅读位置听起").assertDoesNotExist()
+        compose.onNodeWithTag("reader_listening_mini_bar").assertIsDisplayed()
+        compose.onNodeWithContentDescription("播放设置").performClick()
+        compose.onNodeWithText("从当前页听起").assertIsDisplayed()
+        compose.onNodeWithText("停止听书").performClick()
+        compose.onNodeWithTag("reader_listening_mini_bar").assertDoesNotExist()
         compose.onNodeWithContentDescription("词典查词").performClick()
         compose.onNodeWithText("从正文选词").performClick()
         compose.onNodeWithText("查询选中文字").assertIsNotEnabled()

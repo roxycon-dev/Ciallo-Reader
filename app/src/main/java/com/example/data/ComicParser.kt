@@ -25,9 +25,11 @@ object ComicParser {
     fun isComicFile(fileName: String): Boolean =
         fileName.substringAfterLast('.').lowercase() in setOf("cbz", "zip", "pdf", "cbr", "cb7", "rar", "7z")
 
-    suspend fun importComic(context: Context, uri: Uri, fileName: String, bookDao: BookDao): Result<Book> =
+    suspend fun importComic(
+        context: Context, uri: Uri, fileName: String, bookDao: BookDao,
+        comicDir: File = File(context.filesDir, "comics_${UUID.randomUUID()}"),
+    ): Result<Book> =
         withContext(Dispatchers.IO) {
-            val comicDir = File(context.filesDir, "comics_${UUID.randomUUID()}")
             var coverFile: File? = null
             try {
                 val extension = fileName.substringAfterLast('.').lowercase()

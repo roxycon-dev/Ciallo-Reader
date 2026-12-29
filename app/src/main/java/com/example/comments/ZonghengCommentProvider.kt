@@ -1,0 +1,196 @@
+package com.example.comments
+
+import com.example.source.SharedHttpTransport
+import com.example.source.SourceResult
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class ZonghengCommentProvider internal constructor(
+    client: OkHttpClient,
+    private val searchHost: HttpUrl,
+    private val bookHost: HttpUrl,
+    private val readHost: HttpUrl,
+    private val forumHost: HttpUrl,
+    minimumIntervalMs: Long = 400,
+) : NovelCommentProvider {
+    constructor() : this(SharedHttpTransport.builder().callTimeout(15, TimeUnit.SECONDS).build(),
+        "https://search.zongheng.com/".toHttpUrl(), "https://book.zongheng.com/".toHttpUrl(),
+        READ_HOST, "https://forum.zongheng.com/".toHttpUrl())
+
+    override val id = "zongheng"
+    override val name = "纵横中文网"
+    override val supportsAutoMatch = true
+    private val transport = CommentHttp(client, name, minimumIntervalMs)
+    private val forumIds = ConcurrentHashMap<String, String>()
+
+    override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> = commentResult(name) {
+        val query = keyword.trim().take(120)
+        if (query.isEmpty()) return@commentResult emptyList()
+        val url = searchHost.newBuilder().addPathSegments("search/book").addQueryParameter("keyword", query)
+            .addQueryParameter("pageNo", "1").addQueryParameter("pageNum", "10").build()
+        val request = Request.Builder().url(url).header("Accept", "application/json").build()
+        transport.json(request).getJSONObject("data").getJSONObject("datas").getJSONArray("list")
+            .objects().mapNotNull { row ->
+                val bookId = row.stringOrNull("bookId")?.takeIf(::isNumericCommentId) ?: return@mapNotNull null
+                val title = plainText(row.stringOrNull("name")) ?: return@mapNotNull null
+                CommentRemoteBook(id, name, bookId, title, row.stringOrNull("authorName").orEmpty(),
+                    row.stringOrNull("coverUrl")?.let(COVER_HOST::resolve)?.toString(),
+                    plainText(row.stringOrNull("description")).orEmpty())
+            }.distinctBy { it.bookId }
+    }
+
+    override suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>> = commentResult(name) {
+        val subject = requireNumericCommentId(bookId, name)
+        val url = bookHost.resolve("showchapter/$subject.html")!!
+        val document = Jsoup.parse(transport.html(Request.Builder().url(url).build(), Charsets.UTF_8))
+        document.select("a[href*='/chapter/$subject/']").mapNotNull { link ->
+            val path = READ_HOST.resolve(link.attr("href"))?.encodedPath ?: return@mapNotNull null
+            val match = CHAPTER_PATH.matchEntire(path) ?: return@mapNotNull null
+            val chapterId = match.groupValues[2].takeIf { match.groupValues[1] == subject && isNumericCommentId(it) }
+                ?: return@mapNotNull null
+            val title = link.text().ifBlank { link.attr("title") }.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            chapterId to title
+        }.distinctBy { it.first }.mapIndexed { index, (chapterId, title) -> CommentRemoteChapter(chapterId, title, index) }
+    }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) = commentResult(name) {
+        requireNumericCommentId(bookId, name)
+        requireNumericCommentId(chapterId, name)
+        val codes = commentResult(name) { paragraphCodes(bookId, chapterId) }
+        var paragraphs = codes.getOrNull().orEmpty()
+        val opaqueCodes = paragraphs.any { it.paragraphIndex == null && it.quoteText == null }
+        val chapter = if (opaqueCodes || forumIds[bookId] == null) {
+            commentResult(name) { chapterMetadata(bookId, chapterId) }
+        } else null
+        val forumId = forumIds[bookId]
+        val feed = forumId?.let { commentResult(name) { comments(bookId, chapterId, it, 0, null, null) } }
+        val page = feed?.getOrNull()
+        if (codes is SourceResult.Error && page == null) codes.commentValue()
+        val quotes = chapter?.getOrNull().orEmpty()
+        paragraphs = paragraphs.map { entry ->
+            entry.copy(quoteText = entry.quoteText ?: quotes[entry.anchorId])
+        }
+
+        // For opaque codes, ask for a quote from the most active paragraphs when the
+        // reader markup has no matching text. Bound these additional summary requests.
+        if (forumId != null) {
+            val missing = paragraphs.filter { it.paragraphIndex == null && it.quoteText == null }
+                .sortedByDescending { it.count }.take(MAX_QUOTE_LOOKUPS)
+            val recoveredQuotes = missing.associate { entry ->
+                val result = commentResult(name) { comments(bookId, chapterId, forumId, 2, entry.anchorId, null) }
+                entry.anchorId to result.getOrNull()?.items?.firstNotNullOfOrNull { it.quoteText }
+            }
+            paragraphs = paragraphs.map { entry -> entry.copy(quoteText = entry.quoteText ?: recoveredQuotes[entry.anchorId]) }
+        }
+        ChapterCommentSummary(id, name, bookId, chapterId, chapterCommentCount = page?.let { it.totalCount ?: it.items.size } ?: 0,
+            paragraphSummaries = paragraphs)
+    }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) = commentResult(name) {
+        requireNumericCommentId(bookId, name)
+        requireNumericCommentId(chapterId, name)
+        val forum = forumId(bookId, chapterId) ?: return@commentResult NovelCommentPage(emptyList())
+        comments(bookId, chapterId, forum, 0, null, cursor)
+    }
+
+    override suspend fun getParagraphComments(
+        bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?,
+    ) = commentResult(name) {
+        requireNumericCommentId(bookId, name)
+        requireNumericCommentId(chapterId, name)
+        val anchor = anchorId ?: paragraphCodes(bookId, chapterId).firstOrNull { it.paragraphIndex == paragraphIndex }?.anchorId
+            ?: return@commentResult NovelCommentPage(emptyList())
+        val forum = forumId(bookId, chapterId) ?: return@commentResult NovelCommentPage(emptyList())
+        comments(bookId, chapterId, forum, 2, anchor, cursor)
+    }
+
+    private suspend fun forumId(bookId: String, chapterId: String): String? {
+        forumIds[bookId]?.let { return it }
+        chapterMetadata(bookId, chapterId)
+        return forumIds[bookId]
+    }
+
+    private suspend fun chapterMetadata(bookId: String, chapterId: String): Map<String, String> {
+        val url = readHost.resolve("chapter/$bookId/$chapterId.html")!!
+        val html = transport.html(Request.Builder().url(url).build(), Charsets.UTF_8)
+        val doc = Jsoup.parse(html)
+        val forumId = doc.selectFirst("[data-forumid]")?.attr("data-forumid")?.takeIf(::isNumericCommentId)
+            ?: FORUM_ID.find(html)?.groupValues?.get(1)?.takeIf(::isNumericCommentId)
+        if (forumId != null) forumIds[bookId] = forumId
+        val digest = MessageDigest.getInstance("MD5")
+        return buildMap {
+            for (node in doc.select("p")) {
+                val quote = node.wholeText().trim()
+                if (quote.isBlank()) continue
+                val hash = digest.digest(quote.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+                // The discussion API uses the full MD5 of the public paragraph text as its ID.
+                put(hash, quote)
+                val code = node.attr("data-pid").ifBlank { node.attr("data-paragraph-code") }
+                    .ifBlank { node.attr("data-ref-paragraph-code") }
+                if (code.isNotBlank()) put(code, quote)
+            }
+        }
+    }
+
+    private suspend fun paragraphCodes(bookId: String, chapterId: String): List<ParagraphCommentSummary> {
+        val url = forumUrl("paragraphCodes", bookId, chapterId).build()
+        return jsonp(url, bookId, chapterId).getJSONArray("data").objects().mapNotNull { row ->
+            val anchor = row.stringOrNull("refParagraphCode") ?: return@mapNotNull null
+            val count = row.count("count").takeIf { it > 0 } ?: return@mapNotNull null
+            val index = row.intOrNull("paragraphIndex")?.takeIf { it >= 0 }
+            val quote = plainText(row.stringOrNull("refChapterContent") ?: row.stringOrNull("paragraphContent"))
+            ParagraphCommentSummary(index, quote, count, anchor)
+        }.distinctBy { it.anchorId }
+    }
+
+    private suspend fun comments(
+        bookId: String, chapterId: String, forumId: String, type: Int, anchorId: String?, cursor: String?,
+    ): NovelCommentPage {
+        val url = forumUrl("comments", bookId, chapterId).addQueryParameter("forumId", forumId)
+            .addQueryParameter("commentsType", type.toString()).apply {
+                anchorId?.let { addQueryParameter("refParagraphCode", it) }
+                cursor?.let { addQueryParameter("lastThreadId", requireNumericCommentId(it, name)) }
+            }.build()
+        val data = jsonp(url, bookId, chapterId).getJSONObject("data")
+        val items = data.getJSONArray("chapterPost").objects().mapNotNull { row ->
+            val threadId = row.stringOrNull("threadId") ?: return@mapNotNull null
+            val quote = plainText(row.stringOrNull("refChapterContent"))
+            val content = plainText(row.stringOrNull("content")) ?: return@mapNotNull null
+            val replyCount = row.count("postNum")
+            NovelCommentItem(threadId, row.stringOrNull("nickName").orEmpty(),
+                row.stringOrNull("userImgUrl")?.let(READ_HOST::resolve)?.toString(), content,
+                quoteText = quote, likes = row.count("upvoteNum"), replyCount = replyCount,
+                createdAtText = row.stringOrNull("createTime"), providerId = id, hasReplies = replyCount > 0,
+                paragraphAnchorId = anchorId)
+        }.distinctBy { it.id }
+        val next = data.stringOrNull("lastThreadId")?.takeIf { isNumericCommentId(it) && it != cursor && items.isNotEmpty() }
+        val total = data.intOrNull("total") ?: data.intOrNull("totalCount") ?: data.intOrNull("count")
+        return NovelCommentPage(items, next != null, next, total?.coerceAtLeast(0))
+    }
+
+    private fun forumUrl(path: String, bookId: String, chapterId: String) = forumHost.newBuilder()
+        .addPathSegments("api/forums").addPathSegment(path).addQueryParameter("bookId", bookId)
+        .addQueryParameter("chapterId", chapterId).addQueryParameter("fontVersion", "").addQueryParameter("callback", "cb")
+
+    private suspend fun jsonp(url: HttpUrl, bookId: String, chapterId: String): JSONObject {
+        val request = Request.Builder().url(url).header("Referer", "${READ_HOST}chapter/$bookId/$chapterId.html").build()
+        return commentJsonp(transport.html(request, Charsets.UTF_8))
+    }
+
+    private fun plainText(html: String?) = html?.let { Jsoup.parseBodyFragment(it).text() }?.takeIf(String::isNotBlank)
+
+    private companion object {
+        val READ_HOST = "https://read.zongheng.com/".toHttpUrl()
+        val COVER_HOST = "https://static.zongheng.com/upload/".toHttpUrl()
+        val CHAPTER_PATH = Regex("""/chapter/([0-9]+)/([0-9]+)\.html""")
+        val FORUM_ID = Regex("""\bforumId["':=\s]+([0-9]+)""")
+        const val MAX_QUOTE_LOOKUPS = 4
+    }
+}

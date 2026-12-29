@@ -1,5 +1,12 @@
 package com.example.source.impl
 
+import android.util.JsonReader
+import android.util.JsonToken
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.NovelCommentItem
+import com.example.comments.NovelCommentPage
+import com.example.comments.NovelCommentReply
+import com.example.comments.commentValue
 import com.example.discover.DiscoverCatalog
 import com.example.discover.DiscoverDimension
 import com.example.discover.DiscoverEntry
@@ -32,6 +39,7 @@ import org.jsoup.nodes.Node
 import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
 import java.io.IOException
+import java.io.StringReader
 
 data class ManagedComickRules(
     val searchPath: String = "/search",
@@ -103,6 +111,7 @@ class ManagedComickSource internal constructor(
 ) : ComicSource {
     override val id = SOURCE_ID
     override val name = "comick"
+    override val supportsNovelComments = true
     override val capabilities = SourceCapabilities(supportSearch = true, supportComic = true, supportDownload = true)
     override suspend fun login(credential: LoginCredential): SourceResult<Boolean> = SourceResult.Success(false)
     override suspend fun logout() = Unit
@@ -235,6 +244,91 @@ class ManagedComickSource internal constructor(
         }
         require(urls.distinct().size == urls.size)
         urls
+    }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) = safely {
+        val count = getChapterComments(bookId, chapterId, null).commentValue().items.size
+        ChapterCommentSummary(id, name, bookId, chapterId, chapterCommentCount = count)
+    }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) = safely {
+        if (chapterId.isBlank() || cursor != null) return@safely NovelCommentPage(emptyList())
+        val parts = chapterId.split('\u0001')
+        require(parts.size == 2 && parts[0] == bookId)
+        bookKey(bookId)
+        val identity = ChapterIdentity.decode(parts[1])
+        val body = fetch(request("/api/comments/${identity.pathPart}"), JSON)
+        val rows = JsonReader(StringReader(body)).use { reader ->
+            var comments: List<PublicComment>? = null
+            reader.beginObject()
+            while (reader.hasNext()) {
+                if (reader.nextName() == "data") comments = readComments(reader, 0) else reader.skipValue()
+            }
+            reader.endObject()
+            require(reader.peek() == JsonToken.END_DOCUMENT)
+            comments ?: invalid("Missing ComicK comments")
+        }
+        NovelCommentPage(rows.map { row ->
+            val replies = row.children.flatMap { it.replies() }
+            NovelCommentItem(row.id, row.author, content = row.content, likes = row.likes,
+                replyCount = replies.size, createdAtText = row.createdAt, providerId = id,
+                replies = replies, hasReplies = replies.isNotEmpty())
+        })
+    }
+
+    private data class PublicComment(
+        val id: String, val author: String, val content: String, val createdAt: String?,
+        val likes: Int, val children: List<PublicComment>,
+    ) {
+        fun replies(): Sequence<NovelCommentReply> = sequence {
+            yield(NovelCommentReply(id, author, content = content, likes = likes, createdAtText = createdAt))
+            for (child in children) yieldAll(child.replies())
+        }
+    }
+
+    private fun readComments(reader: JsonReader, depth: Int): List<PublicComment> = buildList {
+        require(depth <= 64)
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull()
+            return@buildList
+        }
+        reader.beginArray()
+        while (reader.hasNext()) {
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                continue
+            }
+            var commentId: String? = null
+            var author: String? = null
+            var content: String? = null
+            var createdAt: String? = null
+            var upVotes = 0
+            var downVotes = 0
+            var children = emptyList<PublicComment>()
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "id" -> commentId = reader.commentText()
+                    "username" -> author = reader.commentText()
+                    "content" -> content = reader.commentText()
+                    "created_at" -> createdAt = reader.commentText()
+                    "up_vote" -> upVotes = reader.commentText()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    "down_vote" -> downVotes = reader.commentText()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    "children" -> children = readComments(reader, depth + 1)
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (commentId != null && content != null) {
+                add(PublicComment(commentId, author.orEmpty(), content, createdAt, (upVotes - downVotes).coerceAtLeast(0), children))
+            }
+        }
+        reader.endArray()
+    }
+
+    private fun JsonReader.commentText(): String? = when (peek()) {
+        JsonToken.STRING, JsonToken.NUMBER -> nextString().takeIf(String::isNotBlank)
+        else -> { skipValue(); null }
     }
 
     override suspend fun getShareUrl(bookId: String): String? =

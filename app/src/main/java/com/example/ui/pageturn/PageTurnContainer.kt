@@ -75,6 +75,7 @@ internal fun PageTurnContainer(
     onToggleBookmark: (() -> Unit)? = null,
     // 点击位置命中正文插图时回调（返回 true=已打开全屏，宿主跳过翻页分派）
     onImageTapAt: ((androidx.compose.ui.geometry.Offset) -> Boolean)? = null,
+    onBadgeTapAt: ((Offset) -> Boolean)? = null,
     pageKey: Any = Unit,
     /** 长按空白区域，或关闭选段后长按正文：触发串珠快速翻页（PageScrubberOverlay）。 */
     onLongPressCenter: (() -> Unit)? = null,
@@ -91,6 +92,9 @@ internal fun PageTurnContainer(
     modifier: Modifier = Modifier,
     bookmarkGutter: Int = 16,
     novelPaper: com.example.ui.reader.NovelPaper? = null,
+    narrationTurn: Boolean = false,
+    onNarrationTurn: () -> Unit = onNextPage,
+    volumeTurnRequest: Pair<Int, Boolean>? = null,
 ) {
     val touchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val minimalMode = com.example.ui.components.LocalRenderQuality.current.minimal
@@ -109,8 +113,14 @@ internal fun PageTurnContainer(
         pageTurnMode == PageTurnType.SCROLL.id, onToggleBookmark,
     )
     if (minimalMode) {
+        val narrated by rememberUpdatedState(onNarrationTurn)
+        LaunchedEffect(narrationTurn, pageKey) { if (narrationTurn) narrated() }
         val next by rememberUpdatedState(onNextPage)
         val previous by rememberUpdatedState(onPrevPage)
+        LaunchedEffect(volumeTurnRequest) {
+            val req = volumeTurnRequest ?: return@LaunchedEffect
+            if (req.second) next() else previous()
+        }
         val menu by rememberUpdatedState(menuVisible)
         // Minimal rendering still uses the same long-press owner as the animated modes.
         // Keep its original 48 dp drag threshold and left / centre / right tap callbacks.
@@ -133,6 +143,7 @@ internal fun PageTurnContainer(
                 },
                 enabled = pageTurnMode != PageTurnType.SCROLL.id,
                 menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true },
+                badgeTap = { onBadgeTapAt?.invoke(it + touchOrigin) == true },
                 onLongPress = onLongPressCenter, nativePageDrag = defaultZones, prioritizeChildTap = defaultZones,
                 defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) }
             )
@@ -179,6 +190,7 @@ internal fun PageTurnContainer(
     val latestMenuVisible by rememberUpdatedState(menuVisible)
     // 插图命中（按屏幕位置）：返回 true 表示已打开全屏，宿主跳过翻页分派
     val latestOnImageTapAt by rememberUpdatedState(onImageTapAt)
+    val latestOnBadgeTapAt by rememberUpdatedState(onBadgeTapAt)
     var containerOffsetInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     LaunchedEffect(pageTurnMode) {
@@ -198,16 +210,18 @@ internal fun PageTurnContainer(
             committedFromKey = null
         }
     }
-    fun commitTurn(forward: Boolean) {
+    val latestNarrationTurn by rememberUpdatedState(onNarrationTurn)
+    fun commitTurn(forward: Boolean, narration: Boolean = false) {
         val originKey = latestPageKey
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
             committedFromKey = originKey
-            if (forward) latestOnNextPage() else latestOnPrevPage()
+            if (narration) latestNarrationTurn() else if (forward) latestOnNextPage() else latestOnPrevPage()
             commitNonce++
         }
     }
-    suspend fun finishTurn(target: Float, velocity: Float? = null) {
+    suspend fun finishTurn(target: Float, velocity: Float? = null, narration: Boolean = false) {
         activeTurn = true
+        var committed = false
         try {
             if (committedFromKey != null) {
                 dragOffset.snapTo(0f)
@@ -217,13 +231,39 @@ internal fun PageTurnContainer(
             val spec = if (velocity == null) tween<Float>(turnDurationMs)
                 else releasePageSpec(target - dragOffset.value, abs(target), velocity, turnDurationMs)
             dragOffset.animateTo(target, spec, initialVelocity = velocity ?: 0f)
-            commitTurn(target < 0f)
+            commitTurn(target < 0f, narration)
+            committed = true
         } finally {
+            if (!committed && !isDragging && committedFromKey == null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { dragOffset.snapTo(0f) }
+            }
             activeTurn = false
         }
     }
 
     var zoneWidth by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(narrationTurn, pageKey, zoneWidth) {
+        if (narrationTurn && !isDragging && !activeTurn && zoneWidth > 1f) {
+            val job = coroutineScope.launch { finishTurn(-zoneWidth, narration = true) }
+            turnJob = job
+            try { job.join() } finally { job.cancel() }
+        }
+    }
+    LaunchedEffect(volumeTurnRequest) {
+        val req = volumeTurnRequest ?: return@LaunchedEffect
+        val forward = req.second
+        if (zoneWidth <= 1f) {
+            commitTurn(forward)
+        } else if (activeTurn && turnJob?.isActive == true) {
+            turnJob?.cancel()
+            commitTurn(forward)
+        } else {
+            turnJob?.cancel()
+            turnJob = coroutineScope.launch {
+                finishTurn(if (forward) -zoneWidth else zoneWidth)
+            }
+        }
+    }
     val animatedZoneModifier = Modifier.onGloballyPositioned { zoneWidth = it.size.width.toFloat(); touchOrigin = it.positionInWindow(); touchBinding.onViewport(androidx.compose.ui.geometry.Rect(touchOrigin, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
         .touchZoneGestures(touchBinding.zones, { it * .15f }, { action ->
             if (action == TouchAction.NEXT || action == TouchAction.PREVIOUS) {
@@ -239,6 +279,7 @@ internal fun PageTurnContainer(
                 }
             } else touchBinding.onAction(action)
         }, enabled = pageTurnMode != PageTurnType.SCROLL.id, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + touchOrigin) == true }, onLongPress = onLongPressCenter, nativePageDrag = true,
+            badgeTap = { latestOnBadgeTapAt?.invoke(it + touchOrigin) == true },
             defaultTap = { point, width -> novelPageTap(point.x, width, .28f) })
 
     val mode = PageTurnType.entries.firstOrNull { it.id == pageTurnMode } ?: PageTurnType.SIMULATE
@@ -384,7 +425,12 @@ internal fun PageTurnContainer(
                                 }
                             }
                         }
-                    } else if (customZones == null && !latestMenuVisible && !longPressFired && !cancelled) {
+                    } else if (customZones == null && !longPressFired && !cancelled) {
+                        if (!tapConsumedByChild && mode != PageTurnType.SCROLL &&
+                            latestOnBadgeTapAt?.invoke(down.position + containerOffsetInWindow) == true) {
+                            return@awaitEachGesture
+                        }
+                        if (latestMenuVisible) return@awaitEachGesture
                         // 插图命中优先（按屏幕矩形注册表，不依赖事件消费——
                         // 与事件 pass 顺序无关，翻页引擎无关）：命中即打开全屏
                         val imageHandled = latestOnImageTapAt

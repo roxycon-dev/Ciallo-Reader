@@ -112,7 +112,7 @@ class ReaderAudioContinuationDeviceTest {
                 NetworkSpeech().edge("A small library on a quiet street.", automaticEdgeVoice(Locale.ENGLISH), 1f, 1f)
             }
         }
-        assertTrue(bytes.size > 1024)
+        assertTrue(bytes.bytes.size > 1024)
     }
 
     private fun waitFor(manager: TtsManager, condition: (com.example.data.ListeningState) -> Boolean) {

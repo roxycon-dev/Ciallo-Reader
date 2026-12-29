@@ -1,5 +1,9 @@
 # releases
 
+**2.0.0 / 327** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.0) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.0/Ciallo-Reader-v2.0.0.apk) · [SHA-256](SHA256SUMS-v2.0.0.txt) · [发布说明](../docs/release-2.0.0-2026-12-29.md)
+
+新增电子书全模式音量键翻页（带开关与听书自动退让）、小说与漫画多源原文评论系统、听书句级同步与悬浮迷你条，以及外部文件「打开方式」/分享导入强化。
+
 **1.9.15 / 320** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v1.9.15) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v1.9.15/Ciallo-Reader-v1.9.15.apk) · [SHA-256](SHA256SUMS-v1.9.15.txt) · [发布说明](../docs/release-1.9.15-2026-12-23.md)
 
 爱丽丝书屋线路支持资源仓库热更新，自动从 alicesw.net 发布页发现新地址，并新增节点管理与自定义线路。

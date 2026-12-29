@@ -555,9 +555,10 @@ internal fun WenkuReaderProgressSlider(
     steps: Int = 0,
     onCancel: (() -> Unit)? = null,
     showThumbCallout: Boolean = true,
+    thumbCalloutMaxWidth: Dp = Dp.Unspecified,
 ) {
     CialloCrystalSlider(
-        showThumbCallout = showThumbCallout,
+        showThumbCallout = showThumbCallout, thumbCalloutMaxWidth = thumbCalloutMaxWidth,
         value = value.coerceIn(valueRange), onValueChange = onValueChange, modifier = modifier,
         valueRange = valueRange, steps = steps, enabled = enabled, reverse = reverse,
         variant = CrystalSliderVariant.Scrubber, contentDescription = label, tint = tint,

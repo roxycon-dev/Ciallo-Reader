@@ -7,12 +7,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -82,10 +85,12 @@ private class LiquidGlassNode(
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
     PointerInputModifierNode,
-    CompositionLocalConsumerModifierNode {
+    CompositionLocalConsumerModifierNode,
+    ObserverModifierNode {
 
     private val painter = GlassPainter()
     private var glassLayer: GraphicsLayer? = null
+    private var layerOwner: GraphicsContext? = null
     private var consumerCoordinates: LayoutCoordinates? = null
     private var lastPosition: Offset = Offset.Unspecified
     private val pressProgress = Animatable(0f)
@@ -112,16 +117,24 @@ private class LiquidGlassNode(
         if (changed) invalidateDraw()
     }
 
-    override fun onAttach() {
-        glassLayer = currentValueOf(LocalGraphicsContext).createGraphicsLayer()
+    override fun onAttach() = onObservedReadsChanged()
+
+    override fun onObservedReadsChanged() = observeReads {
+        val owner = currentValueOf(LocalGraphicsContext)
+        if (layerOwner === owner) return@observeReads
+        glassLayer?.let { layerOwner?.releaseGraphicsLayer(it) }
+        layerOwner = owner
+        glassLayer = owner.createGraphicsLayer()
+        invalidateDraw()
     }
 
     override fun onDetach() {
         pressJob?.cancel()
         pressJob = null
         painter.detach()
-        glassLayer?.let { currentValueOf(LocalGraphicsContext).releaseGraphicsLayer(it) }
+        glassLayer?.let { layerOwner?.releaseGraphicsLayer(it) }
         glassLayer = null
+        layerOwner = null
         consumerCoordinates = null
     }
 

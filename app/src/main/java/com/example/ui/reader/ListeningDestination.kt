@@ -36,7 +36,8 @@ internal data class ListeningIdentity(
 
 internal fun ListeningState.identity(): ListeningIdentity? {
     val item = chapter ?: return null
-    if (item.paragraphs.isEmpty() || (finished && !playing && !preparing && error == null)) return null
+    if (item.paragraphs.isEmpty() || (finished && !playing && !preparing && error == null &&
+            pauseReason != com.example.data.listening.ListeningPauseReason.SleepTimer)) return null
     return ListeningIdentity(item.bookKey, item.bookTitle, item.onlineBook)
 }
 
@@ -91,13 +92,18 @@ internal data class ListeningPlacement(
 }
 
 @Composable
+internal fun rememberListeningIdentity(playback: kotlinx.coroutines.flow.StateFlow<ListeningState>): ListeningIdentity? {
+    val identity by remember(playback) {
+        playback.map { it.identity() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    return identity
+}
+
+@Composable
 internal fun rememberListeningPlacement(
     model: MainViewModel, nav: NavHostController,
 ): ListeningPlacement? {
-    val playback = model.ttsManager.state
-    val identity by remember(playback) {
-        playback.map { it.identity() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = playback.value.identity())
+    val identity = rememberListeningIdentity(model.ttsManager.state)
     val active = identity ?: return null
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route ?: return null
@@ -106,22 +112,28 @@ internal fun rememberListeningPlacement(
     val lifecycle = entry?.lifecycle ?: return null
     val stage by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     if (!stage.isAtLeast(Lifecycle.State.RESUMED)) return null
+    val target = rememberVisibleListeningTarget(model, active) ?: return null
+    val height = with(LocalDensity.current) { maxOf(64.dp, 20.sp.toDp() + 17.sp.toDp() + 18.dp) }
+    return ListeningPlacement(target, route, height)
+}
+
+@Composable
+internal fun rememberVisibleListeningTarget(model: MainViewModel, active: ListeningIdentity): ListeningTarget? {
     val incognito by model.incognitoBrowsingEnabled.collectAsStateWithLifecycle()
     val privacy by model.privacyModeEnabled.collectAsStateWithLifecycle()
     val protectedFavorites by model.favoritesProtected.collectAsStateWithLifecycle()
     val books by model.allBooks.collectAsStateWithLifecycle()
     val publication = if (privacy) model.publicationIndex.collectAsStateWithLifecycle().value else null
-    val target = visibleListeningTarget(active, books, publication, privacy, protectedFavorites, incognito)
-        ?: return null
-    val height = with(LocalDensity.current) { maxOf(64.dp, 20.sp.toDp() + 17.sp.toDp() + 18.dp) }
-    return ListeningPlacement(target, route, height)
+    return visibleListeningTarget(active, books, publication, privacy, protectedFavorites, incognito)
 }
 
-internal fun MainViewModel.currentListeningTarget(): ListeningTarget? {
-    val identity = ttsManager.state.value.identity() ?: return null
+internal fun MainViewModel.currentListeningTarget(
+    identity: ListeningIdentity? = ttsManager.state.value.identity(),
+): ListeningTarget? {
+    val active = identity ?: return null
     val privacy = privacyModeEnabled.value
     return visibleListeningTarget(
-        identity, allBooks.value, if (privacy) publicationIndex.value else null, privacy,
+        active, allBooks.value, if (privacy) publicationIndex.value else null, privacy,
         favoritesProtected.value, incognitoBrowsingEnabled.value,
     )
 }

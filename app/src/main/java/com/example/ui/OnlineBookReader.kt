@@ -76,6 +76,7 @@ internal fun OnlineBookReader(
     onBack: () -> Unit,
     pageStates: List<ChapterReadEntity> = emptyList(),
     bookmarkPage: ((ComicChapter, Int, Int, Boolean) -> Unit)? = null,
+    commentRepository: com.example.comments.NovelCommentRepository? = null,
 ) {
     val context = LocalContext.current
     val key = "online:${work.sourceId}:${work.id}"
@@ -183,6 +184,8 @@ internal fun OnlineBookReader(
     CompositionLocalProvider(LocalOnlineImages provides images) {
         ReaderScreen(
             book = book, bookTitle = work.title, chapters = chapters, prefs = prefs, ttsManager = tts,
+            commentRepository = commentRepository, localBookKey = key, commentAuthor = work.author,
+            nativeSourceId = work.sourceId, nativeBookId = work.id, nativeChapterId = ordered.getOrNull(current)?.id,
             readerLoading = current !in ready && error == null, loadedChapterIndices = ready, readerLoadError = error,
             onEnsureChapterLoaded = { _, index ->
                 current = index

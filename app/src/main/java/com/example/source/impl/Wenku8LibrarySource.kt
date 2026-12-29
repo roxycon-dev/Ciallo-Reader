@@ -5,6 +5,8 @@ import com.example.i18n.tr
 import android.content.Context
 import android.os.SystemClock
 import android.util.LruCache
+import com.example.comments.NovelCommentCapable
+import com.example.comments.Wenku8CommentProvider
 import com.example.data.readImportBytes
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
@@ -28,9 +30,23 @@ class Wenku8LibrarySource(
     context: Context,
     private val baseUrl: HttpUrl = "https://wenku8.ywy.moe/".toHttpUrl(),
     client: OkHttpClient? = null
-) : UpdatableNovelSource {
+) : UpdatableNovelSource, NovelCommentCapable {
     override val id = "wenku8_library"
     override val name = "Wenku8 Library"
+    override val supportsNovelComments = true
+    private val comments by lazy {
+        if (client == null) Wenku8CommentProvider()
+        else Wenku8CommentProvider(client, baseUrl, "https://www.wenku8.net/".toHttpUrl())
+    }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) =
+        comments.getChapterCommentSummary(bookId, chapterId)
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?) = comments.getBookReviews(bookId, cursor)
+
+    override suspend fun getCommentReplies(bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?) =
+        comments.getCommentReplies(bookId, chapterId, commentId, paragraphAnchorId, cursor)
+
     override suspend fun getShareUrl(bookId: String): String {
         bookUrl(bookId)
         return baseUrl.newBuilder().addPathSegment("books").addPathSegment(bookId).build().toString()

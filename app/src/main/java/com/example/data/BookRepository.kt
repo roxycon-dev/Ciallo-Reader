@@ -295,15 +295,29 @@ class BookRepository(
     suspend fun importBookFromUri(
         uri: Uri, fileName: String, sourceId: String? = null, resourceId: String? = null,
         firstGroups: Set<Int>? = null,
+        externalDigest: String? = null,
+        onExisting: () -> Unit = {},
     ): Result<Book> = withContext(Dispatchers.IO) {
+        require(externalDigest == null || externalDigest.matches(Regex("[a-f0-9]{64}")))
+        val stableComic = externalDigest?.takeIf { ComicParser.isComicFile(fileName) }?.let {
+            File(context.filesDir, "comics_import_$it")
+        }
         importMutex.lock()
         var privateCopy: Uri? = null
+        var comicCover: String? = null
         try {
             val db = database ?: AppDatabase.getDatabase(context)
+            val stableSource = externalDigest?.takeIf { stableComic == null }?.let {
+                File(File(context.filesDir, "imports"), "$it.${fileName.substringAfterLast('.').lowercase(java.util.Locale.ROOT)}")
+            }
+            val storedPath = stableComic?.absolutePath ?: stableSource?.let { Uri.fromFile(it).toString() }
+                ?: uri.toString()
             // Check before copying content URIs; all DB writes succeed together or roll back.
             val existing = if (sourceId != null && resourceId != null) {
                 bookDao.getBookBySourceResource(sourceId, resourceId) ?: bookDao.getBookByFilePath(uri.toString())
-            } else bookDao.getBookByFilePath(uri.toString())
+            } else bookDao.getBookByFilePath(storedPath) ?: externalDigest?.let {
+                findEarlierImport(File(requireNotNull(uri.path)), it, stableComic != null)
+            }
             if (existing != null) {
                 val linked = if (sourceId != null && resourceId != null) existing.copy(sourceId = sourceId, comicId = resourceId) else existing
                 db.withTransaction {
@@ -312,14 +326,29 @@ class BookRepository(
                     requireCurrent(linked)
                 }
                 DownloadPlacement.consumed(context, linked)
+                onExisting()
                 return@withContext Result.success(linked)
             }
-            privateCopy = if (uri.scheme == "content") {
-                copySourceIntoPrivateStorage(uri, fileName)
-            } else null
+            privateCopy = when {
+                stableSource != null -> {
+                    val staged = File(requireNotNull(uri.path))
+                    check(stableSource.parentFile!!.isDirectory || stableSource.parentFile!!.mkdirs())
+                    // The staged file and imports directory live on the same private volume.
+                    if (stableSource.exists()) check(stableSource.delete()) { tr("无法保存分享文件") }
+                    check(staged.renameTo(stableSource)) { tr("无法保存分享文件") }
+                    Uri.fromFile(stableSource)
+                }
+                uri.scheme == "content" -> copySourceIntoPrivateStorage(uri, fileName)
+                else -> null
+            }
             val effectiveUri = privateCopy ?: uri
             val imported = db.withTransaction {
-                val parsed = importBookUnchecked(effectiveUri, fileName).getOrThrow()
+                val parsed = if (stableComic != null) {
+                    // A terminated import can leave extracted files without a committed shelf row.
+                    if (stableComic.exists()) check(stableComic.deleteRecursively())
+                    ComicParser.importComic(context, effectiveUri, fileName, bookDao, stableComic).getOrThrow()
+                        .also { comicCover = it.coverUri }
+                } else importBookUnchecked(effectiveUri, fileName).getOrThrow()
                 val linked = if (sourceId != null && resourceId != null)
                     parsed.copy(sourceId = sourceId, comicId = resourceId) else parsed
                 placeImported(linked, firstGroups)
@@ -337,9 +366,55 @@ class BookRepository(
                     }
                 }
             }
+            if (stableComic != null) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    if (runCatching { bookDao.getBookCountByFilePath(stableComic.absolutePath) }.getOrNull() == 0) {
+                        stableComic.deleteRecursively()
+                        comicCover?.let { File(it).delete() }
+                    }
+                }
+            }
             if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         } finally { importMutex.unlock() }
+    }
+
+    /** Earlier shelf imports used provider URIs or random private paths. Compare the
+     * original bytes so a re-share can open those books without conflating equal titles. */
+    private suspend fun findEarlierImport(staged: File, digest: String, comic: Boolean): Book? {
+        val size = staged.length()
+        val job = kotlinx.coroutines.currentCoroutineContext()
+        for (book in bookDao.getAllBooksSync()) {
+            job.ensureActive()
+            if (book.isComic != comic) continue
+            val path = Uri.parse(book.filePath).let {
+                when (it.scheme) {
+                    "file" -> it.path
+                    null -> book.filePath
+                    else -> null
+                }
+            } ?: continue
+            val stored = File(path)
+            val source = if (comic) File(stored, "original").listFiles()?.singleOrNull { it.isFile } else stored
+            if (source == null || !source.isFile || source.length() != size) continue
+            val same = try {
+                val sha = java.security.MessageDigest.getInstance("SHA-256")
+                source.inputStream().use { input ->
+                    val block = ByteArray(64 * 1024)
+                    while (true) {
+                        job.ensureActive()
+                        val count = input.read(block)
+                        if (count < 0) break
+                        sha.update(block, 0, count)
+                    }
+                }
+                sha.digest().joinToString("") { "%02x".format(it) } == digest
+            } catch (_: java.io.IOException) {
+                false
+            }
+            if (same) return book
+        }
+        return null
     }
 
     private fun grants(): CoverAccess = categoryGrants?.invoke() ?: DownloadPlacement.access(context)

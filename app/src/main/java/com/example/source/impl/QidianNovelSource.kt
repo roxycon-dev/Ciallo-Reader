@@ -1,6 +1,8 @@
 package com.example.source.impl
 
 import android.content.Context
+import com.example.comments.CommentSecretStore
+import com.example.comments.QidianCommentProvider
 import com.example.i18n.tr
 import com.example.source.ComicChapter
 import com.example.source.NovelInfo
@@ -16,6 +18,25 @@ import org.jsoup.nodes.Document
 internal class QidianNovelSource(context: Context, client: OkHttpClient? = null) : PublisherNovelSource(
     context, "qidian", "起点中文网", "https://m.qidian.com/".toHttpUrl(), client = client
 ) {
+    override val supportsNovelComments = true
+    private val comments by lazy {
+        val secrets = CommentSecretStore(context)
+        val cookies: suspend () -> String? = { secrets.readCookies(id) }
+        if (client == null) QidianCommentProvider(cookies)
+        else QidianCommentProvider(client, home, readCookies = cookies)
+    }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) =
+        comments.getChapterCommentSummary(bookId, chapterId.substringAfterLast('/'))
+
+    override suspend fun getParagraphComments(bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?) =
+        comments.getParagraphComments(bookId, chapterId.substringAfterLast('/'), paragraphIndex, anchorId, cursor)
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) =
+        comments.getChapterComments(bookId, chapterId.substringAfterLast('/'), cursor)
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?) = comments.getBookReviews(bookId, cursor)
+
     private val notice = "仅显示可免费阅读的公开章节。"
     private val detailPath = Regex("/(?:book|info)/([0-9]{1,20})(?:/catalog)?/?")
     private val chapterPath = Regex("/chapter/([0-9]{1,20})/(?:[0-9]+|catalog)/?")

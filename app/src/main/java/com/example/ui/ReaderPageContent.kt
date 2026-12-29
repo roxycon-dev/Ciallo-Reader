@@ -11,6 +11,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.AnnotatedString
@@ -42,9 +44,12 @@ import com.example.ui.reader.ChapterOpeningHeader
 import com.example.ui.reader.NovelInlineImages
 import com.example.ui.reader.ReaderMark
 import com.example.ui.reader.ReaderTextSelection
-import com.example.ui.reader.addListeningHighlight
+import com.example.ui.reader.listeningHighlight
 import com.example.ui.reader.readerTextLongPress
 import com.example.ui.reader.illustrationHold
+import com.example.ui.reader.ParagraphBadgeOverlay
+import com.example.ui.reader.ReaderCommentOverlay
+import com.example.ui.reader.addCommunityHighlights
 
 /** 与章节排版及后台朗读共用同一个规范化器。 */
 
@@ -92,6 +97,9 @@ internal fun RenderSinglePage(
     spread: ReaderSpread? = null,
     facingText: String? = null,
     pages: List<String>? = null,
+    comments: ReaderCommentOverlay? = null,
+    spokenSentence: com.example.data.SpokenParagraph? = null,
+    spokenPlaying: Boolean = true,
 ) {
     // Both leaves belong to a single hit-test generation. The right leaf must not evict the
     // left leaf's inline images; precomposed turn previews still register nothing.
@@ -100,6 +108,12 @@ internal fun RenderSinglePage(
         remember(pageIndex, pageText, facingText, pageOffset) { Any() }
     } else pageText
     if (registerImageHit) NovelInlineImages.ImageHitRegistry.setActivePage(hitKey)
+    val registerBadgeHit = registerImageHit && interactive
+    val badgeKey = remember(hitKey, comments?.chapter, measured) { Any() }
+    if (registerBadgeHit && comments != null) {
+        SideEffect { comments.hits.activate(badgeKey) }
+        DisposableEffect(comments.hits, badgeKey) { onDispose { comments.hits.deactivate(badgeKey) } }
+    }
     ReaderLeaves(spread, bodyStyle.color) { side ->
         val leafText = if (side == 0) pageText else facingText ?: return@ReaderLeaves
         val leafIndex = pageIndex + side
@@ -121,7 +135,13 @@ internal fun RenderSinglePage(
                 val firstPageOpening = opening?.takeIf { leafIndex == 0 }
                 if (firstPageOpening != null) ChapterOpeningHeader(firstPageOpening)
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                val pageClip = if (comments?.showBadges == true && comments.comments?.bundle?.paragraphs?.isNotEmpty() == true) {
+                    Modifier.drawWithContent {
+                        val gutter = sidePadding.toPx()
+                        clipRect(left = -gutter, right = size.width + gutter) { this@drawWithContent.drawContent() }
+                    }
+                } else Modifier.clipToBounds()
+                Box(modifier = Modifier.weight(1f).fillMaxWidth().then(pageClip)) {
                     val blockDensity = LocalDensity.current
                     val slice = measured?.slices?.getOrNull(leafIndex)?.takeIf { it.text == leafText }
                     val blocks = slice?.blocks ?: remember(leafText, leafOffset, contentWidthPx, maxImageHeightPx) {
@@ -168,7 +188,8 @@ internal fun RenderSinglePage(
                                                 )
                                             }
                                     ) {
-                                        NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = interactive)
+                                        // The page-turn host owns current-page image taps.
+                                        NovelInlineImage(path = block.path, onTap = { onImageClick(block.path) }, enabled = false)
                                     }
                                 } else {
                                     Box(
@@ -185,12 +206,20 @@ internal fun RenderSinglePage(
                                 val text = window.text
                                 val paragraphStyle = readerParagraphStyle(bodyStyle, bookSpans, offset, text.length)
                                 var selectionLayout by remember(text, offset) { mutableStateOf<TextLayoutResult?>(null) }
-                                val annotated = remember(text, offset, bookSpans, spokenParagraph, spokenColor,
-                                    highlightQuery, highlightStyle, paragraphStyle, measured?.cjkLatinAutoSpace) {
+                                val ranges = remember(comments?.comments, offset, text.length) {
+                                    comments?.ranges(offset, text.length).orEmpty()
+                                }
+                                val badge = remember(comments?.comments, comments?.showBadges, offset, text.length, window.endChar) {
+                                    if (window.endChar == text.length) comments?.badges(offset, text.length)?.lastOrNull()
+                                        ?.takeIf { it.endChar == window.endChar }
+                                    else null
+                                }
+                                val annotated = remember(text, offset, bookSpans,
+                                    highlightQuery, highlightStyle, paragraphStyle, measured?.cjkLatinAutoSpace, ranges, bodyStyle.color) {
                                     buildAnnotatedString {
                                         append(readerParagraphText(text, paragraphStyle, bookSpans, offset,
                                             measured?.cjkLatinAutoSpace ?: true))
-                                        spokenParagraph?.let { addListeningHighlight(it, offset, text.length, spokenColor) }
+                                        addCommunityHighlights(ranges, bodyStyle.color)
                                         if (!highlightQuery.isNullOrBlank() && highlightStyle != null) {
                                             var at = text.indexOf(highlightQuery, ignoreCase = true)
                                             while (at >= 0) {
@@ -203,26 +232,38 @@ internal fun RenderSinglePage(
                                 // Measure the *original* paragraph and move it behind a clipped
                                 // viewport. Android keeps the same suffix, hyphenation, line
                                 // balancing and justification. No anchor glyph enters selection.
-                                Box(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
-                                    val child = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-                                    val h = if (window.heightPx > 0) window.heightPx else child.height
-                                    layout(child.width, h.coerceAtMost(constraints.maxHeight)) {
-                                        child.place(0, -window.topPx)
+                                Box(Modifier.fillMaxWidth()) {
+                                    Box(Modifier.fillMaxWidth().clipToBounds().layout { measurable, constraints ->
+                                        val child = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                                        val h = if (window.heightPx > 0) window.heightPx else child.height
+                                        layout(child.width, h.coerceAtMost(constraints.maxHeight)) {
+                                            child.place(0, -window.topPx)
+                                        }
+                                    }) {
+                                        BasicText(
+                                            text = annotated, style = paragraphStyle,
+                                            onTextLayout = { result ->
+                                                selectionLayout = result
+                                                layouts[blockIndex] = result
+                                            },
+                                            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
+                                                if (!textOnly) this.text = AnnotatedString(
+                                                    text.substring(window.firstChar, window.endChar))
+                                            }.readerQuoteRule(bookSpans, offset, text.length, bodyStyle.color)
+                                                .listeningHighlight(spokenParagraph, offset, text.length, spokenColor,
+                                                    sentence = spokenSentence, playing = spokenPlaying) { selectionLayout }
+                                                .readerTextLongPress(text, offset, { selectionLayout },
+                                                    selectionSurface, marks, onSelect)
+                                        )
                                     }
-                                }) {
-                                    BasicText(
-                                        text = annotated, style = paragraphStyle,
-                                        onTextLayout = { result ->
-                                            selectionLayout = result
-                                            layouts[blockIndex] = result
-                                        },
-                                        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
-                                            if (!textOnly) this.text = AnnotatedString(
-                                                text.substring(window.firstChar, window.endChar))
-                                        }.readerQuoteRule(bookSpans, offset, text.length, bodyStyle.color)
-                                            .readerTextLongPress(text, offset, { selectionLayout },
-                                                selectionSurface, marks, onSelect)
-                                    )
+                                    val layout = if (badge != null) selectionLayout else null
+                                    if (badge != null && layout != null && comments != null) {
+                                        // matchParentSize keeps the capsule out of the paragraph measurement.
+                                        Box(Modifier.matchParentSize()) {
+                                            ParagraphBadgeOverlay(badge, layout, window.topPx, sidePadding,
+                                                bodyStyle.color, paper.base, badgeKey, comments, registerBadgeHit)
+                                        }
+                                    }
                                 }
                             }
                         }

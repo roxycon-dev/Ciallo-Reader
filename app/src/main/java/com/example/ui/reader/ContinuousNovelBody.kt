@@ -39,10 +39,20 @@ internal fun ContinuousNovelBody(
     modifier: Modifier = Modifier,
     textLane: ReaderSpread? = null,
     paper: NovelPaper? = null,
+    comments: Map<Int, ReaderCommentOverlay> = emptyMap(),
+    badgeKey: Any = Unit,
+    commentFooter: (@Composable (Int) -> Unit)? = null,
+    spokenSentence: SpokenParagraph? = null,
+    spokenPlaying: Boolean = true,
 ) {
     val active = window.active
     val rail = window.rail
     val interactive = onChapter != null
+    val hits = comments[active]?.hits
+    if (interactive && hits != null) {
+        SideEffect { hits.activate(badgeKey) }
+        DisposableEffect(hits, badgeKey) { onDispose { hits.deactivate(badgeKey) } }
+    }
     if (interactive) {
         SideEffect { scroll.bind(rail, restored, window.current) }
         val move by rememberUpdatedState(onChapter)
@@ -86,6 +96,7 @@ internal fun ContinuousNovelBody(
                 val section = chapter.section
                 val id = section.chapter
                 val focused = id == active
+                val chapterComments = comments[id]
                 item(key = section.key(0), contentType = "opening") {
                     Column(Modifier.fillMaxWidth().padding(top = chapter.marginVertical.dp)) {
                         chapter.opening?.let { ChapterOpeningHeader(it) }
@@ -107,34 +118,60 @@ internal fun ContinuousNovelBody(
                             }
                         }
                         is NovelInlineImages.InlineBlock.Text -> {
+                            val ranges = remember(chapterComments?.comments, item.offset, item.text) {
+                                chapterComments?.ranges(item.offset, item.text.length).orEmpty()
+                            }
+                            val badges = remember(chapterComments?.comments, chapterComments?.showBadges, item.offset, item.text) {
+                                chapterComments?.badges(item.offset, item.text.length).orEmpty()
+                            }
                             val annotated = rememberScrollBlockText(
                                 text = item.text, offset = item.offset,
                                 spans = chapter.spans, marks = marks[id].orEmpty(),
-                                spoken = if (focused) spoken else null, spokenColor = spokenColor,
+                                spoken = null, spokenColor = Color.Unspecified,
                                 query = if (focused && index == searchBlock) query else null,
                                 searchStyle = searchStyle, body = body, gap = chapter.gap, autoSpace = chapter.autoSpace,
+                                commentRanges = ranges,
                             )
                             DisposableEffect(chapter, index) {
                                 onDispose { chapter.mounted.remove(index) }
                             }
-                            BasicText(
-                                text = annotated, style = body,
-                                onTextLayout = { chapter.mounted[index] = it },
-                                modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
-                                    .scrollQuoteRules(chapter, index, body.color)
-                                    .readerTextLongPress(
-                                    item.text, item.offset, { chapter.mounted[index] },
-                                    chapter.selectionSurface, marks[id].orEmpty(),
-                                    onSelect?.let { select ->
-                                        { selected -> select(selected.copy(sourceChapter = id)) }
-                                    },
-                                ),
-                            )
+                            Box(Modifier.fillMaxWidth()) {
+                                BasicText(
+                                    text = annotated, style = body,
+                                    onTextLayout = { chapter.mounted[index] = it },
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = spacing)
+                                        .scrollQuoteRules(chapter, index, body.color)
+                                        .listeningHighlight(spoken.takeIf { focused }, item.offset, item.text.length, spokenColor,
+                                            sentence = spokenSentence.takeIf { focused }, playing = spokenPlaying) {
+                                            chapter.mounted[index]
+                                        }
+                                        .readerTextLongPress(
+                                            item.text, item.offset, { chapter.mounted[index] },
+                                            chapter.selectionSurface, marks[id].orEmpty(),
+                                            onSelect?.let { select ->
+                                                { selected -> select(selected.copy(sourceChapter = id)) }
+                                            },
+                                        ),
+                                )
+                                val layout = if (badges.isNotEmpty()) chapter.mounted[index] else null
+                                if (layout != null && chapterComments != null && paper != null) {
+                                    Box(Modifier.matchParentSize()) {
+                                        val direction = androidx.compose.ui.unit.LayoutDirection.Ltr
+                                        val gutter = minOf(padding.calculateLeftPadding(direction),
+                                            padding.calculateRightPadding(direction))
+                                        for (badge in badges) key(badge.target) {
+                                            ParagraphBadgeOverlay(badge, layout, 0, gutter, ink, paper.base,
+                                                badgeKey, chapterComments, interactive)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 item(key = section.key(section.rows - 1), contentType = "divider") {
-                    ChapterRibbon(id == window.last, ink)
+                    if (interactive && commentFooter != null) commentFooter(id)
+                    else ChapterRibbon(id == window.last, ink)
                 }
             }
             // Permit the last, very short chapter to reach the viewport top. Without this,

@@ -83,9 +83,13 @@ fun PageCurlReaderContainer(
     // 点击位置命中正文插图时回调（返回 true=已打开全屏，宿主跳过翻页分派）。
     // Initial-pass（父先于子）下"子层消费检测"不可用，必须按屏幕矩形几何命中。
     onImageTapAt: ((androidx.compose.ui.geometry.Offset) -> Boolean)? = null,
+    onBadgeTapAt: ((androidx.compose.ui.geometry.Offset) -> Boolean)? = null,
     modifier: Modifier = Modifier,
     pageKey: Any = Unit,
     bookmarkGutter: Int = 16,
+    narrationTurn: Boolean = false,
+    onNarrationTurn: () -> Unit = onNextPage,
+    volumeTurnRequest: Pair<Int, Boolean>? = null,
 ) {
     val state = rememberPageCurlState(initialCurrent = 1)
     val scope = rememberCoroutineScope()
@@ -96,6 +100,7 @@ fun PageCurlReaderContainer(
         androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     }
     val latestOnImageTapAt by androidx.compose.runtime.rememberUpdatedState(onImageTapAt)
+    val latestOnBadgeTapAt by androidx.compose.runtime.rememberUpdatedState(onBadgeTapAt)
 
     // 纸面色由阅读主题推导，夜里自动变深，不再出现米黄纸。
     val paper = rememberPaperPalette(paperColor)
@@ -162,6 +167,8 @@ fun PageCurlReaderContainer(
     )) {
         val latestOnNextPage by androidx.compose.runtime.rememberUpdatedState(onNextPage)
         val latestOnPrevPage by androidx.compose.runtime.rememberUpdatedState(onPrevPage)
+        val latestNarrationTurn by androidx.compose.runtime.rememberUpdatedState(onNarrationTurn)
+        var narrated by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         val latestOnLongPressCenter by androidx.compose.runtime.rememberUpdatedState(onLongPressCenter)
         val latestMenuVisible by androidx.compose.runtime.rememberUpdatedState(menuVisible)
 
@@ -169,11 +176,18 @@ fun PageCurlReaderContainer(
         // 保持 state.current 始终停在中心槽 1（避免 1→2→1 两次重建槽位与单帧剧烈跳变）。
         androidx.compose.runtime.SideEffect {
             state.onAtomicTurnCommit = { delta ->
-                if (delta > 0) latestOnNextPage() else if (delta < 0) latestOnPrevPage()
+                if (delta > 0 && narrated) latestNarrationTurn()
+                else if (delta > 0) latestOnNextPage() else if (delta < 0) latestOnPrevPage()
             }
         }
         androidx.compose.runtime.DisposableEffect(state) {
             onDispose { state.onAtomicTurnCommit = null }
+        }
+        LaunchedEffect(narrationTurn, pageKey) {
+            if (narrationTurn && state.internalState?.animateJob?.isActive != true) {
+                narrated = true
+                try { state.next(commitOnCancel = false) } finally { narrated = false }
+            }
         }
         LaunchedEffect(state.current) {
             if (state.current != 1) state.snapTo(1)
@@ -193,6 +207,10 @@ fun PageCurlReaderContainer(
                 }
             }
         }
+        LaunchedEffect(volumeTurnRequest) {
+            val req = volumeTurnRequest ?: return@LaunchedEffect
+            tapTurn(req.second)
+        }
 
         // 手势仲裁器挂在同一个 Box 上（同节点路径，pagecurl 仍可正常命中）——
         // 严禁做成覆盖式兄弟节点：那会让 pagecurl 不在命中链上而完全无法翻页。
@@ -207,6 +225,7 @@ fun PageCurlReaderContainer(
                         else -> touchBinding.onAction(action)
                     }
                 }, menuVisible = menuVisible, imageTap = { onImageTapAt?.invoke(it + containerOffsetInWindow) == true },
+                    badgeTap = { latestOnBadgeTapAt?.invoke(it + containerOffsetInWindow) == true },
                     onLongPress = onLongPressCenter, legacyPageCurl = true,
                     defaultTap = { point, width -> novelPageTap(point.x, width, 1f / 3f) })
                 .pointerInput(hold, touchBinding.zones) {
@@ -271,9 +290,10 @@ fun PageCurlReaderContainer(
                                 }
                                 // 纯点按且命中正文插图（屏幕矩形注册表）：Initial pass 消费 up，
                                 // 子 clickable（Main pass）与 pagecurl 都不会再触发 → 不翻页
-                                if (customZones == null && !isDrag && !longPressFired && !latestMenuVisible) {
-                                    tapOnImage = latestOnImageTapAt
-                                        ?.invoke(down.position + containerOffsetInWindow) == true
+                                if (customZones == null && !isDrag && !longPressFired) {
+                                    val position = down.position + containerOffsetInWindow
+                                    tapOnImage = latestOnBadgeTapAt?.invoke(position) == true ||
+                                        (!latestMenuVisible && latestOnImageTapAt?.invoke(position) == true)
                                     if (tapOnImage) ch.consume()
                                 }
                                 break

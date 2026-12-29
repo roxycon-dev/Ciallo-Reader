@@ -1,11 +1,43 @@
 package com.example.ui.reader
 
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import android.os.SystemClock
+import com.example.ui.reader.listening.FollowDecision
+import com.example.ui.reader.listening.followDecision
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlin.math.abs
+
+@Composable
+internal fun rememberReaderScrollInput(onUserScroll: () -> Unit): ReaderScrollInput {
+    val onScroll by rememberUpdatedState(onUserScroll)
+    return remember {
+        ReaderScrollInput { onScroll() }
+    }
+}
+
+internal class ReaderScrollInput(private val onScroll: () -> Unit) : NestedScrollConnection {
+    var lastUserScrollElapsed by mutableLongStateOf(Long.MIN_VALUE / 2)
+        private set
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput && available.y != 0f) {
+            lastUserScrollElapsed = SystemClock.elapsedRealtime()
+            onScroll()
+        }
+        return Offset.Zero
+    }
+}
 
 /**
  * Viewport over the three-section LazyColumn. Public-facing positions are always LOCAL
@@ -128,16 +160,30 @@ internal class ContinuousScrollState {
     }
 
     /** Mount the target block first, then seek to its exact measured line, never row zero. */
-    suspend fun reveal(chapter: ContinuousChapter, offset: Int, follow: Boolean, alignStart: Boolean = false) {
+    suspend fun reveal(
+        chapter: ContinuousChapter, offset: Int, follow: Boolean,
+        alignStart: Boolean = false, smooth: Boolean = follow, force: Boolean = false,
+        msSinceUserScroll: Long = Long.MAX_VALUE, userScrolledAway: Boolean = false,
+    ) {
         if (chapter.blocks.isEmpty()) return
         val index = chapter.section.chapter
         awaitChapter(index)
+        if (follow && list.isScrollInProgress) return
         val block = chapter.blockAt(offset)
         val item = chapter.blocks[block]
         val top = chapter.section.top(block + 1)
-        if (chapter.mounted[block] == null) scrollTo(top)
         if (rail?.current !== chapter.section) return
+        if (chapter.mounted[block] == null) {
+            if (userScrolledAway && !force) return
+            val estimate = chapter.pixelAt(offset)
+            if (follow && !force) {
+                revealPixel(estimate, estimate + 20, follow, smooth, force, alignStart, msSinceUserScroll, userScrolledAway)
+                return
+            }
+            scrollTo(top)
+        }
         var y = top
+        var lineHeight = 20
         if (item.text.isNotEmpty()) {
             var layout = chapter.mounted[block]
             var frames = 0
@@ -148,12 +194,36 @@ internal class ContinuousScrollState {
             }
             if (layout != null) {
                 val local = (offset - item.offset).coerceIn(0, item.text.lastIndex)
-                y += layout.getLineTop(layout.getLineForOffset(local)).toInt()
+                val line = layout.getLineForOffset(local)
+                val lineTop = layout.getLineTop(line)
+                y += lineTop.toInt()
+                lineHeight = (layout.getLineBottom(line) - lineTop).toInt()
             }
         }
-        if (!follow || y < value || y >= value + viewportSize * .75f) {
-            scrollTo((y - if (alignStart) 0 else viewportSize / 5).coerceIn(0, maxValue))
+        revealPixel(y, y + lineHeight, follow, smooth, force, alignStart, msSinceUserScroll, userScrolledAway)
+    }
+
+    private suspend fun revealPixel(
+        y: Int, bottom: Int, follow: Boolean, smooth: Boolean, force: Boolean, alignStart: Boolean,
+        msSinceUserScroll: Long, userScrolledAway: Boolean,
+    ) {
+        val viewport = viewportSize.coerceAtLeast(1)
+        val current = value
+        if (follow && !force) {
+            when (val decision = followDecision(y, bottom, viewport, current, maxValue, list.isScrollInProgress,
+                msSinceUserScroll, bottom > current && y < current + viewport, userScrolledAway)) {
+                is FollowDecision.Glide -> if (smooth) {
+                    list.animateScrollBy((decision.target - current).toFloat(),
+                        tween(decision.durationMs, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
+                } else scrollTo(decision.target)
+                is FollowDecision.Jump -> scrollTo(decision.target)
+                FollowDecision.Hold, FollowDecision.Suspended -> Unit
+            }
+            return
         }
+        val inset = if (alignStart) 0 else (viewport * if (follow) .32f else .20f).toInt()
+        val target = (y - inset).coerceIn(0, maxValue)
+        if (target != current) scrollTo(target)
     }
 }
 

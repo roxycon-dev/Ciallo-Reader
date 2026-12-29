@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Constraints
 import com.example.data.*
 import com.example.ui.components.LocalRenderQuality
 import com.example.ui.components.RenderQuality
@@ -19,7 +20,15 @@ import com.example.ui.wenku.ListeningRotor
 import com.example.ui.wenku.WenkuCoverSnapshots
 import com.example.ui.wenku.linkedListeningArtwork
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import eu.wewox.pagecurl.ExperimentalPageCurlApi
+import eu.wewox.pagecurl.page.Edge
+import eu.wewox.pagecurl.page.PageCurlState
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -101,6 +110,30 @@ class ListeningMotionTest {
     private val target = ListeningTarget("local:2", "敏感标题", "", null)
     private val state = ListeningState(ListeningChapter(target.key, "1", target.title,
         "章节摘要", spokenParagraphs("甲\n乙")))
+
+    @OptIn(ExperimentalPageCurlApi::class, ExperimentalCoroutinesApi::class)
+    @Test fun cancelingANarrationCurlResetsTheEdgeWithoutCommitting() = runTest {
+        val curl = PageCurlState(initialMax = 3, initialCurrent = 1)
+        curl.setup(3, Constraints.fixed(360, 640))
+        val commits = mutableListOf<Int>()
+        curl.onAtomicTurnCommit = { commits += it }
+
+        val turn = launch {
+            curl.next(commitOnCancel = false) {
+                snapTo(Edge(Offset(180f, 0f), Offset(180f, 640f)))
+                awaitCancellation()
+            }
+        }
+        runCurrent()
+        assertEquals(.5f, curl.progress, .001f)
+        turn.cancelAndJoin()
+        assertEquals(0f, curl.progress, .001f)
+        assertEquals(1, curl.current)
+        assertTrue(commits.isEmpty())
+
+        curl.next(commitOnCancel = false) { snapTo(Edge(Offset.Zero, Offset(0f, 640f))) }
+        assertEquals(listOf(1), commits)
+    }
 
     @Test fun staleShelfArtworkCannotResurfaceAsAReplacementGlobalCover() {
         val id = "w5-artwork-test"

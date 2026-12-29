@@ -85,6 +85,9 @@ class LibraryViewModel private constructor(
         this(sharedLibrary.getApplication<Application>(), sharedLibrary)
 
     val sourceManager: SourceManager = sharedLibrary?.sourceManager ?: SourceManager(SharedPreferencesSourceStorage(application))
+    internal val commentRepository: com.example.comments.NovelCommentRepository by lazy {
+        sharedLibrary?.commentRepository ?: com.example.comments.NovelCommentRepository.create(application, sourceManager)
+    }
     private val _sourcesReady: MutableStateFlow<Boolean> = sharedLibrary?._sourcesReady ?: MutableStateFlow(false)
     val sourcesReady = _sourcesReady.asStateFlow()
     internal val categoryHost: MutableStateFlow<java.lang.ref.WeakReference<com.example.MainViewModel>?> =
@@ -409,7 +412,7 @@ class LibraryViewModel private constructor(
             if (next == null) null else when (val text = source.getChapterText(next.id)) {
                 is SourceResult.Error -> throw text.exception
                 is SourceResult.Success -> com.example.data.ListeningChapter(previous.bookKey, next.id,
-                    previous.bookTitle, next.title, com.example.data.spokenParagraphs(text.data), previous.onlineBook)
+                    previous.bookTitle, next.title, com.example.data.spokenParagraphs(text.data), previous.onlineBook, previous.cover, previous.author)
             }
         }
     }

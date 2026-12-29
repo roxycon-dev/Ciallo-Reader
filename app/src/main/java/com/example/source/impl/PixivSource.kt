@@ -1,6 +1,18 @@
 package com.example.source.impl
 
 import android.content.Context
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.CommentHttp
+import com.example.comments.NovelCommentItem
+import com.example.comments.NovelCommentPage
+import com.example.comments.NovelCommentReply
+import com.example.comments.NovelCommentReplyPage
+import com.example.comments.commentPageNumber
+import com.example.comments.commentResult
+import com.example.comments.flag
+import com.example.comments.intOrNull
+import com.example.comments.objects
+import com.example.comments.stringOrNull
 import com.example.discover.DiscoverCatalog
 import com.example.discover.DiscoverDimension
 import com.example.discover.DiscoverEngine
@@ -26,7 +38,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
@@ -446,13 +461,82 @@ internal object PixivApi {
     }
 }
 
-class PixivSource(context: Context? = null) : ComicSource {
+class PixivSource(
+    context: Context? = null,
+    private val commentHost: HttpUrl = "https://www.pixiv.net/".toHttpUrl(),
+    commentClient: () -> OkHttpClient = PixivAuth::httpClient,
+) : ComicSource {
     init {
         context?.let { PixivAuth.init(it) }
     }
 
     override val id: String = PIXIV_SOURCE_ID
     override val name: String = "Pixiv"
+    override val supportsNovelComments = true
+    private val commentTransport by lazy { CommentHttp(commentClient(), name) }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
+        getBookReviews(bookId, null).map { page ->
+            ChapterCommentSummary(id, name, bookId, chapterId, bookReviewCount = page.totalCount ?: page.items.size)
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        SourceResult.Success(NovelCommentPage(emptyList()))
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        commentResult("Pixiv 插画评论") {
+            if (!PIXIV_ID_RE.matches(bookId)) return@commentResult NovelCommentPage(emptyList())
+            val offset = if (cursor == null) 0 else cursor.toIntOrNull()?.takeIf { it in 1..Int.MAX_VALUE - 20 }
+                ?: throw SourceException.ParseError("Pixiv 插画评论分页无效")
+            val url = commentHost.newBuilder().addPathSegments("ajax/illusts/comments/roots")
+                .addQueryParameter("illust_id", bookId).addQueryParameter("offset", offset.toString())
+                .addQueryParameter("limit", "20").addQueryParameter("lang", "zh").build()
+            val body = artworkCommentBody(url, bookId)
+            val rows = body.getJSONArray("comments")
+            val items = rows.objects().mapNotNull { row ->
+                if (row.flag("deleted") || row.flag("isDeleted")) return@mapNotNull null
+                val id = row.stringOrNull("id") ?: return@mapNotNull null
+                val content = row.stringOrNull("comment")?.trim() ?: return@mapNotNull null
+                val hasReplies = row.flag("hasReplies")
+                NovelCommentItem(id, row.stringOrNull("userName").orEmpty(), row.stringOrNull("img"), content,
+                    createdAtText = row.stringOrNull("commentDate"), providerId = PIXIV_SOURCE_ID,
+                    canLoadMoreReplies = hasReplies, hasReplies = hasReplies)
+            }.distinctBy { it.id }
+            val next = (offset + rows.length()).toString().takeIf { rows.length() > 0 && body.flag("hasNext") }
+            NovelCommentPage(items, next != null, next, body.intOrNull("totalCount")?.coerceAtLeast(items.size))
+        }
+
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentReplyPage> = commentResult("Pixiv 插画回复") {
+        if (!PIXIV_ID_RE.matches(bookId)) return@commentResult NovelCommentReplyPage(emptyList())
+        if (!PIXIV_ID_RE.matches(commentId)) throw SourceException.ParseError("Pixiv 评论编号无效")
+        val page = commentPageNumber(cursor, name)
+        val url = commentHost.newBuilder().addPathSegments("ajax/illusts/comments/replies")
+            .addQueryParameter("comment_id", commentId).addQueryParameter("page", page.toString())
+            .addQueryParameter("lang", "zh").build()
+        val body = artworkCommentBody(url, bookId)
+        val rows = body.getJSONArray("comments")
+        val items = rows.objects().mapNotNull { row ->
+            if (row.flag("deleted") || row.flag("isDeleted")) return@mapNotNull null
+            val id = row.stringOrNull("id") ?: return@mapNotNull null
+            val content = row.stringOrNull("comment")?.trim() ?: return@mapNotNull null
+            NovelCommentReply(id, row.stringOrNull("userName").orEmpty(), row.stringOrNull("replyToUserName"),
+                content, createdAtText = row.stringOrNull("commentDate"))
+        }.distinctBy { it.id }
+        NovelCommentReplyPage(items, (page + 1).toString().takeIf { rows.length() > 0 && body.flag("hasNext") })
+    }
+
+    private suspend fun artworkCommentBody(url: HttpUrl, bookId: String): JSONObject {
+        val request = Request.Builder().url(url).header("Accept", "application/json")
+            .header("Referer", "https://www.pixiv.net/artworks/$bookId")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36").build()
+        val result = commentTransport.json(request)
+        if (result.optBoolean("error", true)) throw SourceException.ParseError("Pixiv 插画评论暂时不可用")
+        return result.getJSONObject("body")
+    }
+
     override val capabilities: SourceCapabilities = SourceCapabilities(
         supportSearch = true,
         supportDownload = true,

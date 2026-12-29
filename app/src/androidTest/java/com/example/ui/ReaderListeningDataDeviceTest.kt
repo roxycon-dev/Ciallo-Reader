@@ -12,7 +12,7 @@ import com.example.data.ReaderDictionaryStore
 import com.example.data.SpeechSource
 import com.example.data.TtsManager
 import com.example.data.paragraphAt
-import com.example.data.speechChunkEnd
+import com.example.data.spokenSentenceEnd
 import com.example.data.spokenParagraphs
 import com.example.ui.comic.ComicReaderTestActivity
 import java.io.DataOutputStream
@@ -35,7 +35,7 @@ class ReaderListeningDataDeviceTest {
         assertEquals(listOf("First", "第二段", "Third"), paragraphs.map { it.text })
         assertEquals(text.indexOf("第二段"), paragraphs[1].start)
         assertEquals(1, paragraphs.paragraphAt(text.indexOf("第二段") + 1))
-        assertEquals(2, speechChunkEnd("ab😀cd", 0, 3))
+        assertEquals(2, spokenSentenceEnd("ab😀cd", 0, 3))
     }
 
     @Test fun indexesCompressedStarDictAndResolvesAliasesOffline() = runBlocking {

@@ -1,6 +1,7 @@
 package com.example.source
 
 import com.example.i18n.tr
+import com.example.comments.NovelCommentCapable
 
 data class NovelChapterBlock(
     val text: String = "",
@@ -21,7 +22,7 @@ internal fun novelTextBlocks(text: String): List<NovelChapterBlock> =
 /**
  * A book source that can browse online comics chapter by chapter.
  */
-interface ComicSource : BookSource {
+interface ComicSource : BookSource, NovelCommentCapable {
     /** True only for text adapters that actually return typed illustration blocks.
      * Reading plain chapter text must never trigger a speculative scan for image links. */
     val supportsInlineArtwork: Boolean get() = false

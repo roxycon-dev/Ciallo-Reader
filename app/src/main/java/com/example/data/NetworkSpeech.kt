@@ -2,6 +2,14 @@ package com.example.data
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.ProtocolException
+import com.example.data.listening.BadAudioException
+import com.example.data.listening.EdgeBoundary
+import com.example.data.listening.EdgeMetadataParser
+import com.example.data.listening.EdgeResult
+import com.example.data.listening.SpeechHttpException
+import com.example.data.listening.edgeText
+import com.example.data.listening.isCustomAudio
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -10,6 +18,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -37,8 +47,6 @@ internal data class CustomVoiceService(val url: String, val token: String, val m
 internal data class EdgeVoice(val name: String, val locale: String, val label: String)
 
 internal class NetworkSpeech {
-    private val client = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS)
-        .connectTimeout(12, TimeUnit.SECONDS).followRedirects(false).build()
     private val endpoint = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud"
     @Volatile private var clockOffset = 0L
     private val voiceName = Regex("^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,40}){2,6}Neural$")
@@ -47,7 +55,12 @@ internal class NetworkSpeech {
 
     suspend fun voices(): List<EdgeVoice> {
         val request = common("$endpoint/voices/list?trustedclienttoken=" + EdgeVoiceProof.CLIENT).build()
-        val json = org.json.JSONArray(requestBytes(request, 2 * 1024 * 1024).toString(Charsets.UTF_8))
+        val bytes = requestBytes(request, 2 * 1024 * 1024)
+        return withContext(Dispatchers.Default) { parseVoices(bytes) }
+    }
+
+    private fun parseVoices(bytes: ByteArray): List<EdgeVoice> {
+        val json = org.json.JSONArray(bytes.toString(Charsets.UTF_8))
         return buildList {
             repeat(minOf(json.length(), 3000)) {
                 val item = json.getJSONObject(it)
@@ -71,7 +84,7 @@ internal class NetworkSpeech {
         }.sortedBy { it.locale }
     }
 
-    suspend fun edge(text: String, voice: EdgeVoice, rate: Float, pitch: Float): ByteArray {
+    suspend fun edge(text: String, voice: EdgeVoice, rate: Float, pitch: Float): EdgeResult {
         require(voiceName.matches(voice.name) && voice.locale.matches(Regex("[a-zA-Z0-9-]{2,40}")))
         return try {
             edgeRequest(text, voice, rate, pitch)
@@ -82,15 +95,18 @@ internal class NetworkSpeech {
 
     private class EdgeClockChanged : IOException()
 
-    private suspend fun edgeRequest(text: String, voice: EdgeVoice, rate: Float, pitch: Float): ByteArray =
+    private suspend fun edgeRequest(text: String, voice: EdgeVoice, rate: Float, pitch: Float): EdgeResult =
         suspendCancellableCoroutine { continuation ->
             val id = UUID.randomUUID().toString().replace("-", "")
-            val proof = EdgeVoiceProof.value(System.currentTimeMillis() + clockOffset)
+            val requestOffset = clockOffset
+            val requestTime = System.currentTimeMillis() + requestOffset
+            val proof = EdgeVoiceProof.value(requestTime)
             val url = "$endpoint/edge/v1?TrustedClientToken=" + EdgeVoiceProof.CLIENT +
                 "&ConnectionId=$id&Sec-MS-GEC=$proof&Sec-MS-GEC-Version=" + EdgeVoiceProof.VERSION
             val request = common(url).header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
                 .header("Cookie", "muid=" + id.uppercase(Locale.ROOT) + ";").build()
             val output = ByteArrayOutputStream()
+            val boundaries = mutableListOf<EdgeBoundary>()
             val socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val ssml = "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" " +
@@ -99,7 +115,7 @@ internal class NetworkSpeech {
                         signed((rate - 1) * 100) + "%\" volume=\"+0%\">" + xml(text) + "</prosody></voice></speak>"
                     val now = timestamp
                     webSocket.send("X-Timestamp:$now\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
-                        """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""")
+                        """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}""")
                     webSocket.send("X-RequestId:$id\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:" +
                         now + "Z\r\nPath:ssml\r\n\r\n" + ssml)
                 }
@@ -110,7 +126,7 @@ internal class NetworkSpeech {
                     if (head !in 1..(bytes.size - 2)) return
                     if (!bytes.substring(2, 2 + head).utf8().lineSequence().any { it.equals("Path:audio", true) }) return
                     if (output.size() + bytes.size - head - 2 > MAX_CLIP) {
-                        if (continuation.isActive) continuation.resumeWithException(IOException("Speech output exceeds limit"))
+                        if (continuation.isActive) continuation.resumeWithException(ProtocolException("Speech output exceeds limit"))
                         webSocket.cancel()
                         return
                     }
@@ -118,10 +134,22 @@ internal class NetworkSpeech {
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!text.lineSequence().any { it.equals("Path:turn.end", true) } || !continuation.isActive) return
-                    if (output.size() >= 100) continuation.resume(output.toByteArray())
-                    else continuation.resumeWithException(IOException("Empty speech output"))
+                    if (!continuation.isActive) return
+                    val headers = text.substringBefore("\r\n\r\n")
+                    when {
+                        headers.lineSequence().any { it.equals("Path:audio.metadata", true) } ->
+                            boundaries.addAll(EdgeMetadataParser.parse(text.substringAfter("\r\n\r\n", "")))
+                        headers.lineSequence().any { it.equals("Path:turn.end", true) } -> {
+                            if (output.size() >= 100) continuation.resume(EdgeResult(output.toByteArray(), boundaries.toList()))
+                            else continuation.resumeWithException(BadAudioException())
+                            webSocket.close(1000, null)
+                        }
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)
+                    if (continuation.isActive) continuation.resumeWithException(IOException("Edge closed $code"))
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -130,11 +158,16 @@ internal class NetworkSpeech {
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (!continuation.isActive) return
-                    val skew = response?.headers?.getDate("Date")?.time?.minus(System.currentTimeMillis())
-                    if (response?.code == 403 && skew != null && kotlin.math.abs(skew - clockOffset) > 1_000) {
-                        clockOffset = skew
+                    val serverTime = response?.headers?.getDate("Date")?.time
+                    val skew = serverTime?.minus(System.currentTimeMillis())
+                    val clockChanged = skew != null && kotlin.math.abs(skew - requestOffset) > 1_000
+                    val bucketChanged = serverTime != null && serverTime / 300_000 != requestTime / 300_000
+                    if (response?.code == 403 && (clockChanged || bucketChanged)) {
+                        clockOffset = requireNotNull(skew)
                         continuation.resumeWithException(EdgeClockChanged())
-                    } else continuation.resumeWithException(IOException("Edge speech connection failed", t))
+                    } else if (response != null) {
+                        continuation.resumeWithException(SpeechHttpException(response.code, response.retryAfterSeconds()))
+                    } else continuation.resumeWithException(t)
                 }
             })
             continuation.invokeOnCancellation { socket.cancel() }
@@ -149,8 +182,14 @@ internal class NetworkSpeech {
             .post(body.toString().toRequestBody("application/json".toMediaType())).apply {
                 if (config.token.isNotBlank()) header("Authorization", "Bearer " + config.token)
             }.build()
-        return requestBytes(request, MAX_CLIP).also { require(it.isNotEmpty()) }
+        return requestBytes(request, MAX_CLIP).also { if (!isCustomAudio(it)) throw BadAudioException() }
     }
+
+    private fun Response.retryAfterSeconds(): Long? =
+        header("Retry-After")?.toLongOrNull() ?: headers.getDate("Retry-After")?.time?.let { retryAt ->
+            val now = headers.getDate("Date")?.time ?: System.currentTimeMillis()
+            ((retryAt - now).coerceAtLeast(0) + 999) / 1000
+        }
 
     private fun common(url: String) = Request.Builder().url(url)
         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
@@ -168,7 +207,7 @@ internal class NetworkSpeech {
                 override fun onResponse(call: Call, response: Response) {
                     response.use { result ->
                         val bytes = runCatching {
-                            if (!result.isSuccessful) throw IOException("Speech HTTP " + result.code)
+                            if (!result.isSuccessful) throw SpeechHttpException(result.code, result.retryAfterSeconds())
                             result.headers.getDate("Date")?.time?.let { now ->
                                 if (request.url.host == "speech.platform.bing.com") clockOffset = now - System.currentTimeMillis()
                             }
@@ -183,10 +222,14 @@ internal class NetworkSpeech {
 
     private fun signed(value: Float) = (if (value >= 0) "+" else "") + value.toInt()
 
-    private fun xml(text: String) = text.filter { it >= ' ' || it == '\n' || it == '\t' }
+    private fun xml(text: String) = edgeText(text)
         .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private companion object {
+        val client by lazy {
+            OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).connectTimeout(12, TimeUnit.SECONDS)
+                .pingInterval(10, TimeUnit.SECONDS).followRedirects(false).build()
+        }
         const val MAX_CLIP = 8 * 1024 * 1024
     }
 }

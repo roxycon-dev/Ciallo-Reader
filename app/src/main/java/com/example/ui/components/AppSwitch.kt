@@ -1,9 +1,18 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.example.ui.theme.MintPrimary
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import com.swapnil.squishyswitch.presentation.SquishyToggleSwitch
 
 /**
@@ -32,7 +41,23 @@ fun AppSwitch(
     containerHeight: Int = 32,
     circleSize: Int = 24,
     padding: Int = 4,
+    animate: Boolean = true,
 ) {
+    if (!animate) {
+        val colors = MaterialTheme.colorScheme
+        Box(
+            modifier.toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+                .size(containerWidth.dp, containerHeight.dp)
+                .background(if (checked) colors.primary else colors.surfaceVariant, CircleShape)
+                .border(1.dp, if (checked) colors.primary else colors.outline, CircleShape)
+                .padding(padding.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.size(circleSize.dp)
+                .background(if (checked) colors.onPrimary else colors.outline, CircleShape))
+        }
+        return
+    }
     if (LocalRenderQuality.current.minimal) {
         androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onCheckedChange, modifier = modifier)
         return

@@ -10,6 +10,7 @@ import com.example.ui.components.spaceActivation
 import com.example.ui.feedback.AppMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -28,7 +31,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,6 +43,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,11 +87,47 @@ internal fun VoicePickerDialog(
     onRetry: (() -> Unit)? = null,
     retryLabel: String = tr("重试在线音色"),
     autoLabel: String? = null,
+    onPreview: ((String) -> Job)? = null,
+    recent: List<String> = emptyList(),
+    previewAudible: StateFlow<Boolean>? = null,
 ) {
     var filter by remember { mutableStateOf("") }
-    val visible = remember(rows, filter) {
+    var previewingId by remember { mutableStateOf<String?>(null) }
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+    val audible = previewAudible?.collectAsStateWithLifecycle()?.value == true
+    fun cancelPreview() {
+        previewJob?.cancel()
+        previewJob = null
+        previewingId = null
+    }
+    fun preview(id: String) {
+        if (previewingId == id) {
+            cancelPreview()
+            return
+        }
+        val previous = previewJob
+        previewJob = onPreview?.invoke(id)
+        previous?.cancel()
+        previewingId = id.takeIf { previewJob != null }
+    }
+    fun pick(id: String) {
+        cancelPreview()
+        onPick(id)
+    }
+    DisposableEffect(Unit) { onDispose { cancelPreview() } }
+    val activeJob = previewJob
+    LaunchedEffect(activeJob) {
+        if (activeJob != null) {
+            activeJob.join()
+            if (previewJob === activeJob) cancelPreview()
+        }
+    }
+    val recentRows = remember(rows, recent, filter) {
+        if (filter.isBlank()) recent.distinct().mapNotNull { id -> rows.firstOrNull { it.id == id } } else emptyList()
+    }
+    val visible = remember(rows, filter, recentRows) {
         val text = filter.trim()
-        if (text.isEmpty()) rows else rows.filter {
+        if (text.isEmpty()) rows - recentRows.toSet() else rows.filter {
             it.label.contains(text, true) || it.detail.contains(text, true) || it.id.contains(text, true)
         }
     }
@@ -181,19 +228,47 @@ internal fun VoicePickerDialog(
                                 label = autoLabel,
                                 detail = "",
                                 selected = selectedId.isEmpty(),
-                                onClick = { onPick("") },
+                                onClick = { pick("") },
+                                preview = onPreview?.let { { preview("") } },
+                                previewing = previewingId == "",
+                                audible = audible,
                             )
                         }
                     }
-                    items(visible, key = { "voice:" + it.id }) { row ->
+                    val voice: @Composable (VoiceRow) -> Unit = { row ->
                         VoicePickerRow(
                             label = row.label,
                             detail = row.detail,
                             selected = row.id == selectedId,
-                            onClick = { onPick(row.id) },
+                            onClick = { pick(row.id) },
+                            preview = onPreview?.let { { preview(row.id) } },
+                            previewing = previewingId == row.id,
+                            audible = audible,
                         )
                     }
-                    if (visible.isEmpty() && !loading) {
+                    if (recentRows.isNotEmpty()) {
+                        item("recent-header") {
+                            Column(Modifier.padding(horizontal = 24.dp, vertical = 6.dp)) {
+                                Text(tr("最近使用"), style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                HorizontalDivider(Modifier.padding(top = 6.dp), thickness = .5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+                            }
+                        }
+                        items(recentRows, key = { "voice:" + it.id }) { voice(it) }
+                        if (visible.isNotEmpty()) {
+                            item("all-voices-header") {
+                                Column(Modifier.padding(horizontal = 24.dp, vertical = 6.dp)) {
+                                    HorizontalDivider(thickness = .5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+                                    Text(tr("全部音色"), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    items(visible, key = { "voice:" + it.id }) { voice(it) }
+                    if (visible.isEmpty() && recentRows.isEmpty() && !loading) {
                         item("empty") {
                             Text(
                                 tr("没有匹配的音色"),
@@ -216,6 +291,9 @@ private fun VoicePickerRow(
     detail: String,
     selected: Boolean,
     onClick: () -> Unit,
+    preview: (() -> Unit)? = null,
+    previewing: Boolean = false,
+    audible: Boolean = false,
 ) {
     val background by animateColorAsState(
         if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else Color.Transparent,
@@ -249,6 +327,17 @@ private fun VoicePickerRow(
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
+            }
+        }
+        if (preview != null) {
+            val description = tr(if (previewing) "停止预览" else "预览音色")
+            androidx.compose.material3.IconButton(onClick = preview, modifier = Modifier.size(48.dp)
+                .semantics { contentDescription = description }) {
+                when {
+                    previewing && !audible -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    previewing -> Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
+                    else -> Icon(Icons.Filled.PlayArrow, null)
+                }
             }
         }
         if (selected) {

@@ -2,10 +2,10 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
-> **校准基准** 2026-12-26 · 1.10.4 / 325（漫画章节过渡页精简重构与统一翻页手势、大尺寸 AVIF 修复 #23、听书断点同步与句级高亮、Pixiv 收藏 R-18 修复与已关注画师列表）。自定义书封见第 114 章，书架与收藏多分类见第 115 章，漫画搜索与发现源站分类见第 116 章，源站复测及验证会话见第 117 章，通用直连路由层与热更新路由表见第 125 章，Pixiv 专属看图体验升级与 1.9.14 验收发布见第 126 章，坏源直连移植与 Pixiv UI/UX/动效重做（1.9.14.1 发布）见第 127 章，Pixiv 聚合搜索、底栏交互与相关作品封面修复（1.9.14.2 发布）见第 128 章，爱丽丝书屋线路热更新、发布页自动发现与节点管理（1.9.15 发布）见第 129 章，全应用 UI 质感、同心圆角、配色克制化与 Telegram 级丝滑动效精雕见第 130 章，搬运 Kazumi WebDAV 多设备同步与云端完整备份见第 131 章，1.10.1 稳定性与书源版本格式修复见第 133 章。
-> `app` 模块含 **691 个生产 Kotlin 文件**、4 个 Java 文件。JVM 测试 **396 文件 / 2297 项定义**，设备测试 **127 文件 / 386 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
+ > **校准基准** 2026-12-29 · 2.0.0 / 327（基于 `8d6760c2` 的开发工作区）。评论与阅读接线见第 137–146 章，听书与外部文件导入见第 147 章，电子书音量键翻页见第 148 章，书源版本格式见第 133 章，漫画章节过渡页见第 136 章。
+> `app/src/main` 含 **836 个 Kotlin 文件**、4 个 Java 文件。JVM 测试源集 **496 文件 / 2767 项定义**，设备测试源集 **170 文件 / 468 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
-> **覆盖度声明** 按文件名核对 `app`、`backdrop`、`liquidglass-core`、`liquidglass-compose` 四个模块的 **1287 个 Kotlin / Java 文件**（1277 个不同文件名），含测试及调试代码。4.38–4.41 节列新增路径、行数及既有漏项；第 4 章保留 11 个标注已删除的历史文件名。
+> **覆盖度声明** 按文件名核对四个模块的 **1582 个 Kotlin / Java 文件**（1571 个不同文件名），包含调试与测试源码。4.44、4.46 与 4.47 节为小说评论，4.45 节补录既有源码。第 4 章保留 11 个标注已删除的历史文件名。
 
 ***
 
@@ -48,14 +48,14 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.7.9.2 / 301**，自定义书封见第 114 章 |
+| 当前版本 | **2.0.0 / 327**，小说/漫画评论见第 137–146 章，听书与导入见第 147 章，电子书音量键翻页见第 148 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
-| 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向） |
+| 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向）；JVM 评论网关测试使用 MockWebServer |
 | 架构 | MVVM + StateFlow + Repository；单 Activity + Navigation Compose |
 | 构建 | Gradle Kotlin DSL，4 模块工程 |
 | APK | 当前 1.6.12 / 274（`dist/Ciallo-Reader-v1.6.12.apk`）；签名、升级与发布回执见第 95 章 |
-| 测试 | 212 个 JVM 文件 / 1257 项定义；74 个设备文件 / 249 项定义；本轮新增 3 项插图回归，data/components 共 189 项中 187 项通过、2 项既有失败与改动前一致，见第 95 章 |
+| 测试 | 471 个 JVM 文件 / 2645 项定义，170 个设备测试文件 / 468 项定义。本轮定向执行结果见第 139 章。 |
 
 **已移除的依赖**（历史文档里还写着，注意别再用）：`moshi-kotlin`（连 `kotlin-reflect`，序列化点改 `org.json` 手写）、`flexible-bottomsheet-material3`（从未使用）、ML Kit（国内设备无 GMS，在线兜底改自定义 AI 接口 / 在线翻译）。
 
@@ -104,7 +104,7 @@ python tools/check_project_guide.py --check-lines
 
 | 模块 | 类型 | 职责 |
 | --- | --- | --- |
-| `:app` | application | 全部业务逻辑 + UI；自定义书封使用 `androidx.exifinterface:exifinterface:1.3.7` 读取 8 种 EXIF 方向，不引入第三方裁剪器 |
+| `:app` | application | 全部业务逻辑 + UI；自定义书封使用 `androidx.exifinterface:exifinterface:1.3.7` 读取 8 种 EXIF 方向；MockWebServer 4.12.0 仅用于 JVM 测试 |
 | `:backdrop` | Kotlin Multiplatform library | 背景采样 / 模糊 / 阴影 / 高光的底层实现（vendored 自 KMPLiquidGlass） |
 | `:liquidglass-core` | library | 液态玻璃渲染核心（Shader、数学、Uniform、形状打包） |
 | `:liquidglass-compose` | library | 液态玻璃的 Compose 封装 |
@@ -192,7 +192,7 @@ python tools/check_project_guide.py --check-lines
 | `AppUpdateCleanupReceiver.kt`（17 行） | 升级后清理广播 | 非导出 MY_PACKAGE_REPLACED 接收器；goAsync 后目标版本码确认、仅清理应用更新目录 |
 | `AppDatabase.kt`（696 行） | Room 数据库 + DAO | `BookDao`（书籍/章节/书签/高亮/分类/阅读记录/会话 CRUD + Flow）、`AniListDao`（标题索引：`findMediaIds` / `findMediaIdsContaining` / `getRawTitlesFor`）、`DownloadTaskDao`、`FavoriteDao`；v15→v16 为图书表补齐漫画章节、卷及排序字段，v11→v12 迁移章节书签列与神回表；实体含 `AniListTitleEntity`（`rawTitle`/`normalizedTitle`/`compactTitle`） |
 | `ReadingSession.kt`（44 行） | 阅读会话实体 | 一次连续阅读（`startTimeMs`/`endTimeMs`/`durationSeconds`/`startHour`），支撑精确统计；`DailyReadingTotal` / `MonthlyReadingTotal` / `YearlyReadingTotal` 聚合投影 |
-| `PreferencesManager.kt`（332 行） | SharedPreferences 封装 | 主题/护眼/方向/字体/滑条/每日目标/阅读时长与连续打卡（`calculateStreak`）、`migrateCardTweaksDefaultsV2` |
+| `PreferencesManager.kt`（507 行） | SharedPreferences 封装 | 主题、阅读习惯、每日目标与打卡、小说评论总开关与评论源勾选 |
 | `PrivacyManager.kt`（122 行） | 隐私模式 | PBKDF2 120000 次、随机盐、旧 SHA-256 验证后升级，失败冷却；CPU 工作由 suspend 回调移出主线程。 |
 | `BackupManager.kt`（149 行） | 本地备份 | 完整 ZIP 导入导出、旧 JSON 兼容；设置页 SAF 入口、暂停后台下载后恢复。 |
 | `TtsManager.kt`（1106 行） | TTS 朗读 | 句级朗读切分、`ListeningCheckpoint` 书级断点同步持久化、`onProgressSync` 回调与断点续听；通知类音频焦点丢失（duck）时降音量不打断，电话/永久丢失才暂停 |
@@ -530,7 +530,7 @@ python tools/check_project_guide.py --check-lines
 | `GlassKit.kt` | — 见 4.7.5（在 `ui/glasskit/`） | |
 | `AppBottomTabBar.kt`（539 行） | 五 Tab 等宽槽位与指示条；栏高和标签高度使用同一个弹簧进度，标签节点常驻，字体缩放决定预留空间，消除退出末帧跳动；`app/src/main/java/com/example/ui/components/AppBottomTabBar.kt` |
 | `AppButton.kt`（389 行） | 统一按钮 | `AppButtonVariant` / `AppButtonSize`（height/hPadding/fontSize/iconSize）、`primaryGlassStyle`、按压缩放 + 阴影 |
-| `AppSwitch.kt`（59 行） | 统一开关 | 接收的 `modifier` 必须真正应用（历史 bug：被静默丢弃） |
+| `AppSwitch.kt`（84 行） | 统一开关 | 透传 `modifier`，可关闭装饰动效并即时切换。 |
 | `AppSnackbar.kt`（168 行） | Snackbar 语义分级 | `AppSnackKind` + `AppSnackbarVisuals.kind`；**只有 ERROR 走红色错误卡**，其余走中性卡。语义走 `kind` 字段，**不要往 message 里塞前缀**（"复制日志"复制的是 message） |
 | `AppErrorSnackbar.kt`（165 行） | 错误条 | 友好文案 + 一键复制日志 |
 | `AppToast.kt`（117 行） | **统一 Toast（2026-09-27 新增）** | 与 `Toast.makeText` 同签名；内部优先走 SnackbarHost，无 Host 回落系统 Toast；`bind/unbind` + `BindAppToastHost`；`internal dispatch()` 收敛访问 |
@@ -1579,17 +1579,17 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/wenku` | `ArchiveShelf.kt` | 1546 | 贴图、书脊色版本检查和切换时重采样。 |
 | `app/src/main/java/com/example/ui/wenku` | `ShelfCoverArt.kt` | 316 | 原书生成封面和装帧预览均显示 DOCX 格式。 |
 | `app/src/main/java/com/example/data/favorite` | `FavoriteRepository.kt` | 531 | 收藏元数据刷新时保留用户资产，取消收藏时复核引用。 |
-| `app/src/main/java/com/example/ui/favorite` | `FavoriteCover.kt` | 123 | 自定义、缩略、远程、排版图逐级回退。 |
+| `app/src/main/java/com/example/ui/favorite` | `FavoriteCover.kt` | 167 | 自定义、缩略、远程、排版图逐级回退。 |
 | `app/src/main/java/com/example/data` | `Book.kt` | 146 | 分离原始和自定义封面，运行时可用性不持久化。 |
 | `app/src/main/java/com/example/data` | `DocxParser.kt` | 198 | 新插图按书籍 ID 隔离，不再用共用的 0 号目录。 |
 | `app/src/main/java/com/example/data/favorite` | `FavoriteModels.kt` | 163 | 收藏自定义路径与缩略图、在线原图优先级。 |
 | `app/src/main/java/com/example/data` | `CustomCoverRepository.kt` | 358 | 目标解析、可见性复核、原子存盘、整组更新、撤销与租约。 |
-| `app/src/main/java/com/example/ui/comic` | `ComicReaderChrome.kt` | 1105 | 阅读菜单的当前页操作。 |
+| `app/src/main/java/com/example/ui/comic` | `ComicReaderChrome.kt` | 1119 | 顶部评论图标和有评论时的圆点提示，保留当前页操作。 |
 | `app/src/main/java/com/example/ui/favorite` | `DuplicateComicSheet.kt` | 191 | 避免将自定义私有图写回原始封面元数据；统一 PaperCrystal 同心卡片与单选行。 |
 | `app/src/main/java/com/example/ui/cover` | `BookArtworkPickerSheet.kt` | 156 | 有序切章、三列缩略图和并发限制。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverCropScreen.kt` | 325 | 双模式工作台、输入锁、横竖屏、书脊色预览。 |
-| `app/src/main/java/com/example/ui` | `NovelReaderScreen.kt` | 692 | 在线小说插图入口与目标检查。 |
-| `app/src/main/java/com/example/ui/comic` | `ComicReaderCore.kt` | 2698 | 分页、双页、长图模式定位可用的当前原图。 |
+| `app/src/main/java/com/example/ui` | `NovelReaderScreen.kt` | 1007 | 在线小说正文、插图、听书控件及逐行跟随。 |
+| `app/src/main/java/com/example/ui/comic` | `ComicReaderCore.kt` | 2854 | 分页、双页、长图模式与漫画评论入口，打开评论时暂停自动阅读。 |
 | `app/src/main/java/com/example/ui` | `CacheManagementScreen.kt` | 916 | 自定义书封独立放在用户数据，清理前二次确认。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverSheet.kt` | 154 | 相册、内插图、微调与恢复；仅操作选定板块。 |
 | `app/src/main/java/com/example/ui/cover` | `OnlineCoverArtwork.kt` | 188 | 按授权加载在线收藏章节与插图。 |
@@ -1599,26 +1599,26 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example` | `MainViewModel.kt` | 1302 | 提供数据仓库、隐私快照、缺图降级、分类定向更新。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverEditor.kt` | 261 | 共享入口、在线目标选择、授权撤回与 4 秒撤销。 |
 | `app/src/main/java/com/example/ui/reader` | `NovelImageFullscreen.kt` | 608 | 全屏查看插图时可设置书封。 |
-| `app/src/main/java/com/example/data` | `AppDatabase.kt` | 739 | v17、窄列写入、分组查询、双表引用与删除体积估算。 |
+| `app/src/main/java/com/example/data` | `AppDatabase.kt` | 890 | v17、窄列写入、分组查询、双表引用与删除体积估算。 |
 | `app/src/main/java/com/example/ui/reader` | `NovelInlineImages.kt` | 537 | 正文插图保留长按入口。 |
 | `app/src/main/java/com/example/library` | `ReadingRecordMetadata.kt` | 52 | 阅读记录封面按当前数据解析，不污染线上来源。 |
 | `app/src/main/java/com/example/transfer` | `BookBodyFingerprint.kt` | 76 | 基于插图实际内容识别同一本书，不受迁移路径影响。 |
 | `app/src/main/java/com/example/library` | `ComicLocalImporter.kt` | 353 | 同分类、同源、同作品的新章节继承自定义图。 |
 | `app/src/main/java/com/example/transfer` | `PortableArchive.kt` | 392 | 正式备份/传输路径，跨设备重定位及受控资源复制。 |
 | `app/src/main/java/com/example/data` | `BackupArchive.kt` | 271 | 旧表缺列和自定义资产白名单、旧档读取兼容。 |
-| `app/src/main/java/com/example/ui` | `OnlineComicReaderScreen.kt` | 463 | 在线漫画源及作品身份、当前页图源。 |
+| `app/src/main/java/com/example/ui` | `OnlineComicReaderScreen.kt` | 501 | 传递在线作品与原站章节标识，接入漫画评论抽屉。 |
 | `app/src/main/java/com/example/ui/shelf` | `DownloadedComicShelf.kt` | 153 | 同一作品选择最近有效自定义图，与原书封面分列。 |
 | `app/src/main/java/com/example/ui/wenku` | `WenkuCoverSnapshots.kt` | 166 | 快照版本更新与延迟提交防串图。 |
-| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 585 | 纵向排版传递插图操作。 |
+| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 939 | 纵向排版传递插图操作。 |
 | `app/src/main/java/com/example/ui` | `ReadingPlateData.kt` | 197 | 只对可见记录投影自定义封面。 |
 | `app/src/main/java/com/example/ui/favorite` | `FavoritesPanel.kt` | 531 | 2D 收藏及 3D 收藏映射共用独立自定义列。 |
 | `app/src/main/java/com/example/ui/components` | `WeeklyReadingChart.kt` | 607 | 周图与阅读历史保持最新可见封面。 |
 | `app/src/main/java/com/example/data` | `BookRepository.kt` | 939 | 删除引用检查、换源保留、7 天未引用文件清理。 |
-| `app/src/main/java/com/example/ui/reader` | `ListeningDestination.kt` | 160 | 听书与迷你入口展示当前本地图。 |
+| `app/src/main/java/com/example/ui/reader` | `ListeningDestination.kt` | 172 | 听书与迷你入口展示当前本地图。 |
 | `app/src/main/java/com/example/transfer` | `ArchiveImporter.kt` | 299 | 合并/替换时重定位封面及插图，保护现有数据。 |
 | `app/src/main/java/com/example` | `MainActivity.kt` | 2199 | 根导航编辑宿主、统计与存储接线，阅读中同步新封面。 |
-| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4048 | 本地阅读、插图及听书显示同步。 |
-| `app/src/main/java/com/example/ui` | `ComicReaderScreen.kt` | 161 | 本地漫画当前页接入共享编辑器。 |
+| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4576 | 本地阅读、插图及听书显示同步。 |
+| `app/src/main/java/com/example/ui` | `ComicReaderScreen.kt` | 174 | 为本地漫画匹配作品，下载章节沿用原站作品与章节标识。 |
 | `app/src/main/java/com/example/ui/shelf` | `ShelfSearch.kt` | 395 | 搜索结果回退与当前封面优先级。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverPreview.kt` | 195 | 真实书卡、实体书渲染器及原书/自动/自定义状态。 |
 | `app/src/main/java/com/example/ui/cover` | `CustomCoverEngine.kt` | 240 | 单次读取、EXIF、受限解码、旋转、镜像与 JPEG 合成。 |
@@ -1633,7 +1633,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui` | `StatisticsScreen.kt` | 831 | 可见收藏与书架实时覆盖阅读记录元数据。 |
 | `app/src/main/java/com/example/data/favorite` | `FavoriteDao.kt` | 289 | 收藏自定义列的保留、定向更新与引用查询。 |
 | `app/src/main/java/com/example` | `PendingBookDeletions.kt` | 100 | 同步获取待删除或正在提交的不可见书籍 ID。 |
-| `app/src/main/java/com/example/ui` | `ReaderPageContent.kt` | 206 | 分页正文传递插图操作。 |
+| `app/src/main/java/com/example/ui` | `ReaderPageContent.kt` | 272 | 分页正文传递插图操作。 |
 | `app/src/test/java/com/example/ui` | `StorageAccountingTest.kt` | 64 | 普通缓存与用户书封统计隔离。 |
 | `app/src/test/java/com/example/ui/favorite` | `FavoriteCoverTest.kt` | 132 | 收藏路径降级、3D 映射与原图独立。 |
 | `app/src/test/java/com/example/ui/shelf` | `DownloadedComicShelfTest.kt` | 213 | 章节分组、顺序与合集封面优先级。 |
@@ -1753,18 +1753,18 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/assets/js_extra` | `bilimanga.js` | 251 | 仅匿名 GET 或宿主浏览器会话，区分真实空结果、模板异常与验证限制。 |
 | `app/src/main/assets` | `keyword_seed.tsv` | 146 | 漫画本地别名表，新增败犬女主的简繁、日文及英文标题。 |
 | `app/src/main/java/com/example/source/impl` | `MangaDexSource.kt` | 977 | 官方 API 响应校验、请求取消、静态榜单和动态 UUID 标签。 |
-| `app/src/main/java/com/example/source/js` | `JsComicSource.kt` | 919 | 手动验证、源状态与错误类型；不接受或往媒体请求附带站点 Session Cookie。 |
+| `app/src/main/java/com/example/source/js` | `JsComicSource.kt` | 1740 | 手动验证、源状态与错误类型；不接受或往媒体请求附带站点 Session Cookie。 |
 | `app/src/main/java/com/example/source/js` | `JsMessageHandler.kt` | 1042 | 有界线路、访问拒绝终止及手动验证后的同浏览器读取。 |
 | `app/src/main/java/com/example/library` | `ComicAggregateSearch.kt` | 148 | 网络失败停止该漫画源的后续别名请求，正常空列表继续扩词。 |
 | `app/src/main/java/com/example/discover` | `DiscoverScreen.kt` | 694 | 把分类状态连接到发现筛选窗口。 |
 | `app/src/main/java/com/example/discover` | `DiscoverPanels.kt` | 286 | 原站分类加载中、搜索无匹配、失败和重试入口。 |
-| `app/src/main/java/com/example/discover` | `DiscoverViewModel.kt` | 356 | 源目录可重试、异常不退回未筛选页面，漫画页缓存隔离。 |
-| `app/src/test/java/com/example/source/impl` | `MangaDexNativeFlowTest.kt` | 266 | 官方纯 JSON、误标 MIME、拦截页、空集、无效目录和榜单。 |
+| `app/src/main/java/com/example/discover` | `DiscoverViewModel.kt` | 527 | 源目录可重试、异常不退回未筛选页面，漫画页缓存隔离。 |
+| `app/src/test/java/com/example/source/impl` | `MangaDexNativeFlowTest.kt` | 351 | 官方纯 JSON、误标 MIME、拦截页、空集、无效目录和榜单。 |
 | `app/src/test/java/com/example/source/js` | `JsMangaContractTest.kt` | 147 | 网络、人工验证与解析失败分类及脱敏。 |
 | `app/src/test/java/com/example/source/keyword` | `KeywordLocalDataTest.kt` | 206 | 本地标题别名回归。 |
 | `app/src/test/java/com/example/library` | `ComicAggregateSearchTest.kt` | 348 | 聚合查询失败时按源停止扩展。 |
-| `app/src/test/java/com/example/discover` | `DiscoverViewModelTest.kt` | 432 | 分类加载失败后重试，不冒用其他列表。 |
-| `app/src/androidTest/java/com/example/source/js` | `AiManhuaDeviceTest.kt` | 225 | 离线 QuickJS/Jsoup 两套模板，发现翻页、目录、公开页和授权过滤。 |
+| `app/src/test/java/com/example/discover` | `DiscoverViewModelTest.kt` | 561 | 分类加载失败后重试，不冒用其他列表。 |
+| `app/src/androidTest/java/com/example/source/js` | `AiManhuaDeviceTest.kt` | 355 | 离线 QuickJS/Jsoup 两套模板，发现翻页、目录、公开页和授权过滤。 |
 | `tools` | `native-manga-flow.test.cjs` | 465 | 原生 JS 脚本离线协议与 HTML 解析。 |
 | `tools` | `verify-comic-discover-routes.cjs` | 395 | 发现桥的离线路由及新旧栏目 ID 合约。 |
 | `tools` | `verify-reported-comic-sources.cjs` | 50 | 19 漫画线路切换与嗶哩漫畫拒绝后显式重试。 |
@@ -1799,7 +1799,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/reader` | `ReaderSelectionSurface.kt` | 116 | 跨页文字选区。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderTextCursor.kt` | 66 | 位置锚点还原。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderTypesettingControls.kt` | 233 | 版式设置与保存。 |
-| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 754 | 小说纵排布局。 |
+| `app/src/main/java/com/example/ui/reader` | `VerticalNovelBody.kt` | 939 | 小说纵排布局。 |
 | `app/src/main/java/com/example/ui/wenku` | `ShelfContactShadow.kt` | 63 | 书架贴地阴影。 |
 | `app/src/test/java/com/example/ui/cover` | `BookArtworkEntryTest.kt` | 388 | 素材选择入口。 |
 | `app/src/test/java/com/example/ui/cover` | `OnlineCoverArtworkTest.kt` | 349 | 在线封面素材回归。 |
@@ -1841,7 +1841,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/source/impl` | `PixivAuth.kt` | 389 | 只增加账号会话变化时的界面状态清理，认证协议不变 |
 | `app/src/main/java/com/example/source/impl` | `PixivModels.kt` | 81 | 作品（含画师头像）、画师（含横幅、预览图及对应作品 ID）与分页类型 |
 | `app/src/main/java/com/example/source/impl` | `PixivMuteStore.kt` | 101 | 按作品、画师和标签保存本地屏蔽规则 |
-| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1110 | 复用已有接口接入作品、画师、已关注画师（公开/私密）、分页、榜单、标签、收藏、相关作品/画师、评论、动图元数据、画师头像/横幅与预览图 |
+| `app/src/main/java/com/example/source/impl` | `PixivSource.kt` | 1201 | Pixiv 作品、画师与发现入口，调用插画和漫画的公开评论及回复接口。 |
 | `app/src/main/java/com/example/source/impl` | `PixivStateStore.kt` | 55 | 账号代际隔离与有界收藏、关注显示状态 |
 | `app/src/main/java/com/example/ui` | `PixivArtistUi.kt` | 356 | 头像默认走 `GenericCoverLoader` 直连、弹簧动画关注胶囊与图标化关注方式弹窗 |
 | `app/src/main/java/com/example/ui/pixiv` | `PixivArtistScreen.kt` | 691 | 折叠横幅/头像、统计胶囊、固定分栏、真实收藏接入与相似画师 3 图预览条 |
@@ -1859,11 +1859,15 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/source/impl` | `PixivExtendedApiTest.kt` | 174 | 解析、账号状态和本地筛选的回归 fixture |
 | `app/src/test/java/com/example/source/impl` | `PixivFollowingAndAdultFilterTest.kt` | 80 | 画师预览图 R-18 放行/过滤与已加载结果成人分级筛选单测 |
 | `app/src/test/java/com/example/source/impl` | `PixivUgoiraSecurityTest.kt` | 56 | 安全解压限制的离线 fixture |
-| `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 54 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
+| `app/src/test/java/com/example/source/impl` | `PixivUiSmokeTest.kt` | 79 | 瀑布流画幅过滤与原生图形模式卡片点击回归 fixture |
 | `app/src/main/java/com/example/library` | `AvifCoilDecoder.kt` | 53 | API 28+ Coil AVIF 解码兜底工厂（支持 `mif1`/`msf1` 大尺寸/分块 AVIF，非 AVIF 零开销直通） |
 | `app/src/main/java/com/example/ui/comic` | `ComicChapterTransition.kt` | 35 | 漫画章节过渡元数据与基于 `ComicChapterTitle` 的跳章纯函数 |
 | `app/src/main/java/com/example/ui/comic` | `ComicChapterTransitionPage.kt` | 279 | 极简 Mihon 式 Roxy 陪伴章节过渡与完结页（视觉偏中上、无额外按钮、点击/滑动完全沿用用户阅读手势设置） |
-| `app/src/test/java/com/example/data` | `TtsCheckpointAndSentenceTest.kt` | 64 | 听书段落缩进偏移、句级切分与文档坐标映射单测 |
+| `app/src/test/java/com/example/data` | `TtsCheckpointAndSentenceTest.kt` | 121 | 句界、分句及短碎片合并、播放时长权重和正文坐标映射。 |
+| `app/src/test/java/com/example/data` | `ListeningSessionTest.kt` | 523 | 跨段逐句跳转、暂停高亮、断点、播放恢复、音频焦点和服务保留。 |
+| `app/src/test/java/com/example/data` | `IncomingIntentRouterTest.kt` | 146 | 系统 Intent 匹配、压缩包识别、暂存与重复导入。 |
+| `app/src/main/java/com/example/data` | `IncomingIntentRouter.kt` | 176 | 外部文件 URI 提取、私有暂存与书籍/备份识别。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderListeningMiniBar.kt` | 282 | Reader vinyl controls, HUD docking, collapse gestures and stop undo. |
 | `app/src/test/java/com/example/ui/comic` | `ComicChapterTransitionTest.kt` | 147 | 跳章判定边界、`chapterTransitionPage` 配置序列化与三态渲染/点击路由测试 |
 | `app/src/main/java/com/example/ui/components` | `PaperTextField.kt` | 173 | 统一纸晶矿物墨输入框（`String`/`TextFieldValue` 重载 + `paperTextFieldColors()`），全应用 `OutlinedTextField` 100% 迁移至此 |
 
@@ -1883,7 +1887,362 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/sync/webdav` | `WebDavSyncTest.kt` | 572 | 多认证头规范化、RFC 2617 Digest、PROPFIND XML 解析、原子提交、并发原语、多端历史/收藏/神回同步与端到端 HTTP 回归测试（10 项） |
 | `app/src/test/java/com/example/ui` | `WebDavSyncUiTest.kt` | 118 | Compose UI 烟测：WebDAV 同步页、服务器配置校验与坚果云预设、设置页入口跳转（3 项） |
 
+### 4.44 小说原文评论核心层
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/comments` | `NovelCommentModels.kt` | 123 | 评论、原文锚点、分页回复、评分与热门划线的读者头像。 |
+| `app/src/main/java/com/example/comments` | `NovelCommentCapable.kt` | 43 | 小说书源评论协议、可选回复和自动匹配能力 |
+| `app/src/main/java/com/example/comments` | `NovelCommentRepository.kt` | 543 | 注册十二个评论源。漫画优先原站，可匹配 Bangumi、豆瓣、腾讯动漫、AniList 和 Kitsu。 |
+| `app/src/main/java/com/example/comments` | `CommentMatcher.kt` | 388 | 书名及章节对齐、清理书名尾部标签和连载状态、匹配多语言标题、UTF-16 引用锚定。 |
+| `app/src/main/java/com/example/comments` | `CommentBindingStore.kt` | 103 | AtomicFile 按书保存绑定、偏移和禁用状态 |
+| `app/src/main/java/com/example/comments` | `CommentCacheStore.kt` | 144 | 摘要及分页 TTL、AtomicFile 快照、按提供商清理和失效代 |
+| `app/src/main/java/com/example/comments` | `CommentJson.kt` | 133 | 评论、评分、划线头像与绑定的 JSON 编解码，并解析公开评论接口的固定 JSONP 回调。 |
+| `app/src/main/java/com/example/comments` | `CommentHttp.kt` | 155 | 共享评论传输、可按请求调整的响应大小上限、退避和取消，支持读取响应的 Set-Cookie。 |
+| `app/src/main/java/com/example/comments` | `CommentSecretStore.kt` | 59 | 使用 EncryptedSecretStore 保存微信读书 API Key 与三个网站的会话 Cookie，按提供者校验键名和请求头值。 |
+| `app/src/main/java/com/example/comments` | `WeReadCommentProvider.kt` | 548 | 公开划线及读者头像、登录目录与划线想法、回复和精选书评，保留 API Key 优先级与访客回退。 |
+| `app/src/main/java/com/example/comments` | `WeReadNuxtParser.kt` | 260 | 解析 Nuxt 2 页面状态、IIFE 参数和静态转义，限制嵌套深度 |
+| `app/src/main/java/com/example/comments` | `BangumiCommentProvider.kt` | 149 | 公开搜书、同名条目按收藏总量优先、全书短评与偏移游标分页 |
+| `app/src/main/java/com/example/comments` | `AniListCommentProvider.kt` | 137 | 公共 GraphQL 漫画与轻小说搜索、多语言标题匹配和全书书评分页。 |
+| `app/src/main/java/com/example/comments` | `JjwxcCommentProvider.kt` | 138 | 晋江公开搜索、目录、章评分页、原文引用和内嵌回复 |
+| `app/src/main/java/com/example/comments` | `DoubanCommentProvider.kt` | 157 | Rexxar 搜书、评分排序和十分制短评分页，支持豆瓣登录会话。 |
+| `app/src/main/java/com/example/comments` | `QidianCommentProvider.kt` | 305 | 静态 JSON 搜书、轻量 JSON 目录与 HTML 回退、书籍页 CSRF 会话、章评及本章说分页，以及十五分钟书友圈快照。 |
+| `app/src/main/java/com/example/comments` | `Wenku8CommentProvider.kt` | 146 | 公开书目搜索、GB18030 吐槽吧主题与帖子回复分页 |
+| `app/src/main/java/com/example/comments` | `IhuabenCommentProvider.kt` | 219 | 公开搜书和目录、按段号和锚点加载段评、书评分页与 JSONP 回复。 |
+| `app/src/main/java/com/example/comments` | `ZonghengCommentProvider.kt` | 196 | 公开搜书、目录、章评与段评。按书缓存论坛编号，使用正文或引用定位段落。 |
+| `app/src/main/java/com/example/comments` | `K17CommentProvider.kt` | 118 | 公开搜书、作品讨论与携带讨论组编号的分页回复。 |
+| `app/src/main/java/com/example/comments` | `TencentComicCommentProvider.kt` | 122 | 公开漫画搜索、HTML 讨论片段与分页回复。 |
+| `app/src/main/java/com/example/comments` | `KitsuCommentProvider.kt` | 87 | JSON:API 漫画搜索、多语言书名匹配、关联读者资料与十分制书评。 |
+| `app/src/main/java/com/example/source/impl` | `AutoNovelSource.kt` | 292 | Novelia 公共小说接口及论坛作品讨论、回复与总数。 |
+| `app/src/main/java/com/example/source/impl` | `FanqieGateway.kt` | 525 | 番茄目录、正文、下载与评论摘要/段评适配 |
+| `app/src/main/java/com/example/source/impl` | `SfacgCommentGateway.kt` | 130 | SF 吐槽、章评、书评适配及章节快照缓存 |
+| `app/src/main/java/com/example/source/impl` | `AliceSwSource.kt` | 1199 | 爱丽丝书屋目录、正文、章评和回复。书评遇到公开书号 404 时解析并缓存内部编号。 |
+| `app/src/main/java/com/example/source/impl` | `AliceSwComments.kt` | 80 | 爱丽丝书屋评论映射、相对头像解析、计数及分页。 |
+| `app/src/main/java/com/example/source/js` | `JsComicSource.kt` | 1740 | 探测 Venera 评论回调，为缺少评论钩子的绅士漫画和漫蛙吧缓存脚本提供公开接口回退。 |
+| `app/src/main/java/com/example/source/js` | `JsNovelCommentBridge.kt` | 38 | 评论回调参数转义与协议解析 |
+| `app/src/test/java/com/example/source/impl` | `PixivComicCommentTest.kt` | 91 | MockWebServer 验证插画和漫画根评论、分页回复及画师页过滤。 |
+| `app/src/test/java/com/example/source/impl` | `AliceSwCommentTest.kt` | 177 | 离线验证书评、章评、回复、镜像头像、分页、摘要部分失败和公开书号回退。 |
+| `app/src/test/java/com/example/source/impl` | `AutoNovelCommentTest.kt` | 68 | MockWebServer 验证 Novelia 论坛路径、讨论总数、根帖分页、回复和标识校验。 |
+| `app/src/test/java/com/example/source/impl` | `ManagedComickCommentTest.kt` | 49 | 离线验证 ComicK 章节标识、递归回复、净赞数与公开字段白名单。 |
+| `app/src/test/java/com/example/source/js` | `JsComicCommentBridgeTest.kt` | 288 | 验证评论回调、分页、回复与 subId 缓存，覆盖绅士漫画片段以及漫蛙吧原生钩子和旧脚本回退。 |
+| `app/src/main/java/com/example/source/js` | `JsComicCommentBridge.kt` | 160 | 调用 Venera 作品及章节评论回调，解析内嵌回复、绅士漫画片段及漫蛙吧回退 JSON。 |
+| `app/src/test/java/com/example/comments` | `CommentMatcherTest.kt` | 208 | 标题版本和连载状态清理、章节偏移、重复章节序号、引用锚定及起点段号。 |
+| `app/src/test/java/com/example/comments` | `CommentStoreTest.kt` | 75 | 绑定重载、禁用与清理、缓存 TTL/LRU 及划线头像往返。 |
+| `app/src/test/java/com/example/comments` | `JsNovelCommentBridgeTest.kt` | 64 | JS 回调参数、摘要、回复与分页协议 |
+| `app/src/test/java/com/example/comments` | `NovelCommentRepositoryTest.kt` | 663 | 验证十二个公开评论源、漫画匹配范围、原站优先、缓存与章节对齐。 |
+| `app/src/test/java/com/example/comments` | `PublicNovelCommentGatewayTest.kt` | 95 | 番茄和 SF 网关离线响应、正文锚点和错误识别 |
+| `app/src/test/java/com/example/comments` | `WeReadCommentProviderTest.kt` | 415 | MockWebServer 验证微信读书目录、想法、回复、书评、过期回退及访客头像。 |
+| `app/src/test/java/com/example/comments` | `PixivNovelCommentTest.kt` | 121 | Pixiv 评论与回复请求、删除项过滤、分页及原作品匹配。 |
+| `app/src/test/java/com/example/comments` | `WeReadNuxtParserTest.kt` | 43 | Nuxt 2 IIFE 参数映射、转义、划线与书评提取、畸形输入 |
+| `app/src/test/java/com/example/comments` | `BangumiCommentProviderTest.kt` | 82 | MockWebServer 搜书、同名收藏量排序、短评评分与游标分页 |
+| `app/src/test/java/com/example/comments` | `AniListCommentProviderTest.kt` | 116 | 离线验证漫画与轻小说搜索、标题选择、书评格式、评分、分页与错误处理。 |
+| `app/src/test/java/com/example/comments` | `JjwxcCommentProviderTest.kt` | 108 | MockWebServer 搜索编码与作者归属、目录卷标、章评分页、引用锚定和内嵌回复 |
+| `app/src/test/java/com/example/comments` | `DoubanCommentProviderTest.kt` | 111 | MockWebServer 验证豆瓣同名排序、搜索回退、会话请求头及短评分页。 |
+| `app/src/test/java/com/example/comments` | `QidianCommentProviderTest.kt` | 221 | MockWebServer 验证起点免费与 VIP 的 JSON 目录、长目录 HTML 回退、书籍页 CSRF 初始化与续期、章评和段评分页及书友圈快照。 |
+| `app/src/test/java/com/example/comments` | `Wenku8CommentProviderTest.kt` | 105 | MockWebServer 书目检索、GB18030 主题与回复分页及引用头清理 |
+| `app/src/test/java/com/example/comments` | `IhuabenCommentProviderTest.kt` | 164 | MockWebServer 验证检索、目录、段评索引、原生章节地址、头像和 JSONP 回复。 |
+| `app/src/test/java/com/example/comments` | `ZonghengCommentProviderTest.kt` | 92 | MockWebServer 验证搜索、目录、论坛编号、引用锚定及两类评论游标。 |
+| `app/src/test/java/com/example/comments` | `K17CommentProviderTest.kt` | 67 | MockWebServer 验证检索、讨论组编号和回复分页。 |
+| `app/src/test/java/com/example/comments` | `TencentComicCommentProviderTest.kt` | 65 | MockWebServer 验证搜索卡片、状态前缀、讨论和回复。 |
+| `app/src/test/java/com/example/comments` | `KitsuCommentProviderTest.kt` | 66 | MockWebServer 验证标题选择、书评作者关联、分数转换与偏移分页。 |
+
+### 4.45 既有源码索引补录
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/androidTest/java/com/example/discover` | `ManagedDiscoverDeviceTest.kt` | 440 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/discover` | `ManagedDiscoverRuntimeDeviceTest.kt` | 314 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/library` | `DownloadQueueActionsDeviceTest.kt` | 152 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/library` | `LargeAvifDeviceTest.kt` | 42 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/library` | `LegacyComicWorkerPolicyDeviceTest.kt` | 166 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/library` | `LibrarySearchSourceMemoryDeviceTest.kt` | 101 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/impl` | `AliceSwOfficialMetadataDeviceTest.kt` | 276 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/js` | `PublicRoutingOfflineDeviceTest.kt` | 104 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source` | `NovelSourceLiveRepairDeviceTest.kt` | 103 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `AndroidSourceCatalogStorageTest.kt` | 34 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchABundledComicDeviceTest.kt` | 265 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchAProof.kt` | 95 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchBBundledComicDeviceTest.kt` | 252 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchBProof.kt` | 117 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchCBundledComicDeviceTest.kt` | 282 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchCProof.kt` | 100 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchDMangaDexDeviceTest.kt` | 392 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchDProof.kt` | 100 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchEProof.kt` | 100 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `BatchFProof.kt` | 96 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `CopyMangaNovelBatchSnapshotDeviceTest.kt` | 308 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `LegacyComickMigrationDeviceTest.kt` | 370 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedAliceHeatBatchFTest.kt` | 260 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedAlicePublicBatchETest.kt` | 247 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchAContract.kt` | 423 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchATest.kt` | 61 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchBContract.kt` | 483 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchBTest.kt` | 54 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchCContract.kt` | 403 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchCTest.kt` | 44 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchDContract.kt` | 348 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedNativeNovelBatchDTest.kt` | 37 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedRuntimeCatalogDeviceTest.kt` | 506 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManagedXyuzhaiwuBatchEDeviceTest.kt` | 261 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManualPinBlobDigestDeviceTest.kt` | 94 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `ManualPinsDeviceTest.kt` | 88 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `QuanbenBatchSnapshotDeviceTest.kt` | 264 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `RepositorySyncDeviceTest.kt` | 166 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `SourceCatalogActivationDeviceTest.kt` | 100 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/source/sync` | `SourceCatalogNativeFlowDeviceTest.kt` | 126 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/ui` | `EpubArtworkDeviceTest.kt` | 66 | 设备端验证与测试夹具 |
+| `app/src/androidTest/java/com/example/ui` | `FanqieOfficialReaderDeviceTest.kt` | 72 | 设备端验证与测试夹具 |
+| `app/src/debug/java/com/example/source/sync` | `DevelopmentSourceBundleFetcher.kt` | 277 | Debug 构建专用实现 |
+| `app/src/debug/java/com/example/source/sync` | `DevelopmentV3Runtime.kt` | 99 | Debug 构建专用实现 |
+| `app/src/debug/java/com/example/source/sync` | `DevelopmentWholeSourceSync.kt` | 49 | Debug 构建专用实现 |
+| `app/src/debug/java/com/example/source/sync` | `WholeSourcePreviewStore.kt` | 364 | Debug 构建专用实现 |
+| `app/src/debug/java/com/example/ui/source` | `DevelopmentV3SourceRulesSection.kt` | 82 | Debug 构建专用实现 |
+| `app/src/debug/java/com/example/ui/source` | `DevelopmentWholeSourcePreviewSection.kt` | 102 | Debug 构建专用实现 |
+| `app/src/main/java/com/example/download` | `DownloadQueueAction.kt` | 34 | 下载调度与传输支持 |
+| `app/src/main/java/com/example/download` | `GuestNovelIllustrationTransport.kt` | 78 | 下载调度与传输支持 |
+| `app/src/main/java/com/example/library` | `AliceSwNodeManager.kt` | 115 | 书库浏览、查询与下载支持 |
+| `app/src/main/java/com/example/library` | `DownloadQueueControls.kt` | 132 | 书库浏览、查询与下载支持 |
+| `app/src/main/java/com/example/library` | `LegacyComicWorkerSource.kt` | 64 | 书库浏览、查询与下载支持 |
+| `app/src/main/java/com/example/library` | `LibrarySearchSelection.kt` | 55 | 书库浏览、查询与下载支持 |
+| `app/src/main/java/com/example/library` | `Wenku8BrowserFallback.kt` | 8 | 书库浏览、查询与下载支持 |
+| `app/src/main/java/com/example/source/impl` | `AliceSwManagedPublicHeat.kt` | 182 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `AliceSwManagedPublicMetadata.kt` | 158 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `AliceSwOfficialMetadata.kt` | 95 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `DingdianDiscovery.kt` | 84 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `ManagedComickSource.kt` | 475 | ComicK 公开漫画列表、目录、阅读和章节评论。流式读取白名单字段并展开嵌套回复。 |
+| `app/src/main/java/com/example/source/impl` | `ManagedMangaDexRoutes.kt` | 65 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `ManagedNativeNovelTransport.kt` | 224 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `ManagedPublicHtmlClient.kt` | 97 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `MangaDexOfficialRecovery.kt` | 36 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `PixivNetworkFailure.kt` | 24 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `PixivNovelSource.kt` | 278 | Pixiv 小说正文、插图、目录及公开作品评论与回复分页。 |
+| `app/src/main/java/com/example/source/impl` | `SfPublicLatestResponse.kt` | 23 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/impl` | `WenkuManagedEpubLink.kt` | 19 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `HotMangaPublicCompatibility.kt` | 68 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `LegacyPublicSourceCompatibility.kt` | 43 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedCopyMangaSearchRows.kt` | 39 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedManhuarenCategoryPagination.kt` | 46 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedMxsCanonicalDetail.kt` | 94 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedMxsChapterLinks.kt` | 54 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedMxsRankHeading.kt` | 39 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedMxsReaderPreference.kt` | 50 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManagedWnacgSearchLayout.kt` | 45 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManualVeneraRefreshPlan.kt` | 109 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `ManwabaSearchKeyword.kt` | 15 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `PicacgLoginTransport.kt` | 23 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `PublicRouting.kt` | 45 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `TargetedVeneraCacheContract.kt` | 186 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/js` | `VeneraPinnedIndexReferences.kt` | 31 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `AndroidSourceCatalogStorage.kt` | 52 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ComicPayloadRules.kt` | 26 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `DevelopmentPublicApproval.kt` | 101 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `GitHubSourceCatalogFetcher.kt` | 84 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedBundleMedia.kt` | 27 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedJsonList.kt` | 79 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedLegacyComicDefaults.kt` | 23 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedNativeComic.kt` | 148 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedNativeNovel.kt` | 298 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedPublicAdapter.kt` | 229 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedPublicAdapterSource.kt` | 291 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedPublicDiscovery.kt` | 203 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedPublicPageGuard.kt` | 170 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedPublicTransfer.kt` | 320 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `ManagedSourceCatalog.kt` | 785 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `SourceCatalogRuntime.kt` | 127 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `SourceCatalogStore.kt` | 233 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `SourceCatalogSyncController.kt` | 197 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `SourceCatalogSyncUiState.kt` | 17 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/sync` | `SourceCatalogVerifier.kt` | 312 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/source/zlibrary` | `ZLibraryManagedMetadata.kt` | 129 | 书源适配、传输或运行时支持 |
+| `app/src/main/java/com/example/ui` | `ConstrainedOfficialReader.kt` | 163 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui` | `FanqieOfficialReader.kt` | 125 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui` | `OfficialReaderNavigation.kt` | 44 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/reader` | `ChapterWordCount.kt` | 38 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/source` | `OpenSourceWebsiteAction.kt` | 30 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/source` | `PixivLoginDialog.kt` | 172 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/source` | `PixivWebLoginDialog.kt` | 226 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/source` | `SourceCatalogSyncCard.kt` | 249 | 应用界面与交互支持 |
+| `app/src/main/java/com/example/ui/source` | `VeneraReferenceSection.kt` | 106 | 应用界面与交互支持 |
+| `app/src/release/java/com/example/ui/source` | `DevelopmentWholeSourcePreviewSection.kt` | 8 | Release 构建专用实现 |
+| `app/src/test/java/com/example/data` | `LocalImportStreamingTest.kt` | 55 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/data` | `MobiComicImportTest.kt` | 102 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/data` | `MobiFileImportTest.kt` | 122 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/data` | `UpdateReminderPolicyTest.kt` | 35 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/discover` | `DingdianDiscoveryTest.kt` | 50 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/download` | `GuestNovelIllustrationTransportTest.kt` | 114 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/library` | `ComicDownloadPageIdentityTest.kt` | 22 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/library` | `DownloadQueueControlsTest.kt` | 157 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/library` | `LibrarySearchSelectionTest.kt` | 22 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/library` | `Wenku8BrowserFallbackTest.kt` | 21 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/library` | `ZLibraryLoginHostTest.kt` | 27 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `AliceSwNodeFeatureTest.kt` | 138 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `AliceSwReaderTicketTest.kt` | 250 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `AnonymousNovelAccessTest.kt` | 170 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `CopyMangaNovelChapterDenialTest.kt` | 75 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `IxdzsDynamicCookieTest.kt` | 45 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedComickSourceTest.kt` | 121 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedNativeComicTest.kt` | 29 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedNativeNovelDiscoveryTest.kt` | 85 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedNativeNovelOriginFlowTest.kt` | 112 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedNativeNovelTest.kt` | 129 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedPublicHtmlWebNovelTest.kt` | 202 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `ManagedPublicSearchRecoveryTest.kt` | 174 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `MangaDexOfficialRecoveryTest.kt` | 36 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `PixivNetworkFailureTest.kt` | 29 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `PixivNovelSourceTest.kt` | 34 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `SfPublicLatestResponseTest.kt` | 78 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/impl` | `WenkuManagedEpubLinkTest.kt` | 31 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `ConfirmedVeneraArtifactTest.kt` | 109 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `EhentaiImageRoutingTest.kt` | 29 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `JsMethodNotAllowedContextTest.kt` | 28 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `ManagedCopyMangaSearchRowsTest.kt` | 44 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `ManwabaSearchKeywordTest.kt` | 40 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/js` | `PicacgLoginTransportTest.kt` | 41 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source` | `OfficialSourceRegistryTest.kt` | 161 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `GitHubSourceCatalogFetcherTest.kt` | 119 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `ManagedPublicAdapterTest.kt` | 300 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `ManagedPublicDiscoveryTest.kt` | 155 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `ManagedSourceCatalogTest.kt` | 99 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `SourceCatalogActivationTest.kt` | 216 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `SourceCatalogSecurityTest.kt` | 230 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/sync` | `SourceCatalogSyncBehaviorTest.kt` | 263 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/zlibrary` | `ZLibraryAuthRecoveryTest.kt` | 219 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/source/zlibrary` | `ZLibraryOfflineFixture.kt` | 56 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui/comic` | `ComicNativeDecodeFixture.kt` | 38 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui/comic` | `ComicSingleSpreadSideTest.kt` | 70 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui` | `EpubArtworkUiTest.kt` | 73 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui` | `FanqieOfficialReaderTest.kt` | 54 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui` | `OfficialReaderNavigationTest.kt` | 40 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui` | `OnlineNovelOfficialLinkTest.kt` | 60 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui/reader` | `ChapterWordCountTest.kt` | 50 | JVM 回归与测试夹具 |
+| `app/src/test/java/com/example/ui/source` | `SourceCatalogSyncCardTest.kt` | 155 | JVM 回归与测试夹具 |
+
+### 4.46 小说原文评论阅读与设置接线
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example` | `MainActivity.kt` | 2292 | 共享评论仓库接入在线漫画、本地书架与小说阅读路由。 |
+| `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1549 | 主实例惰性创建评论仓库，搜索会话共享主实例 |
+| `app/src/main/java/com/example/data` | `EncryptedSecretStore.kt` | 41 | 加密凭据存储，支持等待提交并报告清除失败 |
+| `app/src/main/java/com/example/data` | `PreferencesManager.kt` | 515 | 评论总开关、显示与匹配偏好、逐源选择与来源状态监听。 |
+| `app/src/main/java/com/example/i18n` | `Strings.kt` | 4035 | 界面中英词表，包括评论账号、来源状态与设置操作。 |
+| `app/src/main/java/com/example/ui` | `OnlineBookReader.kt` | 244 | 为在线阅读器传递书源、作品与随章节变化的原生目录键 |
+| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4576 | 异步评论状态、跨章滚动与末页评论卡，登录成功后刷新当前评论。 |
+| `app/src/main/java/com/example/ui` | `ReaderPageContent.kt` | 272 | 按正文切片叠加划线与段尾气泡，双页共用当前页命中代 |
+| `app/src/main/java/com/example/ui` | `SettingsTabScreen.kt` | 1683 | 阅读分组提供小说评论导航入口。 |
+| `app/src/main/java/com/example/ui` | `CommentSettingsScreen.kt` | 401 | 独立设置页、实时阅读预览、十二个来源的六行双列网格与显示开关。 |
+| `app/src/main/java/com/example/ui` | `NovelCommentSettingsSection.kt` | 282 | 复用内嵌设置、三站账号及微信读书 API Key 弹窗。 |
+| `app/src/main/java/com/example/ui/components` | `AppSwitch.kt` | 84 | 评论开关支持即时切换和开关语义。 |
+| `app/src/main/java/com/example/ui/pageturn` | `PageTurnContainer.kt` | 502 | 普通翻页的单指轻触优先分发评论气泡与插图 |
+| `app/src/main/java/com/example/ui/pageturn` | `PageCurlReaderContainer.kt` | 327 | 卷页现有轻触分发中接入当前页气泡命中 |
+| `app/src/main/java/com/example/ui/reader` | `TouchZoneGestures.kt` | 142 | 自定义触控区在单指轻触时先交给段评气泡 |
+| `app/src/main/java/com/example/ui/reader` | `ContinuousNovelBody.kt` | 228 | 按滚动正文行偏移绘制段评，复用末行高度承载章评入口 |
+| `app/src/main/java/com/example/ui/reader` | `ScrollBlockText.kt` | 88 | 滚动正文叠加只改变绘制的社区划线色 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderFolio.kt` | 98 | 在既有页脚行留出末页紧凑评论卡的位置 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderPeekFooter.kt` | 271 | 保留进度翻角的同时接入末页章评操作 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderCommentState.kt` | 185 | 章节加载状态、UTF-16 段落定位和在线及本地漫画的共享评论宿主。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderCommentBadges.kt` | 221 | 段评气泡弹簧入场、99+ 暖色胶囊与按代隔离的触摸命中。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderCommentsSheet.kt` | 723 | 按媒体类型显示评论标签，支持分页、回复、引用、划线和来源抽屉。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentSourceMatchSheet.kt` | 311 | 漫画优先列出支持匹配的来源，提供搜索、手动绑定和章节偏移。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentVisuals.kt` | 93 | 十二个评论源的圆标和品牌色，以及按压反馈与弹窗动效。 |
+| `app/src/test/java/com/example/ui/reader` | `CommentSourceMatchSheetTest.kt` | 153 | Robolectric 搜索、IME 交互、保存绑定和指定来源预选 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderCommentsSheetTest.kt` | 361 | Robolectric 验证小说评论交互和漫画精简标签及快捷来源。 |
+| `app/src/test/java/com/example/comments` | `ReaderCommentAnchorsTest.kt` | 127 | 默认标签、跨页锚点、气泡命中与 Key 掩码回归 |
+| `app/src/test/java/com/example/comments` | `ReaderCommentBadgeGestureTest.kt` | 89 | 实际 Compose 分页与卷页容器的气泡轻触验证 |
+
+### 4.47 小说原文评论 Phase 9 补充索引
+
+| 路径 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/source/impl` | `QidianNovelSource.kt` | 112 | 起点免费正文与目录、按数字章节 ID 委托章评和本章说。 |
+| `app/src/main/java/com/example/source/impl` | `Wenku8LibrarySource.kt` | 165 | 轻小说文库 EPUB 下载与目录，委托吐槽吧主题及回复。 |
+| `app/src/main/java/com/example/source/impl` | `PublicNovelSource.kt` | 706 | 公开小说阅读与下载，接入番茄、SF 和话本评论，转发话本段评与书评回复。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentWebLoginDialog.kt` | 211 | 全屏 WebView 官网登录、三站 Cookie 检测与退出。 |
+| `app/src/test/java/com/example/comments` | `CommentSecretStoreTest.kt` | 58 | 会话键名与头字段校验、Cookie 合并及三站登录判断。 |
+| `app/src/test/java/com/example/source/impl` | `NativeSourceCommentsTest.kt` | 112 | MockWebServer 验证起点、轻小说文库和话本的站内评论接线。 |
+| `app/src/test/java/com/example/ui` | `NovelCommentSettingsSectionTest.kt` | 85 | Robolectric 验证 12/12 来源计数、新增来源、三站账号与 API Key 弹窗。 |
+| `app/src/test/java/com/example/ui` | `CommentSettingsScreenTest.kt` | 153 | Robolectric 验证 12/12 来源计数、六行双列、逐源选择、阅读预览和密钥操作。 |
+
+### 4.9 Listening
+
+| Source package | File | Lines | Role |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/data/listening` | `ChapterLocale.kt` | 47 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `CheckpointWriter.kt` | 60 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `ClauseTimeline.kt` | 147 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `EdgeMetadataParser.kt` | 40 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `DiskSpeechCache.kt` | 169 | Persistent speech audio and timing metadata with a bounded LRU and playback pins |
+| `app/src/main/java/com/example/data/listening` | `ListeningFocusPolicy.kt` | 30 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `ListeningPaceEstimator.kt` | 58 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `ListeningSessionModels.kt` | 29 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `NoisyRouteGuard.kt` | 30 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `SegmentPlanner.kt` | 54 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `SleepTimerMachine.kt` | 75 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `SpeechQueue.kt` | 61 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `SpeechRetryPolicy.kt` | 47 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `SystemSpeechSynthesizer.kt` | 92 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/data/listening` | `VolumeRamp.kt` | 36 | Segment synthesis, playback policy and persistence |
+| `app/src/main/java/com/example/ui/reader/listening` | `HighlightGeometry.kt` | 18 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ListeningHaptics.kt` | 20 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ListeningHighlightAnimator.kt` | 60 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ListeningIcons.kt` | 12 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ListeningTokens.kt` | 62 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ListeningVinyl.kt` | 176 | Reader motion, visual tokens and follow policy |
+| `app/src/main/java/com/example/ui/reader/listening` | `ReadingFollowPolicy.kt` | 30 | Reader motion, visual tokens and follow policy |
+| `app/src/test/java/com/example/data/listening` | `ChapterLocaleTest.kt` | 39 | JVM chapter and segment locale coverage |
+| `app/src/test/java/com/example/data/listening` | `ClauseTimelineTest.kt` | 68 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `DiskSpeechCacheTest.kt` | 99 | Persistent cache recovery, LRU, active files and provider isolation |
+| `app/src/test/java/com/example/data/listening` | `CheckpointWriterTest.kt` | 49 | Checkpoint deletion, conflation and flush ordering |
+| `app/src/test/java/com/example/data/listening` | `CustomAudioSniffTest.kt` | 23 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `EdgeMetadataParserTest.kt` | 26 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `InSegmentSeekTest.kt` | 18 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `ListeningFocusPolicyTest.kt` | 28 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `ListeningPaceEstimatorTest.kt` | 32 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `MediaRedactionTest.kt` | 132 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `ProgressSyncThrottleTest.kt` | 42 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `RestartMappingTest.kt` | 27 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `SegmentPlannerTest.kt` | 42 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `SleepTimerMachineTest.kt` | 55 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `SpeechRetryPolicyTest.kt` | 32 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/data/listening` | `StopUndoTest.kt` | 35 | JVM playback and persistence coverage |
+| `app/src/test/java/com/example/ui/reader/listening` | `HighlightGeometryTest.kt` | 28 | JVM reader rendering and follow-policy coverage |
+| `app/src/test/java/com/example/ui/reader/listening` | `ListeningTokensTest.kt` | 34 | JVM reader rendering and follow-policy coverage |
+| `app/src/test/java/com/example/ui/reader/listening` | `ReadingFollowPolicyTest.kt` | 42 | JVM narration visibility, follow suspension, and re-engagement coverage |
+
+#### Device QA checklist
+
+- [ ] Start narration and take an incoming call. End the call and verify playback resumes at the clause after a pause longer than three seconds.
+- [ ] Unplug a wired headset or disconnect the active audio route. Verify playback pauses and stays paused after reconnecting.
+- [ ] Trigger a navigation prompt. Verify speech pauses through the prompt and resumes when focus returns.
+- [ ] Start an Edge chapter and turn on airplane mode. Verify retries and the temporary system-voice notice. Repeat with fallback disabled, reconnect, and verify recovery.
+- [ ] Change speed from 1? to 2? during a sentence. Verify the same clause is replayed.
+- [ ] Tap Next Sentence five times quickly across an uncached segment. Verify the highlight follows the taps and the settled destination issues one playback synthesis request.
+- [ ] Start a 15-minute timer. Verify the panel and notification countdown, pause and resume to check freezing, then listen to the final ten-second fade.
+- [ ] Set End of Chapter and let the chapter finish. Verify the controls stay visible and Play starts the following chapter.
+- [ ] Drag the lock-screen seekbar into a known paragraph. Verify the reading highlight and audio land there.
+- [ ] Enable privacy mode and then incognito browsing while playing. Verify the lock-screen card uses the generic title and hides author and artwork.
+- [ ] Capture the reader mini-bar on OLED, Eye-care and Parchment and check the pill and active bands.
+- [ ] Enable Reduce Motion. Verify the vinyl stays static and reader highlights snap.
+- [ ] Collapse and expand the reader pill with a drag. Stop and undo in both the reader and global pill, then verify the restored chapter and sentence.
+- [ ] Preview System and Edge voices while narrating. Verify main audio pauses, resumes afterward, and the three most recently selected voices appear first.
+
+### 4.48 电子书音量键翻页（2.0.0）
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/ui/reader` | `NovelVolumeKeyBridge.kt` | 24 | 电子书阅读器音量键拦截桥接层（组合期注册、退出/弹窗/听书播放时注销）。 |
+| `app/src/test/java/com/example/ui/reader` | `NovelVolumeKeyBridgeTest.kt` | 291 | 音量键桥接、偏好持久化/备份与全翻页模式（仿真/覆盖/平移/渐变/滚动）Robolectric 回归。 |
+
+
 ## 5. 关键算法清单汇总
+
+- **公开全书评论与默认标签（第 140 章）**。微信读书公开模式先用真实目录标题对齐，匹配不到时使用 `public`。单章评论源使用唯一的章节锚点。未指定标签时依次优先显示有数据的章评、热门划线、书评。评论源勾选通过按源缓存失效代触发阅读器重新加载。
+
+- **晋江评论与跨源匹配（第 139 章）**。原生评论和手动绑定优先。对未绑定的本地书及无原生评论的在线书并发搜索支持自动匹配的源，使用高置信度候选保存绑定。段落哈希支持按去除首尾空白后的 UTF-8 文本匹配，找不到哈希时尝试顺序下标。晋江使用章评首屏中的真实引用文本定位段落。
+
+- **小说评论渲染与失效（第 138 章）**。以格式化正文的文本块为段落索引，按 UTF-16 区间定位分页切片与滚动行。气泡利用已测量的末行与原有纸边，命中代由当前阅读层持有。密钥变更按提供商清理磁盘及内存缓存，旧代完成的请求无法重新写入新代缓存。
+
+- **小说评论匹配（第 137 章）**。复用繁简转换与 Unicode 归一化。先比对书名/作者置信度和候选差距，再按规范标题、章节号和目录偏移对齐。对摘录先找子串，再用阈值 0.72 的滑动编辑距离窗口，使用归一化前后字符映射恢复 UTF-16 高亮区间。
 
 - **WebDAV 多设备同步与原子提交（第 131 章）**：搬运 Kazumi 的 `WWW-Authenticate` 多头规范化（优先 MD5/MD5-sess Digest，回退 Basic，避免 Bearer/SHA-256 干扰）、`.cache` + `MOVE` 原子替换提交器、事件溯源 JSONL 历史日志与 1MB checkpoint 合并（损坏远端文件自动隔离为 `*.invalid.<ts>`），以及收藏/分类/标注/神回的每设备分文件 CRDT 墓碑合并。
 
@@ -1981,7 +2340,8 @@ python tools/check_project_guide.py --check-lines
 | 模型与译文身份 | `TranslateModelManager.kt` / `PageMemoryBudget.kt` | 三模型固定 SHA-256；译文键含原图像素摘要、引擎、模型、语言和尺寸。 |
 | 节点快速容灾 | `ZLibraryEndpointProvider.kt` | 3 并发；首个搜索健康节点返回并取消剩余，扫描总预算 25s。 |
 | 阅读时长归一 | `ReadingTimeSlices.kt` / `BookRepository.kt` | 午夜按实际日历切分；事务累计，旧日期补齐，未知日期的旧总量单独保留。 |
-| 朗读推进 | `TtsManager.kt` / `TtsPlaybackService.kt` | 长段安全拆分，Utterance 回调推进，音频焦点与前台服务使用相同代次。 |
+| 朗读推进 | `ListeningChapter.kt` / `TtsManager.kt` / `TtsPlaybackService.kt` | 按句合成，以字数和停顿权重从媒体进度推算分句，媒体会话逐句跳转。 |
+| 外部文件暂存与路由 | `IncomingIntentRouter.kt` / `MainViewModel.kt` | 在临时读授权期间复制，按文件名、MIME 和压缩包入口识别，单本入库后复核阅读权限。 |
 | 有界导入与安全拆章 | `ImportSafety.kt` / `BookRepository.kt` | 实际展开体积/路径预算、代理对与图片 token 不断开，解析失败回滚事务。 |
 | 可信尾部续传 | `DownloadTransferPolicy.kt` / `DownloadWorker.kt` | 强验证器+If-Range；校验起止/总长/EOF，完成后可离线重试导入。 |
 | 有界全文搜索 | `SearchLocator.kt` / `MainViewModel.kt` | 分批 16 章、结果最多 1000，忽略图片 token 路径且保持定位口径。 |
@@ -2172,6 +2532,10 @@ adb logcat -b crash
 - **改提示文案**：统一走 `AppToast`（不要再用 `Toast.makeText`）；错误语义用 `AppSnackKind.ERROR`，其余中性。
 
 ### 6.4 工程约定与已知陷阱（**改代码前必读**）
+
+- **小说段评定位与翻页触摸**。分页窗口可分多页，连续滚动行可含多个段落。按完整章节的文本段偏移计算评论下标，排除图片和空白块。气泡定位在段落末字符所在行，边距过窄时收缩，避免侵入正文与页面测量。双页共用当前页命中代，卷页的前后层和预览只负责绘制。
+
+- **小说评论接口错误**。HTTP 200 空响应、验证页和缺失列表都是加载失败。段评请求使用远端段落索引，阅读器应通过章节视图数据把本地下标转换成远端锚点。微信读书划线人数和公开书评数有各自的计数口径。
 
 - **漫画目录校验**：爱漫画搜索和分类使用相同的网格样式，详情也可能含推荐卡。只读取正确栏目主列表，按真实标签链接和标题核对，不要按出现顺序猜类别。服务器返回 HTTP 200 不代表 JSON 或可读章节，原词无匹配、需验证、权限限制、网络和解析错误要分别处理。
 
@@ -6473,3 +6837,188 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 - `ComicChapterTransitionPage.kt`（精简至 279 行）：移除多余外框卡片、发光圆盘、操作按钮与冗长手势说明，非条漫模式采用偏中上视觉重心（`BiasAlignment(0f, -0.14f)`）与左对齐 Mihon 式信息排版，保留轻巧 Roxy 陪伴（`52dp` / 完结 `60dp`）及细框跳章/完结提示。
 - `ComicReaderCore.kt`：移除根容器吞点击的 `.clickable`，非条漫模式（分页/磁吸/3D 仿真浮层）将点击直接转发至 `gestureCallbacks.onTapZone` 并挂载 `.comicEdgeSwipe(...)`；条漫模式 `onTap = null` 由父级 `LazyColumn` 原生处理，尾部高度收紧至 `0.56f`。
 - `ComicChapterTransitionTest.kt`（147 行）：补齐三态渲染（正常过渡 / 跳章提醒 / 完结页）与点击路由验证。
+
+## 137. 第 137 轮执行（2026-12-28，小说原文评论 Phase 1）
+
+### 已落地
+
+- `NovelCommentRepository.create(context, sourceManager)` 由 UI 宿主按应用作用域持有。读取章节返回 `ChapterCommentUiBundle`，其中的下标对应传入的清洗段落。高亮区间是原始段落内的闭区间 UTF-16 下标。详情入口接收该 bundle，将本地下标转换成原始段评位置，游标原样回传。
+- 原生评论优先，已保存的绑定和单书禁用覆盖默认选择。自动匹配本地书默认关闭。目录先用标题和章节号对齐，最后使用目录位置及 `chapterOffset`。匹配候选可通过 `searchRemoteBooks` 与 `CommentMatcher.rankBooks` 交给设置页选择。
+- 摘要 TTL 30 分钟，详情 TTL 15 分钟。缓存使用有容量上限的 AtomicFile 快照，绑定独立持久化。微信读书 API Key 仅经 `CommentSecretStore` 写入 `EncryptedSecretStore`，网关固定使用 HTTPS 与 Bearer 请求头。
+- v6 书源脚本可实现 `src.novel.loadCommentSummary`、`loadParagraphComments` 与 `loadChapterComments`。JS 运行时初始化时检查钩子，调用方可使用挂起的 `probeNovelComments()` 做冷启动探测。番茄和 SF 源清单由书源仓库工具重建。
+
+### 未做
+
+- 本轮交付数据与协议层，阅读页及设置页接线属于 Phase 2。微信读书成功请求使用 MockWebServer 验证，真实账号授权尚待验收。
+- 番茄实测段评统计返回 HTTP 200 空响应，章评列表暂无已确认的公开入口。SF 吐槽和书评端点实测返回 HTTP 401。两个适配都保留错误提示，线上评论数据仍需站点开放或提供正式授权接口。
+
+### 踩到的坑
+
+- 番茄正文的 `header` 可能在 `article` 内，JS 和原生解析都排除它和空段。端点未返回可用内容时，避免把空响应当成零条评论写入缓存。
+- 热门划线以划线人数计数。微信读书章 UID 需要从目录获得，书评下一页使用上一页最后一条 `idx` 与 `synckey`。取消需要穿透 JS 桥、网关与缓存门面。
+
+### 验证
+
+- Android 编译通过。小说评论与直接相关的番茄、SF 和 JS 书源 JVM 测试共 107 项通过。扩展运行的 `JsRepositorySnapshotTest` 三项失败已在干净的 `8d6760c2` 复现，测试仍预期内置脚本回退。
+- 书源 v6 清单通过 `build_v6.py --check`，Python 测试 81 项通过，番茄 fixture 与 SF 脚本语法校验通过。项目指南的源码覆盖、历史项与行数漂移检查均为零缺项。
+
+## 138. 第 138 轮执行（2026-12-28，小说原文评论 Phase 2）
+
+### 已落地
+
+- 微信读书划线人数写入评论条目。缺 Key 时搜索给出具体配置提示。强制刷新立即更新目录、摘要和评论详情缓存。保存或清除 Key 会失效对应提供商的搜索、目录、短期失败、磁盘摘要与分页缓存，以及微信读书书评数缓存。
+- 主书库 ViewModel 复用单一评论仓库。本地书使用 `local:<书籍 ID>`，有来源和作品 ID 时优先尝试原生评论。在线书使用源和作品组合键，并用当前目录项的原生章节 ID 请求。章节切换、绑定变化或刷新会取消过期 UI 请求。
+- 正文切分和 UTF-16 偏移与分页测量同源。分页、双页、卷页和滚动的正文叠加低对比划线。段尾气泡利用现有行尾和纸边，窄边距可收为圆点。最后一页有空间时利用原有页脚，滚动模式复用既有章尾分隔行。阅读菜单在竖排模式也提供评论入口。
+- 评论抽屉和匹配面板采用 `PullOutBottomSheet`、`AdaptiveSpec.sheetMaxWidth` 与 `PaperCrystal`。支持段评、章评、划线、书评、回复折叠与原样分页游标，支持绑定、解绑定、单书禁用和手动偏移。设置页提供四项偏好，以及微信读书密钥掩码、加密保存、测试连接和清除。
+
+### 未做
+
+- 微信读书真实账号及实际设备上的卷页触摸、无障碍和视觉验收尚未执行。番茄和 SF 的线上数据可用性沿用第 137 章的实测边界。
+
+### 踩到的坑
+
+- 长段落可能被测量预算切成数段。气泡在原段落真实末尾绘制，连续滚动的行含多个段落时同样按原文偏移定位。
+- 卷页会叠放前后纸面。当前纸面登记矩形，轻触先命中气泡，再进入插图或翻页分发。手动刷新跳过应用层短期失败缓存，远端限流退避继续生效。
+- 偏移应用在自动对齐位置之后，标题完全匹配时同样生效。手动解绑定会保留未匹配状态，避免自动匹配立刻恢复原绑定。
+
+### 验证
+
+- `.\gradlew.bat --offline :app:compileDebugKotlin :app:testDebugUnitTest --tests "com.example.comments.*"` 通过，37 项 JVM 测试通过，含普通翻页与卷页中实际点击气泡的 Robolectric Compose 回归。
+- 下列命令生成调试 APK。48 个 JVM 测试类共 276 项通过，涵盖分页、选段、书签与进度、插图、听书、触控和设置。
+
+```powershell
+.\gradlew.bat --offline :app:assembleDebug :app:testDebugUnitTest `
+  --tests "com.example.ui.Reader*" --tests "com.example.ui.reader.*" `
+  --tests "com.example.ui.Settings*" --tests "com.example.ui.TabletSettingsWorkspaceTest" `
+  --tests "com.example.ui.PaginationChunkIntegrityTest" --tests "com.example.ui.TouchZoneSystemTest" `
+  --tests "com.example.ui.Listening*" --tests "com.example.data.NovelInline*" `
+  --tests "com.example.data.PageTurnTapTest" --tests "com.example.data.Tts*"
+```
+
+- `python -B tools/check_project_guide.py --check-lines` 通过，缺漏、失效索引与行数漂移均为 0。`git diff --check` 通过。
+
+## 139. 第 139 轮执行（2026-12-28，晋江免配置原文评论）
+
+### 已落地
+
+- 晋江搜索使用 GB18030 表单编码，从每本书的结果容器读取书名、作者和简介。目录过滤卷标但保留站点章节 ID。章评按 offset 翻页，保留公开响应中的内嵌回复。
+- 自动匹配默认开启，保留用户设置和已保存的绑定。任一支持自动匹配的提供者失败时，其他提供者继续返回候选。当前内置自动匹配源为晋江。
+- 回复按条目折叠展开，提供者支持时可继续加载。匹配面板默认选中晋江，设置页默认折叠微信读书扩展。
+
+### 未做
+
+- 本轮的免配置接入范围为晋江。
+- 晋江段评气泡统计章评首屏可识别的原文引用，章评可继续翻页。晋江楼中楼显示响应自带的回复条目。
+
+### 踩到的坑
+
+- 晋江公开搜索的多本书可能共用同一个外层表格行。作者和简介取自包含对应标题的结果容器，避免把第一本书的作者配给同名作品。
+- 晋江目录中的卷标也可能有正数章节 ID。过滤时检查条目类型。
+
+### 验证
+
+- 公开搜书、目录、章评第一页和第二页均返回 HTTP 200。《难哄》第一章报告 21,041 条章评，两页各返回 20 条。第一个返回的评论报告 13 条回复，响应内嵌 5 条。
+- Android 调试 APK 通过构建和签名校验。评论专项 JVM 44 项、阅读器与设置回归 276 项均通过。
+- 首次扩展书源回归执行 546 项，525 项通过、2 项跳过、19 项失败。4 项书源夹具失败在独立的 `8d6760c2` 基线上复现，2 项 Z-Library 在线测试受本机密钥存储限制。
+- 使用 `-PciUnitTestDiagnostics=true -PciUnitTestShard=source` 隔离复跑 TLS、响应解析、源目录和小说书源相关的 49 项测试，全部通过，覆盖首次运行中的 13 项 Conscrypt 相关失败。
+- v6 清单生成与校验、81 项 Python 测试和番茄离线 fixture 通过。工程指南与两个仓库的差异检查通过。
+
+## 140. 第 140 轮执行（2026-12-28，小说原文评论 Phase 4）
+
+### 已落地
+
+- 按微信读书、晋江文学城、Bangumi 书评、番茄小说、SF 轻小说顺序注册评论源。设置页默认全选，逐源启停覆盖自动匹配、手动搜索、原生请求与已绑定评论。关闭源会提示并保留绑定，重新启用后由阅读器订阅的缓存代触发重新加载。
+- 微信读书通过公开搜索与详情页提供全书热门划线和精选书评，个人 Key 可增加分章划线与书评分页。Nuxt 2 页面状态按静态字面量和 IIFE 参数映射解析。Bangumi 提供出版书与轻小说短评、十分制评分及偏移游标。
+- 设置页增加来源状态、逐源勾选与折叠式 Key 增强。匹配面板提供启用源筛选、封面结果、当前绑定和偏移。抽屉优先打开有数据的标签，增加原文引用、头像、评分和回复层级。正文热评气泡与两种章末入口沿用原有测量和触摸路径。
+
+### 未做
+
+- 本轮验证范围为 Android 调试构建与离线 JVM 测试。公开接口线上响应和设备主题渲染留待实测。
+
+### 踩到的坑
+
+- 微信读书的 `public` 全书锚点放在目录首位。标题无法匹配时直接使用该锚点，避免目录位置回退把全书评论判成缺章。
+- Bangumi 公开搜书不返回作者。带作者的本地书在普通匹配未选出候选时，仅接受候选中唯一的规范化书名全匹配。
+- 缓存失效代让阅读中的气泡、摘要和抽屉重新加载。书籍级绑定独立保存，以便源重新启用时恢复。
+- 保存或清除微信读书 Key 时通知评论传输层切换凭据代，之前的授权失败与新凭据分开处理，并保留站点限流退避。
+
+### 验证
+
+- 离线 `:app:assembleDebug` 与 APK v2 签名校验通过。`com.example.comments.*` 共 52 项，全部通过。
+- `Reader*`、`Settings*`、`TabletSettingsWorkspaceTest`、`TouchZoneSystemTest` 和 `PageTurnTapTest` 离线回归共 221 项，全部通过。
+- 扩展运行额外纳入 `W6SettingsOpticsTest`，其中三项外观控件语义断言在本工作区及 `8d6760c2` 的独立基线上均失败。
+- `python -B tools/check_project_guide.py --check-lines` 与 `git diff --check` 通过。文件缺漏、索引失效和行数漂移均为 0。
+
+## 141. 第 141 轮执行（2026-12-28，小说原文评论 Phase 5）
+
+- 微信读书接受待上架组（`scope = 3`）的公开书籍，按原始书籍 ID 去重前优先保留在架版本。
+- 书名先做 NFKC 和繁简转换，再剥离末尾的括号宣传语及版本词。同一书名和作者有多个候选时按分数、微信读书／晋江／Bangumi 的优先顺序、标题长度和搜索顺序选择。
+- Bangumi 使用 `medium` 搜书响应，按收藏总量排列精确同名条目。在常规匹配无结果时，采用排序后的首个无作者同名条目。
+- 自动匹配开启时，未保存绑定的番茄或 SF 书籍在访客摘要失败或四类评论均为空时尝试跨源匹配。手动绑定、单书禁用和手动解除绑定继续优先。
+- 匹配面板将切源、搜索按钮和 IME 搜索统一为同一提交操作，使用弹窗自己的焦点和键盘控制。搜索控件固定在列表上方，加载状态或结果被遮挡时滚动到首项。
+- 评论核心与阅读器评论专项共 61 项测试通过，包含 Robolectric 弹窗触摸、IME、加载和绑定保存回归。工程指南校验结果为缺漏 0、失效 0、行数漂移 0。
+
+## 142. 第 142 轮执行（2026-12-28，小说原文评论 Phase 7）
+
+- 新增豆瓣读书、起点书友圈、轻小说文库与话本小说。四源共用评论传输的限速、退避与取消机制，使用公开网页与接口。起点只读取页面的 JSON，轻小说文库按 GB18030 解码吐槽吧并支持打开完整主题与回帖。
+- 自动匹配为每个候选来源独立设置六秒超时。同等匹配置信度下依次选择微信读书、晋江、豆瓣、起点、轻小说文库、Bangumi、话本。起点书评与摘要共用十五分钟快照，手动刷新时更新快照。
+- 评论抽屉加入滑动标签、方向转场和纸墨骨架，来源胶囊可进入匹配面板，长书评与回复可展开。匹配面板展示来源提示和结果数量，设置页可批量开启全部或仅开启免配置来源。段评气泡和章末入口的动效遵循阅读器的减少动效与装饰动效设置。
+- 使用本机缓存的 Gradle 9.3.0 离线运行 `com.example.comments.*` 与 `com.example.ui.reader.*Comment*`，77 项全部通过。四个新来源只访问 MockWebServer 夹具。工程指南校验结果为缺漏 0、失效 0、行数漂移 0。
+
+## 143. 第 143 轮执行（2026-12-28，小说原文评论 Phase 8）
+
+- 微信读书使用 `web/book/bestbookmarks` 获取最多 100 条热门划线和公开章节目录。按 `chapterUid` 优先展示和定位本章划线。本章少于 10 条时补充全书热门划线供浏览。目录无法对齐时使用全书锚点，最多尝试 40 条原文定位。绑定中带详情令牌时，公开详情页同时提供精选书评与书评总数。两项请求分别处理失败。
+- Pixiv 小说按作品 ID 读取公开评论，跳过空白与删除项，并按原始响应条数推进偏移。导入本地的 Pixiv 作品同样可按原作品 ID 读取评论。话本小说与轻小说文库优先使用可用的数字作品 ID。访客评论为空或请求失败时，番茄、SF、话本及轻小说文库可按自动匹配设置回退到其他来源。
+- 设置与匹配面板列出七个可搜索评论源。评论抽屉内的来源按钮展开横向列表，选择来源后直接匹配并在原抽屉刷新。匹配不足时打开已选中该来源的搜索面板。单书关闭状态及同一版本的章节偏移随绑定保留。
+- 评论抽屉只显示有内容的标签。单类内容使用一行计数，书评与想法按细线分隔，长文可展开和收起。热门划线采用暖色引用栏和人次计数，正文定位采用暖色底和下划线。文内显示设置对下划线和气泡同时生效，装饰动效遵循减少动效和阅读器动效设置。
+- 使用缓存的 Gradle 9.3.0 离线运行 `:app:testDebugUnitTest --tests "com.example.comments.*" --tests "com.example.ui.reader.*Comment*"`，18 组共 85 项通过。`python -B tools/check_project_guide.py --check-lines` 的缺漏、失效与行数漂移均为 0。
+
+
+## 144. 第 144 轮执行（2026-12-29，小说原文评论 Phase 9）
+
+- 设置中的微信读书、起点、豆瓣读书账号使用全屏 WebView 打开官网。识别到有效会话后加密保存 Cookie，更新评论缓存。微信读书保留可折叠的 API Key。
+- 起点优先从 `majax/book/category` 读取免费和 VIP 章节。书籍页用于获取访客 CSRF Cookie，并可填充书友圈快照。目录接口在 CSRF 被拒后刷新会话并重试一次，失败时回退到 HTML 目录，最终回退到书友圈。两种目录响应的上限均为 8 MiB，起点评论请求超时为 25 秒。
+- 章评与本章说分别按章节和段号分页。段号从正文首段起算，跳过本地文本中重复的章名。章节匹配会移除明确章名前的目录序号，因而可将 `1.第1章 八百年后` 对齐到 `第一章 八百年后`。
+- 微信读书登录后加载分章想法、回复与精选书评。会话过期时使用公开划线和书评。段落抽屉只展示一处引用，优先显示读者想法，并在划线信息中展示头像和登录入口。
+- 起点、轻小说文库与话本的书源实现评论调用，Pixiv 小说作品评论支持展开分页回复。番茄与 SF 保留现有评论与自动匹配回退。
+- Gradle 9.3.0 离线执行 108 项测试，全部通过。包含 90 项评论测试、8 项 Compose 界面测试及 10 项书源接线与阅读回归。`python -B tools/check_project_guide.py --check-lines` 的缺漏、失效及行数漂移均为 0。
+- Phase 9b 指定的离线测试共 103 项，全部通过，覆盖轻量目录、CSRF 续期、长目录回退及重复章序号匹配。
+
+## 145. 第 145 轮执行（2026-12-29，小说原文评论 Phase 10A）
+
+- 设置与独立设置路由共用小说评论入口。入口显示已启用来源数，进入后可在阅读预览中即时检查段评划线、气泡和章末入口。三站账号与微信读书 API Key 使用各自的弹窗。
+- 阅读器与匹配面板共用来源品牌色。评论抽屉显示起点、晋江等来源的原文引用，段落抽屉保留单处引用。99 条及以上的段评使用随纸色调整的暖色气泡，开关、弹簧反馈、列表切换与骨架加载尊重减少动效设置。
+- Gradle 9.3.0 离线执行 106 项测试，全部通过。其中评论包 93 项，四个 Compose 界面测试类共 13 项。工程指南缺漏、失效与行数漂移均为 0。
+
+## 146. 第 146 轮执行（2026-12-29，漫画评论 Phase 10B）
+
+- Venera JS 接入 `loadComments` 与 `loadChapterComments`。作品评论使用详情返回的 `subId`，章节评论使用原站话 ID。桥接层统一处理缺失的评论 ID、分页和可展开回复。
+- Pixiv 按数字作品 ID 读取公开的根评论与分页回复。画师页直接返回空评论。
+- 在线漫画和下载章节优先使用原站。本地漫画及原站评论为空或失败时，自动匹配仅查询已启用的 Bangumi 与豆瓣读书。快捷切源使用同样的来源范围，手动匹配仍可搜索所有已启用来源。
+- 漫画顶部工具栏显示评论图标，有评论时加圆点。抽屉使用「章评」「评论」标签，并沿用刷新、来源匹配及回复交互。
+- Android 版本更新为 `2.0.0`（`versionCode 327`）。
+- Gradle 离线验证通过 126 项测试，其中评论包 96 项、Compose 界面 15 项、书源评论 15 项。工程指南缺漏、失效与行数漂移均为 0。
+
+## 147. 第 147 轮执行（2026-12-29，听书与外部文件导入）
+
+- 系统、Edge 和自定义语音按句合成。媒体播放约每 80 毫秒检查一次分句位置，边界变化才更新正文。暂停保留淡色高亮，停止立即清空会话。书级断点仍可在长按耳机图标打开的面板中续听。
+- 本地与在线阅读器左下角提供小唱片、播放、设置和停止。分句跟随使用滚动视口内的舒适区，手动翻页或滚动后可以点击「回到朗读」。选中文字可从对应句子开始。
+- 打开方式与分享入口及时把临时授权文件复制到私有空间。Ciallo 数据包沿用迁移流程，书籍沿用书架事务与隐私授权。单本自动打开，多本在书架显示导入结果。已有原件可按内容识别，避免同名异书被合并。
+- Debug Kotlin 与设备测试 Kotlin 编译通过，听书、阅读层、导入和迁移相关的 91 项 JVM 测试全部通过。全量测试在常规 Windows JVM 运行中崩溃；使用现有的隔离测试配置跑完 2817 项，33 项失败、7 项跳过，其中失败涉及本地化、发现页、书源和其他界面用例。
+
+## 148. 第 148 轮执行（2026-12-29，电子书音量键翻页与 2.0.0 发布准备）
+
+### 已落地
+- **电子书音量键翻页桥接与偏好**：新增 `NovelVolumeKeyBridge.kt`（24 行），`MainActivity.onKeyDown` / `onKeyUp` 统一通过 `dispatchReaderVolumeKey` 先后派发至漫画与电子书阅读器；`PreferencesManager` 新增 `novelVolumeKeyTurn`（键 `novel_volume_key_turn`，默认 `true`）及 `observeNovelVolumeKeyTurn`，同步接入 `BackupArchive` 白名单与 `BackupManager` 备份恢复。
+- **全阅读模式接入（本地 + 在线）**：
+  - `PageCurlReaderContainer`、`PageTurnContainer`、`VerticalNovelBody` 新增 `volumeTurnRequest` 触发参数，按键直接复用各模式原生翻页动效（3D 仿真卷页、覆盖/平移/渐变动画、纵排分栏翻页及连按打断保护）。
+  - `ReaderScreen`（本地书 + `OnlineBookReader`）与 `NovelReaderScreen`（兜底在线阅读页）仅在开关开启、页面 `RESUMED`、无次级弹窗/全屏插图且**听书未播放**时接管音量键（音量减下一页、音量加返回上一页，一并消费 `KEY_UP` 避免弹出系统音量条）；听书播放或暂停切出时自动放行给系统调节音量。
+  - `ReaderScreen` 排版设置面板「翻页」分组与 `SettingsTabScreen`「翻页效果」卡片同步提供「音量键翻页」开关及中英文说明（`Strings.kt`）。
+- **Lint 兼容修复**：`AvifCoilDecoder.kt` 对 `Bitmap.Config.HARDWARE` 补充 `Build.VERSION.SDK_INT < 26` 保护，消除 `NewApi` Lint 报错。
+
+### 未做
+- 物理真机实体音量键手感与蓝牙/线控媒体键兼容性尚未实机验收。
+
+### 验证
+- 离线执行 `:app:compileDebugKotlin` 与 `:app:testDebugUnitTest`（`NovelVolumeKeyBridgeTest` 覆盖仿真/覆盖/平移/渐变/滚动 5 种翻页模式与开关/弹窗/退出、`ReaderFrameUiTest`、`ComicUpgrade28Test`），共 43 项全部通过（0 失败）。
+- `python -B tools/check_project_guide.py --check-lines` 缺漏、失效与行数漂移均为 0。

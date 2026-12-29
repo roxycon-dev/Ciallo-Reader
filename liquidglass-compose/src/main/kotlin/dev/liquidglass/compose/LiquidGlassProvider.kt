@@ -2,10 +2,14 @@ package dev.liquidglass.compose
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -57,9 +61,11 @@ private class LiquidGlassProviderNode(
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
-    CompositionLocalConsumerModifierNode {
+    CompositionLocalConsumerModifierNode,
+    ObserverModifierNode {
 
     private var layer: GraphicsLayer? = null
+    private var layerOwner: GraphicsContext? = null
 
     fun updateState(newState: LiquidGlassProviderState) {
         if (newState === state) return
@@ -68,15 +74,24 @@ private class LiquidGlassProviderNode(
         attachToState()
     }
 
-    override fun onAttach() {
-        layer = currentValueOf(LocalGraphicsContext).createGraphicsLayer()
-        attachToState()
+    override fun onAttach() = onObservedReadsChanged()
+
+    override fun onObservedReadsChanged() = observeReads {
+        val owner = currentValueOf(LocalGraphicsContext)
+        if (layerOwner === owner) return@observeReads
+        layer?.let { layerOwner?.releaseGraphicsLayer(it) }
+        layerOwner = owner
+        val oldLayer = layer
+        layer = owner.createGraphicsLayer()
+        if (oldLayer != null && state.contentLayer === oldLayer) state.contentLayer = layer else attachToState()
+        invalidateDraw()
     }
 
     override fun onDetach() {
         state.onProviderDetached()
-        layer?.let { currentValueOf(LocalGraphicsContext).releaseGraphicsLayer(it) }
+        layer?.let { layerOwner?.releaseGraphicsLayer(it) }
         layer = null
+        layerOwner = null
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {

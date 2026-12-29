@@ -1,0 +1,153 @@
+package com.example.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import com.example.comments.*
+import com.example.data.PreferencesManager
+import com.example.ui.feedback.LocalReduceMotion
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.wenku.LocalWenkuDecorativeMotion
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], qualifiers = "zh-rCN-w420dp-h1000dp-160dpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CommentSettingsScreenTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val directory = TemporaryFolder()
+
+    @Test fun entryOpensSettingsAndReflectsChangesOnReturn() {
+        val prefs = preferences()
+        val repository = repository()
+        var opened = 0
+        show {
+            var settings by remember { mutableStateOf(false) }
+            if (settings) CommentSettingsScreen(prefs, repository) { settings = false }
+            else NovelCommentSettingsEntry(prefs, repository) { opened++; settings = true }
+        }
+        compose.onNodeWithText("12/12").assertIsDisplayed()
+        compose.onNodeWithText("小说评论").performClick()
+        assertEquals(1, opened)
+        compose.onNodeWithContentDescription("小说评论").assertIsOn().performClick()
+        compose.onNodeWithText("评论源").assertDoesNotExist()
+        compose.onNodeWithText("账号").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("关").assertIsDisplayed()
+        assertFalse(prefs.novelCommentsEnabled)
+    }
+
+    @Test fun switchesUpdateThePreviewAndPersistSourceSelection() {
+        val prefs = preferences()
+        val repository = repository()
+        show { CommentSettingsScreen(prefs, repository, onBack = {}) }
+        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("483").assertIsDisplayed()
+
+        val grid = repository.providerDescriptors.map { source ->
+            compose.onNode(hasText(source.name) and hasClickAction()).assertIsOn().fetchSemanticsNode().boundsInRoot
+        }.chunked(2)
+        assertEquals(6, grid.size)
+        for ((left, right) in grid) {
+            assertEquals(left.top, right.top, 0.5f)
+            assertTrue(left.right < right.left)
+        }
+        assertTrue(grid.zipWithNext().all { (first, second) -> first.first().bottom < second.first().top })
+
+        compose.onNodeWithContentDescription("文内划线与段评气泡").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("483").assertIsDisplayed()
+        compose.onNodeWithContentDescription("章末评论入口").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("483").assertDoesNotExist()
+        assertFalse(prefs.showParagraphCommentBadges)
+        assertFalse(prefs.showChapterCommentFooter)
+        compose.onNodeWithContentDescription("文内划线与段评气泡").performClick()
+        compose.onNodeWithContentDescription("章末评论入口").performClick()
+        compose.onNodeWithText("(99+)", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("483").assertIsDisplayed()
+
+        val tile = compose.onNode(hasText("晋江文学城") and hasClickAction())
+        compose.onNode(hasText("AniList") and hasClickAction()).assertIsOn()
+        tile.assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("11/12").assertIsDisplayed()
+        assertFalse(prefs.isCommentProviderEnabled("jjwxc"))
+        tile.performClick().assertIsOn()
+        compose.onNodeWithText("12/12").assertIsDisplayed()
+    }
+
+    @Test fun keyDialogKeepsTheSecretMaskedAndCanSaveAndClearIt() {
+        val values = mutableMapOf<String, String>()
+        val secrets = CommentSecretStore(values::get, values::set, { values.remove(it) })
+        val prefs = preferences()
+        val repository = repository(secrets)
+        show { CommentSettingsScreen(prefs, repository, onBack = {}) }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("账号"))
+        compose.onNodeWithText("账号").assertIsDisplayed()
+        compose.onNodeWithText("微信读书 API Key").assertDoesNotExist()
+        compose.onNodeWithContentDescription("API Key").performClick()
+        compose.onNodeWithText("微信读书 API Key").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("wrk-example1234")
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("密钥已保存")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("wrk-example1234").assertDoesNotExist()
+        compose.onNodeWithText("wrk-****1234").assertIsDisplayed()
+        compose.onNodeWithText("测试连接").assertIsEnabled()
+        compose.onNodeWithText("清除").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("密钥已清除")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(null, runBlocking { secrets.readWeReadApiKey() })
+    }
+
+    private fun preferences() = PreferencesManager(RuntimeEnvironment.getApplication()).apply {
+        novelCommentsEnabled = true
+        showParagraphCommentBadges = true
+        showChapterCommentFooter = true
+        disabledCommentProviders = emptySet()
+    }
+
+    private fun repository(secrets: CommentSecretStore = CommentSecretStore({ null }, { _, _ -> }, {})) =
+        NovelCommentRepository(
+            CommentBindingStore(directory.root.resolve("bindings.json")),
+            CommentCacheStore(directory.root.resolve("cache.json")),
+            listOf(WeReadCommentProvider(secrets), DoubanCommentProvider(), QidianCommentProvider(), JjwxcCommentProvider(),
+                ZonghengCommentProvider(), K17CommentProvider(), Wenku8CommentProvider(), IhuabenCommentProvider(),
+                BangumiCommentProvider(), TencentComicCommentProvider(), AniListCommentProvider(), KitsuCommentProvider()),
+            secretStore = secrets,
+        )
+
+    private fun show(content: @Composable () -> Unit) {
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuDecorativeMotion provides true, LocalReduceMotion provides true,
+                    content = content)
+            }
+        }
+    }
+}

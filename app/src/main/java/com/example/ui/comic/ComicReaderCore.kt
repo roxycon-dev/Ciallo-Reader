@@ -239,6 +239,8 @@ fun ComicReaderCore(
     nextChapterTitle: String? = null,
     synchronousChapterSelection: Boolean = false,
     onPageCover: ((rawPage: Int) -> Unit)? = null,
+    onComments: (() -> Unit)? = null,
+    commentCount: Int = 0,
     onExit: () -> Unit,
 ) {
     var touchWindowOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -1200,6 +1202,8 @@ fun ComicReaderCore(
             }
         },
         onGodMoment = onGodMoment?.let { open -> { autoRead = false; controlsVisible = false; open() } },
+        onComments = onComments?.let { open -> { autoRead = false; controlsVisible = false; open() } },
+        commentCount = commentCount,
         chapterNavLabel = chapterNavLabel,
         pages = pages,
         loader = loader,

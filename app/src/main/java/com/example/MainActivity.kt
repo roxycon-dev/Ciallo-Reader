@@ -36,6 +36,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.*
@@ -105,6 +106,7 @@ import com.example.ui.pixiv.openPixivArtwork
 import com.example.ui.pixiv.openPixivArtist
 import com.example.ui.pixiv.openPixivFollowing
 import com.example.ui.pixiv.pixivDestinations
+import com.example.data.IncomingIntentRouter
 
 private fun openNovelChapterOnSite(chapter: ComicChapter, browser: UriHandler, context: Context) {
     val url = DetailLink.valid(chapter.externalUrl)
@@ -117,11 +119,26 @@ val LocalNavAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 class MainActivity : ComponentActivity() {
+    private val mainModel: MainViewModel by viewModels()
+    private var handledFileIntent: android.content.Intent? = null
+
+    private fun receiveFiles(intent: android.content.Intent) {
+        if (handledFileIntent === intent) return
+        IncomingIntentRouter.extract(intent)?.let {
+            handledFileIntent = intent
+            mainModel.importExternal(it)
+        }
+    }
     private val sharedWork = PendingWorkLink()
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         sharedWork.save(outState)
+    }
+
+    override fun onStop() {
+        mainModel.ttsManager.onAppBackgrounded()
+        super.onStop()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -143,25 +160,29 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         sharedWork.receive(intent.data)
-        com.example.transfer.TransferManager.sharedUri(intent)?.let { com.example.transfer.TransferManager.get(this).openShared(it) }
+        receiveFiles(intent)
         if(intent.getBooleanExtra("open_transfer",false)) com.example.transfer.TransferManager.get(this).show()
     }
 
     /**
-     * 音量键翻页拦截（第 28 条）：仅在漫画阅读器存活且开关开启时消费音量键
-     * （阅读器组合期注册 ComicVolumeKeyBridge.handler，退出即注销）——
-     * 其余场景（其它页面 / 来电 / 开关关闭）返回 false，音量键走系统原生
+     * 音量键翻页拦截：仅在漫画或电子书阅读器存活、开关开启且未在听书播放时消费音量键
+     * （阅读器组合期注册 ComicVolumeKeyBridge / NovelVolumeKeyBridge.handler，退出即注销）——
+     * 其余场景（其它页面 / 听书播放中 / 弹窗打开 / 开关关闭）返回 false，音量键走系统原生
      * 音量调节，行为完全一致。消费后不弹系统音量条。
      */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (isReaderVolumeKey(keyCode) && com.example.ui.comic.ComicVolumeKeyBridge.dispatch(keyCode, true)) return true
+        if (isReaderVolumeKey(keyCode) && dispatchReaderVolumeKey(keyCode, true)) return true
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (isReaderVolumeKey(keyCode) && com.example.ui.comic.ComicVolumeKeyBridge.dispatch(keyCode, false)) return true
+        if (isReaderVolumeKey(keyCode) && dispatchReaderVolumeKey(keyCode, false)) return true
         return super.onKeyUp(keyCode, event)
     }
+
+    private fun dispatchReaderVolumeKey(keyCode: Int, isDownAction: Boolean): Boolean =
+        com.example.ui.comic.ComicVolumeKeyBridge.dispatch(keyCode, isDownAction) ||
+            com.example.ui.reader.NovelVolumeKeyBridge.dispatch(keyCode, isDownAction)
 
     private fun isReaderVolumeKey(keyCode: Int) = keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
         keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
@@ -184,7 +205,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         com.example.data.StartupDiagnostics.breadcrumb(applicationContext, "main:onCreate")
         sharedWork.receive(intent.data, savedInstanceState)
-        com.example.transfer.TransferManager.sharedUri(intent)?.let { com.example.transfer.TransferManager.get(this).openShared(it) }
+        if (savedInstanceState == null) receiveFiles(intent)
         if(intent.getBooleanExtra("open_transfer",false)) com.example.transfer.TransferManager.get(this).show()
         com.example.data.AppUpdateManager.get(applicationContext)
         com.example.source.js.JsActivityTracker.register(this)
@@ -243,8 +264,9 @@ class MainActivity : ComponentActivity() {
             runCatching { window.isNavigationBarContrastEnforced = false }
         }
         setContent {
-            val viewModel: MainViewModel = viewModel()
+            val viewModel = mainModel
             val libraryViewModel: com.example.library.LibraryViewModel = viewModel()
+            val commentRepository = libraryViewModel.commentRepository
             val sourceViewModel: com.example.source.SourceViewModel = viewModel(
                 factory = viewModelFactory {
                     initializer { com.example.source.SourceViewModel(application, libraryViewModel.sourceManager) }
@@ -487,12 +509,44 @@ class MainActivity : ComponentActivity() {
                     val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                         val transferManager = remember { com.example.transfer.TransferManager.get(this@MainActivity) }
                         val transferOpen by transferManager.openPage.collectAsStateWithLifecycle()
-                        LaunchedEffect(transferOpen) {
+                        val incomingRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+                        val incomingReady = incomingRoute != null && incomingRoute !in setOf("splash", "onboarding")
+                        LaunchedEffect(transferOpen, incomingReady) {
+                            if (!incomingReady) return@LaunchedEffect
                             if (transferOpen) {
                                 navController.navigate("device_transfer") { launchSingleTop = true }
                             } else if (navController.currentDestination?.route == "device_transfer") {
                                 navController.dismissPaperPage()
                             }
+                        }
+                        val incoming by viewModel.externalImportDestinations.collectAsStateWithLifecycle()
+                        val nextImport = incoming.firstOrNull()
+                        var selectedTab by rememberSaveable { mutableIntStateOf(2) }
+                        LaunchedEffect(nextImport, incomingReady, transferOpen) {
+                            if (!incomingReady || transferOpen || nextImport == null) return@LaunchedEffect
+                            when (nextImport) {
+                                is MainViewModel.ExternalImportDestination.Open -> {
+                                    val book = nextImport.book
+                                    if (viewModel.restoreReader(book.id, book)) {
+                                        val destination = if (book.isComic) "comic_reader" else "reader"
+                                        navController.navigate("$destination/${book.id}") { launchSingleTop = true }
+                                        val message = if (nextImport.existing) "书架已有《%s》，已直接打开" else "已导入《%s》"
+                                        AppToast.makeText(this@MainActivity, tr(message).format(book.title), Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        AppToast.makeText(this@MainActivity, tr("无法打开分享文件"), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                is MainViewModel.ExternalImportDestination.Shelf -> {
+                                    if (incomingRoute != "home" && !navController.popBackStack("home", inclusive = false)) {
+                                        navController.navigate("home") { launchSingleTop = true }
+                                    }
+                                    selectedTab = 2
+                                }
+                                is MainViewModel.ExternalImportDestination.Failure -> {
+                                    AppToast.makeText(this@MainActivity, nextImport.message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            viewModel.consumeExternalImport(nextImport)
                         }
                         SharedWorkNavigation(navController, libraryViewModel, sharedWork)
                         // 启动时用持久化配置初始化背景（设置页改动会通过 AppBackgroundController 实时更新）
@@ -521,7 +575,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
-                    importProgress?.let { progress ->
+                    importProgress?.takeIf { incomingRoute == "home" && selectedTab == 2 }?.let { progress ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = {}, dismissEnabled = false,
                             title = { androidx.compose.material3.Text("正在导入书籍 ${progress.completed}/${progress.total}") },
@@ -537,7 +591,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val importReport by viewModel.importReport.collectAsStateWithLifecycle()
-                    importReport?.let { report ->
+                    importReport?.takeIf { incomingRoute == "home" && selectedTab == 2 }?.let { report ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = viewModel::clearImportReport,
                             title = { androidx.compose.material3.Text("导入结果") },
@@ -597,7 +651,6 @@ class MainActivity : ComponentActivity() {
                         viewModel.importBooks(uris)
                     }
 
-                    var selectedTab by rememberSaveable { mutableIntStateOf(2) }
                     var requestPrivacySetup by remember { mutableStateOf(false) }
                     DisposableEffect(navController, selectedTab, themeReveal) {
                         val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, _, _ ->
@@ -1200,6 +1253,8 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                             4 -> SettingsTabScreen(
+                                                commentRepository = commentRepository,
+                                                onOpenCommentSettings = { navController.openPaperPage("comment_settings") },
                                                 sourceCatalogAutoSync = unifiedRepoSync.autoSync.collectAsStateWithLifecycle().value,
                                                 onSourceCatalogAutoSyncChange = { enabled ->
                                                     sourceCatalogSync.setAutoSync(enabled)
@@ -1302,6 +1357,8 @@ class MainActivity : ComponentActivity() {
                         paperComposable("settings", navController, revealContent = true) {
                             val categories by viewModel.allCategories.collectAsStateWithLifecycle()
                             SettingsTabScreen(
+                                commentRepository = commentRepository,
+                                onOpenCommentSettings = { navController.openPaperPage("comment_settings") },
                                 sourceCatalogAutoSync = unifiedRepoSync.autoSync.collectAsStateWithLifecycle().value,
                                 onSourceCatalogAutoSyncChange = { enabled ->
                                     sourceCatalogSync.setAutoSync(enabled)
@@ -1492,6 +1549,10 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 if (!privacyEnabled || displayBook != null) ReaderScreen(
                                     book = displayBook,
+                                    commentRepository = commentRepository,
+                                    localBookKey = displayBook?.let { "local:${it.id}" },
+                                    nativeSourceId = displayBook?.sourceId?.takeIf { displayBook.comicId != null },
+                                    nativeBookId = displayBook?.comicId?.takeIf { displayBook.sourceId != null },
                                     bookTitle = displayBook?.title ?: "本地阅读",
                                     chapters = chapters,
                                     readerLoading = readerLoading,
@@ -1569,6 +1630,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 ComicReaderScreen(
                                     book = current,
+                                    commentRepository = commentRepository,
                                     chapters = remember(current.id, chapters) {
                                         // Selected book and chapters arrive on different streams.
                                         chapters.takeIf { rows -> rows.all { it.bookId == current.id } }.orEmpty()
@@ -1953,6 +2015,9 @@ class MainActivity : ComponentActivity() {
                             OnlineComicReaderScreen(
                                 sourceId = comicBook?.sourceId,
                                 comicId = comicBook?.id,
+                                commentRepository = commentRepository,
+                                bookAuthor = comicBook?.author.orEmpty(),
+                                nativeChapterId = activeChapter?.id,
                                 title = activeChapter?.title ?: comicBook?.title ?: "在线漫画",
                                 imageUrls = images,
                                 loading = loading,
@@ -2083,6 +2148,7 @@ class MainActivity : ComponentActivity() {
                                         work, chapters, chapterState, pages,
                                         states.filter { it.bookmarked }.map { it.chapterId }.toSet(),
                                         viewModel.prefs, viewModel.ttsManager,
+                                        commentRepository = commentRepository,
                                     load = { chapter ->
                                         readerHandle["chapterId"] = chapter.id
                                         libraryViewModel.loadChapterText(chapter)
@@ -2108,6 +2174,7 @@ class MainActivity : ComponentActivity() {
                                 ttsManager = viewModel.ttsManager,
                                 listeningContinuation = libraryViewModel.onlineListeningContinuation(comicBook),
                                 listeningWork = comicBook,
+                                listeningChapterIds = remember(chapters) { chapters.map { it.id } },
                                 onOpenListeningChapter = { id ->
                                     chapters.firstOrNull { it.id == id }?.let(libraryViewModel::loadChapterText)
                                 },
@@ -2163,6 +2230,14 @@ class MainActivity : ComponentActivity() {
                                 secondaryIndex = colorSecondaryIndex,
                                 onPrimaryChange = { viewModel.updateColorTheme(it, viewModel.colorSecondaryIndex.value) },
                                 onSecondaryChange = { viewModel.updateColorTheme(viewModel.colorPrimaryIndex.value, it) },
+                                onBack = { navController.dismissPaperPage() },
+                            )
+                        }
+
+                        paperComposable("comment_settings", navController, revealContent = true) {
+                            com.example.ui.CommentSettingsScreen(
+                                prefs = viewModel.prefs,
+                                repository = commentRepository,
                                 onBack = { navController.dismissPaperPage() },
                             )
                         }

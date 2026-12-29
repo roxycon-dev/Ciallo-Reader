@@ -92,13 +92,28 @@ fun AppIconButton(
     active: Boolean = false,
     tint: Color = LocalContentColor.current,
     glyphSize: Dp = 22.dp,
-    wenkuSymbol: WenkuSymbol? = null
+    wenkuSymbol: WenkuSymbol? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val symbol = wenkuSymbol ?: icon.wenkuSymbolOrNull()
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var activation by remember { mutableIntStateOf(0) }
+    val activate = {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        activation++
+        onClick()
+    }
+    val input = if (onLongClick == null) {
+        Modifier.pullOutClickable(interaction, null, enabled, role = Role.Button, onClick = activate)
+    } else {
+        Modifier.spaceActivation(enabled, activate).pullOutCombinedClickable(
+            enabled = enabled, role = Role.Button, interactionSource = interaction, indication = null,
+            onLongClickLabel = onLongClickLabel, onLongClick = onLongClick, onClick = activate,
+        )
+    }
     Box(
         modifier = modifier
             .buttonContract(selectedState = active.takeIf { it })
@@ -107,17 +122,7 @@ fun AppIconButton(
             .semantics {
                 if (contentDescription != null) this.contentDescription = contentDescription
             }
-            .pullOutClickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    activation++
-                    onClick()
-                }
-            ),
+            .then(input),
         contentAlignment = Alignment.Center
     ) {
         val glyphTint = if (enabled) tint else tint.copy(alpha = .35f)

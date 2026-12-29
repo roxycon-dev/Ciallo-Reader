@@ -1,5 +1,9 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,7 +38,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.navigation.NavHostController
 import com.example.MainViewModel
 import com.example.data.ListeningState
@@ -43,6 +51,11 @@ import com.example.library.LibraryViewModel
 import com.example.ui.components.AppRailWidth
 import com.example.ui.components.pullOutClickable
 import com.example.ui.theme.AppFonts
+import com.example.ui.reader.listening.*
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.example.ui.wenku.*
 import kotlin.math.abs
 import kotlin.math.sin
@@ -59,6 +72,11 @@ internal fun GlobalListeningMiniPill(
     library: LibraryViewModel,
 ) {
     val manager = model.ttsManager
+    val entry by nav.currentBackStackEntryAsState()
+    val view = LocalView.current
+    val undo = rememberListeningUndo(manager)
+    var stoppedBounds by remember { mutableStateOf<PillBounds?>(null) }
+    var stoppedRoute by remember { mutableStateOf<String?>(null) }
     // Don't subscribe to paragraph/timer changes while the placement is hidden.
     val playback = if (placement != null) manager.state.collectAsStateWithLifecycle().value else null
     val visible = placement?.takeIf { playback?.matchesTarget(it.target) == true }
@@ -68,7 +86,7 @@ internal fun GlobalListeningMiniPill(
         else -> ListeningDock(navigationBottom, false)
     }
     val bounds = if (visible != null && anchor != null) PillBounds(anchor, visible.height) else null
-    ListeningPillPresence(bounds, ended = manager.state.value.identity() == null) { onThrow ->
+    ListeningPillPresence(bounds, ended = rememberListeningIdentity(manager.state) == null) { onThrow ->
         if (visible == null || playback == null) return@ListeningPillPresence
         val target = visible.target
         // Revalidate publication and the opaque source/work pair on release. A
@@ -79,13 +97,65 @@ internal fun GlobalListeningMiniPill(
             ListeningPillContent(
                 target, playback, visible.height,
                 onOpen = { if (allowed()) openListeningDestination(visible, nav, model, library) },
-                onToggle = { if (allowed()) manager.toggleFromMiniPlayer(target.key) },
-                onStop = { if (allowed()) manager.stop() },
+                onToggle = { if (allowed()) { view.listeningHaptic(ListeningHaptic.Toggle); manager.toggleFromMiniPlayer(target.key) } },
+                onStop = {
+                    if (allowed()) {
+                        stoppedBounds = bounds
+                        stoppedRoute = visible.route
+                        view.listeningHaptic(ListeningHaptic.Stop)
+                        manager.stop()
+                    }
+                },
                 onThrow = onThrow,
             )
         }
     }
+    LaunchedEffect(undo, stoppedBounds) {
+        if (undo == null && stoppedBounds != null) {
+            delay(140)
+            stoppedBounds = null
+            stoppedRoute = null
+        }
+    }
+    val stopped = if (stoppedBounds != null) manager.stoppedChapter() else null
+    val identity = stopped?.let { ListeningIdentity(it.bookKey, it.bookTitle, it.onlineBook) }
+    val accessible = identity != null && rememberVisibleListeningTarget(model, identity) != null
+    if (accessible && entry?.destination?.route == stoppedRoute && !WenkuSheetRegistry.anyOpen &&
+        LocalWindowInfo.current.isWindowFocused && WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+        stoppedBounds?.let { geometry ->
+            val colors = MaterialTheme.colorScheme
+            val chrome = remember(colors.surface, colors.onSurface, colors.primary) {
+                listeningChrome(colors.surface, colors.onSurface, colors.primary)
+            }
+            val atEnd = listeningPillAtEnd(com.example.ui.adaptive.rememberWindowPosture())
+            Box(Modifier.fillMaxSize().listeningPillDock(geometry, atEnd),
+                contentAlignment = if (atEnd) Alignment.BottomEnd else Alignment.BottomCenter) {
+                val reduce = com.example.ui.feedback.LocalReduceMotion.current
+                AnimatedVisibility(undo != null, modifier = Modifier.padding(horizontal = 16.dp),
+                    enter = if (reduce) fadeIn(tween(120)) else fadeIn(tween(180, delayMillis = 80)) +
+                        scaleIn(tween(180, delayMillis = 80, easing = EaseOutCubic), initialScale = .92f),
+                    exit = fadeOut(tween(140))) {
+                    ListeningUndoChip(chrome, onUndo = {
+                        if (undo != null && model.currentListeningTarget(identity) != null) {
+                            view.listeningHaptic(ListeningHaptic.Toggle)
+                            manager.undoStop()
+                        }
+                    })
+                }
+            }
+        }
+    }
 }
+
+@Composable
+private fun listeningPillAtEnd(posture: com.example.ui.adaptive.WindowPosture): Boolean =
+    posture == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE || LocalFoldPosture.current.isBook
+
+@Composable
+private fun Modifier.listeningPillDock(bounds: PillBounds, atEnd: Boolean): Modifier =
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+        .padding(start = if (bounds.dock.rail) AppRailWidth else 0.dp, end = if (atEnd) 4.dp else 0.dp,
+            bottom = bounds.dock.bottom + if (atEnd) 14.dp else 10.dp)
 
 internal fun ListeningTarget.sameWorkAs(other: ListeningTarget): Boolean =
     key == other.key && local?.id == other.local?.id &&
@@ -142,16 +212,11 @@ internal fun ListeningPillPresence(
         }
     }
     val posture = com.example.ui.adaptive.rememberWindowPosture()
-    val atEnd = posture == com.example.ui.adaptive.WindowPosture.TABLET_LANDSCAPE ||
-        com.example.ui.wenku.LocalFoldPosture.current.isBook
+    val atEnd = listeningPillAtEnd(posture)
     // The pill artwork already has a 16dp horizontal gutter; add 4dp, not another 20dp.
     val cap = if (atEnd) 376.dp else if (posture.isTablet) 412.dp else 510.dp
     Box(
-        Modifier.fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = if (geometry.dock.rail) AppRailWidth else 0.dp,
-                end = if (atEnd) 4.dp else 0.dp,
-                bottom = geometry.dock.bottom + if (atEnd) 14.dp else 10.dp),
+        Modifier.fillMaxSize().listeningPillDock(geometry, atEnd),
         contentAlignment = if (atEnd) Alignment.BottomEnd else Alignment.BottomCenter,
     ) {
         Box(Modifier.widthIn(max = cap).fillMaxWidth().height(geometry.height).graphicsLayer {
@@ -175,11 +240,10 @@ internal fun ListeningPillPresence(
 
 internal fun dismissListeningPill(distance: Float, width: Int, density: Float, velocity: Float = 0f): Boolean {
     if (!distance.isFinite() || width <= 0 || density <= 0f || !density.isFinite()) return false
-    val threshold = (width * .24f).coerceIn(48f * density, 92f * density)
+    val threshold = maxOf(width * .32f, 96f * density)
     if (abs(distance) >= threshold) return true
     // A small high-speed flick is intentional, a jitter or reversal is not.
-    return velocity.isFinite() && distance * velocity > 0f &&
-        abs(distance) >= 16f * density && abs(velocity) >= 840f * density
+    return velocity.isFinite() && distance * velocity > 0f && abs(velocity) >= 1100f * density
 }
 
 internal fun ListeningState.paragraphProgress(): Float {
@@ -200,8 +264,13 @@ internal fun ListeningPillContent(
     if (!playback.matchesTarget(target)) return
     val chapter = playback.chapter ?: return
     val running = playback.playing || playback.preparing
-    val fraction = playback.paragraphProgress()
+    val fraction = playback.chapterProgress
+    val buffering = rememberListeningBuffering(playback.buffering ?: "正在准备语音".takeIf { playback.preparing })
     val colors = MaterialTheme.colorScheme
+    val chrome = remember(colors.surface, colors.onSurface, colors.primary) {
+        listeningChrome(colors.surface, colors.onSurface, colors.primary)
+    }
+    val view = LocalView.current
     val animate = rememberWenkuAccessibility().decorativeMotion && LocalRenderQuality.current.decorativeEffects
     val stop by rememberUpdatedState(onStop)
     val fling by rememberUpdatedState(onThrow)
@@ -220,6 +289,7 @@ internal fun ListeningPillContent(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     if (down.isConsumed) return@awaitEachGesture
+                    var snapped = false
                     val tracker = VelocityTracker()
                     tracker.addPosition(down.uptimeMillis, down.position)
                     try {
@@ -230,13 +300,19 @@ internal fun ListeningPillContent(
                             tracker.addPosition(change.uptimeMillis, change.position)
                             val travel = change.position - down.position
                             if (!dragging) {
-                                if (!change.pressed || abs(travel.y) > abs(travel.x) &&
-                                        abs(travel.y) > viewConfiguration.touchSlop) break
+                                if (!change.pressed || (abs(travel.y) > abs(travel.x) &&
+                                        abs(travel.y) > viewConfiguration.touchSlop)) {
+                                    break
+                                }
                                 if (abs(travel.x) < viewConfiguration.touchSlop) continue
                                 dragging = true
                             }
                             change.consume()
                             offset = travel.x.coerceIn(-size.width.toFloat(), size.width.toFloat())
+                            if (!snapped && dismissListeningPill(offset, size.width, density, 0f)) {
+                                snapped = true
+                                view.listeningHaptic(ListeningHaptic.Snap)
+                            }
                             if (!change.pressed) {
                                 val speed = tracker.calculateVelocity().x.takeIf { it.isFinite() } ?: 0f
                                 if (dismissListeningPill(offset, size.width, density, speed)) {
@@ -271,7 +347,8 @@ internal fun ListeningPillContent(
                         .pullOutClickable(role = Role.Button, onClickLabel = tr("返回阅读"), onClick = onOpen),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ListeningRecord(target.key, target.title, target.cover, playback.drivesRecord(), 44.dp)
+                    ListeningVinyl(target.title, target.cover, chrome, running, buffering != null,
+                        fraction, playback.error != null, 44.dp, outerInk = colors.onSurface, outerSurface = colors.surface)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -281,19 +358,19 @@ internal fun ListeningPillContent(
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            playback.error ?: playback.buffering ?: chapter.title,
+                            (playback.error ?: buffering ?: playback.notice)?.let { listeningStatus(it) } ?: chapter.title,
                             color = if (playback.error != null) colors.error else colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelSmall.copy(lineHeight = 17.sp),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    ListeningBars(playback.drivesRecord() && animate, colors.primary)
+                    ListeningBars(running && buffering == null && playback.error == null && animate, colors.primary)
                 }
                 PlayPauseMorphButton(
                     isPlaying = running, onClick = onToggle,
                     description = tr(if (running) "暂停" else "继续听书"),
                     modifier = Modifier.testTag("listening_mini_toggle"),
-                    sizeDp = 48, motion = animate,
+                    sizeDp = 48, motion = animate, haptic = false,
                 )
             }
             val smoothFraction by animateFloatAsState(
@@ -318,17 +395,23 @@ internal fun ListeningPillContent(
 
 @Composable
 private fun ListeningBars(animate: Boolean, ink: Color) {
-    val phase = if (animate) {
-        rememberInfiniteTransition(label = "playing").animateFloat(
-            0f, (Math.PI * 2).toFloat(),
-            infiniteRepeatable(tween(1_240, easing = LinearEasing)),
-            label = "threeBars",
-        )
-    } else null
+    val amplitude = animateFloatAsState(if (animate) 1f else 0f, tween(300), label = "listening bars")
+    val phase = remember { mutableFloatStateOf(0f) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, animate) {
+        if (!animate) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val start = withFrameNanos { it }
+            val from = phase.floatValue
+            while (true) withFrameNanos {
+                phase.floatValue = ((from + (it - start) / 1_240_000_000.0 * Math.PI * 2) % (Math.PI * 2)).toFloat()
+            }
+        }
+    }
     Canvas(Modifier.padding(horizontal = 8.dp).size(15.dp, 20.dp)) {
         for (i in 0..2) {
             val x = size.width * (i + .5f) / 3f
-            val pulse = phase?.let { sin(it.value + 1.8f * i) * .13f } ?: 0f
+            val pulse = sin(phase.floatValue + 1.8f * i) * .13f * amplitude.value
             val radius = size.height * ((if (i == 1) .31f else .20f) + pulse)
             drawLine(ink, Offset(x, center.y - radius), Offset(x, center.y + radius),
                 strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)

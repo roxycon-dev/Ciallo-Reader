@@ -111,6 +111,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -245,6 +246,8 @@ fun ComicReaderChrome(
     onPairLater: (() -> Unit)? = null,
     onImageSettings: (() -> Unit)? = null,
     onPageCover: (() -> Unit)? = null,
+    onComments: (() -> Unit)? = null,
+    commentCount: Int = 0,
 ) {
     val landscape = rememberWindowPosture() == WindowPosture.TABLET_LANDSCAPE ||
         com.example.ui.wenku.LocalFoldPosture.current.isBook
@@ -304,6 +307,8 @@ fun ComicReaderChrome(
             onTranslate = { onConfigChange(config.copy(translationEnabled = !config.translationEnabled)) },
             onImageSettings = onImageSettings ?: { onPanelChange(ComicPanel.SETTINGS) },
             onGodMoment = onGodMoment,
+            onComments = onComments,
+            commentCount = commentCount,
             onPageCover = onPageCover,
             onOpenPanel = { onPanelChange(it) },
             // 新反馈条目6：三点菜单"旋转本页 90°"入口已移除（按用户要求）；
@@ -477,6 +482,8 @@ private fun ComicTopBar(
     landscape: Boolean,
     onTranslate: () -> Unit,
     onImageSettings: () -> Unit,
+    onComments: (() -> Unit)? = null,
+    commentCount: Int = 0,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     // 收藏预设快捷应用（第 27 条）：长按"阅读设置"按钮直接弹出收藏列表一键应用
@@ -507,6 +514,15 @@ private fun ComicTopBar(
             }
             if (onGodMoment != null) {
                 ChromeIconButton(Icons.Filled.StarOutline, "标记神回", tint = GodGold.DarkStart, onClick = onGodMoment)
+            }
+            if (onComments != null) {
+                Box {
+                    ChromeIconButton(Icons.Rounded.ChatBubbleOutline, tr("评论"), onClick = onComments)
+                    if (commentCount > 0) {
+                        Box(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp)
+                            .size(6.dp).background(PanelAccent, CircleShape))
+                    }
+                }
             }
             if (landscape) {
                 ChromeIconButton(Icons.Filled.Translate, tr("翻译"), tint = if (config.translationEnabled) PanelAccent else TextPrimary, onClick = onTranslate)

@@ -1,5 +1,16 @@
 package com.example.source.impl
 
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.CommentHttp
+import com.example.comments.NovelCommentItem
+import com.example.comments.NovelCommentPage
+import com.example.comments.ParagraphCommentSummary
+import com.example.comments.commentResult
+import com.example.comments.count
+import com.example.comments.flag
+import com.example.comments.intOrNull
+import com.example.comments.objects
+import com.example.comments.stringOrNull
 import com.example.i18n.tr
 
 import com.example.source.*
@@ -12,8 +23,10 @@ import java.text.Normalizer
 import java.util.Locale
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -22,16 +35,106 @@ import org.jsoup.Jsoup
 /** Anonymous public catalogues; chapter text is fetched through Fanqie's signed Android reader channel. */
 internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpClient? = null) {
     private val managedHttp by lazy { ManagedNativeNovelTransport(setOf("novel.snssdk.com", "fanqienovel.com"), testClient) }
+    private val commentHttp by lazy { CommentHttp(http, "番茄小说评论") }
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel("fanqie")
     private val notice = "搜索、目录与正文来自番茄公开接口。接口可能调整或限制部分内容，更新与覆盖以实际返回为准。"
     private companion object {
         /** Illustrations inside chapter bodies are relative paths; resolve them here. */
         const val BASE_URL = "https://fanqienovel.com/"
+        const val COMMENT_URL = "https://api5-normal-sinfonlinec.fqnovel.com/novel/commentapi/"
         const val CONTENT_URL = "https://novel.snssdk.com/api/novel/book/reader/content/v1"
         const val CONTENT_UA = "com.ss.android.article.news/13400 (Linux; U; Android 10; zh_CN; tb8788p1_64_bsp; " +
             "Build/QQ3A.200805.001; Cronet/TTNetVersion:fc4cebd3 2024-12-10 QuicVersion:d9628e3d 2024-10-11)"
     }
     private fun id(value: String) = value.also { require(it.matches(Regex("[0-9]{18,20}"))) { tr("番茄小说标识无效") } }
+
+    suspend fun commentSummary(bookId: String, chapterId: String) = commentResult("番茄小说评论") {
+        val item = commentChapterId(chapterId)
+        val url = commentUrl("idea/list", id(bookId), item)
+        val data = commentData(Request.Builder().url(url).header("Accept", "application/json").build())
+        val chapterCount = data.intOrNull("chapter_comment_count")
+        val rows = data.optJSONArray("paragraph_summaries") ?: data.optJSONArray("para_list")
+        val map = data.optJSONObject("data") ?: data.optJSONObject("paragraph_counts")
+        if (rows == null && map == null && chapterCount == null) {
+            throw SourceException.ParseError("番茄小说评论统计响应格式异常")
+        }
+        val paragraphs = if (rows != null) rows.objects().mapNotNull { row ->
+            paragraphSummary(row.intOrNull("para_index"), row)
+        } else map?.keys()?.asSequence()?.mapNotNull { key ->
+            map.optJSONObject(key)?.let { paragraphSummary(key.toIntOrNull(), it) }
+        }?.toList().orEmpty()
+        ChapterCommentSummary("fanqie", "番茄小说", bookId, chapterId,
+            chapterCommentCount = chapterCount?.coerceAtLeast(0) ?: 0, paragraphSummaries = paragraphs.sortedBy { it.paragraphIndex },
+            notice = if (chapterCount == null) "番茄小说暂未返回章评统计" else null)
+    }
+
+    private fun paragraphSummary(index: Int?, row: JSONObject): ParagraphCommentSummary? {
+        val count = (row.intOrNull("comment_count") ?: row.count("count")).coerceAtLeast(0)
+        if (index == null || index < 0 || count == 0) return null
+        return ParagraphCommentSummary(index, row.stringOrNull("para_src_content") ?: row.stringOrNull("quote_text"),
+            count, row.stringOrNull("group_id"), row.stringOrNull("hot_preview"))
+    }
+
+    suspend fun paragraphComments(bookId: String, chapterId: String, index: Int, anchorId: String?, cursor: String?) =
+        commentResult("番茄小说段评") {
+            if (index < 0) throw SourceException.ParseError("番茄小说段落索引无效")
+            val item = commentChapterId(chapterId)
+            val group = anchorId?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item
+            val book = id(bookId)
+            val body = JSONObject().put("chapter_id", item).put("group_id", group).put("comment_source", 2)
+                .put("comment_type", 1).put("group_type", 15).put("count", 20).put("sort", 1)
+                .put("cursor", cursor.orEmpty()).put("business_param", JSONObject().put("book_id", book)
+                    .put("item_version", "0").put("para_index", index))
+            val data = commentData(Request.Builder().url(commentUrl("comment/list", book, item, group))
+                .header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build())
+            val list = data.optJSONArray("data_list") ?: data.optJSONArray("comments")
+                ?: throw SourceException.ParseError("番茄小说未返回段评列表")
+            val items = list.objects().mapNotNull(::commentItem)
+            if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说段评条目格式异常")
+            val info = data.optJSONObject("common_list_info") ?: data
+            val next = info.stringOrNull("cursor")?.takeIf { info.flag("has_more") && it != cursor }
+            NovelCommentPage(items, next != null, next, info.intOrNull("total_count") ?: info.intOrNull("total"))
+        }
+
+    private fun commentItem(row: JSONObject): NovelCommentItem? {
+        val comment = row.optJSONObject("comment") ?: row
+        val common = comment.optJSONObject("common") ?: comment
+        val user = common.optJSONObject("user_info")
+        val author = user?.optJSONObject("base_info") ?: user
+        val stats = comment.optJSONObject("stat") ?: comment
+        val id = comment.stringOrNull("comment_id") ?: comment.stringOrNull("id") ?: return null
+        val content = common.optJSONObject("content")?.stringOrNull("text")
+            ?: common.stringOrNull("text") ?: common.stringOrNull("content") ?: return null
+        return NovelCommentItem(id, author?.stringOrNull("user_name") ?: common.optString("user_name", ""),
+            author?.stringOrNull("user_avatar"), content, comment.optJSONObject("expand")?.stringOrNull("para_src_content"),
+            stats.count("digg_count"), stats.count("reply_count"), common.stringOrNull("create_time"),
+            comment.flag("is_hot"), user?.optJSONObject("user_tag")?.flag("is_author") == true, "fanqie")
+    }
+
+    private fun commentChapterId(chapterId: String): String {
+        val url = runCatching { chapterId.toHttpUrl() }.getOrNull()
+        val item = if (url == null) chapterId else {
+            if (!url.isHttps || url.host != "fanqienovel.com" || url.pathSegments.firstOrNull() != "reader") {
+                throw SourceException.ParseError("番茄小说章节标识无效")
+            }
+            url.pathSegments.last()
+        }
+        return item.takeIf { it.matches(Regex("[0-9]{18,20}")) }
+            ?: throw SourceException.ParseError("番茄小说章节标识无效")
+    }
+
+    private fun commentUrl(path: String, bookId: String, itemId: String, groupId: String = itemId): HttpUrl =
+        COMMENT_URL.toHttpUrl().newBuilder().addPathSegments("$path/$groupId/v1/")
+            .addQueryParameter("book_id", bookId).addQueryParameter("item_id", itemId)
+            .addQueryParameter("group_id", groupId).build()
+
+    private suspend fun commentData(request: Request): JSONObject {
+        val json = commentHttp.json(request)
+        val code = json.intOrNull("code") ?: json.intOrNull("status_code") ?: 0
+        if (code != 0 && code != 200) throw SourceException.ParseError("番茄小说评论接口暂不可用")
+        return json.optJSONObject("data") ?: json
+    }
+
     private suspend fun json(url: HttpUrl): JSONObject = guestNovelIoRetry {
         val request = Request.Builder().url(url).header("Accept", "application/json")
             .header("User-Agent", "Mozilla/5.0").header("Referer", "https://${url.host}/").build()

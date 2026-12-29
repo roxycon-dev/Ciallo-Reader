@@ -20,6 +20,9 @@ internal fun VoiceSourceDialog(
     load: suspend (SpeechSource) -> List<VoiceRow>,
     onPick: (SpeechSource, String) -> Unit,
     onDismiss: () -> Unit,
+    recent: List<String> = emptyList(),
+    onPreview: ((SpeechSource, String) -> kotlinx.coroutines.Job)? = null,
+    previewAudible: kotlinx.coroutines.flow.StateFlow<Boolean>? = null,
 ) = key(owner, provider) {
     val edge = provider == SpeechSource.Edge
     var attempt by remember { mutableIntStateOf(0) }
@@ -37,9 +40,11 @@ internal fun VoiceSourceDialog(
         currentCoroutineContext().ensureActive()
         result = rows
     }
-    val rows = remember(result, edgeDefaults) {
+    val rows = remember(result, edgeDefaults, recent) {
         val fallback = if (edge) edgeDefaults else emptyList()
-        (fallback + result.orEmpty()).distinctBy { it.id }
+        (fallback + result.orEmpty()).distinctBy { it.id }.sortedBy { row ->
+            recent.indexOf(row.id).takeIf { it >= 0 } ?: Int.MAX_VALUE
+        }
     }
     VoicePickerDialog(
         title = tr("选择音色"),
@@ -53,5 +58,8 @@ internal fun VoiceSourceDialog(
         autoLabel = tr("自动匹配"),
         onPick = { onPick(provider, it) },
         onDismiss = onDismiss,
+        recent = recent,
+        previewAudible = previewAudible,
+        onPreview = onPreview?.let { preview -> { id -> preview(provider, id) } },
     )
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -85,6 +86,7 @@ fun CialloCrystalSlider(
     onValueChangeCancelled: (() -> Unit)? = null,
     showThumbCallout: Boolean = true,
     formatLabel: (Float) -> String = { it.roundToInt().toString() },
+    thumbCalloutMaxWidth: Dp = Dp.Unspecified,
 ) {
     val ranged = rangeEnd != null
     val style = if (ranged) CrystalSliderVariant.Range else variant
@@ -140,7 +142,7 @@ fun CialloCrystalSlider(
             if (ranged) {
                 RangeTargets(state, first, last, contentDescription, formatLabel, Modifier.matchParentSize())
             }
-            if (showThumbCallout && contact >= 0 && interactive) ThumbCallout(state, contact, formatLabel)
+            if (showThumbCallout && contact >= 0 && interactive) ThumbCallout(state, contact, formatLabel, thumbCalloutMaxWidth)
         }
         EndpointLabel(if (swapLabels) startLabel else endLabel, alignEnd = true)
     }
@@ -245,7 +247,7 @@ internal class ThumbCalloutPositionProvider(
 }
 
 @Composable
-private fun ThumbCallout(state: CialloSliderState, thumb: Int, format: (Float) -> String) {
+private fun ThumbCallout(state: CialloSliderState, thumb: Int, format: (Float) -> String, maxWidth: Dp) {
     val density = LocalDensity.current.density
     val position = remember(state, thumb, density) { ThumbCalloutPositionProvider(state, thumb, density) }
     val palette = MaterialTheme.colorScheme
@@ -255,7 +257,9 @@ private fun ThumbCallout(state: CialloSliderState, thumb: Int, format: (Float) -
     ) {
         Text(
             format(state.preview),
-            Modifier.clearAndSetSemantics { }.background(palette.primary, CircleShape)
+            Modifier.clearAndSetSemantics { }
+                .then(if (maxWidth != Dp.Unspecified) Modifier.widthIn(max = maxWidth) else Modifier)
+                .background(palette.primary, CircleShape)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             color = palette.onPrimary,
             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "'tnum','lnum'"),

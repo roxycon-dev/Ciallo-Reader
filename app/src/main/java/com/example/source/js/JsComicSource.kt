@@ -1,5 +1,10 @@
 package com.example.source.js
 
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.NovelCommentPage
+import com.example.comments.commentPageNumber
+import com.example.comments.unsupportedComments
+
 import com.example.i18n.tr
 
 import android.content.Context
@@ -136,10 +141,56 @@ class JsComicSource(
     private val supportDownloadOverride: Boolean = true,
 ) : ComicSource, UpdatableNovelSource {
 
+    private var runtimeCallOverride: (suspend (String) -> String?)? = null
+
+    internal constructor(
+        context: Context, sourceKind: JsSourceKind = JsSourceKind.COMIC, sourceKey: String = "comment_fixture",
+        importedClassName: String? = null, runtimeCall: suspend (String) -> String?,
+    ) : this(context, sourceKey, "Fixture", "1", "", importedClassName = importedClassName, sourceKind = sourceKind) {
+        runtimeCallOverride = runtimeCall
+    }
+
     private fun sourceFailure(raw: String, isDiscoverFeed: Boolean = false) =
         jsSourceFailure(raw, sourceKey, isDiscoverFeed)
     override val id: String get() = explicitId ?: "js_$sourceKey"
     override val supportsInlineArtwork: Boolean get() = supportsChapterInlineArtwork
+    @Volatile private var hasNovelCommentHook: Boolean? = null
+    @Volatile private var hasComicBookComments: Boolean? = null
+    @Volatile private var hasComicChapterComments: Boolean? = null
+    private val usesWnacgCommentFallback: Boolean
+        get() = sourceKind == JsSourceKind.COMIC && !isUserImported && sourceKey == "wnacg" && hasComicBookComments == false
+    private val isManagedManwaba: Boolean
+        get() = sourceKind == JsSourceKind.COMIC && !isUserImported && sourceKey == "manwaba"
+    private val usesManwabaBookFallback: Boolean get() = isManagedManwaba && hasComicBookComments == false
+    private val usesManwabaChapterFallback: Boolean get() = isManagedManwaba && hasComicChapterComments == false
+    override val supportsNovelComments: Boolean
+        get() = usesWnacgCommentFallback || usesManwabaBookFallback || usesManwabaChapterFallback ||
+            (sourceKind == JsSourceKind.NOVEL && hasNovelCommentHook == true) ||
+            (sourceKind == JsSourceKind.COMIC && (hasComicBookComments == true || hasComicChapterComments == true))
+
+    override suspend fun probeNovelComments(): Boolean = withContext(Dispatchers.IO) {
+        val needsProbe = when (sourceKind) {
+            JsSourceKind.NOVEL -> hasNovelCommentHook == null
+            JsSourceKind.COMIC -> hasComicBookComments == null || hasComicChapterComments == null
+            JsSourceKind.EBOOK -> false
+        }
+        try {
+            if (needsProbe) {
+                val runtimeCall = runtimeCallOverride
+                if (runtimeCall == null) getEngine() else createMutex.withLock {
+                    if (!engineInitialized) {
+                        readEngineShape(runtimeCall)
+                        engineInitialized = true
+                    }
+                }
+            }
+            supportsNovelComments
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
     val isUserImported: Boolean get() = importedClassName != null
     // A confirmed replacement or rollback can carry a different script at the same displayed version.
     internal val downloadPageCacheRevision: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -326,6 +377,9 @@ class JsComicSource(
     private val chapterCacheMonitor = Any()
     private val chapterCache = LinkedHashMap<String, CachedChapters>()
     private val detailCache = LinkedHashMap<String, Pair<Long, SearchBook>>()
+    private val subIdCache = object : LinkedHashMap<String, String?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>?): Boolean = size > 32
+    }
     private val coverRequestCache = LinkedHashMap<String, CoverRequest>(64, 0.75f, true)
     private var chapterCacheEpoch = 0L
     private fun invalidateChapterCache() {
@@ -333,6 +387,7 @@ class JsComicSource(
             chapterCacheEpoch++
             chapterCache.clear()
             detailCache.clear()
+            subIdCache.clear()
             coverRequestCache.clear()
             // Image configuration may contain the old account's authorization headers.
             imageConfigCache.clear()
@@ -459,19 +514,7 @@ class JsComicSource(
                 catalogDefaultsEligible = catalogDefaultsEligible,
             ).also { engine = it }
             if (!engineInitialized) {
-                val shape = runtime.call(
-                    """(() => ({
-                        hasImage: typeof src.comic?.onImageLoad === 'function',
-                        hasThumb: typeof src.comic?.onThumbnailLoad === 'function',
-                        baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : ''
-                    }))()""".trimIndent()
-                )?.let(::JSONObject)
-                if (shape?.optBoolean("ok") == true) {
-                    val data = shape.optJSONObject("data")
-                    hasImageHook = data?.optBoolean("hasImage")
-                    hasThumbnailHook = data?.optBoolean("hasThumb")
-                    cachedBaseUrl = data?.optString("baseUrl")?.trim()?.ifBlank { null }
-                }
+                readEngineShape(runtime::call)
                 // MYCOMIC HTML and image hooks share the actual browser identity.
                 // Persist it only after verification; an unverified UA is not a login flag.
                 val browserAgent = if (sourceKey == "mycomic") {
@@ -485,6 +528,26 @@ class JsComicSource(
             }
             runtime
         }
+    }
+
+    private suspend fun readEngineShape(call: suspend (String) -> String?) {
+        val shape = call(
+            """(() => ({
+                hasImage: typeof src.comic?.onImageLoad === 'function',
+                hasThumb: typeof src.comic?.onThumbnailLoad === 'function',
+                hasNovelComments: ${if (sourceKind == JsSourceKind.NOVEL) JsNovelCommentBridge.probe else "false"},
+                hasComicBookComments: ${if (sourceKind == JsSourceKind.COMIC) JsComicCommentBridge.probeBook else "false"},
+                hasComicChapterComments: ${if (sourceKind == JsSourceKind.COMIC) JsComicCommentBridge.probeChapter else "false"},
+                baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : ''
+            }))()""".trimIndent()
+        )?.let(::JSONObject)
+        val data = shape?.takeIf { it.optBoolean("ok") }?.optJSONObject("data") ?: return
+        hasImageHook = data.optBoolean("hasImage")
+        hasThumbnailHook = data.optBoolean("hasThumb")
+        hasNovelCommentHook = data.optBoolean("hasNovelComments")
+        hasComicBookComments = data.optBoolean("hasComicBookComments")
+        hasComicChapterComments = data.optBoolean("hasComicChapterComments")
+        cachedBaseUrl = data.optString("baseUrl").trim().ifBlank { null }
     }
 
     private fun payloadRules() = if (isUserImported || repoManaged) null else
@@ -549,11 +612,14 @@ class JsComicSource(
                 return await ($jsCall);
             })()""".trimIndent()
         } else jsCall
-        val runtime = getEngine()
-        val (raw, applied) = when {
-            !invocation.vomicGuestOnly -> runtime.call(payload(invocation.fields)) to true
-            allowVomicGuestRules -> runtime.callVomicGuestMetadata(payload(emptyMap()), payload(invocation.fields))
-            else -> runtime.call(payload(emptyMap())) to false
+        val runtimeCall = runtimeCallOverride
+        val (raw, applied) = if (runtimeCall != null) runtimeCall(payload(invocation.fields)) to true else {
+            val runtime = getEngine()
+            when {
+                !invocation.vomicGuestOnly -> runtime.call(payload(invocation.fields)) to true
+                allowVomicGuestRules -> runtime.callVomicGuestMetadata(payload(emptyMap()), payload(invocation.fields))
+                else -> runtime.call(payload(emptyMap())) to false
+            }
         }
         if (raw == null) return null
         return try {
@@ -794,6 +860,7 @@ class JsComicSource(
                 syncMxsDetailRules()
                 synchronized(chapterCacheMonitor) {
                     if (detailEpoch == chapterCacheEpoch) {
+                        if (sourceKind == JsSourceKind.COMIC) subIdCache[bookId] = comicSubId(data)
                         detailCache[bookId] = android.os.SystemClock.elapsedRealtime() to sourceBook(data, bookId, obj.optBoolean("_cialloProtectMedia"))
                         while (detailCache.size > 8) detailCache.remove(detailCache.keys.first())
                     }
@@ -1070,6 +1137,161 @@ class JsComicSource(
             is SourceResult.Success -> SourceResult.Success(content.data.text)
             is SourceResult.Error -> content
         }
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> {
+        if (sourceKind != JsSourceKind.COMIC) {
+            return novelCommentCall("loadCommentSummary", bookId, chapterId) { data ->
+                JsNovelCommentBridge.summary(data, id, name, bookId, chapterId)
+            }
+        }
+        if (!probeNovelComments()) return unsupportedComments()
+        val chapter = if ((hasComicChapterComments == true || usesManwabaChapterFallback) && chapterId.isNotBlank()) {
+            getChapterComments(bookId, chapterId, null)
+        } else null
+        val book = if (hasComicBookComments == true || usesWnacgCommentFallback || usesManwabaBookFallback) {
+            getBookReviews(bookId, null)
+        } else null
+        val chapterPage = chapter?.getOrNull()
+        val bookPage = book?.getOrNull()
+        if (chapterPage == null && bookPage == null) {
+            ((chapter as? SourceResult.Error) ?: (book as? SourceResult.Error))?.let { return it }
+        }
+        return SourceResult.Success(ChapterCommentSummary(
+            id, name, bookId, chapterId,
+            chapterCommentCount = chapterPage?.totalCount ?: chapterPage?.items?.size ?: 0,
+            bookReviewCount = bookPage?.totalCount ?: bookPage?.items?.size ?: 0,
+        ))
+    }
+
+    override suspend fun getParagraphComments(bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?) =
+        novelCommentCall("loadParagraphComments", bookId, chapterId, paragraphIndex, anchorId, cursor) {
+            JsNovelCommentBridge.page(it, id)
+        }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> {
+        if (sourceKind != JsSourceKind.COMIC) {
+            return novelCommentCall("loadChapterComments", bookId, chapterId, cursor) { JsNovelCommentBridge.page(it, id) }
+        }
+        if (!probeNovelComments() || (hasComicChapterComments != true && !usesManwabaChapterFallback) || chapterId.isBlank()) {
+            return SourceResult.Success(NovelCommentPage(emptyList()))
+        }
+        val pair = splitChapterId(chapterId)
+        if (pair != null && pair.first != bookId) return unsupportedComments("评论章节与书籍不匹配")
+        val episode = pair?.second ?: chapterId
+        if (usesManwabaChapterFallback) return manwabaCommentCall(bookId, episode, cursor)
+        return commentCall {
+            val page = commentPageNumber(cursor, name)
+            executeCommentCall(JsComicCommentBridge.chapterInvocation(bookId, episode, page)) {
+                JsComicCommentBridge.parsePage(it, id, page, allowReplies = false)
+            }
+        }
+    }
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> {
+        if (sourceKind != JsSourceKind.COMIC) return super<ComicSource>.getBookReviews(bookId, cursor)
+        if (!probeNovelComments()) return SourceResult.Success(NovelCommentPage(emptyList()))
+        if (usesManwabaBookFallback) return manwabaCommentCall(bookId, null, cursor)
+        if (usesWnacgCommentFallback) return commentCall {
+            val page = commentPageNumber(cursor, name)
+            executeCommentCall(JsComicCommentBridge.wnacgBookInvocation(bookId, page)) { data ->
+                JsComicCommentBridge.parseWnacgHtml(data.getString("body"), data.getString("baseUrl"), id, page)
+            }
+        }
+        if (hasComicBookComments != true) return SourceResult.Success(NovelCommentPage(emptyList()))
+        return comicBookCommentCall(bookId, cursor) { data, page ->
+            JsComicCommentBridge.parsePage(data, id, page, allowReplies = !isManagedManwaba)
+        }
+    }
+
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ) = if (sourceKind == JsSourceKind.COMIC && !isManagedManwaba && probeNovelComments() && hasComicBookComments == true) {
+        comicBookCommentCall(bookId, cursor, replyTo = commentId) { data, page ->
+            JsComicCommentBridge.parseReplies(data, id, page)
+        }
+    } else unsupportedComments()
+
+    private suspend fun manwabaCommentCall(bookId: String, chapterId: String?, cursor: String?) = commentCall {
+        val page = commentPageNumber(cursor, name)
+        executeCommentCall(JsComicCommentBridge.manwabaInvocation(bookId, chapterId, page)) {
+            JsComicCommentBridge.parseManwabaJson(it.getString("body"), id, page)
+        }
+    }
+
+    private suspend fun <T> comicBookCommentCall(
+        bookId: String, cursor: String?, replyTo: String? = null, parse: (JSONObject, Int) -> T,
+    ): SourceResult<T> = commentCall {
+        val page = commentPageNumber(cursor, name)
+        val subId = if ((sourceKey == "wnacg" && !isUserImported) || isManagedManwaba) null else ensureComicSubId(bookId)
+        executeCommentCall(JsComicCommentBridge.bookInvocation(bookId, subId, page, replyTo)) { parse(it, page) }
+    }
+
+    private fun comicSubId(data: JSONObject): String? =
+        data.optString("subId").takeIf { it.isNotBlank() && it != "null" }
+
+    private suspend fun ensureComicSubId(bookId: String): String? = chapterLoadMutex.withLock {
+        val epoch = synchronized(chapterCacheMonitor) {
+            if (subIdCache.containsKey(bookId)) return@withLock subIdCache[bookId]
+            chapterCacheEpoch
+        }
+        val result = callJs("src.comic.loadInfo.call(src, ${q(bookId)})")
+        if (result?.optBoolean("ok") != true) {
+            throw sourceFailure(result?.optString("error") ?: "JS 源无响应")
+        }
+        comicSubId(result.getJSONObject("data")).also {
+            synchronized(chapterCacheMonitor) {
+                if (epoch == chapterCacheEpoch) subIdCache[bookId] = it
+            }
+        }
+    }
+
+    private val commentCallMutex = Mutex()
+    private var nextCommentCallAt = 0L
+    private var commentRefusal: SourceException? = null
+
+    private suspend fun <T> novelCommentCall(
+        method: String, bookId: String, chapterId: String, vararg args: Any?, parse: (JSONObject) -> T,
+    ): SourceResult<T> {
+        if (sourceKind != JsSourceKind.NOVEL || !probeNovelComments()) return unsupportedComments()
+        val pair = splitChapterId(chapterId)
+        if (pair != null && pair.first != bookId) return unsupportedComments("评论章节与书籍不匹配")
+        return commentCall {
+            val call = JsNovelCommentBridge.invocation(method, listOf(bookId, pair?.second ?: chapterId) + args)
+            executeCommentCall(call, parse)
+        }
+    }
+
+    private suspend fun <T> commentCall(block: suspend () -> SourceResult<T>): SourceResult<T> = withContext(Dispatchers.IO) {
+        try {
+            if (needsSignIn()) return@withContext SourceResult.Error(SourceException.LoginRequired)
+            commentCallMutex.withLock {
+                val waitMs = nextCommentCallAt - android.os.SystemClock.elapsedRealtime()
+                if (waitMs > 0) commentRefusal?.let { return@withLock SourceResult.Error(it) }
+                delay(waitMs.coerceAtLeast(0))
+                commentRefusal = null
+                block()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException) {
+            SourceResult.Error(e)
+        } catch (_: Exception) {
+            SourceResult.Error(sourceFailure("源站返回的评论数据异常，请稍后重试"))
+        }
+    }
+
+    private suspend fun <T> executeCommentCall(call: String, parse: (JSONObject) -> T): SourceResult<T> {
+        nextCommentCallAt = android.os.SystemClock.elapsedRealtime() + 400
+        val result = callJs(call)
+        if (result?.optBoolean("ok") == true) return SourceResult.Success(parse(result.getJSONObject("data")))
+        val message = result?.optString("error") ?: "JS 评论接口无响应"
+        val failure = sourceFailure(message)
+        if (jsAccessDenied(message) || message.contains("空响应")) {
+            commentRefusal = failure
+            nextCommentCallAt = android.os.SystemClock.elapsedRealtime() + 60_000
+        }
+        return SourceResult.Error(failure)
+    }
 
     override suspend fun getChapterContent(chapterId: String): SourceResult<NovelChapterContent> =
         withContext(Dispatchers.IO) {

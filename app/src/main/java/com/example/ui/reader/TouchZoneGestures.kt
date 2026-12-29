@@ -40,12 +40,14 @@ fun Modifier.touchZoneGestures(
     defaultTap: (Offset, Int) -> TouchAction = { _, _ -> TouchAction.NONE },
     prioritizeChildTap: Boolean = false,
     swipesWithChrome: Boolean = false,
+    badgeTap: ((Offset) -> Boolean)? = null,
 ): Modifier = composed {
     var windowOrigin by remember { mutableStateOf(Offset.Zero) }
     val currentAction by rememberUpdatedState(onAction)
     val currentZoom by rememberUpdatedState(zoomed)
     val currentMenu by rememberUpdatedState(menuVisible)
     val currentImage by rememberUpdatedState(imageTap)
+    val currentBadge by rememberUpdatedState(badgeTap)
     val currentHold by rememberUpdatedState(onLongPress)
     val hold = LocalReaderHold.current
     val currentDefaultTap by rememberUpdatedState(defaultTap)
@@ -109,6 +111,7 @@ fun Modifier.touchZoneGestures(
                 else if (up.uptimeMillis - down.uptimeMillis >= holdMillis && currentHold != null && hold?.textReserved(down) != true) {
                     if (hold?.claim(down) != false) currentHold?.invoke()
                 }
+                else if (currentBadge?.invoke(down.position) == true) Unit
                 else if (currentMenu) currentAction(TouchAction.CONTROLS)
                 else if (currentImage?.invoke(down.position) != true) currentAction(zone?.tap ?: currentDefaultTap(down.position, size.width))
             } else if (decision.moved && (!currentMenu || swipesWithChrome) && !handToNative && when (swipe) {

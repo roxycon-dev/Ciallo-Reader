@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 fun Modifier.clickableWithFeedback(
     enabled: Boolean = true,
     bounded: Boolean = true,
+    haptic: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
@@ -59,7 +60,7 @@ fun Modifier.clickableWithFeedback(
     // 修复：原先直接在组合期调用，重组会重复触发（同一按住状态被振多次）。
     // 放进 LaunchedEffect 后只在「从未按下 -> 按下」这一跳变时执行一次。
     LaunchedEffect(isPressed) {
-        if (isPressed) {
+        if (isPressed && haptic) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }

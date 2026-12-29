@@ -13,23 +13,37 @@ import kotlinx.coroutines.flow.StateFlow
 internal data class ReaderPlayback(
     val chapter: ListeningChapter? = null,
     val paragraph: Int = -1,
+    val activeParagraph: Int = -1,
     val chunkStart: Int = 0,
     val chunkEnd: Int = 0,
+    val highlightStart: Int = 0,
+    val highlightEnd: Int = 0,
     val playing: Boolean = false,
     val preparing: Boolean = false,
     val completion: Long = 0,
-)
+) {
+    val sentenceStart: Int get() = chunkStart
+    val sentenceEnd: Int get() = chunkEnd
+
+    val highlightRange: Pair<Int, Int>
+        get() = if (highlightEnd > highlightStart && highlightStart >= chunkStart && highlightEnd <= chunkEnd)
+            highlightStart to highlightEnd else chunkStart to chunkEnd
+}
 
 /** Paragraph/sentence changes invalidate a visible highlight only; timers and voice/error
  * feedback belong to the listening panel rather than the full reading surface. */
 internal fun ListeningState.bodyPlayback(book: String, chapterKey: String?, follow: Boolean): ReaderPlayback {
     val owned = chapter?.takeIf { it.bookKey == book } ?: return ReaderPlayback()
-    val highlight = follow && (playing || preparing) && owned.chapterKey == chapterKey
+    val sameChapter = owned.chapterKey == chapterKey
+    val highlight = follow && sameChapter
     return ReaderPlayback(
         chapter = owned,
         paragraph = if (highlight) paragraph else -1,
-        chunkStart = if (highlight) chunkStart else 0,
-        chunkEnd = if (highlight) chunkEnd else 0,
+        activeParagraph = if (sameChapter) paragraph else -1,
+        chunkStart = if (sameChapter) chunkStart else 0,
+        chunkEnd = if (sameChapter) chunkEnd else 0,
+        highlightStart = if (sameChapter) highlightStart else 0,
+        highlightEnd = if (sameChapter) highlightEnd else 0,
         playing = playing,
         preparing = preparing,
         completion = completion,

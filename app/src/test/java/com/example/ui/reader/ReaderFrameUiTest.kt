@@ -39,7 +39,7 @@ import org.robolectric.annotation.GraphicsMode
 class ReaderFrameUiTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun offBlockSpeechKeepsTheSameStringAndLocalSpansInvalidateCorrectly() {
+    @Test fun speechKeepsTheSameStringAndReaderSpansInvalidateCorrectly() {
         var spoken by mutableStateOf(SpokenParagraph("outside", 80, 87))
         var query by mutableStateOf("ab")
         val style = SpanStyle(background = Color.Red)
@@ -58,10 +58,10 @@ class ReaderFrameUiTest {
         assertSame(initial, rendered)
         compose.runOnIdle { spoken = SpokenParagraph("xAB", 99, 102) }
         compose.waitForIdle()
-        assertEquals(0 to 2, rendered.spanStyles.single { it.item.background == Color.Blue }.let { it.start to it.end })
+        assertSame(initial, rendered)
         compose.runOnIdle { query = ""; marks = emptyList() }
         compose.waitForIdle()
-        assertEquals(listOf(0 to 1, 0 to 2), rendered.spanStyles.map { it.start to it.end })
+        assertEquals(listOf(0 to 1), rendered.spanStyles.map { it.start to it.end })
     }
 
     @Test fun headerReleasesHeightWithoutRecomposingItsSlotsThenRestores() {

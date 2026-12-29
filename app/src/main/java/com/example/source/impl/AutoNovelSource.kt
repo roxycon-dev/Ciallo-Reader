@@ -5,6 +5,19 @@ import com.example.i18n.tr
 import android.content.Context
 import android.os.SystemClock
 import android.util.LruCache
+import com.example.comments.ChapterCommentSummary
+import com.example.comments.CommentHttp
+import com.example.comments.NovelCommentItem
+import com.example.comments.NovelCommentPage
+import com.example.comments.NovelCommentReply
+import com.example.comments.NovelCommentReplyPage
+import com.example.comments.commentPageNumber
+import com.example.comments.commentResult
+import com.example.comments.commentValue
+import com.example.comments.count
+import com.example.comments.objects
+import com.example.comments.requireNumericCommentId
+import com.example.comments.stringOrNull
 import com.example.data.readImportBytes
 import com.example.source.*
 import com.example.source.js.JsSourceProxy
@@ -23,11 +36,18 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Guest-facing AutoNovel web-novel API, independently adapted from its public API contract. */
-class AutoNovelSource(
+class AutoNovelSource internal constructor(
     context: Context,
-    private val baseUrl: HttpUrl = "https://n.novelia.cc/".toHttpUrl(),
-    client: OkHttpClient? = null
+    private val baseUrl: HttpUrl,
+    client: OkHttpClient?,
+    private val forumBaseUrl: HttpUrl = "https://forum.novelia.cc/".toHttpUrl(),
 ) : ComicSource, UpdatableNovelSource {
+    constructor(
+        context: Context,
+        baseUrl: HttpUrl = "https://n.novelia.cc/".toHttpUrl(),
+        client: OkHttpClient? = null,
+    ) : this(context, baseUrl, client, "https://forum.novelia.cc/".toHttpUrl())
+
     override val id = "auto_novel"
     override val name = "Novelia"
     override suspend fun getShareUrl(bookId: String): String {
@@ -39,6 +59,60 @@ class AutoNovelSource(
         SharedHttpTransport.builder().connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS).build())
     private val nativeHttp by lazy { ManagedNativeNovelTransport(setOf(baseUrl.host), client) }
+    private val forumHttp = CommentHttp(http, name)
+    override val supportsNovelComments = true
+
+    override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) = commentResult(name) {
+        val page = getBookReviews(bookId, null).commentValue()
+        ChapterCommentSummary(id, name, bookId, chapterId, bookReviewCount = page.totalCount ?: 0)
+    }
+
+    override suspend fun getBookReviews(bookId: String, cursor: String?) = commentResult(name) {
+        val page = commentPageNumber(cursor, name)
+        val json = forumPage(bookId, page)
+        val total = json.count("total")
+        val items = json.getJSONArray("items").objects().mapNotNull { row ->
+            val commentId = row.stringOrNull("id") ?: return@mapNotNull null
+            val content = row.stringOrNull("content") ?: return@mapNotNull null
+            val replyCount = row.count("replyCount")
+            NovelCommentItem(
+                commentId, row.stringOrNull("authorUsername").orEmpty(), content = content,
+                replyCount = replyCount, createdAtText = row.stringOrNull("createdAt"), providerId = id,
+                hasReplies = replyCount > 0, canLoadMoreReplies = replyCount > 0,
+            )
+        }
+        val next = (page + 1).toString().takeIf { page * 20L < total && items.isNotEmpty() }
+        NovelCommentPage(items, next != null, next, total)
+    }
+
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ) = commentResult(name) {
+        val page = commentPageNumber(cursor, name)
+        val json = forumPage(bookId, page, requireNumericCommentId(commentId, name))
+        val items = json.getJSONArray("items").objects().mapNotNull { row ->
+            val replyId = row.stringOrNull("id") ?: return@mapNotNull null
+            val content = row.stringOrNull("content") ?: return@mapNotNull null
+            NovelCommentReply(replyId, row.stringOrNull("authorUsername").orEmpty(), content = content,
+                createdAtText = row.stringOrNull("createdAt"))
+        }
+        NovelCommentReplyPage(items, (page + 1).toString().takeIf { page * 20L < json.count("total") && items.isNotEmpty() })
+    }
+
+    private suspend fun forumPage(bookId: String, page: Int, rootId: String? = null): JSONObject {
+        try {
+            path(bookId)
+        } catch (_: IllegalArgumentException) {
+            throw SourceException.ParseError("无效的小说标识")
+        }
+        val (provider, novel) = bookId.split('/')
+        val url = forumBaseUrl.newBuilder().addPathSegments("api/v1/external/comment/novel")
+            .addPathSegment("web-$provider-$novel")
+            .apply { if (rootId != null) addPathSegment(rootId).addPathSegment("reply") }
+            .addQueryParameter("page", page.toString()).addQueryParameter("page_size", "20").build()
+        return forumHttp.json(Request.Builder().url(url).header("Accept", "application/json").build())
+    }
+
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel(id)
     private val providers = setOf("syosetu", "kakuyomu", "novelup", "hameln", "alphapolis")
     private data class Metadata(val at: Long, val data: JSONObject)
