@@ -637,6 +637,58 @@ class NovelCommentRepositoryTest {
         assertEquals(listOf("best-only"), repo.loadParagraphComments(bundle, 1).commentValue().items.map { it.id })
     }
 
+    @Test fun emptyFilteredBatchCanContinueToALaterParagraphMatch() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { "wr_vid=7; wr_skey=session" }, clock = { clock += 3000L; clock })
+            val repo = repository(listOf(provider))
+            val anchor = ParagraphCommentSummary(null, "深夜下起了雨", 52, "b123_12_10-20", pillKind = PillKind.HIGHLIGHT)
+            val summary = ChapterCommentSummary("weread", "微信读书", "b123", "12")
+            val bundle = ChapterCommentUiBundle(summary, mapOf(0 to ResolvedParagraphComments(0, 52, listOf(anchor))))
+            server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"x","content":"别段","abstract":"天空挂着弯月"}],
+                "hasMore":true,"maxIdx":77,"synckey":123}"""))
+            server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"y","content":"本段","abstract":"深夜下起了雨"}]}"""))
+            val first = repo.loadParagraphComments(bundle, 0).commentValue()
+            assertTrue(first.items.isEmpty())
+            assertTrue(first.hasMore)
+            val second = repo.loadParagraphComments(bundle, 0, first.nextCursor).commentValue()
+            assertEquals("y", second.items.single().id)
+            assertFalse(second.hasMore)
+            server.takeRequest()
+            val url = requireNotNull(server.takeRequest().requestUrl)
+            assertEquals("77", url.queryParameter("maxIdx"))
+            assertEquals("123", url.queryParameter("synckey"))
+        }
+    }
+
+    @Test fun aggregateWeReadKeepsDifferentParagraphsAndChapterSeparate() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { "wr_vid=7; wr_skey=session" }, clock = { clock })
+            val repo = repository(listOf(provider))
+            val texts = listOf("窗外深夜下起了雨", "窗边亮起了一盏灯")
+            val anchors = texts.mapIndexed { index, text ->
+                ParagraphCommentSummary(null, text, 80000, "mark$index", pillKind = PillKind.HIGHLIGHT, chapterUid = 12)
+            }
+            val summary = ChapterCommentSummary("weread", "微信读书", "book", "12", paragraphSummaries = anchors)
+            val partial = ChapterCommentUiBundle(summary, CommentMatcher.anchorParagraphs(texts, summary, false))
+            val source = binding().copy(providerId = "weread", remoteBookId = "book")
+            val set = CommentBindingSet(localBookKey = source.localBookKey, sources = listOf(source),
+                activeProviderId = "weread", discoveredAt = 1)
+            val bundle = CommentAggregator.merge(mapOf("weread" to partial), mapOf("weread" to ProviderStatus.OK),
+                set, 1).copy(isAggregated = true)
+            server.enqueue(MockResponse().setBody("""{"reviews":[
+                {"reviewId":"a","content":"甲","abstract":"窗外深夜下起了雨"},
+                {"reviewId":"b","content":"乙","abstract":"窗边亮起了一盏灯"},
+                {"reviewId":"c","content":"全章想法"},
+                {"reviewId":"d","content":"别章","chapterUid":99,"abstract":"窗边亮起了一盏灯"}]}"""))
+            assertEquals("a", repo.loadParagraphComments(bundle, 0).commentValue().items.single().id)
+            assertEquals("b", repo.loadParagraphComments(bundle, 1).commentValue().items.single().id)
+            assertEquals(setOf("a", "b", "c"), repo.loadChapterComments(bundle).commentValue().items.map { it.id }.toSet())
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun loggedInWeReadFetchesByBookmarkWhenTheParagraphHasNoStoredThoughts() = runBlocking {
         MockWebServer().use { server ->
             val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
@@ -719,7 +771,7 @@ class NovelCommentRepositoryTest {
             val repo = repository(listOf(provider))
             server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"old","content":"以前"}]}"""))
             assertEquals("old", provider.getParagraphComments("b", "12", 0).commentValue().items.single().id)
-            server.enqueue(MockResponse().setBody("{}"))
+            server.enqueue(MockResponse().setBody("""{"errCode":-2010}"""))
             assertTrue(provider.getParagraphComments("b", "13", 0) is SourceResult.Error)
             assertTrue(provider.sessionExpired.value)
             cookies = "wr_vid=7; wr_skey=new"

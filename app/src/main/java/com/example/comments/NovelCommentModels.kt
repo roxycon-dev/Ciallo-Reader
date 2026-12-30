@@ -106,6 +106,7 @@ data class ChapterCommentSummary(
     val notice: String? = null,
     val quotedComments: List<NovelCommentItem> = emptyList(),
     val sessionStale: Boolean = false,
+    val chapterCountPartial: Boolean = false,
 )
 
 data class NovelCommentReplyPage(
@@ -259,7 +260,10 @@ data class ChapterCommentUiBundle(
     val sourceSummaries: Map<String, ChapterCommentSummary> = emptyMap(),
     val isAggregated: Boolean = false,
 ) {
+    val chapterCountPartial: Boolean get() = summary?.chapterCountPartial == true ||
+        sourceSummaries.values.any { it.chapterCountPartial }
     val chapterCommentCount: Int get() = if (sourceSummaries.isEmpty()) summary?.chapterCommentCount ?: 0
         else sourceSummaries.values.sumOf { it.chapterCommentCount }
-    val bookReviewCount: Int get() = summary?.bookReviewCount ?: 0
+    val bookReviewCount: Int get() = if (sourceSummaries.isEmpty()) summary?.bookReviewCount ?: 0
+        else sourceSummaries.values.sumOf { it.bookReviewCount.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }

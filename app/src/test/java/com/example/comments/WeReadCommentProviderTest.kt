@@ -174,7 +174,7 @@ class WeReadCommentProviderTest {
 
     @Test fun sessionGuardPrefersCamelCaseAndDistinguishesAnEmptyObjectFromAnEmptyList() = runBlocking {
         MockWebServer().use { server ->
-            for (gate in listOf("""{"errCode":-2010,"errcode":0}""", """{"errcode":-2012}""", "{}")) {
+            for (gate in listOf("""{"errCode":-2010,"errcode":0}""", """{"errcode":-2012}""")) {
                 val provider = webProvider(server)
                 server.json(gate)
                 val error = provider.getParagraphComments("b123", "12", 0) as SourceResult.Error
@@ -192,9 +192,12 @@ class WeReadCommentProviderTest {
             assertTrue(provider.isWebLoggedIn())
             assertFalse(provider.sessionExpired.value)
             server.json("{}")
+            assertTrue(provider.getParagraphComments("b123", "13", 0) is SourceResult.Error)
+            assertTrue(provider.isWebLoggedIn())
+            server.json("{}")
             server.enqueue(MockResponse().setBody(publicWeReadDetail))
             assertEquals("长评", provider.getBookReviews("b123|token").commentValue().items.single().content)
-            assertTrue(provider.sessionExpired.value)
+            assertFalse(provider.sessionExpired.value)
             assertEquals(7, server.requestCount)
         }
     }
@@ -256,7 +259,7 @@ class WeReadCommentProviderTest {
         }
     }
 
-    @Test fun thoughtsStopAtTwoHundredRowsAndExpireAfterTenMinutes() = runBlocking {
+    @Test fun thoughtsContinueAfterTwoHundredRowsAndExpireAfterTenMinutes() = runBlocking {
         MockWebServer().use { server ->
             var clock = 1L
             val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/"), server.url("/"), 0,
@@ -265,14 +268,21 @@ class WeReadCommentProviderTest {
                 val rows = JSONArray((0 until 20).map { JSONObject().put("reviewId", "$page-$it").put("content", "想法") })
                 server.json(JSONObject().put("reviews", rows).put("hasMore", true).put("maxIdx", (page + 1) * 20).toString())
             }
-            assertEquals(200, provider.getParagraphComments("book", "12", 0).commentValue().items.size)
+            val first = provider.getParagraphComments("book", "12", 0).commentValue()
+            assertEquals(200, first.items.size)
+            assertTrue(first.hasMore)
+            assertEquals("200:0:3", first.nextCursor)
             clock += 10 * 60_000L - 1
             assertEquals(200, provider.getParagraphComments("book", "12", 1).commentValue().items.size)
             assertEquals(10, server.requestCount)
+            server.json("""{"reviews":[{"reviewId":"later","content":"后续想法","chapterUid":12}]}""")
+            val later = provider.getParagraphComments("book", "12", 0, cursor = first.nextCursor).commentValue()
+            assertEquals("later", later.items.single().id)
+            assertFalse(later.hasMore)
             clock++
             server.json("""{"reviews":[{"reviewId":"new","content":"新想法"}]}""")
             assertEquals("new", provider.getParagraphComments("book", "12", 1).commentValue().items.single().id)
-            assertEquals(11, server.requestCount)
+            assertEquals(12, server.requestCount)
         }
     }
 

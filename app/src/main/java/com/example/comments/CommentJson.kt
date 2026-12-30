@@ -40,7 +40,7 @@ internal object CommentJson {
             json.optLong("fetchedAtMs", System.currentTimeMillis()),
             json.stringOrNull("notice"),
             json.optJSONArray("quotedComments")?.objects().orEmpty().mapNotNull { item(it, providerId) },
-            json.flag("sessionStale"),
+            json.flag("sessionStale"), json.flag("chapterCountPartial"),
         )
 
     fun summary(value: ChapterCommentSummary): JSONObject = JSONObject()
@@ -51,7 +51,7 @@ internal object CommentJson {
         .put("paragraphSummaries", JSONArray(value.paragraphSummaries.map(::paragraph)))
         .put("highlights", JSONArray(value.highlights.map(::item)))
         .put("quotedComments", JSONArray(value.quotedComments.map(::item)))
-        .put("sessionStale", value.sessionStale)
+        .put("sessionStale", value.sessionStale).put("chapterCountPartial", value.chapterCountPartial)
 
     fun page(json: JSONObject, providerId: String): NovelCommentPage {
         val items = json.getJSONArray("items")

@@ -44,6 +44,7 @@ import com.example.ui.reader.CommentRevealHistory
 import com.example.ui.reader.observeCommentPress
 import com.example.ui.reader.rememberCommentHaptic
 import com.example.ui.reader.CommentSheetTarget
+import com.example.ui.reader.ChapterCommentTab
 import com.example.ui.reader.CommentSourceMatchSheet
 import com.example.ui.reader.CommentWebLoginDialog
 import com.example.ui.reader.ReaderCommentBadgeHits
@@ -716,9 +717,9 @@ fun ReaderScreen(
         rememberReaderChapterComments(commentRepository, commentBook, commentInput(commentSheet.chapter),
             commentState, commentRevisions, commentState.refresh?.takeIf { it.chapter == commentSheet.chapter })
     } else currentComments
-    fun openComments(index: Int) {
+    fun openComments(index: Int, tab: ChapterCommentTab) {
         showBars = false
-        commentState.open(index, CommentSheetTarget.Chapter())
+        commentState.open(index, CommentSheetTarget.Chapter(tab))
     }
     val openParagraphComments: (CommentHitTarget) -> Unit = { target ->
         if (commentHits.interactive && !secondaryOpen) {
@@ -1699,6 +1700,7 @@ fun ReaderScreen(
                 narrationGrace = true
             }
             val activePage = activeHighlight?.let { pageAnchors.pageAt(it.start) }
+            var verticalAtEnd by remember(currentChapterIndex, formattedContent, isVertical) { mutableStateOf(false) }
             var verticalNarrationVisible by remember(listeningChapterKey, ownsListening) { mutableStateOf<Boolean?>(null) }
             LaunchedEffect(leaves.first, listeningChapterKey, slotReady) {
                 if (slotReady && !isVertical && !isScrollMode && activePage != null && activePage in leaves.first..leaves.last) {
@@ -2299,7 +2301,7 @@ fun ReaderScreen(
                                                 badgeKey = scrollBadgeKey,
                                                 commentFooter = if (commentBook != null && prefs.showChapterCommentFooter) { index ->
                                                     ChapterCommentFooter(scrollingComments[index], textColor) {
-                        openComments(index)
+                                                        openComments(index, ChapterCommentTab.Chapter)
                                                     }
                                                 } else null,
                                                 modifier = Modifier.fillMaxSize()
@@ -2664,6 +2666,7 @@ fun ReaderScreen(
                                                 if (visible && verticalNarrationVisible == false) userScrolledAway = false
                                                 verticalNarrationVisible = visible
                                             },
+                                            onChapterEnd = { verticalAtEnd = it },
                                             onOffset = { currentCharOffset = it }, onUserNavigation = ::movedByUser,
                                             onToggleChrome = { showBars = !showBars }, onSelect = openSelection,
                                             onImage = { fullscreenNovelImage = it },
@@ -2913,9 +2916,18 @@ fun ReaderScreen(
                                     chapterComments = if (!waiting && readerLoadError == null &&
                                         !secondaryOpen && !isAutoScrolling && !showBars &&
                                         commentBook != null && prefs.showChapterCommentFooter) {
-                                        { ChapterCommentFooter(currentComments, textColor, compact = true) {
-                                            openComments(currentChapterIndex)
-                                        } }
+                                        {
+                                            Row {
+                                                if ((paged && leaves.last >= pagesList.lastIndex) || (isVertical && verticalAtEnd)) {
+                                                    ChapterCommentFooter(currentComments, textColor, compact = true) {
+                                                        openComments(currentChapterIndex, ChapterCommentTab.Chapter)
+                                                    }
+                                                }
+                                                ChapterCommentFooter(currentComments, textColor, compact = true, bookReviews = true) {
+                                                    openComments(currentChapterIndex, ChapterCommentTab.Book)
+                                                }
+                                            }
+                                        }
                                     } else null,
                                     localProgress = {
                                         when {
@@ -3225,14 +3237,13 @@ fun ReaderScreen(
 
                                             if (commentBook != null) {
                                                 val bundle = currentComments?.comments?.bundle
-                                                val count = bundle?.chapterCommentCount ?: 0
-                                                val highlights = bundle?.summary?.highlights?.size ?: 0
+                                                val count = bundle?.bookReviewCount ?: 0
                                                 Box {
                                                     AppIconButton(Icons.Filled.ChatBubbleOutline,
-                                                        tr("评论，章评 %d 条，热门划线 %d 条").format(count, highlights),
-                        onClick = { openComments(currentChapterIndex) },
+                                                        tr("书评") + " " + count,
+                                                        onClick = { openComments(currentChapterIndex, ChapterCommentTab.Book) },
                                                         tint = barContentColor)
-                                                    if (count > 0 || highlights > 0 || !bundle?.paragraphs.isNullOrEmpty()) {
+                                                    if (count > 0) {
                                                         Box(Modifier.align(Alignment.TopEnd)
                                                             .padding(top = 10.dp, end = 10.dp).size(5.dp)
                                                             .background(barGold, androidx.compose.foundation.shape.CircleShape))
@@ -4788,13 +4799,13 @@ private fun ReaderCommentModals(
         if (target is CommentSheetTarget.MatchSource) {
             CommentSourceMatchSheet(commentRepository, commentBook, sheetComments, onChanged = { showComments ->
                 commentState.bindingChanged()
-                if (showComments) commentState.open(chapter, CommentSheetTarget.Chapter())
+                if (showComments) commentState.open(chapter, target.returnTo ?: CommentSheetTarget.Chapter(ChapterCommentTab.Book))
             }, onClose = commentState::close, initialProviderId = target.initialProviderId)
         } else {
             ReaderCommentsSheet(commentRepository, commentBook, target, sheetComments,
                 onRefresh = { commentState.reload(chapter, force = true) },
                 onBindingChanged = commentState::bindingChanged,
-                onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
+                onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it, target)) }, onClose = commentState::close,
                 onLoginProvider = onLoginProviderChange,
                 chapterKey = chapter,
                 onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->

@@ -539,7 +539,9 @@ object CommentMatcher {
                         group.summaries.add(entry.copy(anchorConfidence = confidence))
                     }
                     group.spans.add(QuoteSpan(indexedAt(hit.paragraph).originalRange(hit.start, hit.end),
-                        CommentHeat.WARM, key, quote.count, quote.text, quote.avatars,
+                        CommentHeat.WARM, key,
+                        if (summary.providerId == "weread" && entry.pillKind == PillKind.COMMENT) entry.count else quote.count,
+                        quote.text, quote.avatars,
                         providerIds = setOf(summary.providerId).filterTo(linkedSetOf()) { it.isNotBlank() },
                         pillKind = entry.pillKind))
                 }

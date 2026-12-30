@@ -33,7 +33,7 @@ internal sealed interface CommentSheetTarget {
         val focusQuoteKey: String? = null, val focusQuoteText: String? = null,
     ) : CommentSheetTarget
     data class Chapter(val initialTab: ChapterCommentTab? = null) : CommentSheetTarget
-    data class MatchSource(val initialProviderId: String? = null) : CommentSheetTarget
+    data class MatchSource(val initialProviderId: String? = null, val returnTo: CommentSheetTarget? = null) : CommentSheetTarget
 }
 
 internal data class ReaderCommentBook(
@@ -77,6 +77,7 @@ internal data class ReaderChapterComments(
 )
 
 internal class ReaderCommentLoad(loading: Boolean) {
+    var refreshGeneration by mutableStateOf(0)
     var comments by mutableStateOf<ReaderChapterComments?>(null)
     var loading by mutableStateOf(loading)
 }
@@ -105,6 +106,10 @@ internal fun rememberReaderChapterComments(
                 chapterCommentParagraphs(chapter.formatted, context::ensureActive)
             }
             val force = state.takeForce(refresh)
+            if (force) {
+                load.refreshGeneration++
+                load.comments = null
+            }
             val bundle = repository.loadChapterSummary(
                 book.localBookKey, book.title, book.author, chapter.index, chapter.title, index.paragraphs,
                 book.nativeSourceId, book.nativeBookId, chapter.nativeChapterId, forceRefresh = force, isComic = isComic,

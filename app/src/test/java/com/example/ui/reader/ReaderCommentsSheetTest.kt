@@ -57,7 +57,13 @@ class ReaderCommentsSheetTest {
     @get:Rule val compose = createComposeRule()
     @get:Rule val directory = TemporaryFolder()
 
-    @Test fun tabsSwitchAmongChapterHighlightsAndBookReviewsWithMotionEnabled() {
+    @Test fun bookEntryDoesNotExposeChapterComments() = verifyEntry(ChapterCommentTab.Book)
+
+    @Test fun chapterEntryDoesNotExposeBookReviews() = verifyEntry(ChapterCommentTab.Chapter)
+
+    @Test fun tabsSwitchAmongChapterHighlightsAndBookReviewsWithMotionEnabled() = verifyEntry(null)
+
+    private fun verifyEntry(initialTab: ChapterCommentTab?) {
         val provider = object : NovelCommentProvider {
             override val id = "weread"
             override val name = "微信读书"
@@ -84,9 +90,16 @@ class ReaderCommentsSheetTest {
         compose.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalWenkuDecorativeMotion provides true, LocalWenkuReduceMotion provides false) {
-                    ReaderCommentsSheet(repository, book, CommentSheetTarget.Chapter(), load, {}, {}, {}, {})
+                    ReaderCommentsSheet(repository, book, CommentSheetTarget.Chapter(initialTab), load, {}, {}, {}, {})
                 }
             }
+        }
+        if (initialTab != null) {
+            val bookEntry = initialTab == ChapterCommentTab.Book
+            waitForResult(if (bookEntry) "全书评论" else "章节留言")
+            compose.onNodeWithText(if (bookEntry) "章节留言" else "全书评论").assertDoesNotExist()
+            compose.onNodeWithText(if (bookEntry) "章评" else "书评", substring = true).assertDoesNotExist()
+            return
         }
         waitForResult("章节留言")
         compose.onNodeWithText("章评").assertIsSelected()
@@ -118,27 +131,23 @@ class ReaderCommentsSheetTest {
 
     @Test
     @Config(qualifiers = "zh-rCN-w360dp-h640dp-160dpi")
-    fun fortyFivePercentPeekShowsLoginAndRealReviewBelowALongQuote() {
+    fun guestParagraphShowsLoginWithoutBookReviews() {
         val quote = (1..8).joinToString("\n") { "窗边亮起了一盏灯 $it" }
         val login = CopyOnWriteArrayList<String>()
         val provider = WeReadSheetProvider()
         showParagraph(provider, quote, focusQuote = quote, login = { login += it })
         waitForResult("登录查看想法")
-        waitForResult("公开书评正文")
+        compose.onNodeWithText("公开书评正文").assertDoesNotExist()
         compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
         assertEquals(3, quoteLayout().lineCount)
         compose.onNodeWithTag("comment-quote-toggle", useUnmergedTree = true).assertIsDisplayed()
         compose.onAllNodesWithText(quote).assertCountEquals(1)
         compose.onAllNodesWithTag("comment-highlight-avatars", useUnmergedTree = true).assertCountEquals(1)
-        compose.onNodeWithText("6w+").assertIsDisplayed()
-        compose.onNodeWithText("书评").assertIsDisplayed()
+        compose.onNodeWithText("划线 6w+").assertIsDisplayed()
+        compose.onNodeWithText("书评").assertDoesNotExist()
         compose.onNodeWithText("登录查看想法").performClick()
         assertEquals(listOf("weread"), login.toList())
-        compose.onNodeWithText("全部书评").performClick()
-        waitForResult("公开书评正文")
-        compose.onNodeWithTag("comment-quote-focus").assertDoesNotExist()
-        compose.onNodeWithContentDescription("返回").performClick()
-        compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
+        compose.onNodeWithText("全部书评").assertDoesNotExist()
     }
 
     @Test fun longQuoteClampsToThreeLinesAndTogglesAtMostTwelve() {
@@ -162,39 +171,39 @@ class ReaderCommentsSheetTest {
 
     @Test
     @Config(qualifiers = "zh-rCN-w360dp-h640dp-160dpi")
-    fun loggedInPeekShowsTheFirstThoughtAndThreeScopesThenFallsBackToParagraph() {
+    fun loggedInPeekShowsOnlySentenceAndParagraph() {
         val provider = WeReadSheetProvider().apply { loggedIn = true }
         val quote = provider.sentence + "。" + provider.otherSentence
         showParagraph(provider, quote, focusQuote = provider.sentence)
         waitForResult("本句想法")
         compose.onNodeWithText("本句 1").assertIsSelected()
         compose.onNodeWithText("本段 2").assertIsDisplayed()
-        compose.onNodeWithText("本章 3").assertIsDisplayed()
+        compose.onNodeWithText("本章 3").assertDoesNotExist()
         compose.onNodeWithText("本句想法").assertIsDisplayed()
-        compose.onNodeWithText("本章 3").performClick().assertIsSelected()
-        waitForResult("全章想法")
+        compose.onNodeWithText("本段 2").performClick().assertIsSelected()
+        compose.onNodeWithText("本句 1").assertIsDisplayed()
+        compose.onNodeWithText("全章想法").assertDoesNotExist()
         compose.onNodeWithContentDescription("清除划线筛选").performClick()
         compose.onNodeWithText("本句 1").assertDoesNotExist()
         compose.onNodeWithText("本段 2").assertIsSelected()
         waitForResult("本句想法")
     }
 
-    @Test fun emptySentenceScopeSelectsTheParagraphThenTheChapter() {
+    @Test fun emptySentenceScopeSelectsOnlyTheParagraph() {
         val provider = WeReadSheetProvider().apply { loggedIn = true }
         val paragraph = provider.otherSentence
         showParagraph(provider, paragraph, focusQuote = "原句还有没有评论")
         waitForResult("别句想法")
         compose.onNodeWithText("本句 1").assertDoesNotExist()
         compose.onNodeWithText("本段 1").assertIsSelected()
-        compose.onNodeWithText("本章 3").performClick().assertIsSelected()
-        waitForResult("全章想法")
+        compose.onNodeWithText("全章想法").assertDoesNotExist()
     }
 
-    @Test fun chapterScopeIsSelectedWhenTheParagraphHasNoThoughts() {
+    @Test fun emptyParagraphNeverFallsBackToChapter() {
         val provider = WeReadSheetProvider().apply { loggedIn = true }
         showParagraph(provider, "山峰正在积雪覆盖", focusQuote = "山峰正在积雪覆盖")
-        waitForResult("全章想法")
-        compose.onNodeWithText("本章 3").assertIsSelected()
+        waitForResult("暂无想法")
+        compose.onNodeWithText("全章想法").assertDoesNotExist()
         compose.onNodeWithText("本段 1").assertDoesNotExist()
     }
 
@@ -203,16 +212,16 @@ class ReaderCommentsSheetTest {
         showParagraph(provider, provider.sentence)
         waitForResult("暂无想法")
         compose.onNodeWithContentDescription("划线").assertIsDisplayed()
-        compose.onNodeWithText("6w+").assertIsDisplayed()
+        compose.onNodeWithText("划线 6w+").assertIsDisplayed()
         compose.onNodeWithText("书评").assertDoesNotExist()
     }
 
-    @Test fun expiredWeReadShowsReloginAndPublicReviews() {
+    @Test fun expiredWeReadShowsReloginWithoutPublicReviews() {
         val provider = WeReadSheetProvider().apply { loggedIn = true; expired = true }
         val logins = CopyOnWriteArrayList<String>()
         showParagraph(provider, provider.sentence, login = { logins += it })
         waitForResult("重新登录")
-        waitForResult("公开书评正文")
+        compose.onNodeWithText("公开书评正文").assertDoesNotExist()
         compose.onNodeWithText("登录查看想法").assertDoesNotExist()
         compose.onNodeWithText("重新登录").performClick()
         assertEquals(listOf("weread"), logins.toList())
@@ -222,7 +231,7 @@ class ReaderCommentsSheetTest {
         val provider = WeReadSheetProvider()
         val secrets = sheetSecrets()
         val repo = showParagraph(provider, provider.sentence, focusQuote = provider.sentence, secrets = secrets)
-        waitForResult("公开书评正文")
+        waitForResult("登录查看想法")
         provider.loggedIn = true
         runBlocking {
             secrets.saveCookies("weread", "wr_vid=7; wr_skey=session")
@@ -473,24 +482,16 @@ class ReaderCommentsSheetTest {
         assertEquals(listOf("weread"), logins.toList())
     }
 
-    @Test fun aggregateGuestWithOnlyHighlightsCanFilterPublicWeReadReviewsWithoutLogin() {
+    @Test fun aggregateGuestWithOnlyHighlightsNeverSeesBookReviews() {
         val logins = CopyOnWriteArrayList<String>()
         aggregateSheet(listOf("weread", "douban"), login = { logins += it })
         waitForResult("登录查看想法")
         assertEquals(3, quoteLayout().lineCount)
         compose.onNodeWithTag("login_wall").assertIsDisplayed()
         compose.onNodeWithTag("comment-detent").performClick()
-        waitForResult("weread 书评")
-        waitForResult("douban 书评")
-        compose.onNodeWithText("书评").assertIsDisplayed()
-        compose.onNodeWithTag("comment-source-badge-weread", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithTag("comment-source-badge-douban", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("微读 5k+").assertIsDisplayed()
-        compose.onNode(hasContentDescription("登录") and hasAnyAncestor(hasTestTag("comment-filter-weread")),
-            useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithTag("comment-filter-weread").performClick().assertIsSelected()
-        waitForResult("weread 书评")
+        compose.onNodeWithText("weread 书评").assertDoesNotExist()
         compose.onNodeWithText("douban 书评").assertDoesNotExist()
+        compose.onNodeWithText("书评").assertDoesNotExist()
         assertTrue(logins.isEmpty())
     }
 
@@ -636,7 +637,7 @@ class ReaderCommentsSheetTest {
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("comment-highlight-avatars", useUnmergedTree = true)
             .fetchSemanticsNodes().isNotEmpty() || provider.loggedIn && !provider.expired && provider.hasThoughts &&
-                compose.onAllNodesWithText("本章", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onAllNodesWithTag("comment-quote-text", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         return repo
     }
 

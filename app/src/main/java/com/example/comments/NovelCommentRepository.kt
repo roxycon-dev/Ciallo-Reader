@@ -758,7 +758,20 @@ class NovelCommentRepository(
     ): ChapterCommentUiBundle = withContext(anchorDispatcher) {
         val context = currentCoroutineContext()
         val anchors = CommentMatcher.anchorParagraphsDetailed(paragraphs, summary, sameEdition, chapterTitle, context::ensureActive)
-        bundle.copy(summary = summary, paragraphs = anchors.anchored, unanchoredSummaries = anchors.unanchored,
+        // A public snapshot covers the entire book. Only infer a chapter if local quotes agree.
+        val localSummary = if (summary.providerId == "weread" &&
+            summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID) {
+            val uid = anchors.anchored.values.flatMap { it.summaries }.mapNotNull {
+                it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
+            }.distinct().singleOrNull()
+            if (uid == null || !isProviderLoggedIn("weread")) summary else summary.copy(
+                remoteChapterId = uid.toString(),
+                quotedComments = summary.quotedComments.filter { it.chapterUid == uid },
+                chapterCommentCount = summary.quotedComments.count { it.chapterUid == uid },
+                chapterCountPartial = true,
+            )
+        } else summary
+        bundle.copy(summary = localSummary, paragraphs = anchors.anchored, unanchoredSummaries = anchors.unanchored,
             sessionStale = summary.sessionStale)
     }
 
@@ -884,21 +897,22 @@ class NovelCommentRepository(
             }
         val thoughts = if (cursor == null) matchingThoughts(summary.quotedComments) else emptyList()
         if (summary.providerId == "weread") {
-            if (cursor != null) return@commentResult NovelCommentPage(emptyList())
-            val chapterAnchor = resolved.summaries.firstOrNull {
-                it.chapterUid != null || WeReadCommentProvider.bookmarkChapterUid(it.anchorId) != null
-            }
-            val canFetch = summary.remoteChapterId.toIntOrNull()?.let { it > 0 } == true || chapterAnchor != null
-            val fetched = if (thoughts.isEmpty() && canFetch && isProviderLoggedIn("weread")) {
-                val chapterId = if (summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID)
-                    chapterAnchor?.chapterUid?.toString() ?: summary.remoteChapterId else summary.remoteChapterId
-                val sourceSummary = summary.copy(remoteChapterId = chapterId)
-                val remote = loadParagraphComments(sourceSummary, paragraphIndex, anchorId = chapterAnchor?.anchorId,
+            // WeRead paginates by chapter. Never expose raw chapter rows to a paragraph.
+            val uid = resolved.summaries.mapNotNull {
+                it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
+            }.distinct().singleOrNull() ?: summary.remoteChapterId.toIntOrNull()?.takeIf { it > 0 }
+            val needsPage = cursor != null || summary.chapterCountPartial || thoughts.isEmpty() ||
+                summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID
+            val remote = if (needsPage && uid != null && isProviderLoggedIn("weread")) {
+                loadParagraphComments(summary.copy(remoteChapterId = uid.toString()), 0, cursor,
                     forceRefresh = forceRefresh).commentValue()
-                matchingThoughts(remote.items)
-            } else emptyList()
-            val items = thoughts + fetched
-            return@commentResult NovelCommentPage(items.map { it.withRemoteIds(summary) }, totalCount = items.size)
+            } else null
+            val known = summary.quotedComments.mapTo(hashSetOf()) { it.id }
+            val fetched = matchingThoughts(remote?.items.orEmpty().filterNot { it.id in known })
+            val items = (thoughts + fetched).map { it.withRemoteIds(summary) }
+            val next = remote?.nextCursor
+            return@commentResult NovelCommentPage(items, next != null, next,
+                totalCount = items.size.takeIf { cursor == null && next == null })
         }
         val targets = resolved.summaries.filter {
             it.paragraphIndex != null || summary.providerId == "zongheng" && it.anchorId != null
@@ -937,9 +951,13 @@ class NovelCommentRepository(
         var bestScore = CommentMatcher.QUOTE_MATCH_THRESHOLD
         var best: Int? = null
         for ((index, paragraph) in paragraphs) {
+            if (item.chapterUid != null && paragraph.summaries.isNotEmpty() && paragraph.summaries.all {
+                    it.chapterUid != null && it.chapterUid != item.chapterUid
+                }) continue
             var score = CommentMatcher.quoteScore(item.quoteText, paragraph.localParagraphText)
             for (summary in paragraph.summaries) {
                 val uid = summary.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(summary.anchorId)
+                if (item.chapterUid != null && uid != null && uid != item.chapterUid) continue
                 val sameChapter = item.chapterUid != null && item.chapterUid == uid
                 score = maxOf(score, CommentMatcher.quoteScore(item.quoteText, summary.quoteText,
                     item.quoteRange, summary.quoteRange, sameChapter))
@@ -1015,8 +1033,9 @@ class NovelCommentRepository(
         val providerId = summary.providerId
         val relevant = refs.map { it.anchorId to it.paragraphIndex }.toSet()
         val paragraphs = bundle.paragraphs.mapValues { (_, paragraph) ->
+            // Match thoughts against all competing anchors from the same provider.
             val matching = paragraph.summaries.filter { it.providerId == providerId &&
-                (it.anchorId to it.paragraphIndex) in relevant }
+                (providerId == "weread" || (it.anchorId to it.paragraphIndex) in relevant) }
             paragraph.copy(summaries = matching, totalCount = matching.sumOf { it.count.coerceAtLeast(0) })
         }
         return ChapterCommentUiBundle(summary = summary, paragraphs = paragraphs,
@@ -1165,7 +1184,7 @@ class NovelCommentRepository(
         providerCacheKey("summary", providerId, bookId, chapterId)
 
     private suspend fun providerCacheKey(kind: String, providerId: String, bookId: String, vararg parts: Any?): String {
-        val scope = weReadCacheScope(providerId)
+        val scope = weReadCacheScope(providerId)?.let { "v2:$it" }
         return if (scope == null) key(kind, providerId, bookId, *parts) else key(kind, providerId, bookId, *parts, scope)
     }
 

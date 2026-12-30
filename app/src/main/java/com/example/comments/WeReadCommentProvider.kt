@@ -62,13 +62,13 @@ class WeReadCommentProvider internal constructor(
     private val publicPageLock = Mutex()
     private val publicPages = LinkedHashMap<String, Pair<Long, JSONObject>>(16, 0.75f, true)
     private val thoughtLock = Mutex()
-    private val thoughtCache = LinkedHashMap<Pair<String, Int>, CachedThoughts>(16, 0.75f, true)
+    private val thoughtCache = LinkedHashMap<Triple<String, Int, String?>, CachedThoughts>(16, 0.75f, true)
     private val webRequestLock = Mutex()
     private val authLock = Any()
     private val expired = MutableStateFlow(false)
     internal val sessionExpired = expired.asStateFlow()
 
-    private data class CachedThoughts(val revision: Long, val expiresAt: Long, val items: List<NovelCommentItem>)
+    private data class CachedThoughts(val revision: Long, val expiresAt: Long, val page: NovelCommentPage)
 
     private data class PublicHighlight(
         val chapterId: String?, val paragraph: ParagraphCommentSummary, val item: NovelCommentItem,
@@ -104,6 +104,7 @@ class WeReadCommentProvider internal constructor(
 
     internal suspend fun invalidateReviewCount(bookId: String) {
         val rawBookId = rawBookId(bookId)
+        thoughtLock.withLock { thoughtCache.keys.removeAll { it.first == rawBookId } }
         reviewCountLock.withLock {
             reviewCounts.remove(rawBookId)
             reviewCounts.remove(bookId)
@@ -170,7 +171,7 @@ class WeReadCommentProvider internal constructor(
 
     override suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>> =
         commentResult("微信读书目录") {
-            val key = readKey()?.takeIf { it.isNotBlank() }
+            val key = readKey()?.takeIf { it.isNotBlank() && activeCookies() == null }
             if (key != null) {
                 gateway("/book/chapterinfo", bookParams(rawBookId(bookId)), key).getJSONArray("chapters").objects()
                     .mapIndexedNotNull { index, chapter ->
@@ -258,6 +259,7 @@ class WeReadCommentProvider internal constructor(
             if (cookies != null) {
                 val page = commentResult("微信读书书评") { webBookReviews(rawId, cursor, cookies) }
                 page.getOrNull()?.let { return@commentResult it }
+                if (cursor != null) return@commentResult page.commentValue()
             }
             val key = readKey()?.takeIf { it.isNotBlank() && !expired.value }
             if (key != null && (cursor != null || detailToken(bookId) == null)) {
@@ -275,12 +277,13 @@ class WeReadCommentProvider internal constructor(
         bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?,
     ): SourceResult<NovelCommentPage> = commentResult("微信读书想法") {
         val cookies = activeCookies() ?: return@commentResult NovelCommentPage(emptyList())
-        if (cursor != null) return@commentResult NovelCommentPage(emptyList())
         val uid = chapterUid(chapterId) ?: bookmarkChapterUid(anchorId)
             ?: return@commentResult NovelCommentPage(emptyList())
-        val items = webThoughts(rawBookId(bookId), uid, cookies)
-        NovelCommentPage(items, totalCount = items.size)
+        webThoughts(rawBookId(bookId), uid, cookies, cursor)
     }
+
+    override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) =
+        getParagraphComments(bookId, chapterId, 0, null, cursor)
 
     override suspend fun getCommentReplies(
         bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
@@ -357,11 +360,12 @@ class WeReadCommentProvider internal constructor(
         val chapterUids = if (chapterUid != null) listOf(chapterUid) else {
             summary.paragraphSummaries.mapNotNull { bookmarkChapterUid(it.anchorId) ?: it.chapterUid }.distinct().take(2)
         }
-        val thoughts = chapterUids.flatMap { uid ->
+        val batches = chapterUids.mapNotNull { uid ->
             val result = commentResult("微信读书想法") { webThoughts(rawId, uid, cookies) }
             if (result.isCredentialError()) result.commentValue()
-            result.getOrNull().orEmpty()
-        }.distinctBy { it.id }
+            result.getOrNull()
+        }
+        val thoughts = batches.flatMap { it.items }.distinctBy { it.id }
         if (snapshot == null && thoughts.isEmpty()) marks.commentValue()
 
         val reviewCount = if (summary.bookReviewCount > 0) summary.bookReviewCount else {
@@ -372,7 +376,9 @@ class WeReadCommentProvider internal constructor(
                 result.getOrNull() ?: 0
             }
         }
-        return mergeThoughts(summary, thoughts).copy(bookReviewCount = reviewCount)
+        return mergeThoughts(summary, thoughts).copy(bookReviewCount = reviewCount,
+            chapterCommentCount = if (chapterUid != null) thoughts.size else 0,
+            chapterCountPartial = chapterUid != null && (batches.isEmpty() || batches.any { it.hasMore }))
     }
 
     private fun mergeThoughts(summary: ChapterCommentSummary, thoughts: List<NovelCommentItem>): ChapterCommentSummary {
@@ -418,19 +424,25 @@ class WeReadCommentProvider internal constructor(
 
     private data class AnchorMatch(val index: Int, val score: Float, val overlap: Float, val distance: Long)
 
-    private suspend fun webThoughts(bookId: String, chapterUid: Int, cookies: String): List<NovelCommentItem> =
+    private suspend fun webThoughts(bookId: String, chapterUid: Int, cookies: String, cursor: String? = null): NovelCommentPage =
         thoughtLock.withLock {
-            val key = bookId to chapterUid
+            val key = Triple(bookId, chapterUid, cursor)
             val revision = reviewRevision.get()
             if (expired.value) throw staleSession()
             thoughtCache[key]?.takeIf { it.revision == revision && clock() < it.expiresAt }
-                ?.let { return@withLock it.items }
-            var offset = 0
-            var syncKey = 0L
-            var mode = 3
+                ?.let { return@withLock it.page }
+            val position = cursor?.split(':')
+            var offset = if (cursor == null) 0 else position?.firstOrNull()?.toIntOrNull()?.takeIf { it > 0 }
+                ?: throw SourceException.ParseError("想法分页游标无效")
+            var syncKey = position?.getOrNull(1)?.toLongOrNull() ?: 0L
+            var mode = position?.getOrNull(2)?.toIntOrNull()?.takeIf { it == 0 } ?: 3
+            var continuation: String? = null
             val thoughts = mutableListOf<NovelCommentItem>()
             var rowsRead = 0
-            while (rowsRead < 200) {
+            // Leave time for the rest of the chapter summary within the aggregate timeout.
+            val started = clock()
+            while (rowsRead < 200 && (rowsRead == 0 || clock() - started < 2500L)) {
+                continuation = null
                 val url = webHost.newBuilder().addPathSegments("web/review/list")
                     .addQueryParameter("bookId", bookId).addQueryParameter("listType", "8")
                     .addQueryParameter("listMode", mode.toString()).addQueryParameter("chapterUid", chapterUid.toString())
@@ -443,7 +455,7 @@ class WeReadCommentProvider internal constructor(
                     continue
                 }
                 if (reviews.length() == 0) break
-                val rows = reviews.objects().take(200 - rowsRead)
+                val rows = reviews.objects()
                 rowsRead += reviews.length()
                 for (row in rows) {
                     val thought = review(row, web = true) ?: continue
@@ -455,8 +467,9 @@ class WeReadCommentProvider internal constructor(
                 val next = nextReviewIndex(json, rows, offset) ?: break
                 offset = next
                 syncKey = json.stringOrNull("synckey")?.toLongOrNull() ?: syncKey
+                continuation = "$offset:$syncKey:$mode"
             }
-            thoughts.distinctBy { it.id }.also {
+            NovelCommentPage(thoughts.distinctBy { it.id }, continuation != null, continuation).also {
                 if (revision == reviewRevision.get()) {
                     thoughtCache[key] = CachedThoughts(revision, clock() + 10 * 60_000L, it)
                     if (thoughtCache.size > 48) thoughtCache.remove(thoughtCache.keys.first())
@@ -505,7 +518,9 @@ class WeReadCommentProvider internal constructor(
                 val json = webSessionTransport.json(request, checkServiceCodes = false)
                 if (revision != reviewRevision.get()) throw staleSession()
                 val code = json.weReadError()
-                if (code in STALE_CODES || json.length() == 0 && url.encodedPath in REVIEW_LIST_PATHS) throw staleSession()
+                if (code in STALE_CODES) throw staleSession()
+                if (json.length() == 0 && url.encodedPath in REVIEW_LIST_PATHS)
+                    throw SourceException.ParseError("微信读书返回空响应，请重试")
                 if (code != null && code != 0) throw SourceException.ParseError("微信读书暂时不可用")
                 json.optJSONObject("data") ?: json
             } catch (error: SourceException.LoginError) {

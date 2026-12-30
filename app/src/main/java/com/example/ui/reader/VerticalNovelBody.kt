@@ -76,6 +76,7 @@ internal fun VerticalNovelBody(
     highlight: com.example.data.SpokenParagraph?,
     highlightColor: Color,
     onOffset: (Int) -> Unit,
+    onChapterEnd: (Boolean) -> Unit = {},
     onUserNavigation: () -> Unit = {},
     onToggleChrome: () -> Unit,
     onSelect: (ReaderTextSelection) -> Unit,
@@ -121,6 +122,7 @@ internal fun VerticalNovelBody(
             view.paperBleedThrough = paperBleedThrough
             view.setBackgroundColor(background.toArgb())
             view.onOffset = onOffset
+            view.onChapterEnd = onChapterEnd
             view.onNarrationVisible = onNarrationVisible
             view.onUserNavigation = onUserNavigation
             view.onToggleChrome = onToggleChrome
@@ -166,6 +168,7 @@ private data class VerticalSpeech(
 
 private class VerticalTextView(context: Context) : WebView(context) {
     var onOffset: (Int) -> Unit = {}
+    var onChapterEnd: (Boolean) -> Unit = {}
     var onNarrationVisible: (Boolean) -> Unit = {}
     var onUserNavigation: () -> Unit = {}
     var onToggleChrome: () -> Unit = {}
@@ -268,8 +271,9 @@ private class VerticalTextView(context: Context) : WebView(context) {
         // The bridge receives only an offset from the generated reader document.
         addJavascriptInterface(object {
             @JavascriptInterface
-            fun report(url: String, position: Int) {
+            fun report(url: String, position: Int, atEnd: Boolean) {
                 post {
+                    if (loaded && url == requestedUrl) onChapterEnd(atEnd)
                     if (loaded && url == requestedUrl && position != offset &&
                         position in 0..(document?.text?.length ?: -1)) {
                         offset = position
@@ -324,6 +328,7 @@ private class VerticalTextView(context: Context) : WebView(context) {
                 loaded = true
                 applyTextLane()
                 jump(offset)
+                evaluateJavascript("reportPosition()", null)
                 highlightParagraph(highlight, reduceHighlightMotion)
                 observeNarration()
             }
@@ -775,10 +780,14 @@ private val verticalScript = """
     const reader = document.getElementById('reader');
     const lines = [...reader.querySelectorAll('[data-start]')];
     const rightFirst = getComputedStyle(reader).writingMode === 'vertical-rl';
+    function reportPosition() {
+      const atEnd = Math.abs(reader.scrollLeft) + reader.clientWidth >= reader.scrollWidth - 1;
+      ReaderPosition.report(location.href, currentOffset(), atEnd);
+    }
     let scrollTimer;
     reader.addEventListener('scroll', () => {
       clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(() => ReaderPosition.report(location.href, currentOffset()), 120);
+      scrollTimer = setTimeout(reportPosition, 120);
     }, {passive:true});
     function paragraph(at) {
       let low = 0, high = lines.length;
