@@ -59,6 +59,16 @@
 -keepnames class com.example.ui.components.PullOutRenderKt*
 # Do not merge/in-line API 33 shader implementation into legacy card classes.
 -keep,allowshrinking class com.example.ui.components.CardDentApi33** { *; }
+# Prevent R8 from inlining extracted ReaderScreen composables back into the giant ReaderScreen method (avoids >256 register VerifyError).
+-keepclassmembers,allowobfuscation class com.example.ui.ReaderScreenKt {
+    static void ReaderComment*(...);
+    static void ReaderWindowEffects(...);
+    static void ReaderTocModal(...);
+    static void ReaderTouchEditorModal(...);
+    static void ReaderSearchModal(...);
+    static void ReaderAnnotationsModal(...);
+    static void ReaderRestAndEasterEggOverlays(...);
+}
 -repackageclasses ''
 -allowaccessmodification
 -dontwarn **

@@ -708,17 +708,7 @@ fun ReaderScreen(
             commentState, commentRevisions, commentState.refresh?.takeIf { it.chapter == currentChapterIndex })
     } else null
     val commentNotices = rememberAppNoticeQueue()
-    val activeCommentBinding = currentComments?.comments?.bundle?.binding
-    LaunchedEffect(commentRepository, activeCommentBinding) {
-        if (commentRepository != null && activeCommentBinding != null) {
-            val upgrade = commentRepository.takeAutoBindingUpgrade(activeCommentBinding)
-            if (upgrade != null && commentNotices.host.showAppSnackbar(
-                    tr("已切换至 %s").format(tr(activeCommentBinding.providerName)), actionLabel = tr("撤销"),
-                    duration = SnackbarDuration.Long,
-                ) == SnackbarResult.ActionPerformed && commentRepository.undoAutoBindingUpgrade(upgrade)
-            ) commentState.bindingChanged()
-        }
-    }
+    ReaderCommentUpgradeEffect(commentRepository, currentComments?.comments?.bundle?.binding, commentNotices, commentState)
     val commentSheet = commentState.sheet
     var commentLoginProvider by remember { mutableStateOf<String?>(null) }
     val sheetComments = if (commentSheet != null && commentSheet.chapter != currentChapterIndex &&
@@ -869,69 +859,12 @@ fun ReaderScreen(
         chapterPull.reset()
     }
 
-    DisposableEffect(context, followSystemBrightness, readerBrightness) {
-        val window = context.findActivity()?.window
-        if (window != null) {
-            window.attributes = window.attributes.apply {
-                screenBrightness = if (followSystemBrightness) {
-                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                } else {
-                    readerBrightness.coerceIn(0.02f, 1f)
-                }
-            }
-        }
-        onDispose { }
-    }
-    DisposableEffect(context) {
-        onDispose {
-            val window = context.findActivity()?.window ?: return@onDispose
-            window.attributes = window.attributes.apply {
-                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            }
-        }
-    }
-
-    DisposableEffect(prefs.keepScreenOn) {
-
-        val activity = context as? Activity
-
-        if (prefs.keepScreenOn) {
-
-            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        } else {
-
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        }
-
-        onDispose {
-
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        }
-
-    }
-
-
-
-    // 沉浸式阅读：整个阅读过程隐藏系统状态栏（松手/滑动都不会再“弹出状态栏”），
-
-    // 阅读菜单自带 safeDrawing 顶部留白，不需要系统状态栏；退出阅读器时恢复。
-
-    DisposableEffect(Unit) {
-
-        onDispose {
-
-            val w = (context as? Activity)?.window ?: return@onDispose
-
-            WindowCompat.getInsetsController(w, w.decorView)
-
-                .show(WindowInsetsCompat.Type.statusBars())
-
-        }
-
-    }
+    ReaderWindowEffects(
+        context = context,
+        followSystemBrightness = followSystemBrightness,
+        readerBrightness = readerBrightness,
+        keepScreenOn = prefs.keepScreenOn,
+    )
 
 
 
@@ -3621,178 +3554,59 @@ fun ReaderScreen(
         AppNoticeHost(commentNotices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp))
     } // reading surface
 
-    if (commentSheet != null && sheetComments != null && commentBook != null && commentRepository != null) {
-        val chapter = commentSheet.chapter
-        val target = commentSheet.target
-        if (target is CommentSheetTarget.MatchSource) {
-            CommentSourceMatchSheet(commentRepository, commentBook, sheetComments, onChanged = { showComments ->
-                commentState.bindingChanged()
-                if (showComments) commentState.open(chapter, CommentSheetTarget.Chapter())
-            }, onClose = commentState::close, initialProviderId = target.initialProviderId)
-        } else {
-            ReaderCommentsSheet(commentRepository, commentBook, target, sheetComments,
-                onRefresh = { commentState.reload(chapter, force = true) },
-                onBindingChanged = commentState::bindingChanged,
-                onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
-                onLoginProvider = { commentLoginProvider = it },
-                chapterKey = chapter,
-                onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
-                    commentState.close()
-                    pendingCommentLocate = chapter to paragraph
-                } else null)
-        }
-    }
-    if (commentRepository != null) commentLoginProvider?.let { providerId ->
-        CommentWebLoginDialog(providerId, commentRepository, onOutcome = { ok, _ ->
-            commentLoginProvider = null
-            if (ok) {
-                commentState.bindingChanged()
-                commentSheet?.let { commentState.reload(it.chapter, force = true) }
-            }
-        }, onDismiss = { commentLoginProvider = null })
-    }
+    ReaderCommentModals(
+        commentRepository = commentRepository,
+        commentBook = commentBook,
+        commentState = commentState,
+        sheetComments = sheetComments,
+        commentLoginProvider = commentLoginProvider,
+        onLoginProviderChange = { commentLoginProvider = it },
+        currentChapterIndex = currentChapterIndex,
+        isVertical = isVertical,
+        onLocate = { chapter, paragraph -> pendingCommentLocate = chapter to paragraph },
+    )
 
     if (showTocSheet) {
-
-        var tocFilter by remember { mutableStateOf("") }
-
-        val filteredChapters = remember(chapters, tocFilter) {
-
-            if (tocFilter.isBlank()) chapters else chapters.filter { it.title.contains(tocFilter, ignoreCase = true) }
-
-        }
-
-        // 打开目录时自动定位到当前章节
-
-        val tocListState = rememberLazyListState()
-
-        LaunchedEffect(showTocSheet, tocFilter) {
-
-            if (tocFilter.isBlank() && filteredChapters.isNotEmpty()) {
-
-                val targetIdx = filteredChapters.indexOfFirst { it.chapterOrder == currentChapterIndex }
-
-                if (targetIdx > 0) tocListState.scrollToItem(index = targetIdx)
-
-            }
-
-        }
-
-
-
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showTocSheet = false }, fitKeyboard = true,
-            panelEdge = rememberReaderPanelEdge(start = true, portraitStart = true), railWidth = 380.dp, portraitMaxWidth = 600.dp) {
-
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidth().padding(DesignTokens.SpaceLg).padding(bottom = DesignTokens.SpaceSection)) {
-
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("目录 (${chapters.size}章)", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (onCheckNovelUpdate != null) PullOutTextButton(onClick = com.example.ui.components.paperDismiss { onCheckNovelUpdate() }) {
-                        Icon(Icons.Filled.Refresh, null, Modifier.size(DesignTokens.SpaceLg))
-                        Spacer(Modifier.width(5.dp)); Text(tr("检查更新"))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
-
-
-
-                com.example.ui.components.PaperTextField(
-                    value = tocFilter,
-                    onValueChange = { tocFilter = it },
-                    placeholder = { Text(com.example.i18n.AppLocale.t("搜索章节...")) },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-
-
-                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
-
-
-
-                LazyColumn(state = tocListState, modifier = Modifier.paperOverscroll(allowStart = false)) {
-
-                    // 2026-09-21：补 key。animateItemPlacement 依赖 key 追踪元素身份，
-                    // 没有 key 时 Compose 只能用下标当身份，筛选/重排时动画会错位。
-                    itemsIndexed(
-                        filteredChapters,
-                        key = { _, chapter -> chapter.chapterOrder }
-                    ) { _, chapter ->
-
-                        val index = chapter.chapterOrder
-
-                        PullOutTextButton(
-
-                            onClick = com.example.ui.components.paperDismiss {
-
-                                previousPosition = currentChapterIndex to positionOffset()
-
-                                showReturnChip = true
-
-                                showBars = false
-                                currentChapterIndex = index
-                                currentCharOffset = 0
-
-                                pendingScrollOffset = null
-
-                            },
-
-                            modifier = Modifier.animateItemPlacement().fillMaxWidth()
-
-                        ) {
-
-                            Text(
-
-                                text = chapter.title,
-
-                                color = if (index == currentChapterIndex) MintPrimary else MaterialTheme.colorScheme.onSurface,
-
-                                fontWeight = if (index == currentChapterIndex) FontWeight.Bold else FontWeight.Normal,
-
-                                maxLines = 1,
-
-                                modifier = Modifier.fillMaxWidth(),
-
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Start
-
-                            )
-
-                        }
-
-                    }
-
-                }
-
-            }
-            }
-
-        }
-
+        ReaderTocModal(
+            chapters = chapters,
+            currentChapterIndex = currentChapterIndex,
+            onCheckNovelUpdate = onCheckNovelUpdate,
+            onDismiss = { showTocSheet = false },
+            onSelectChapter = { index ->
+                previousPosition = currentChapterIndex to positionOffset()
+                showReturnChip = true
+                showBars = false
+                currentChapterIndex = index
+                currentCharOffset = 0
+                pendingScrollOffset = null
+            },
+        )
     }
 
-
-
     if (showTouchEditor && touchZonesLoaded) {
-        val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
-        val minimalTouch = com.example.ui.components.LocalRenderQuality.current.minimal
-        val split = if (pageTurnMode == PageTurnType.SIMULATE.id || minimalTouch) 1f / 3f else .28f
-        val defaults = defaultGripZones ?: if (isScrollMode || isVertical) listOf(TouchZone(id = "scroll", left = 0f, top = 0f, right = 1f, bottom = 1f))
-        else listOf(
-            TouchZone(id = "left", left = 0f, top = 0f, right = split, bottom = 1f, tap = TouchAction.PREVIOUS),
-            TouchZone(id = "center", left = split, top = 0f, right = 1f - split, bottom = 1f),
-            TouchZone(id = "right", left = 1f - split, top = 0f, right = 1f, bottom = 1f, tap = TouchAction.NEXT),
+        ReaderTouchEditorModal(
+            touchProfile = touchProfile,
+            savedTouchZones = savedTouchZones,
+            defaultGripZones = defaultGripZones,
+            tabletGrip = tabletGrip,
+            isScrollMode = isScrollMode,
+            isVertical = isVertical,
+            pageTurnMode = pageTurnMode,
+            touchViewport = touchViewport,
+            onSave = {
+                savedTouchZones = it?.takeIf { zones -> zones.isNotEmpty() }
+                touchStore.save(touchProfile, it)
+            },
+            onDismiss = {
+                previewTouchActive = false
+                showTouchEditor = false
+            },
+            onPreview = { draft, active ->
+                previewTouchZones = draft
+                previewTouchActive = active
+                showBars = false
+            },
         )
-        androidx.compose.runtime.key(touchProfile) {
-            com.example.ui.reader.TouchZoneEditor(savedTouchZones, defaults, if (tabletGrip) 56f else if (minimalTouch) 48f else (touchViewport?.width?.div(LocalDensity.current.density) ?: width) * .15f,
-                vertical = isScrollMode, tabletNovel = tabletGrip, onSave = { savedTouchZones = it?.takeIf { zones -> zones.isNotEmpty() }; touchStore.save(touchProfile, it) },
-                onDismiss = { previewTouchActive = false; showTouchEditor = false },
-                modeLabel = if (isVertical) tr("竖排") else PageTurnType.entries.firstOrNull { it.id == pageTurnMode }?.title,
-                allowCalibration = !isScrollMode && !isVertical,
-                viewportInWindow = touchViewport, onPreview = { draft, active -> previewTouchZones = draft; previewTouchActive = active; showBars = false })
-        }
     }
     if (showSettingsSheet) {
         val themeColor = bgColor
@@ -4428,108 +4242,367 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
     // 跳转的 LaunchedEffect 放在 BoxWithConstraints 作用域内（那里才能读到 pagesList / updateSubPage）。
 
     if (showSearchDialog) {
-        // All result rows share one selection while the keyboard and sheet animate out.
-        var selectingResult by remember { mutableStateOf(false) }
-        val latestChapters by rememberUpdatedState(chapters)
-        var searchScope by remember { mutableIntStateOf(if (onlineBookKey == null) 1 else 0) }
-        var chapterQuery by remember { mutableStateOf("") }
-        val term = chapterQuery
-        val searchChapterIndex = currentChapterIndex
-        var chapterMatches by remember(currentChapter, searchChapterIndex, term) {
-            mutableStateOf<List<SearchResultItem>?>(if (term.isBlank() || currentChapter == null) emptyList() else null)
-        }
-        LaunchedEffect(currentChapter, searchChapterIndex, term) {
-            if (term.isBlank() || currentChapter == null) return@LaunchedEffect
-            delay(150)
-            chapterMatches = withContext(Dispatchers.Default) {
-                com.example.data.SearchLocator.buildResults(
-                    listOf(currentChapter), term,
-                    logicalIndexOf = { searchChapterIndex },
-                    logicalTitleOf = { currentChapter.title }
-                )
+        ReaderSearchModal(
+            chapters = chapters,
+            currentChapter = currentChapter,
+            currentChapterIndex = currentChapterIndex,
+            onlineBookKey = onlineBookKey,
+            tabletGrip = tabletGrip,
+            searchKeyword = searchKeyword,
+            onSearchKeywordChange = { searchKeyword = it },
+            searchResults = searchResults,
+            isSearching = isSearching,
+            onSearch = onSearch,
+            onDismiss = { showSearchDialog = false },
+            onJumpToResult = { query, item ->
+                showBars = false
+                previousPosition = currentChapterIndex to positionOffset()
+                showReturnChip = true
+                currentChapterIndex = item.chapterIndex
+                searchSourceQuery = query to item
+                pendingSearchJump = item
+            },
+        )
+    }
+    if (showAnnotationsSheet) {
+        ReaderAnnotationsModal(
+            chapters = chapters,
+            highlights = highlights,
+            bookmarks = bookmarks,
+            onDismiss = { showAnnotationsSheet = false },
+            onSelectMark = { mark ->
+                previousPosition = currentChapterIndex to positionOffset()
+                showReturnChip = true
+                showBars = false
+                currentChapterIndex = mark.chapterIndex
+                pendingAnnotation = mark
+            },
+            onSelectBookmark = { bm ->
+                previousPosition = currentChapterIndex to positionOffset()
+                showReturnChip = true
+                showBars = false
+                if (bm.rawOffset == null) jumpToPosition(bm.chapterIndex, bm.scrollOffset)
+                else {
+                    pendingBookmark = bm
+                    currentChapterIndex = bm.chapterIndex
+                }
+            },
+            onDeleteHighlight = onDeleteHighlight,
+            onDeleteBookmark = onDeleteBookmark,
+        )
+    }
+
+    ReaderRestAndEasterEggOverlays(
+        showRestDialog = showRestDialog,
+        restReminderMinutes = prefs.restReminderMinutes,
+        onDismissRest = { showRestDialog = false },
+        showEasterEgg = showEasterEgg,
+    )
+
+    } // reading scene and in-place touch editor
+    } // reader paper scope
+}
+
+@Composable
+private fun ReaderWindowEffects(
+    context: android.content.Context,
+    followSystemBrightness: Boolean,
+    readerBrightness: Float,
+    keepScreenOn: Boolean,
+) {
+    DisposableEffect(context, followSystemBrightness, readerBrightness) {
+        val window = context.findActivity()?.window
+        if (window != null) {
+            window.attributes = window.attributes.apply {
+                screenBrightness = if (followSystemBrightness) {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                } else {
+                    readerBrightness.coerceIn(0.02f, 1f)
+                }
             }
         }
-        val query = if (searchScope == 0) chapterQuery else searchKeyword
-        val matches = if (searchScope == 0) chapterMatches.orEmpty() else searchResults
-        val searching = query.isNotBlank() && if (searchScope == 0) chapterMatches == null else isSearching
-        com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = { showSearchDialog = false }, fitKeyboard = true,
-            panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false) {
-            val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-            val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        onDispose { }
+    }
+    DisposableEffect(context) {
+        onDispose {
+            val window = context.findActivity()?.window ?: return@onDispose
+            window.attributes = window.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+    }
+    DisposableEffect(keepScreenOn) {
+        val activity = context as? Activity
+        if (keepScreenOn) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val w = (context as? Activity)?.window ?: return@onDispose
+            WindowCompat.getInsetsController(w, w.decorView)
+                .show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun ReaderTocModal(
+    chapters: List<Chapter>,
+    currentChapterIndex: Int,
+    onCheckNovelUpdate: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    onSelectChapter: (Int) -> Unit,
+) {
+    var tocFilter by remember { mutableStateOf("") }
+    val filteredChapters = remember(chapters, tocFilter) {
+        if (tocFilter.isBlank()) chapters else chapters.filter { it.title.contains(tocFilter, ignoreCase = true) }
+    }
+    val tocListState = rememberLazyListState()
+    LaunchedEffect(tocFilter) {
+        if (tocFilter.isBlank() && filteredChapters.isNotEmpty()) {
+            val targetIdx = filteredChapters.indexOfFirst { it.chapterOrder == currentChapterIndex }
+            if (targetIdx > 0) tocListState.scrollToItem(index = targetIdx)
+        }
+    }
+    com.example.ui.wenku.WenkuSheetDialog(
+        onDismissRequest = onDismiss,
+        fitKeyboard = true,
+        panelEdge = rememberReaderPanelEdge(start = true, portraitStart = true),
+        railWidth = 380.dp,
+        portraitMaxWidth = 600.dp,
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(
-                Modifier.fillMaxWidth().fillMaxHeight(if (tabletGrip) 1f else .72f)
-                    .padding(horizontal = DesignTokens.SpaceLg)
-                    .padding(bottom = DesignTokens.SpaceLg)
+                modifier = Modifier
+                    .widthIn(max = AdaptiveSpec.sheetMaxWidth)
+                    .fillMaxWidth()
+                    .padding(DesignTokens.SpaceLg)
+                    .padding(bottom = DesignTokens.SpaceSection),
             ) {
-                val close = paperDismiss { }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("查找"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    AppIconButton(Icons.Filled.Close, tr("关闭查找"), onClick = close)
-                }
-                SegmentedPillSelector(
-                    options = listOf(0 to tr("章内查找"), 1 to if (onlineBookKey == null) tr("整书查找") else tr("已加载章节")),
-                    selected = searchScope,
-                    onSelect = {
-                        focusManager.clearFocus()
-                        keyboard?.hide()
-                        searchScope = it
-                    }
-                )
-                Spacer(Modifier.height(DesignTokens.SpaceMd))
-                WenkuSearchField(
-                    value = query,
-                    onValueChange = {
-                        if (searchScope == 0) chapterQuery = it else if (it != searchKeyword) {
-                            searchKeyword = it
-                            onSearch(it)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "目录 (${chapters.size}章)",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (onCheckNovelUpdate != null) {
+                        PullOutTextButton(onClick = com.example.ui.components.paperDismiss { onCheckNovelUpdate() }) {
+                            Icon(Icons.Filled.Refresh, null, Modifier.size(DesignTokens.SpaceLg))
+                            Spacer(Modifier.width(5.dp))
+                            Text(tr("检查更新"))
                         }
-                    },
-                    hint = com.example.i18n.AppLocale.t("输入关键词..."),
-                    modifier = Modifier.fillMaxWidth()
+                    }
+                }
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
+                com.example.ui.components.PaperTextField(
+                    value = tocFilter,
+                    onValueChange = { tocFilter = it },
+                    placeholder = { Text(com.example.i18n.AppLocale.t("搜索章节...")) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(DesignTokens.SpaceMd))
-                when {
-                    query.isBlank() -> Unit
-                    searching -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
-                    matches.isEmpty() -> Text(tr("未找到匹配"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else -> key(searchScope) {
-                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                            itemsIndexed(matches, key = { index, _ -> index }) { _, item ->
-                                val jump = paperDismiss {
-                                    if (item.chapterIndex !in latestChapters.indices) return@paperDismiss
-                                    showBars = false
-                                    previousPosition = currentChapterIndex to positionOffset()
-                                    showReturnChip = true
-                                    currentChapterIndex = item.chapterIndex
-                                    searchSourceQuery = query to item
-                                    pendingSearchJump = item
-                                }
-                                val accentColor = MintPrimary
-                                val highlightedSnippet = remember(item.snippet, query, accentColor) {
-                                    buildAnnotatedString {
-                                        append(item.snippet)
-                                        val start = item.snippet.indexOf(query, ignoreCase = true)
-                                        if (start >= 0) addStyle(
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
+                LazyColumn(state = tocListState, modifier = Modifier.paperOverscroll(allowStart = false)) {
+                    itemsIndexed(
+                        filteredChapters,
+                        key = { _, chapter -> chapter.chapterOrder },
+                    ) { _, chapter ->
+                        val index = chapter.chapterOrder
+                        PullOutTextButton(
+                            onClick = com.example.ui.components.paperDismiss { onSelectChapter(index) },
+                            modifier = Modifier.animateItemPlacement().fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = chapter.title,
+                                color = if (index == currentChapterIndex) MintPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (index == currentChapterIndex) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderTouchEditorModal(
+    touchProfile: String,
+    savedTouchZones: List<TouchZone>?,
+    defaultGripZones: List<TouchZone>?,
+    tabletGrip: Boolean,
+    isScrollMode: Boolean,
+    isVertical: Boolean,
+    pageTurnMode: Int,
+    touchViewport: androidx.compose.ui.geometry.Rect?,
+    onSave: (List<TouchZone>?) -> Unit,
+    onDismiss: () -> Unit,
+    onPreview: (List<TouchZone>?, Boolean) -> Unit,
+) {
+    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    val minimalTouch = com.example.ui.components.LocalRenderQuality.current.minimal
+    val split = if (pageTurnMode == PageTurnType.SIMULATE.id || minimalTouch) 1f / 3f else .28f
+    val defaults = defaultGripZones ?: if (isScrollMode || isVertical) {
+        listOf(TouchZone(id = "scroll", left = 0f, top = 0f, right = 1f, bottom = 1f))
+    } else {
+        listOf(
+            TouchZone(id = "left", left = 0f, top = 0f, right = split, bottom = 1f, tap = TouchAction.PREVIOUS),
+            TouchZone(id = "center", left = split, top = 0f, right = 1f - split, bottom = 1f),
+            TouchZone(id = "right", left = 1f - split, top = 0f, right = 1f, bottom = 1f, tap = TouchAction.NEXT),
+        )
+    }
+    androidx.compose.runtime.key(touchProfile) {
+        com.example.ui.reader.TouchZoneEditor(
+            savedTouchZones,
+            defaults,
+            if (tabletGrip) 56f else if (minimalTouch) 48f else (touchViewport?.width?.div(LocalDensity.current.density) ?: width) * .15f,
+            vertical = isScrollMode,
+            tabletNovel = tabletGrip,
+            onSave = onSave,
+            onDismiss = onDismiss,
+            modeLabel = if (isVertical) tr("竖排") else PageTurnType.entries.firstOrNull { it.id == pageTurnMode }?.title,
+            allowCalibration = !isScrollMode && !isVertical,
+            viewportInWindow = touchViewport,
+            onPreview = onPreview,
+        )
+    }
+}
+
+@Composable
+private fun ReaderSearchModal(
+    chapters: List<Chapter>,
+    currentChapter: Chapter?,
+    currentChapterIndex: Int,
+    onlineBookKey: String?,
+    tabletGrip: Boolean,
+    searchKeyword: String,
+    onSearchKeywordChange: (String) -> Unit,
+    searchResults: List<SearchResultItem>,
+    isSearching: Boolean,
+    onSearch: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onJumpToResult: (String, SearchResultItem) -> Unit,
+) {
+    var selectingResult by remember { mutableStateOf(false) }
+    val latestChapters by rememberUpdatedState(chapters)
+    var searchScope by remember { mutableIntStateOf(if (onlineBookKey == null) 1 else 0) }
+    var chapterQuery by remember { mutableStateOf("") }
+    val term = chapterQuery
+    val searchChapterIndex = currentChapterIndex
+    var chapterMatches by remember(currentChapter, searchChapterIndex, term) {
+        mutableStateOf<List<SearchResultItem>?>(if (term.isBlank() || currentChapter == null) emptyList() else null)
+    }
+    LaunchedEffect(currentChapter, searchChapterIndex, term) {
+        if (term.isBlank() || currentChapter == null) return@LaunchedEffect
+        delay(150)
+        chapterMatches = withContext(Dispatchers.Default) {
+            com.example.data.SearchLocator.buildResults(
+                listOf(currentChapter), term,
+                logicalIndexOf = { searchChapterIndex },
+                logicalTitleOf = { currentChapter.title },
+            )
+        }
+    }
+    val query = if (searchScope == 0) chapterQuery else searchKeyword
+    val matches = if (searchScope == 0) chapterMatches.orEmpty() else searchResults
+    val searching = query.isNotBlank() && if (searchScope == 0) chapterMatches == null else isSearching
+    com.example.ui.wenku.WenkuSheetDialog(
+        onDismissRequest = onDismiss,
+        fitKeyboard = true,
+        panelEdge = rememberReaderPanelEdge(),
+        railWidth = 400.dp,
+        portraitMaxWidth = 600.dp,
+        centerTabletKeyboard = false,
+    ) {
+        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(if (tabletGrip) 1f else .72f)
+                .padding(horizontal = DesignTokens.SpaceLg)
+                .padding(bottom = DesignTokens.SpaceLg),
+        ) {
+            val close = paperDismiss { }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("查找"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                AppIconButton(Icons.Filled.Close, tr("关闭查找"), onClick = close)
+            }
+            SegmentedPillSelector(
+                options = listOf(0 to tr("章内查找"), 1 to if (onlineBookKey == null) tr("整书查找") else tr("已加载章节")),
+                selected = searchScope,
+                onSelect = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    searchScope = it
+                },
+            )
+            Spacer(Modifier.height(DesignTokens.SpaceMd))
+            WenkuSearchField(
+                value = query,
+                onValueChange = {
+                    if (searchScope == 0) {
+                        chapterQuery = it
+                    } else if (it != searchKeyword) {
+                        onSearchKeywordChange(it)
+                        onSearch(it)
+                    }
+                },
+                hint = com.example.i18n.AppLocale.t("输入关键词..."),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(DesignTokens.SpaceMd))
+            when {
+                query.isBlank() -> Unit
+                searching -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+                matches.isEmpty() -> Text(tr("未找到匹配"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> key(searchScope) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                        itemsIndexed(matches, key = { index, _ -> index }) { _, item ->
+                            val jump = paperDismiss {
+                                if (item.chapterIndex !in latestChapters.indices) return@paperDismiss
+                                onJumpToResult(query, item)
+                            }
+                            val accentColor = MintPrimary
+                            val highlightedSnippet = remember(item.snippet, query, accentColor) {
+                                buildAnnotatedString {
+                                    append(item.snippet)
+                                    val start = item.snippet.indexOf(query, ignoreCase = true)
+                                    if (start >= 0) {
+                                        addStyle(
                                             SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                            start, start + query.length
+                                            start,
+                                            start + query.length,
                                         )
                                     }
                                 }
-                                GlassCard(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceXs),
-                                    contentPadding = PaddingValues(DesignTokens.SpaceSm),
-                                    onClick = select@{
-                                        if (selectingResult || item.chapterIndex !in latestChapters.indices) return@select
-                                        selectingResult = true
-                                        focusManager.clearFocus()
-                                        keyboard?.hide()
-                                        jump()
-                                    }
-                                ) {
-                                    Column {
-                                        Text(item.chapterTitle, fontWeight = FontWeight.Bold, fontSize = DesignTokens.TypeCaption, color = accentColor)
-                                        Text(highlightedSnippet, fontSize = DesignTokens.TypeCaptionSmall, maxLines = 2)
-                                    }
+                            }
+                            GlassCard(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = DesignTokens.SpaceXs),
+                                contentPadding = PaddingValues(DesignTokens.SpaceSm),
+                                onClick = select@{
+                                    if (selectingResult || item.chapterIndex !in latestChapters.indices) return@select
+                                    selectingResult = true
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    jump()
+                                },
+                            ) {
+                                Column {
+                                    Text(item.chapterTitle, fontWeight = FontWeight.Bold, fontSize = DesignTokens.TypeCaption, color = accentColor)
+                                    Text(highlightedSnippet, fontSize = DesignTokens.TypeCaptionSmall, maxLines = 2)
                                 }
                             }
                         }
@@ -4538,212 +4611,205 @@ Column(modifier = Modifier.widthIn(max = AdaptiveSpec.sheetMaxWidth).fillMaxWidt
             }
         }
     }
-    if (showAnnotationsSheet) {
+}
 
-        PullOutBottomSheet(
-
-            onDismissRequest = { showAnnotationsSheet = false },
-            panelEdge = rememberReaderPanelEdge(), railWidth = 400.dp, portraitMaxWidth = 600.dp, centerTabletKeyboard = false,
-
-            containerColor = MaterialTheme.colorScheme.surface
-
-        ) {
-            com.example.ui.reader.ReaderAnnotations(
-                chapters = chapters, highlights = highlights, bookmarks = bookmarks,
-                onMark = { mark ->
-                    previousPosition = currentChapterIndex to positionOffset()
-                    showReturnChip = true
-                    showBars = false
-                    currentChapterIndex = mark.chapterIndex
-                    pendingAnnotation = mark
-                },
-                onBookmark = { bm ->
-                    previousPosition = currentChapterIndex to positionOffset()
-                    showReturnChip = true
-                    showBars = false
-                    if (bm.rawOffset == null) jumpToPosition(bm.chapterIndex, bm.scrollOffset)
-                    else {
-                        pendingBookmark = bm
-                        currentChapterIndex = bm.chapterIndex
-                    }
-                },
-                deleteMark = onDeleteHighlight, deleteBookmark = onDeleteBookmark,
-            )
-        }
-    }
-
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-    PullOutVisibility(
-
-        visible = showRestDialog,
-
-        modifier = Modifier
-
-            .widthIn(max = 520.dp).fillMaxWidth()
-
-            .padding(DesignTokens.SpaceLg)
-
-            .statusBarsPadding()
-
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderAnnotationsModal(
+    chapters: List<Chapter>,
+    highlights: List<Highlight>,
+    bookmarks: List<Bookmark>,
+    onDismiss: () -> Unit,
+    onSelectMark: (Highlight) -> Unit,
+    onSelectBookmark: (Bookmark) -> Unit,
+    onDeleteHighlight: (Int) -> Unit,
+    onDeleteBookmark: (Int) -> Unit,
+) {
+    PullOutBottomSheet(
+        onDismissRequest = onDismiss,
+        panelEdge = rememberReaderPanelEdge(),
+        railWidth = 400.dp,
+        portraitMaxWidth = 600.dp,
+        centerTabletKeyboard = false,
+        containerColor = MaterialTheme.colorScheme.surface,
     ) {
-
-        val infiniteTransition = rememberInfiniteTransition(label = "glow")
-
-        val glowAlpha by infiniteTransition.animateFloat(
-
-            initialValue = 0.4f,
-
-            targetValue = 0.9f,
-
-            animationSpec = infiniteRepeatable(
-
-                animation = tween(1500, easing = LinearEasing),
-
-                repeatMode = RepeatMode.Reverse
-
-            ),
-
-            label = "glowAlpha"
-
+        com.example.ui.reader.ReaderAnnotations(
+            chapters = chapters,
+            highlights = highlights,
+            bookmarks = bookmarks,
+            onMark = onSelectMark,
+            onBookmark = onSelectBookmark,
+            deleteMark = onDeleteHighlight,
+            deleteBookmark = onDeleteBookmark,
         )
+    }
+}
 
-        Surface(
+@Composable
+private fun ReaderRestAndEasterEggOverlays(
+    showRestDialog: Boolean,
+    restReminderMinutes: Int,
+    onDismissRest: () -> Unit,
+    showEasterEgg: Boolean,
+) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        PullOutVisibility(
+            visible = showRestDialog,
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .consistentShadow(DesignTokens.SpaceMd, com.example.ui.wenku.PaperCrystal.Card)
-                .border(1.dp, MintPrimary.copy(alpha = glowAlpha), com.example.ui.wenku.PaperCrystal.Card),
-            shape = com.example.ui.wenku.PaperCrystal.Card,
-            color = MaterialTheme.colorScheme.surface
+                .padding(DesignTokens.SpaceLg)
+                .statusBarsPadding(),
         ) {
-
-            Row(
-
-                modifier = Modifier.padding(DesignTokens.SpaceLg),
-
-                verticalAlignment = Alignment.CenterVertically,
-
-                horizontalArrangement = Arrangement.SpaceBetween
-
+            val infiniteTransition = rememberInfiniteTransition(label = "glow")
+            val glowAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.4f,
+                targetValue = 0.9f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1500, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "glowAlpha",
+            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .consistentShadow(DesignTokens.SpaceMd, com.example.ui.wenku.PaperCrystal.Card)
+                    .border(1.dp, MintPrimary.copy(alpha = glowAlpha), com.example.ui.wenku.PaperCrystal.Card),
+                shape = com.example.ui.wenku.PaperCrystal.Card,
+                color = MaterialTheme.colorScheme.surface,
             ) {
-
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-
-                    Icon(
-
-                        imageVector = Icons.Filled.Timer,
-
-                        contentDescription = null,
-
-                        tint = MintPrimary,
-
-                        modifier = Modifier.size(28.dp)
-
-                    )
-
-                    Spacer(modifier = Modifier.width(DesignTokens.SpaceMd))
-
-                    Column {
-
-                        Text(
-
-                            text = com.example.i18n.AppLocale.t("定时休息提醒"),
-
-                            fontWeight = FontWeight.Bold,
-
-                            fontSize = DesignTokens.TypeSection,
-
-                            color = MaterialTheme.colorScheme.onSurface
-
+                Row(
+                    modifier = Modifier.padding(DesignTokens.SpaceLg),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Timer,
+                            contentDescription = null,
+                            tint = MintPrimary,
+                            modifier = Modifier.size(28.dp),
                         )
-
-                        Spacer(modifier = Modifier.height(2.dp))
-
-                        Text(
-
-                            text = com.example.i18n.restReminder(prefs.restReminderMinutes),
-
-                            fontSize = DesignTokens.TypeLabel,
-
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-
-                        )
-
+                        Spacer(modifier = Modifier.width(DesignTokens.SpaceMd))
+                        Column {
+                            Text(
+                                text = com.example.i18n.AppLocale.t("定时休息提醒"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = DesignTokens.TypeSection,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = com.example.i18n.restReminder(restReminderMinutes),
+                                fontSize = DesignTokens.TypeLabel,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-
+                    Spacer(modifier = Modifier.width(DesignTokens.SpaceSm))
+                    AppActionButton(
+                        text = com.example.i18n.AppLocale.t("好的"),
+                        onClick = onDismissRest,
+                        variant = AppButtonVariant.Secondary,
+                        buttonSize = AppButtonSize.Small,
+                    )
                 }
-
-                Spacer(modifier = Modifier.width(DesignTokens.SpaceSm))
-
-                AppActionButton(
-
-                    text = com.example.i18n.AppLocale.t("好的"),
-
-                    onClick = { showRestDialog = false },
-
-                    variant = AppButtonVariant.Secondary,
-
-                    buttonSize = AppButtonSize.Small
-
-                )
-
             }
-
         }
-
     }
-    }
-
-
-
-    // Cute Anime Easter Egg UI Overlay
 
     PullOutVisibility(
-
         visible = showEasterEgg,
-
-        modifier = Modifier.fillMaxSize()
-
+        modifier = Modifier.fillMaxSize(),
     ) {
-
         Box(modifier = Modifier.fillMaxSize()) {
-
             com.example.ui.mascot.RoxyCelebrationImage(
-                modifier = Modifier.align(Alignment.BottomEnd)
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
                     .padding(end = DesignTokens.SpaceXxl, bottom = 48.dp)
                     .size(160.dp),
             )
-
-            // Speech bubble
-
             Surface(
                 shape = com.example.ui.wenku.PaperCrystal.Panel,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 120.dp, bottom = 160.dp)
-                    .consistentShadow(DesignTokens.SpaceSm, com.example.ui.wenku.PaperCrystal.Panel)
+                    .consistentShadow(DesignTokens.SpaceSm, com.example.ui.wenku.PaperCrystal.Panel),
             ) {
-
                 Text(
-
                     text = "Ciallo～(∠・ω< )⌒★",
-
                     modifier = Modifier.padding(DesignTokens.SpaceLg, DesignTokens.SpaceSm),
-
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-
                     fontWeight = FontWeight.Bold,
-
-                    fontSize = DesignTokens.TypeBodySmall
-
+                    fontSize = DesignTokens.TypeBodySmall,
                 )
-
             }
-
         }
-
     }
+}
 
-    } // reading scene and in-place touch editor
-    } // reader paper scope
+@Composable
+private fun ReaderCommentUpgradeEffect(
+    commentRepository: com.example.comments.NovelCommentRepository?,
+    activeCommentBinding: com.example.comments.CommentSourceBinding?,
+    commentNotices: com.example.ui.components.AppNoticeQueue,
+    commentState: com.example.ui.reader.ReaderCommentState,
+) {
+    LaunchedEffect(commentRepository, activeCommentBinding) {
+        if (commentRepository != null && activeCommentBinding != null) {
+            val upgrade = commentRepository.takeAutoBindingUpgrade(activeCommentBinding)
+            if (upgrade != null && commentNotices.host.showAppSnackbar(
+                    tr("已切换至 %s").format(tr(activeCommentBinding.providerName)), actionLabel = tr("撤销"),
+                    duration = SnackbarDuration.Long,
+                ) == SnackbarResult.ActionPerformed && commentRepository.undoAutoBindingUpgrade(upgrade)
+            ) commentState.bindingChanged()
+        }
+    }
+}
+
+@Composable
+private fun ReaderCommentModals(
+    commentRepository: com.example.comments.NovelCommentRepository?,
+    commentBook: com.example.ui.reader.ReaderCommentBook?,
+    commentState: com.example.ui.reader.ReaderCommentState,
+    sheetComments: com.example.ui.reader.ReaderCommentLoad?,
+    commentLoginProvider: String?,
+    onLoginProviderChange: (String?) -> Unit,
+    currentChapterIndex: Int,
+    isVertical: Boolean,
+    onLocate: (Int, Int) -> Unit,
+) {
+    val commentSheet = commentState.sheet
+    if (commentSheet != null && sheetComments != null && commentBook != null && commentRepository != null) {
+        val chapter = commentSheet.chapter
+        val target = commentSheet.target
+        if (target is CommentSheetTarget.MatchSource) {
+            CommentSourceMatchSheet(commentRepository, commentBook, sheetComments, onChanged = { showComments ->
+                commentState.bindingChanged()
+                if (showComments) commentState.open(chapter, CommentSheetTarget.Chapter())
+            }, onClose = commentState::close, initialProviderId = target.initialProviderId)
+        } else {
+            ReaderCommentsSheet(commentRepository, commentBook, target, sheetComments,
+                onRefresh = { commentState.reload(chapter, force = true) },
+                onBindingChanged = commentState::bindingChanged,
+                onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
+                onLoginProvider = onLoginProviderChange,
+                chapterKey = chapter,
+                onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
+                    commentState.close()
+                    onLocate(chapter, paragraph)
+                } else null)
+        }
+    }
+    if (commentRepository != null) commentLoginProvider?.let { providerId ->
+        CommentWebLoginDialog(providerId, commentRepository, onOutcome = { ok, _ ->
+            onLoginProviderChange(null)
+            if (ok) {
+                commentState.bindingChanged()
+                commentSheet?.let { commentState.reload(it.chapter, force = true) }
+            }
+        }, onDismiss = { onLoginProviderChange(null) })
+    }
 }

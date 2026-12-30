@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.4", "12-30", "修复 2.0.3 正式版点开小说立即闪退的问题（拆分阅读页评论弹层与提示副作用，规避 R8 字节码寄存器溢出导致的 VerifyError）。"),
     ReleaseSummary("2.0.3", "12-30", "小说与漫画支持多源段评、章评和书评聚合，可切换或筛选来源。跨源段评按原文与段序校准，评论与划线独立计数。微信读书保留三行引用卡和想法登录入口，游客可直接看其他来源的段评及微信读书、豆瓣书评。"),
     ReleaseSummary("2.0.2", "12-30", "全面重构小说与漫画评论体验：修复起点内置登录直达官方阅文登录页并支持第三方 Cookie 自动识别；升级纯绘制层微信读书风热力分级虚线下划线、永不消失的 5 级段评气泡与热门段热力边条，翻页与滚动模式均可直接点击划线句子查看段评；修复微信读书跨章文本锚定、起点双阶段热门句提纯、轻小说文库双域名容灾、腾讯动漫全讨论读取；新增爱丽丝书屋、Novelia、ComicK、漫蛙吧、绅士漫画原生评论及纵横、17K、AniList、Kitsu 等共 12 个跨源评论源（含 12 源实网探针与熔断保护）"),
     ReleaseSummary("2.0.1", "12-30", "修复无 VPN 直连环境下部分小说与漫画书源连接失败问题，完善全局网络策略、DNS 与代理回退机制"),
