@@ -1059,11 +1059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val report = withContext(Dispatchers.IO) {
                         importBookBatch(files, onProgress = { _importProgress.value = it }) { uri, reportName ->
                             val resolver = getApplication<Application>().contentResolver
-                            var name = uri.lastPathSegment?.substringAfterLast('/') ?: "book.txt"
-                            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                                if (cursor.moveToFirst() && index >= 0) name = cursor.getString(index) ?: name
-                            }
+                            val name = IncomingIntentRouter.displayName(resolver, uri)
                             reportName(name)
                             repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
                         }

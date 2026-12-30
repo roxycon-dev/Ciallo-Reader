@@ -65,6 +65,7 @@ internal fun recognizeBookMarkup(context: Context, uri: Uri, fileName: String): 
     } ?: return null
     if (header.size >= 68 && String(header, 60, 8, Charsets.US_ASCII) == "BOOKMOBI") return "mobi"
     val head = header.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+    if (header.hasPdfHeader()) return "pdf"
     if (head.startsWith("<FictionBook", true) || head.startsWith("<?xml", true) &&
         head.contains("<FictionBook", true)) return "fb2"
     if (head.startsWith("<!doctype html", true) || head.startsWith("<html", true)) return "html"

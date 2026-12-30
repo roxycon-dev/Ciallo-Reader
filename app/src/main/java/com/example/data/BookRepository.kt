@@ -515,6 +515,9 @@ class BookRepository(
             }
             val effectiveUri = uri
             val recognized = recognizeBookMarkup(context, effectiveUri, fileName)
+            if (recognized == "pdf") {
+                return@withContext ComicParser.importComic(context, effectiveUri, "${fileName.substringBeforeLast('.')}.pdf", bookDao)
+            }
             if (recognized in setOf("md", "html")) {
                 return@withContext importMarkupBook(context, effectiveUri, fileName, bookDao, recognized == "md")
             }

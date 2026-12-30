@@ -98,7 +98,13 @@ internal object IncomingIntentRouter {
                 }
             }
             require(file.length() > 0) { tr("文件为空") }
-            val resolved = if (format.kind == Kind.InspectZip) inspectZip(file, format.name) else format
+            val resolved = when {
+                format.kind == Kind.InspectZip -> inspectZip(file, format.name)
+                format.kind == Kind.Book && format.name.endsWith(".txt", ignoreCase = true) &&
+                    file.inputStream().use { it.readNBytesCompat(1024) }.hasPdfHeader() ->
+                    Format(Kind.Book, "${format.name.substringBeforeLast('.')}.pdf")
+                else -> format
+            }
             return Staged(file, resolved.name, digest.digest().joinToString("") { "%02x".format(it) },
                 resolved.kind == Kind.Backup).also { staged = true }
         } finally {
@@ -149,7 +155,7 @@ internal object IncomingIntentRouter {
             val text = header.decodeToString().trimStart('\uFEFF', ' ', '\r', '\n', '\t')
             val bom = header.take(2).map { it.toInt() and 0xff }
             when {
-                text.startsWith("%PDF-") -> "pdf"
+                header.hasPdfHeader() -> "pdf"
                 header.size >= 68 && String(header, 60, 8, Charsets.US_ASCII) == "BOOKMOBI" -> "mobi"
                 text.startsWith("<FictionBook", true) || (text.startsWith("<?xml", true) && text.contains("<FictionBook", true)) -> "fb2"
                 text.startsWith("<!doctype html", true) || text.startsWith("<html", true) -> "html"
@@ -159,7 +165,7 @@ internal object IncomingIntentRouter {
             }
         }
         val resolved = if (name.endsWith(".$extension", ignoreCase = true)) name
-            else "${name.removeSuffix(".zip")}.$extension"
+            else "${if (name.endsWith(".zip", true)) name.substringBeforeLast('.') else name}.$extension"
         return Format(Kind.Book, resolved)
     }
 
@@ -174,3 +180,6 @@ internal object IncomingIntentRouter {
         return bytes.copyOf(offset)
     }
 }
+
+internal fun ByteArray.hasPdfHeader(): Boolean =
+    decodeToString().removePrefix("\uFEFF").trimStart().startsWith("%PDF-")

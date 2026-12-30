@@ -134,6 +134,20 @@ class IncomingIntentRouterTest {
         }
     }
 
+    @Test fun recognizesPdfBytesWhenTheProviderGivesAGenericNameOrTextMime() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val staging = File(temp.newFolder("private"), "cache/incoming")
+        for (name in listOf("123456", "扫描版.txt", "扫描版.ZIP")) {
+            val file = temp.newFile(name).apply { writeText("%PDF-1.5\n") }
+            val uri = Uri.fromFile(file)
+            val mime = if (name.endsWith(".txt")) "text/plain" else "application/octet-stream"
+            val staged = IncomingIntentRouter.stage(app.contentResolver, staging, uri, mime)
+            assertEquals("${name.substringBeforeLast('.')}.pdf", staged.name)
+            assertEquals("pdf", recognizeBookMarkup(app, uri, name))
+            assertArrayEquals(file.readBytes(), staged.file.readBytes())
+        }
+    }
+
     private fun zip(name: String, vararg entries: Pair<String, String>): File = temp.newFile(name).also { file ->
         ZipOutputStream(file.outputStream()).use { zip ->
             entries.forEach { (entry, value) ->
