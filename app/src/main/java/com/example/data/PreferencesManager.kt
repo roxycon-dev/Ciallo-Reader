@@ -336,6 +336,10 @@ class PreferencesManager(context: Context) {
         get() = prefs.getBoolean("show_chapter_comment_footer", true)
         set(value) = prefs.edit().putBoolean("show_chapter_comment_footer", value).apply()
 
+    var commentAggregateEnabled: Boolean
+        get() = prefs.getBoolean("comment_aggregate_enabled", true)
+        set(value) = prefs.edit().putBoolean("comment_aggregate_enabled", value).apply()
+
     var autoMatchCommentsForLocalBooks: Boolean
         get() = prefs.getBoolean("auto_match_comments_for_local_books", true)
         set(value) = prefs.edit().putBoolean("auto_match_comments_for_local_books", value).apply()
@@ -353,7 +357,8 @@ class PreferencesManager(context: Context) {
 
     internal fun observeCommentAvailability(onChange: () -> Unit): () -> Unit {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == "novel_comments_enabled" || key == "disabled_comment_providers_v1") onChange()
+            if (key == null || key == "novel_comments_enabled" || key == "disabled_comment_providers_v1" ||
+                key == "comment_aggregate_enabled") onChange()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }

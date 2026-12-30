@@ -1,12 +1,18 @@
 package com.example.ui.reader
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -16,8 +22,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.comments.*
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
+import com.github.takahirom.roborazzi.captureRoboImage
 import com.example.data.Chapter
 import com.example.ui.RenderSinglePage
 import com.example.ui.pageturn.PageTurnContainer
@@ -181,6 +194,55 @@ class CommentDecorComposeTest {
         }
         compose.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.CustomActions))
             .assertExists()
+    }
+
+    @Test fun highlightAndCommentGlyphsChangePixelsWithoutChangingTextLayout() {
+        val line = "A paragraph with a badge."
+        var kind by mutableStateOf(PillKind.COMMENT)
+        val style = TextStyle(color = Color.Black, fontSize = 16.sp, lineHeight = 25.sp)
+        compose.setContent {
+            CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                val width = with(LocalDensity.current) { 320.dp.roundToPx() }
+                val measurer = rememberTextMeasurer()
+                val layout = remember(measurer, width) { measurer.measure(line, style, constraints = Constraints.fixedWidth(width)) }
+                val paragraph = ResolvedParagraphComments(0, 12, emptyList(), pillKind = kind)
+                val decor = CommentDecor("test", 0, mapOf(0 to paragraph), mapOf(0 to 0), 1,
+                    paragraphText = mapOf(0 to line))
+                BasicText(line, Modifier.width(320.dp).background(Color.White).testTag("pill-sample")
+                    .commentDecor(layout, decor, commentInkFor(Color.White, Color.Black),
+                        textLeft = 0f, animateReveal = false), style = style)
+            }
+        }
+        val node = compose.onNodeWithTag("pill-sample")
+        fun capture(name: String): androidx.compose.ui.graphics.PixelMap {
+            val file = directory.root.resolve("$name.png")
+            node.captureRoboImage(file.absolutePath, roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record))
+            val bitmap = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
+            return bitmap.asImageBitmap().toPixelMap().also { bitmap.recycle() }
+        }
+        fun textLayout(): TextLayoutResult {
+            val result = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(result) }
+            return result.single()
+        }
+        val comment = capture("comment")
+        val original = textLayout()
+        val textEnd = original.getLineRight(0).toInt()
+        compose.runOnIdle { kind = PillKind.HIGHLIGHT }
+        val highlight = capture("highlight")
+        val updated = textLayout()
+        assertEquals(original.size, updated.size)
+        assertEquals(textEnd, updated.getLineRight(0).toInt())
+        var changes = 0
+        for (y in 0 until comment.height) {
+            for (x in 0 until comment.width) {
+                if (comment[x, y] != highlight[x, y]) {
+                    assertTrue("Only the draw-layer pill should change at $x,$y", x >= textEnd)
+                    changes++
+                }
+            }
+        }
+        assertTrue("The visible pill should use a different glyph and tint", changes > 0)
     }
 
     private fun locate(registry: ReaderCommentBadgeHits, host: LayoutCoordinates): Offset {

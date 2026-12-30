@@ -10,7 +10,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -121,19 +120,12 @@ class ZonghengCommentProvider internal constructor(
         val forumId = doc.selectFirst("[data-forumid]")?.attr("data-forumid")?.takeIf(::isNumericCommentId)
             ?: FORUM_ID.find(html)?.groupValues?.get(1)?.takeIf(::isNumericCommentId)
         if (forumId != null) forumIds[bookId] = forumId
-        val digest = MessageDigest.getInstance("MD5")
         return buildMap {
             for (node in doc.select("p")) {
                 val quote = node.text()
                 if (quote.isBlank()) continue
-                val hash = digest.digest(quote.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-                // The discussion API uses the full MD5 of the public paragraph text as its ID.
-                put(hash, quote)
-                val raw = node.wholeText().trim()
-                if (raw != quote) {
-                    val rawHash = digest.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-                    put(rawHash, quote)
-                }
+                for (hash in CommentMatcher.paragraphHashVariants(node.wholeText())) put(hash, quote)
+                for (hash in CommentMatcher.paragraphHashVariants(quote)) put(hash, quote)
                 val code = node.attr("data-pid").ifBlank { node.attr("data-paragraph-code") }
                     .ifBlank { node.attr("data-ref-paragraph-code") }
                 if (code.isNotBlank()) put(code, quote)

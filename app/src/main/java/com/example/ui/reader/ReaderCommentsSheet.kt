@@ -28,6 +28,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -40,13 +45,19 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ThumbUpOffAlt
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +80,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
@@ -77,6 +91,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.comments.ChapterCommentSummary
 import com.example.comments.CommentLoginTarget
+import com.example.comments.CommentBindingMode
+import com.example.comments.ProviderStatus
+import com.example.comments.aggregationPriority
+import com.example.comments.reviewScoped
 import com.example.comments.NovelCommentItem
 import com.example.comments.NovelCommentPage
 import com.example.comments.NovelCommentReply
@@ -108,7 +126,9 @@ import androidx.compose.ui.unit.sp
 import com.example.comments.AnchorKind
 import com.example.comments.CommentHeat
 import com.example.comments.CommentMatcher
+import com.example.comments.PillKind
 import com.example.comments.QuoteSpan
+import com.example.comments.WeReadCommentProvider
 import com.example.comments.ResolvedParagraphComments
 import com.example.ui.theme.AppFonts
 import com.example.ui.wenku.rememberCommentMotion
@@ -121,12 +141,19 @@ internal fun ReaderCommentsSheet(
     onLoginProvider: ((String) -> Unit)? = null,
     isComic: Boolean = false,
     onLocate: ((Int) -> Unit)? = null,
+    chapterKey: Int = 0,
 ) {
     val paragraph = target as? CommentSheetTarget.Paragraph
-    var quoteFilter by remember(target) { mutableStateOf(paragraph?.focusQuoteText) }
+    var quoteFilter by remember(chapterKey, target) { mutableStateOf(paragraph?.focusQuoteText) }
     val initialTab = (target as? CommentSheetTarget.Chapter)?.initialTab
-    var selectedTab by remember(target) { mutableStateOf<ChapterCommentTab?>(null) }
+    var selectedTab by remember(chapterKey, target) { mutableStateOf<ChapterCommentTab?>(null) }
     val bundle = load.comments?.bundle
+    val bindingSet = bundle?.bindingSet
+    val aggregateMode = repository.isAggregationEnabled() && bindingSet?.mode == CommentBindingMode.AGGREGATE
+    val aggregated = bundle?.isAggregated == true || aggregateMode && bindingSet?.effective(true).orEmpty().count {
+        repository.isProviderEnabled(it.providerId)
+    } >= 2
+    val statuses = bundle?.providerStatus.orEmpty()
     val binding = bundle?.binding?.takeIf { it.providerId.isNotBlank() }
     val providerLogin = onLoginProvider?.let { login ->
         (binding?.providerId ?: bundle?.summary?.providerId)?.takeIf { CommentLoginTarget.forProvider(it) != null }?.let { providerId ->
@@ -134,55 +161,121 @@ internal fun ReaderCommentsSheet(
         }
     }
     val summary = bundle?.summary
-    var remoteParagraph by remember(target, load, summary?.remoteChapterId) { mutableStateOf<ParagraphCommentSummary?>(null) }
+    var remoteParagraph by remember(chapterKey, target) { mutableStateOf<ParagraphCommentSummary?>(null) }
     val unanchored = bundle?.unanchoredSummaries.orEmpty()
     val remoteTargets = remember(bundle) {
-        unanchored.filter { it.count > 0 && (it.paragraphIndex != null || summary?.providerId == "zongheng" && it.anchorId != null) }
+        unanchored.filter { it.count > 0 && (it.paragraphIndex != null || (it.providerId.ifBlank { summary?.providerId.orEmpty() }) == "zongheng" && it.anchorId != null) }
     }
     val unanchoredThoughts = remember(bundle) {
         val ids = unanchored.mapNotNull { it.anchorId }.toSet()
-        summary?.quotedComments.orEmpty().filter { it.id in ids }
+        (bundle?.sourceSummaries?.values?.flatMap { it.quotedComments } ?: summary?.quotedComments.orEmpty()).filter { it.id in ids }
     }
     val unanchoredCount = (remoteTargets.sumOf { it.count.toLong() } + unanchoredThoughts.size)
         .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val gallery = remember(bundle) { commentGallery(bundle) }
-    val tabs = commentTabCounts(summary, isComic, unanchoredCount, gallery.size)
-    val tab = listOfNotNull(selectedTab, initialTab).firstOrNull { option -> tabs.any { it.tab == option } }
-        ?: when {
-            isComic -> tabs.firstOrNull()?.tab ?: ChapterCommentTab.Chapter
-            unanchoredCount > 0 -> ChapterCommentTab.Chapter
-            else -> defaultChapterCommentTab(summary)
-        }
+    val reviewSources = bindingSet?.effective(true).orEmpty().filter { repository.isProviderEnabled(it.providerId) }.reviewScoped()
+    val tabSummary = if (aggregated && summary != null) summary.copy(
+        chapterCommentCount = bundle?.chapterCommentCount ?: 0,
+        bookReviewCount = bundle?.sourceSummaries.orEmpty().values.sumOf { it.bookReviewCount },
+    ) else summary
+    val tabs = commentTabCounts(tabSummary, isComic, unanchoredCount, gallery.size, reviewSources.isNotEmpty())
+    val paragraphBook = paragraph != null && selectedTab == ChapterCommentTab.Book
+    var inferredTab by remember(chapterKey, target, bindingSet?.mode,
+        binding?.providerId.takeUnless { aggregateMode }) { mutableStateOf<ChapterCommentTab?>(null) }
+    val defaultTab = when {
+        bindingSet != null && tabSummary?.providerId in setOf("douban", "bangumi", "anilist", "kitsu") &&
+            bundle?.sourceSummaries.orEmpty().isEmpty() ->
+            ChapterCommentTab.Book
+        isComic -> tabs.firstOrNull()?.tab ?: ChapterCommentTab.Chapter
+        unanchoredCount > 0 -> ChapterCommentTab.Chapter
+        else -> defaultChapterCommentTab(tabSummary)
+    }
+    LaunchedEffect(defaultTab, summary) {
+        if (summary != null && inferredTab == null) inferredTab = defaultTab
+    }
+    val tab = if (paragraphBook) ChapterCommentTab.Book else if (paragraph != null) ChapterCommentTab.Chapter
+        else listOfNotNull(selectedTab, initialTab, inferredTab).firstOrNull { option -> tabs.any { it.tab == option } }
+            ?: defaultTab
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography
     val motionSpec = rememberCommentMotion()
     val motion = motionSpec.decorative
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(chapterKey, target) { mutableStateOf(false) }
     val height = LocalConfiguration.current.screenHeightDp.dp
     val sheetHeight by animateDpAsState(height * if (expanded) .92f else .45f,
         motionSpec.sheetSpring(), label = "comment sheet detent")
     val openCircuits by repository.openCircuitProviders.collectAsStateWithLifecycle()
-    val focus = remember(bundle, paragraph, quoteFilter) {
-        val resolved = paragraph?.let { bundle?.paragraphs?.get(it.paragraphIndex) }
-        val span = if (quoteFilter == null) null else resolved?.spans?.firstOrNull {
-            it.key == paragraph?.focusQuoteKey
-        } ?: resolved?.spans?.firstOrNull { quoteMatches(it.quoteText, quoteFilter) }
-        val galleryQuote = quoteFilter?.let { quote -> gallery.firstOrNull { quoteMatches(it.text, quote) } }
-        GalleryQuote(quoteFilter ?: paragraph?.excerpt.orEmpty(), span?.count ?: galleryQuote?.count
-            ?: resolved?.totalCount ?: 0, span?.avatars?.takeIf { it.isNotEmpty() } ?: galleryQuote?.avatars.orEmpty(),
-            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT)
-    }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val revisions by repository.providerRevisions.collectAsStateWithLifecycle()
-    val weReadLoggedIn by produceState<Boolean?>(null, repository, revisions["weread"], onLoginProvider != null) {
-        if (onLoginProvider != null) value = repository.isProviderLoggedIn("weread")
+    val webExpired = repository.weReadProvider?.sessionExpired?.collectAsStateWithLifecycle()?.value == true
+    val resolvedParagraph = paragraph?.let { bundle?.paragraphs?.get(it.paragraphIndex) }
+    val highlightCount = resolvedParagraph?.highlightCount?.takeIf { it > 0 } ?: resolvedParagraph?.summaries.orEmpty()
+        .filter { it.pillKind == PillKind.HIGHLIGHT }.maxOfOrNull { it.count } ?: 0
+    val hasParagraphComments = (resolvedParagraph?.commentCount ?: 0) > 0 || resolvedParagraph?.summaries.orEmpty()
+        .any { it.pillKind == PillKind.COMMENT && it.providerId != "weread" && it.count > 0 }
+    val isWeRead = (summary?.providerId ?: binding?.providerId) == "weread" ||
+        aggregated && resolvedParagraph?.refs.orEmpty().any { it.providerId == "weread" }
+    val weReadLoggedIn by produceState<Boolean?>(null, repository, revisions["weread"], webExpired, isWeRead) {
+        value = if (isWeRead) repository.isProviderLoggedIn("weread") else null
+    }
+    val stale = if (aggregated) isWeRead && (webExpired || bundle?.sourceSummaries?.get("weread")?.sessionStale == true)
+        else bundle?.sessionStale == true || webExpired
+    val guestHighlight = paragraph != null && isWeRead && (weReadLoggedIn != true || stale) &&
+        (!aggregated || statuses["weread"] == ProviderStatus.LOGIN || highlightCount > 0)
+    var emptyRealComments by remember(chapterKey, target, resolvedParagraph?.refs) { mutableStateOf(false) }
+    val guestWeRead = guestHighlight && (!aggregated || !hasParagraphComments || emptyRealComments)
+    val alternate = remember(guestWeRead, binding, revisions, aggregated) {
+        if (!aggregated && guestWeRead && binding?.manual == true) repository.cachedGuestWeReadAlternative(book.title, book.author)
+        else null
+    }
+    val reviewBundle = remember(bundle, guestWeRead) {
+        if (guestWeRead && bundle?.summary == null && binding != null) {
+            bundle?.copy(summary = ChapterCommentSummary(binding.providerId, binding.providerName,
+                binding.remoteBookId, WeReadCommentProvider.PUBLIC_CHAPTER_ID))
+        } else bundle
+    }
+    val focus = remember(bundle, paragraph, quoteFilter, guestWeRead, aggregated, hasParagraphComments) {
+        val resolved = paragraph?.let { bundle?.paragraphs?.get(it.paragraphIndex) }
+        val span = quoteFilter?.let { selected ->
+            resolved?.spans?.firstOrNull { it.key == paragraph?.focusQuoteKey }
+                ?: resolved?.spans?.firstOrNull { quoteMatches(it.quoteText, selected) }
+        }
+        val anchor = span?.let { quote ->
+            resolved?.summaries?.firstOrNull { it.anchorId == quote.key.substringBeforeLast(':') }
+        }
+        val galleryQuote = quoteFilter?.let { quote -> gallery.firstOrNull { quoteMatches(it.text, quote) } }
+        val kind = when {
+            guestWeRead -> PillKind.HIGHLIGHT
+            aggregated && hasParagraphComments -> PillKind.COMMENT
+            else -> anchor?.pillKind ?: span?.pillKind ?: resolved?.pillKind ?: PillKind.COMMENT
+        }
+        val relevant = resolved?.summaries.orEmpty().filter { it.pillKind == kind }
+        val count = when {
+            span != null && kind == PillKind.HIGHLIGHT -> span.count
+            anchor?.pillKind == PillKind.COMMENT && kind == PillKind.COMMENT -> anchor.count
+            span?.pillKind == kind -> span.count
+            aggregated && kind == PillKind.COMMENT -> resolved?.commentCount ?: 0
+            guestWeRead && resolved?.pillKind == PillKind.COMMENT -> resolved.spans.distinctBy { it.key }.sumOf { it.count }
+            else -> resolved?.totalCount ?: galleryQuote?.count ?: 0
+        }
+        val avatars = span?.avatars?.takeIf { it.isNotEmpty() } ?: if (quoteFilter != null) galleryQuote?.avatars.orEmpty()
+            else relevant.flatMap { it.quotes.flatMap { quote -> quote.avatars } }.distinct().take(3)
+        GalleryQuote(quoteFilter ?: paragraph?.excerpt.orEmpty(), count, avatars,
+            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT, kind)
     }
     val providers = remember(repository, revisions, isComic) {
         repository.providerDescriptors(isComic).filter {
             repository.isProviderEnabled(it.id) && (!isComic || it.id in NovelCommentRepository.COMIC_AUTO_MATCH_PROVIDERS)
         }
     }
-    var showSources by remember { mutableStateOf(false) }
+    val drawerProviders = if (bindingSet == null) providers else
+        (bindingSet.sources.filter { it.providerId.isNotBlank() }.map {
+            com.example.comments.CommentProviderDescriptor(it.providerId, it.providerName)
+        } + providers.filter { repository.isDiscoveryProvider(it.id, isComic) }).distinctBy { it.id }
+    val dotIds = if (aggregated) bindingSet?.effective(true).orEmpty().map { it.providerId }
+        .filter(repository::isProviderEnabled).ifEmpty { bundle?.sourceSummaries.orEmpty().keys.toList() }
+        else emptyList()
+    var showSources by remember(chapterKey, target) { mutableStateOf(false) }
     var switchingTo by remember { mutableStateOf<String?>(null) }
     var failedProvider by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -200,6 +293,16 @@ internal fun ReaderCommentsSheet(
         failedProvider = null
         scope.launch {
             try {
+                val saved = bindingSet?.sources?.firstOrNull { it.providerId == providerId }
+                if (saved != null) {
+                    repository.ensureBindingSet(checkNotNull(bindingSet))
+                    if (saved.disabled) repository.setBindingSourceDisabled(book.localBookKey, providerId, false)
+                    repository.setBindingMode(book.localBookKey, CommentBindingMode.SINGLE, providerId)
+                    selectedTab = null
+                    showSources = false
+                    onBindingChanged()
+                    return@launch
+                }
                 when (val result = repository.quickSwitchProvider(book.localBookKey, book.title, book.author, providerId, isComic)) {
                     is SourceResult.Success -> {
                         showSources = false
@@ -216,39 +319,62 @@ internal fun ReaderCommentsSheet(
         }
     }
 
+    fun selectAggregate() {
+        val set = bindingSet ?: return
+        scope.launch {
+            repository.ensureBindingSet(set)
+            repository.setBindingMode(book.localBookKey, CommentBindingMode.AGGREGATE)
+            showSources = false
+            onBindingChanged()
+        }
+    }
+
     PullOutBottomSheet(onDismissRequest = onClose, wideMaxWidth = AdaptiveSpec.sheetMaxWidth, dragHandle = null) {
         Column(Modifier.fillMaxWidth().height(sheetHeight)
-            .padding(horizontal = DesignTokens.SpaceLg).padding(bottom = DesignTokens.SpaceMd)) {
+            .padding(horizontal = DesignTokens.SpaceLg).padding(bottom = 6.dp)) {
             CommentDetentHandle(expanded, ::setDetent)
-            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (remoteParagraph != null) AppIconButton(Icons.AutoMirrored.Filled.ArrowBack, tr("返回"),
-                    onClick = { remoteParagraph = null })
+            Row(Modifier.fillMaxWidth().padding(bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (remoteParagraph != null || paragraphBook) AppIconButton(Icons.AutoMirrored.Filled.ArrowBack, tr("返回"),
+                    onClick = {
+                        remoteParagraph = null
+                        selectedTab = null
+                    }, modifier = Modifier.size(36.dp))
                 Box(Modifier.weight(1f)) {
                     val providerId = binding?.providerId ?: summary?.providerId
                     val providerName = binding?.providerName?.takeIf { it.isNotBlank() } ?: summary?.providerName
                     if (providerId != null && providerName != null) {
-                        CommentSourcePill(providerId, providerName, showSources, providerId in openCircuits, motion) {
+                        CommentSourcePill(providerId, providerName, showSources, providerId in openCircuits, motion,
+                            dotIds, statuses) {
                             haptic()
                             showSources = !showSources
                         }
                     }
                 }
                 CommentRefreshButton(load.loading, motion, onRefresh)
-                AppIconButton(Icons.Filled.Close, tr("关闭"), onClose, glyphSize = 19.dp)
+                AppIconButton(Icons.Filled.Close, tr("关闭"), onClose, modifier = Modifier.size(36.dp), glyphSize = 19.dp)
             }
             AnimatedVisibility(showSources, enter = if (motion) expandVertically(motionSpec.sheetSpring()) + fadeIn(motionSpec.standard()) else EnterTransition.None,
                 exit = if (motion) shrinkVertically(motionSpec.sheetSpring()) + fadeOut(motionSpec.standard()) else ExitTransition.None) {
                 Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (provider in providers) {
+                    val choices: @Composable () -> Unit = {
+                        if (bindingSet != null && repository.isAggregationEnabled()) {
+                            SourceChoice(tr("聚合"), providerId = "", selected = aggregateMode, motion = motion,
+                                enabled = switchingTo == null, onClick = ::selectAggregate)
+                        }
+                        for (provider in drawerProviders) {
                             val switching = switchingTo == provider.id
-                            SourceChoice(tr(provider.name), providerId = provider.id, selected = provider.id == binding?.providerId || switching,
-                                loading = switching, enabled = switchingTo == null, motion = motion) { selectProvider(provider.id) }
+                            val name = if (bindingSet == null) provider.name else shortCommentProvider(provider.id, provider.name)
+                            SourceChoice(tr(name), providerId = provider.id,
+                                selected = (!aggregateMode && provider.id == binding?.providerId) || switching,
+                                loading = switching, enabled = switchingTo == null && repository.isProviderEnabled(provider.id),
+                                motion = motion) { selectProvider(provider.id) }
                         }
-                        SourceChoice(tr("搜索匹配"), enabled = switchingTo == null, motion = motion, search = true) {
-                            onMatch(null)
-                        }
+                        SourceChoice(tr(if (bindingSet == null) "搜索匹配" else "匹配"), enabled = switchingTo == null,
+                            motion = motion, search = true) { onMatch(null) }
                     }
+                    if (bindingSet != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) { choices() }
+                    else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { choices() }
                     failedProvider?.let { failed -> CommentStatus(Icons.Filled.CloudOff, "↻") { selectProvider(failed) } }
                 }
             }
@@ -270,33 +396,79 @@ internal fun ReaderCommentsSheet(
                 },
                 label = "comment tab content",
             ) { displayedTab ->
-                key(displayedTab, target, remoteParagraph?.let { it.anchorId to it.paragraphIndex }, load, revisions[summary?.providerId]) {
+                key(chapterKey, displayedTab, target, remoteParagraph?.let { Triple(it.providerId, it.anchorId, it.paragraphIndex) }) {
                     val remote = remoteParagraph
                     val chapterSheet = paragraph == null && remote == null && displayedTab == ChapterCommentTab.Chapter
                     val staticHighlights = paragraph == null && remote == null && displayedTab == ChapterCommentTab.Highlights
-                    val loadPage = summary != null && !staticHighlights &&
-                        (paragraph != null || remote != null || if (chapterSheet) summary.chapterCommentCount > 0
-                        else tabs.any { it.tab == displayedTab })
-                    var page by remember { mutableStateOf<NovelCommentPage?>(null) }
-                    var loadingPage by remember { mutableStateOf(false) }
-                    var pageError by remember { mutableStateOf(false) }
-                    var request by remember { mutableIntStateOf(0) }
-                    var cursor by remember { mutableStateOf<String?>(null) }
-                    var retryPage by remember { mutableStateOf(false) }
+                    val bookView = paragraphBook && displayedTab == ChapterCommentTab.Book
+                    val showParagraph = paragraph != null && !bookView && remote == null
+                    val showGuest = showParagraph && guestWeRead
+                    var selectedScope by remember(quoteFilter) { mutableStateOf<CommentScope?>(null) }
+                    val chapterScope = showParagraph && !showGuest && aggregated && selectedScope == CommentScope.Chapter
+                    val sentenceAvailable = aggregated && quoteFilter != null && resolvedParagraph?.let {
+                        repository.paragraphRefs(it, quoteFilter).any { ref ->
+                            !guestHighlight || ref.pillKind == PillKind.COMMENT && statuses[ref.providerId] != ProviderStatus.LOGIN
+                        }
+                    } == true
+                    val sentenceScope = showParagraph && !showGuest && sentenceAvailable &&
+                        (selectedScope == null || selectedScope == CommentScope.Sentence)
+                    val bookFeed = bookView || showGuest || displayedTab == ChapterCommentTab.Book
+                    val loadPage = !staticHighlights && when {
+                        bookView -> reviewBundle?.summary != null
+                        remote != null -> summary != null
+                        showGuest -> reviewBundle?.summary != null && (aggregated || weReadLoggedIn != null || stale)
+                        showParagraph -> summary != null
+                        chapterSheet -> (tabSummary?.chapterCommentCount ?: 0) > 0 || aggregated && bundle?.sourceSummaries?.isNotEmpty() == true
+                        else -> summary != null && tabs.any { it.tab == displayedTab }
+                    }
+                    val sourceIdentity = if (aggregateMode || aggregated) null else
+                        Triple(summary?.providerId, summary?.remoteBookId, summary?.remoteChapterId)
+                    val pageKey = listOf(sourceIdentity, if (aggregateMode || aggregated) "aggregate" else "single",
+                        showGuest, chapterScope, sentenceScope, quoteFilter.takeIf { sentenceScope },
+                        revisions[summary?.providerId ?: binding?.providerId])
+                    var providerFilter by remember(pageKey) { mutableStateOf<String?>(null) }
+                    var page by remember(pageKey, providerFilter) { mutableStateOf<NovelCommentPage?>(null) }
+                    var allCounts by remember(pageKey) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+                    var loadingPage by remember(pageKey, providerFilter) { mutableStateOf(false) }
+                    var pageError by remember(pageKey, providerFilter) { mutableStateOf(false) }
+                    var request by remember(pageKey, providerFilter) { mutableIntStateOf(0) }
+                    var cursor by remember(pageKey, providerFilter) { mutableStateOf<String?>(null) }
+                    var retryPage by remember(pageKey, providerFilter) { mutableStateOf(false) }
+                    val listState = rememberLazyListState()
+                    val pageProviders = when {
+                        !aggregateMode && !aggregated -> emptySet()
+                        bookFeed -> reviewSources.map { it.providerId }.toSet()
+                        showParagraph && !chapterScope -> resolvedParagraph?.refs.orEmpty().map { it.providerId }.toSet()
+                        else -> bundle?.sourceSummaries.orEmpty().keys.toSet()
+                    }
+                    val singleSnapshot = summary.takeUnless { aggregateMode || aggregated }
                     if (loadPage) {
-                        LaunchedEffect(summary?.providerId, summary?.remoteBookId, summary?.remoteChapterId, request) {
+                        LaunchedEffect(pageKey, request, providerFilter, pageProviders, singleSnapshot) {
                             loadingPage = true
                             pageError = false
+                            val position = if (retryPage || providerFilter != null) cursor else page?.aggregateCursor ?: cursor
                             val next = when {
-                                paragraph != null -> repository.loadParagraphComments(checkNotNull(bundle), paragraph.paragraphIndex, cursor, retryPage)
-                                remote != null -> repository.loadUnanchoredParagraphComments(checkNotNull(bundle), remote, cursor, retryPage)
-                                displayedTab == ChapterCommentTab.Book -> repository.loadBookReviews(checkNotNull(bundle), cursor, retryPage)
-                                else -> repository.loadChapterComments(checkNotNull(bundle), cursor, retryPage)
+                                bookFeed -> repository.loadBookReviews(checkNotNull(reviewBundle), position, retryPage, providerFilter)
+                                showParagraph && !chapterScope -> repository.loadParagraphComments(checkNotNull(bundle),
+                                    paragraph.paragraphIndex, position, retryPage, providerFilter,
+                                    quoteFilter = quoteFilter.takeIf { sentenceScope })
+                                remote != null -> repository.loadUnanchoredParagraphComments(checkNotNull(bundle), remote, position, retryPage)
+                                else -> repository.loadChapterComments(checkNotNull(bundle), position, retryPage, providerFilter)
                             }
                             when (next) {
-                                is SourceResult.Success -> page = next.data.copy(
-                                    items = (page?.items.orEmpty() + next.data.items).distinctBy { it.id },
-                                )
+                                is SourceResult.Success -> {
+                                    val items = (page?.items.orEmpty() + next.data.items).distinctBy { it.providerId to it.id }
+                                    page = next.data.copy(items = items)
+                                    if (aggregated && guestHighlight && showParagraph && !showGuest && !chapterScope &&
+                                        !sentenceScope && providerFilter == null && !next.data.hasMore &&
+                                        items.none { !it.isWeReadHighlight }) emptyRealComments = true
+                                    if (providerFilter == null) {
+                                        val counts = items.filterNot { it.isWeReadHighlight }.groupingBy { it.providerId }.eachCount()
+                                        allCounts = counts.mapValues { (id, count) ->
+                                            maxOf(count, next.data.providerCounts[id] ?: 0, allCounts[id] ?: 0)
+                                        }
+                                    }
+                                }
                                 is SourceResult.Error -> pageError = true
                             }
                             loadingPage = false
@@ -304,32 +476,111 @@ internal fun ReaderCommentsSheet(
                     }
                     val unfiltered = when {
                         staticHighlights -> emptyList()
-                        chapterSheet -> (unanchoredThoughts + page?.items.orEmpty()).distinctBy { it.id }
+                        chapterSheet || chapterScope -> (unanchoredThoughts.filter {
+                            providerFilter == null || it.providerId == providerFilter
+                        } + page?.items.orEmpty()).distinctBy { it.providerId to it.id }
                         else -> page?.items.orEmpty()
                     }
-                    val entries = if (quoteFilter == null) unfiltered else unfiltered.filter {
-                        quoteMatches(it.quoteText ?: it.content.takeIf { _ -> it.isWeReadHighlight }, quoteFilter)
+                    val paragraphComments = remember(unfiltered) { unfiltered.filterNot { it.isWeReadHighlight } }
+                    val scopes = remember(showParagraph, showGuest, paragraphComments, quoteFilter, summary, bundle) {
+                        if (!showParagraph || showGuest) emptyMap() else {
+                            val resolved = paragraph?.let { bundle?.paragraphs?.get(it.paragraphIndex) }
+                            val focusAnchor = resolved?.summaries?.firstOrNull { anchor ->
+                                quoteFilter != null && (anchor.anchorId == paragraph?.focusQuoteKey?.substringBeforeLast(':') ||
+                                    quoteMatches(anchor.quoteText, quoteFilter))
+                            }
+                            val chapterUid = summary?.remoteChapterId?.toIntOrNull() ?: focusAnchor?.chapterUid
+                                ?: WeReadCommentProvider.bookmarkChapterUid(focusAnchor?.anchorId)
+                                ?: resolved?.summaries.orEmpty().mapNotNull { it.chapterUid }.distinct().singleOrNull()
+                            val sentence = if (quoteFilter == null) emptyList() else paragraphComments.filter { item ->
+                                CommentMatcher.quoteScore(item.quoteText, quoteFilter, item.quoteRange, focusAnchor?.quoteRange,
+                                    sameChapter = chapterUid != null && chapterUid == item.chapterUid) >=
+                                    CommentMatcher.QUOTE_MATCH_THRESHOLD
+                            }
+                            val chapter = if (aggregated) paragraphComments else if (!isWeRead) emptyList()
+                            else summary?.quotedComments.orEmpty().asSequence()
+                                .filterNot { it.isWeReadHighlight }
+                                .filter { chapterUid == null || it.chapterUid == null || it.chapterUid == chapterUid }
+                                .sortedByDescending { it.likes }.take(20).toList()
+                            if (aggregated) buildMap {
+                                if (sentenceAvailable) put(CommentScope.Sentence, sentence)
+                                put(CommentScope.Paragraph, paragraphComments)
+                                put(CommentScope.Chapter, chapter)
+                            } else mapOf(CommentScope.Sentence to sentence, CommentScope.Paragraph to paragraphComments,
+                                CommentScope.Chapter to chapter).filterValues { it.isNotEmpty() }
+                        }
                     }
-                    val loginRow = if (paragraph != null && weReadLoggedIn == false && onLoginProvider != null)
-                        entries.indexOfFirst { it.isWeReadHighlight } else -1
+                    val activeScope = selectedScope?.takeIf { it in scopes } ?: when {
+                        sentenceScope -> CommentScope.Sentence
+                        aggregated && CommentScope.Paragraph in scopes -> CommentScope.Paragraph
+                        else -> scopes.keys.firstOrNull()
+                    }
+                    val loginFilter = if (guestHighlight && !showGuest && aggregated) "weread" else null
+                    val filterCounts = if (loginFilter == null) allCounts else allCounts + (loginFilter to highlightCount)
+                    val showFilter = aggregated && filterCounts.size >= 2
+                    val filterStatuses = if (bookFeed) page?.providerStatus.orEmpty() else statuses + page?.providerStatus.orEmpty()
+                    val onFilter: (String?) -> Unit = { id ->
+                        if (id != null && (id == loginFilter || filterStatuses[id] == ProviderStatus.LOGIN)) onLoginProvider?.invoke(id)
+                        else providerFilter = id
+                    }
+                    val entries = when {
+                        showGuest -> if (aggregated) paragraphComments else paragraphComments.take(5)
+                        showParagraph -> if (sentenceScope || chapterScope) paragraphComments else scopes[activeScope].orEmpty()
+                        else -> unfiltered
+                    }
                     LazyColumn(
-                        Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = DesignTokens.SpaceSm),
+                        Modifier.fillMaxWidth().testTag("comment-list"),
+                        state = listState, contentPadding = PaddingValues(bottom = 4.dp),
                     ) {
-                        if (paragraph != null) item("quote") {
+                        if (showParagraph) item("quote") {
                             Box(Modifier.animateContentSize(motionSpec.sheetSpring()).testTag(
                                 if (quoteFilter != null) "comment-quote-focus" else "comment-paragraph-focus",
                             )) {
-                                CommentQuoteCard(focus, underline = quoteFilter != null, clear = quoteFilter?.let {
+                                CommentQuoteCard(focus, underline = quoteFilter != null,
+                                    extraHighlights = highlightCount.takeIf { guestHighlight && !showGuest && aggregated } ?: 0,
+                                    clear = quoteFilter?.let {
                                     { quoteFilter = null }
-                                })
+                                }, locate = if (quoteFilter == null)
+                                    onLocate?.let { locate -> { locate(paragraph.paragraphIndex) } } else null)
                             }
+                        }
+                        if (showGuest) {
+                            item("weread-login") {
+                                WeReadLoginBar(stale, onLoginProvider?.let { login -> { login("weread") } },
+                                    alternate?.let { it.providerName to { selectProvider(it.providerId) } })
+                            }
+                            item("review-heading") {
+                                Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(tr("书评"), Modifier.weight(1f), style = style.labelLarge)
+                                    Row(Modifier.clip(CircleShape).clickable(role = Role.Button) {
+                                        selectedTab = ChapterCommentTab.Book
+                                        setDetent(true)
+                                    }, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(tr("全部书评"), style = style.labelMedium, color = colors.primary)
+                                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(15.dp), tint = colors.primary)
+                                    }
+                                }
+                            }
+                        }
+                        val showScopes = scopes.isNotEmpty() && (scopes.size > 1 || quoteFilter != null)
+                        if (showScopes || showFilter && !expanded) item("scopes") {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (showScopes) Box(Modifier.weight(1f)) {
+                                    CommentScopeChips(scopes, activeScope) { selectedScope = it }
+                                } else Spacer(Modifier.weight(1f))
+                                if (showFilter && !expanded) CommentProviderFilter(filterCounts, providerFilter,
+                                    filterStatuses, loginFilter, false, onFilter)
+                            }
+                        }
+                        if (showFilter && expanded) item("provider-filters") {
+                            CommentProviderFilter(filterCounts, providerFilter, filterStatuses, loginFilter, true, onFilter)
                         }
                         remote?.let { it.anchorText ?: it.quoteText ?: it.hotPreview }?.let { excerpt ->
                             item("remote-quote") { CommentQuote(excerpt) }
                         }
                         when {
-                            load.loading -> item("loading") { CommentLoading() }
+                            showGuest -> Unit
+                            load.loading -> item("loading") { CommentLoading(compact = showParagraph) }
                             binding?.disabled == true || binding == null && summary == null && bundle?.notice == null ->
                                 item("bind") { CommentStatus(Icons.Filled.Link, tr("绑定")) { onMatch(null) } }
                             (bundle?.sessionStale == true || bundle?.requiresLogin == true) && providerLogin != null ->
@@ -350,7 +601,9 @@ internal fun ReaderCommentsSheet(
                                 })
                             }
                         }
-                        if (chapterSheet) itemsIndexed(remoteTargets, key = { index, _ -> "remote-anchor:$index" }) { _, item ->
+                        if (chapterSheet || chapterScope) itemsIndexed(remoteTargets.filter {
+                            providerFilter == null || it.providerId == providerFilter
+                        }, key = { index, _ -> "remote-anchor:$index" }) { _, item ->
                             val excerpt = item.anchorText ?: item.quoteText ?: item.hotPreview ?: item.paragraphIndex?.let {
                                 tr("第 %d 段").format(it + 1)
                             }
@@ -362,40 +615,119 @@ internal fun ReaderCommentsSheet(
                                 Icon(Icons.Rounded.ChevronRight, null)
                             }
                         }
-                        itemsIndexed(entries, key = { _, entry -> "comment:${entry.id}" }) { index, entry ->
-                            val highlightInFocus = paragraph != null && weReadLoggedIn != true && entry.isWeReadHighlight &&
-                                quoteMatches(entry.quoteText ?: entry.content, focus.text) && focus.count > 0 &&
-                                focus.avatars.containsAll(entry.highlightAvatars.take(3))
+                        itemsIndexed(entries, key = { _, entry -> "comment:" + entry.providerId + ":" + entry.id }) { index, entry ->
                             Column(if (motion) Modifier.animateItem() else Modifier) {
                                 if (index > 0) HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant.copy(alpha = .45f))
-                                NovelCommentRow(entry, showHighlightQuote = paragraph == null,
-                                    showHighlightDetails = !highlightInFocus,
-                                    onLogin = onLoginProvider?.takeIf { index == loginRow }?.let { login ->
-                                        { login("weread") }
-                                    }) { cursor ->
-                                    repository.loadCommentReplies(checkNotNull(bundle), entry.id, cursor, entry.paragraphAnchorId)
+                                NovelCommentRow(entry, showHighlightQuote = !showParagraph, compact = showParagraph,
+                                    showProviderBadge = aggregated && providerFilter == null,
+                                    collapsedLines = if (showGuest) 4 else if (showParagraph) 6 else 5) { cursor ->
+                                    repository.loadCommentReplies(checkNotNull(if (bookView || showGuest) reviewBundle else bundle), entry, cursor)
                                 }
                             }
                         }
-                        if (loadingPage) item("page-loading") { CommentLoading() }
+                        if (loadingPage && (entries.isEmpty() || !showParagraph)) {
+                            item("page-loading") { CommentLoading(compact = showParagraph) }
+                        }
                         if (pageError) item("page-error") {
                             CommentStatus(Icons.Filled.CloudOff, "↻", onAction = { retryPage = true; request++ })
                         }
-                        if (!load.loading && binding?.disabled != true && (binding != null || summary != null) &&
+                        if (!showGuest && !load.loading && binding?.disabled != true && (binding != null || summary != null) &&
                             entries.isEmpty() && (!staticHighlights || gallery.isEmpty()) && !loadingPage && !pageError &&
                             bundle?.notice == null && bundle?.sessionStale != true && bundle?.requiresLogin != true &&
                             page?.hasMore != true && (!loadPage || page != null) &&
                             (!chapterSheet || remoteTargets.isEmpty())) {
-                            item("empty") { CommentStatus() }
+                            item("empty") { CommentStatus(label = if (showParagraph && isWeRead) tr("暂无想法") else null) }
+                        }
+                        if (showGuest && page != null && entries.isEmpty() && !loadingPage && !pageError) {
+                            item("empty-reviews") { CommentStatus(label = tr("暂无书评")) }
                         }
                         val nextCursor = page?.nextCursor
-                        if (page?.hasMore == true && nextCursor != null && !pageError) item("more") {
+                        if ((!showGuest || aggregated) && (activeScope != CommentScope.Chapter || aggregated) && page?.hasMore == true &&
+                            nextCursor != null && !pageError) item("more") {
                             WenkuTextButton(tr("更多"), { retryPage = false; cursor = nextCursor; request++ }, enabled = !loadingPage)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WeReadLoginBar(stale: Boolean, login: (() -> Unit)?, alternate: Pair<String, () -> Unit>?) {
+    Row(Modifier.fillMaxWidth().height(44.dp).testTag("login_wall"), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { login?.invoke() }, enabled = login != null,
+            modifier = Modifier.height(36.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(Icons.Filled.Lock, null, Modifier.size(14.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(tr(if (stale) "重新登录" else "登录查看想法"), style = MaterialTheme.typography.labelLarge)
+        }
+        alternate?.let { (name, switch) -> WenkuTextButton("${tr(name)} ›", switch, compact = true) }
+    }
+}
+
+private enum class CommentScope(val label: String) { Sentence("本句"), Paragraph("本段"), Chapter("本章") }
+
+@Composable
+private fun CommentScopeChips(
+    scopes: Map<CommentScope, List<NovelCommentItem>>, selectedScope: CommentScope?, onSelect: (CommentScope) -> Unit,
+) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((scope, items) in scopes) {
+                FilterChip(selected = scope == selectedScope, onClick = { onSelect(scope) },
+                    label = { Text("${tr(scope.label)} ${formatPillCount(items.size)}") })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentProviderFilter(
+    counts: Map<String, Int>, selected: String?, statuses: Map<String, ProviderStatus>,
+    guestLogin: String?, expanded: Boolean, onSelect: (String?) -> Unit,
+) {
+    val ids = listOf<String?>(null) + counts.keys.sortedWith(compareBy({ aggregationPriority(it) }, { it }))
+    var open by remember { mutableStateOf(false) }
+    val total = counts.filterKeys { it != guestLogin }.values.sum()
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
+        if (expanded) {
+            LazyRow(Modifier.fillMaxWidth().testTag("comment-provider-filters"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(ids, key = { it ?: "all" }) { id ->
+                    FilterChip(selected = id == selected, onClick = { onSelect(id) },
+                        modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
+                        label = { CommentFilterLabel(id, counts[id] ?: total, id == guestLogin && id != null ||
+                            id != null && statuses[id] == ProviderStatus.LOGIN) })
+                }
+            }
+        } else Box {
+            FilterChip(selected = selected != null, onClick = { open = true },
+                modifier = Modifier.testTag("comment-provider-dropdown"),
+                label = { CommentFilterLabel(selected, counts[selected] ?: total, false) },
+                trailingIcon = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(13.dp)) })
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                ids.forEach { id ->
+                    DropdownMenuItem(
+                        text = { CommentFilterLabel(id, counts[id] ?: total,
+                            id != null && (id == guestLogin || statuses[id] == ProviderStatus.LOGIN)) },
+                        modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
+                        onClick = { open = false; onSelect(id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentFilterLabel(id: String?, count: Int, login: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (id != null) CommentBrandDot(id)
+        Text(tr(id?.let { shortCommentProvider(it) } ?: "全部") + " " + formatPillCount(count), maxLines = 1)
+        if (login) Icon(Icons.Filled.Lock, tr("登录"), Modifier.size(11.dp))
     }
 }
 
@@ -451,12 +783,13 @@ private data class CommentTabCount(val tab: ChapterCommentTab, val label: String
 
 private fun commentTabCounts(
     summary: ChapterCommentSummary?, isComic: Boolean, unanchoredCount: Int, highlights: Int,
+    reviewAvailable: Boolean = false,
 ): List<CommentTabCount> = if (summary == null) emptyList() else listOf(
     CommentTabCount(ChapterCommentTab.Chapter, "章评",
         (summary.chapterCommentCount.toLong() + unanchoredCount).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()),
     CommentTabCount(ChapterCommentTab.Highlights, "划线", if (isComic) 0 else highlights),
     CommentTabCount(ChapterCommentTab.Book, if (isComic) "评论" else "书评", summary.bookReviewCount),
-).filter { !isComic || it.count > 0 }
+).filter { !isComic || it.count > 0 || it.tab == ChapterCommentTab.Book && reviewAvailable }
 
 private fun formatCommentCount(count: Int) = NumberFormat.getIntegerInstance().format(count)
 
@@ -493,11 +826,11 @@ private fun CommentProgress(tint: Color, motion: Boolean, modifier: Modifier) {
 @Composable
 private fun CommentRefreshButton(loading: Boolean, motion: Boolean, onClick: () -> Unit) {
     if (!loading) {
-        AppIconButton(Icons.Filled.Refresh, tr("刷新"), onClick, glyphSize = 19.dp)
+        AppIconButton(Icons.Filled.Refresh, tr("刷新"), onClick, modifier = Modifier.size(36.dp), glyphSize = 19.dp)
         return
     }
     val motionSpec = rememberCommentMotion()
-    AppIconButton(onClick, enabled = false) {
+    AppIconButton(onClick, modifier = Modifier.size(36.dp), enabled = false) {
         val rotation = if (motion) {
             val transition = rememberInfiniteTransition(label = "comment refresh")
             transition.animateFloat(0f, 360f, motionSpec.refresh(),
@@ -514,8 +847,9 @@ internal fun NovelCommentRow(
     item: NovelCommentItem,
     modifier: Modifier = Modifier,
     showHighlightQuote: Boolean = true,
-    showHighlightDetails: Boolean = true,
-    onLogin: (() -> Unit)? = null,
+    compact: Boolean = false,
+    collapsedLines: Int = 5,
+    showProviderBadge: Boolean = false,
     loadReplies: suspend (String?) -> SourceResult<NovelCommentReplyPage>,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -523,40 +857,12 @@ internal fun NovelCommentRow(
     val motionSpec = rememberCommentMotion()
     val motion = motionSpec.decorative
     if (item.isWeReadHighlight) {
-        if (!showHighlightQuote && !showHighlightDetails && onLogin == null) return
-        Column(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (showHighlightQuote) CommentQuote(item.quoteText ?: item.content, maxLines = Int.MAX_VALUE)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (showHighlightDetails) Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val avatars = item.highlightAvatars.take(3)
-                    if (avatars.isNotEmpty()) {
-                        Row(Modifier.testTag("comment-highlight-avatars"),
-                            horizontalArrangement = Arrangement.spacedBy((-5).dp)) {
-                            for (url in avatars) {
-                                AsyncImage(url, null, Modifier.size(22.dp).clip(CircleShape)
-                                    .background(colors.surfaceVariant).border(1.5.dp, colors.surface, CircleShape),
-                                    contentScale = ContentScale.Crop)
-                            }
-                        }
-                    }
-                    Text(formatPillCount(item.likes), style = style.labelSmall,
-                        color = colors.onSurfaceVariant)
-                }
-                if (onLogin != null) {
-                    val interaction = remember { MutableInteractionSource() }
-                    Row(
-                        Modifier.commentPressScale(motion, interaction).clip(CircleShape)
-                            .background(colors.tertiary.copy(alpha = .13f))
-                            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onLogin)
-                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(Icons.Filled.Lock, null, Modifier.size(14.dp))
-                        Text(tr("登录"), style = style.labelMedium, color = colors.onSurface)
-                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(14.dp), tint = colors.tertiary)
-                    }
-                }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CommentAvatarStack(item.highlightAvatars)
+                Icon(Icons.Filled.Edit, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                Text(formatPillCount(item.likes), style = style.labelSmall, color = colors.onSurfaceVariant)
             }
         }
         return
@@ -570,6 +876,7 @@ internal fun NovelCommentRow(
     var hasFetched by remember(item.id) { mutableStateOf(false) }
     var loading by remember(item.id) { mutableStateOf(false) }
     var error by remember(item.id) { mutableStateOf(false) }
+    var unavailable by remember(item.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val replies = (item.replies + remoteReplies).distinctBy { it.id }
     val replyCount = maxOf(item.replyCount, replies.size)
@@ -582,6 +889,7 @@ internal fun NovelCommentRow(
             try {
                 when (val result = loadReplies(cursor)) {
                     is SourceResult.Success -> {
+                        unavailable = result.data.status == ProviderStatus.UNAVAILABLE
                         remoteReplies = (remoteReplies + result.data.items).distinctBy { it.id }
                         cursor = result.data.nextCursor
                         hasFetched = true
@@ -594,12 +902,20 @@ internal fun NovelCommentRow(
         }
     }
     val resize = Modifier.animateContentSize(motionSpec.sheetSpring())
-    Column(modifier.fillMaxWidth().then(resize).padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth().then(resize).padding(vertical = if (compact) 3.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
-            CommentAvatar(name, item.avatarUrl)
+            CommentAvatar(name, item.avatarUrl, if (compact) 28.dp else 32.dp)
             Column(Modifier.weight(1f)) {
-                Text(name, style = style.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(name, Modifier.weight(1f, fill = false), style = style.titleSmall, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    if (showProviderBadge) Row(Modifier.testTag("comment-source-badge-" + item.providerId),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        CommentBrandDot(item.providerId)
+                        Text(tr(shortCommentProvider(item.providerId)), fontSize = 10.sp, color = colors.onSurfaceVariant)
+                    }
+                }
                 item.createdAtText?.let { Text(it, style = style.labelSmall, color = colors.onSurfaceVariant) }
             }
             if (item.isHot) CommentPill(tr("热"), colors.tertiary)
@@ -615,7 +931,7 @@ internal fun NovelCommentRow(
                 modifier = Modifier.fillMaxWidth().clip(PaperCrystal.Micro).background(colors.surfaceContainerLow)
                     .commentSpine(1.dp, colors.outlineVariant).padding(horizontal = 10.dp, vertical = 6.dp))
         }
-        Text(item.content, style = style.bodyMedium, maxLines = if (reviewExpanded) Int.MAX_VALUE else 5,
+        Text(item.content, style = style.bodyMedium, maxLines = if (reviewExpanded) Int.MAX_VALUE else collapsedLines,
             overflow = TextOverflow.Ellipsis, onTextLayout = { if (!reviewExpanded) overflows = it.hasVisualOverflow })
         if (overflows || reviewExpanded) {
             val interaction = remember { MutableInteractionSource() }
@@ -667,6 +983,7 @@ internal fun NovelCommentRow(
                             color = colors.onSurfaceVariant)
                     }
                 }
+                if (unavailable) Text(tr("不可用"), style = style.labelSmall, color = colors.onSurfaceVariant)
                 if (loading) CommentProgress(colors.primary, motion, Modifier.size(16.dp))
                 if (error) {
                     CommentStatus(Icons.Filled.CloudOff, "↻", onAction = ::fetchReplies)
@@ -679,11 +996,11 @@ internal fun NovelCommentRow(
 }
 
 @Composable
-private fun CommentAvatar(name: String, avatarUrl: String?) {
+private fun CommentAvatar(name: String, avatarUrl: String?, size: Dp) {
     val colors = MaterialTheme.colorScheme
     val tints = listOf(colors.primary, colors.secondary, colors.tertiary)
     val tint = tints[(name.hashCode() and Int.MAX_VALUE) % tints.size]
-    Box(Modifier.size(32.dp).clip(CircleShape).background(Brush.linearGradient(listOf(
+    Box(Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(
         lerp(colors.surface, tint, .34f), lerp(colors.surface, tint, .15f),
     ))), contentAlignment = Alignment.Center) {
         Text(name.take(Character.charCount(name.codePointAt(0))), style = MaterialTheme.typography.labelLarge,
@@ -730,7 +1047,9 @@ internal fun CommentPill(label: String, tint: Color = MaterialTheme.colorScheme.
 
 @Composable
 private fun CommentSourcePill(providerId: String, provider: String, expanded: Boolean, circuitOpen: Boolean,
-    motion: Boolean, onClick: () -> Unit) {
+    motion: Boolean, providerIds: List<String> = emptyList(), statuses: Map<String, ProviderStatus> = emptyMap(),
+    onClick: () -> Unit,
+) {
     val tint = MaterialTheme.colorScheme.primary.copy(alpha = if (circuitOpen) .60f else 1f)
     val interaction = remember { MutableInteractionSource() }
     val angle by animateFloatAsState(if (expanded) 180f else 0f,
@@ -742,9 +1061,16 @@ private fun CommentSourcePill(providerId: String, provider: String, expanded: Bo
             .heightIn(min = 32.dp).padding(start = 10.dp, end = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        CommentBrandDot(providerId)
-        if (circuitOpen) Box(Modifier.size(6.dp).background(Color(0xFFC88932), CircleShape))
-        Text(tr(provider), Modifier.weight(1f, fill = false), color = tint, style = MaterialTheme.typography.labelMedium,
+        if (providerIds.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy((-2).dp)) {
+                providerIds.take(3).forEach { id -> CommentBrandDot(id, statuses[id], motion) }
+            }
+            if (providerIds.size > 3) Text("+" + (providerIds.size - 3), style = MaterialTheme.typography.labelSmall)
+        } else {
+            CommentBrandDot(providerId, statuses[providerId], motion)
+            if (circuitOpen) Box(Modifier.size(6.dp).background(Color(0xFFC88932), CircleShape))
+        }
+        Text(tr(if (providerIds.isEmpty()) provider else "聚合"), Modifier.weight(1f, fill = false), color = tint, style = MaterialTheme.typography.labelMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Icon(Icons.Rounded.ExpandMore, null, tint = tint,
             modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = angle })
@@ -753,7 +1079,7 @@ private fun CommentSourcePill(providerId: String, provider: String, expanded: Bo
 
 
 @Composable
-internal fun CommentLoading() {
+internal fun CommentLoading(compact: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val motion = rememberCommentMotion()
     val sweep = if (motion.decorative) {
@@ -771,8 +1097,8 @@ internal fun CommentLoading() {
         }
     }
     Column(Modifier.fillMaxWidth().semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }) {
-        repeat(3) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 14.dp),
+        repeat(if (compact) 1 else 3) {
+            Column(Modifier.fillMaxWidth().padding(vertical = if (compact) 4.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -789,13 +1115,15 @@ internal fun CommentLoading() {
 @Composable
 internal fun CommentStatus(
     icon: ImageVector = Icons.Rounded.ChatBubbleOutline, action: String? = null,
-    brand: Pair<String, String>? = null, onAction: () -> Unit = {},
+    brand: Pair<String, String>? = null, label: String? = null, onAction: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         brand?.let { (id, name) -> CommentBrandBadge(id, name) }
         Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         if (action != null) WenkuTextButton(action, onAction, compact = true)
+        if (label != null) Text(label, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -833,11 +1161,11 @@ internal fun ChapterCommentFooter(
 private data class GalleryQuote(
     val text: String, val count: Int, val avatars: List<String>, val paragraph: Int?,
     val heat: CommentHeat = CommentHeat.HOT,
+    val pillKind: PillKind = PillKind.HIGHLIGHT,
 )
 
 private fun quoteMatches(candidate: String?, selected: String?): Boolean =
-    !candidate.isNullOrBlank() && !selected.isNullOrBlank() &&
-        CommentMatcher.normalizeAnchorText(candidate) == CommentMatcher.normalizeAnchorText(selected)
+    CommentMatcher.quoteScore(candidate, selected) >= CommentMatcher.QUOTE_MATCH_THRESHOLD
 
 private fun commentGallery(bundle: com.example.comments.ChapterCommentUiBundle?): List<GalleryQuote> {
     val byQuote = linkedMapOf<String, GalleryQuote>()
@@ -861,7 +1189,7 @@ private fun commentGallery(bundle: com.example.comments.ChapterCommentUiBundle?)
 private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) {
     val current by rememberUpdatedState(onDetent)
     val threshold = with(LocalDensity.current) { 18.dp.toPx() }
-    Box(Modifier.fillMaxWidth().height(28.dp)
+    Box(Modifier.fillMaxWidth().height(20.dp).testTag("comment-detent")
         .clickable(role = Role.Button, onClickLabel = tr(if (expanded) "收起" else "展开")) { current(!expanded) }
         .pointerInput(threshold) {
             var total = 0f
@@ -879,6 +1207,7 @@ private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) 
 @Composable
 private fun CommentQuoteCard(
     quote: GalleryQuote, underline: Boolean = true, clear: (() -> Unit)? = null, locate: (() -> Unit)? = null,
+    extraHighlights: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     val paper = colors.surfaceContainerLow
@@ -891,23 +1220,51 @@ private fun CommentQuoteCard(
                 spans = listOf(span), kind = AnchorKind.QUOTE)), mapOf(0 to 0), 0,
             showPills = false, showHeatRail = false, paragraphText = mapOf(0 to text))
     }
-    var layout by remember(text) { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    Column(Modifier.fillMaxWidth().background(paper, PaperCrystal.Inset).padding(12.dp)) {
-        Text(text, style = TextStyle(fontFamily = AppFonts.Serif, fontSize = 17.sp, lineHeight = 28.sp),
-            modifier = Modifier.fillMaxWidth().commentDecor(layout, decor.takeIf { underline }, ink,
-                textLeft = 0f, animateReveal = false), onTextLayout = { layout = it })
-        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var quoteExpanded by rememberSaveable(text) { mutableStateOf(false) }
+    var overflows by remember(text) { mutableStateOf(false) }
+    val toggle = overflows || quoteExpanded
+    val toggleLabel = tr(if (quoteExpanded) "收起" else "展开")
+    val textStyle = TextStyle(fontFamily = AppFonts.Serif, fontSize = 14.sp, lineHeight = 22.sp,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both))
+    Column(Modifier.fillMaxWidth().clip(PaperCrystal.Inset).background(paper)
+        .then(if (toggle) Modifier.clickable(role = Role.Button, onClickLabel = toggleLabel) {
+            quoteExpanded = !quoteExpanded
+        } else Modifier)
+        .commentSpine(3.dp, ink.underline).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(text, style = textStyle, maxLines = if (quoteExpanded) 12 else 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().testTag("comment-quote-text")
+                .commentDecor(layout, decor.takeIf { underline }, ink, textLeft = 0f, animateReveal = false),
+            onTextLayout = {
+                layout = it
+                if (!quoteExpanded) overflows = it.hasVisualOverflow
+            })
+        Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             CommentAvatarStack(quote.avatars)
             if (quote.count > 0) {
-                Icon(Icons.Filled.Edit, null, Modifier.size(13.dp), tint = ink.pillText)
+                val glyph = if (quote.pillKind == PillKind.HIGHLIGHT) Icons.Filled.Edit else Icons.Rounded.ChatBubbleOutline
+                Icon(glyph, tr(if (quote.pillKind == PillKind.HIGHLIGHT) "划线" else "评论"),
+                    Modifier.size(13.dp), tint = ink.pillText)
                 Text(formatPillCount(quote.count), style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"),
                     color = ink.pillText)
             }
+            if (extraHighlights > 0) {
+                Icon(Icons.Filled.Edit, tr("划线"), Modifier.size(13.dp), tint = ink.pillText)
+                Text(formatPillCount(extraHighlights), style = MaterialTheme.typography.labelSmall, color = ink.pillText)
+            }
             Spacer(Modifier.weight(1f))
-            if (locate != null) AppIconButton(Icons.Filled.MyLocation, tr("定位"), locate, glyphSize = 17.dp)
+            if (toggle) {
+                Text(toggleLabel, style = MaterialTheme.typography.labelSmall, color = ink.pillText,
+                    modifier = Modifier.testTag("comment-quote-toggle"))
+                Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp)
+                    .graphicsLayer { rotationZ = if (quoteExpanded) 180f else 0f }, tint = ink.pillText)
+            }
+            if (locate != null) AppIconButton(Icons.Filled.MyLocation, tr("定位"), locate,
+                modifier = Modifier.size(28.dp), glyphSize = 16.dp)
             if (clear != null) AppIconButton(Icons.Filled.Close, tr("清除划线筛选"), clear,
-                modifier = Modifier.size(36.dp).background(ink.wash, CircleShape), glyphSize = 16.dp)
+                modifier = Modifier.size(28.dp), glyphSize = 16.dp)
         }
     }
 }
@@ -918,13 +1275,9 @@ private fun CommentAvatarStack(avatars: List<String>) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.testTag("comment-highlight-avatars"), horizontalArrangement = Arrangement.spacedBy((-6).dp),
         verticalAlignment = Alignment.CenterVertically) {
-        for (url in avatars.take(5)) {
-            AsyncImage(url, null, Modifier.size(20.dp).clip(CircleShape)
+        for (url in avatars.distinct().take(3)) {
+            AsyncImage(url, null, Modifier.size(18.dp).clip(CircleShape)
                 .background(colors.surfaceVariant).border(1.dp, colors.surface, CircleShape), contentScale = ContentScale.Crop)
-        }
-        if (avatars.size > 5) {
-            Text("+${avatars.size - 5}", Modifier.background(colors.surfaceVariant, CircleShape)
-                .padding(horizontal = 5.dp, vertical = 2.dp), style = TextStyle(fontSize = 10.sp, fontFeatureSettings = "tnum"))
         }
     }
 }

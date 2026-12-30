@@ -9,6 +9,18 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +30,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import com.example.comments.ChapterCommentSummary
 import com.example.comments.ChapterCommentUiBundle
+import com.example.comments.CommentBindingSet
 import com.example.comments.CommentBindingStore
 import com.example.comments.CommentCacheStore
 import com.example.comments.CommentRemoteBook
@@ -127,6 +140,54 @@ class CommentSourceMatchSheetTest {
         assertEquals(emptyList<String>(), first.queries.toList())
         assertEquals(listOf(book.title), second.queries.toList())
         compose.onNodeWithText("微信读书 · 烽火戏诸侯").assertExists()
+    }
+
+    @Test fun aggregateMatchingAddsDisablesOffsetsAndExcludesASibling() {
+        val bindings = CommentBindingStore(directory.root.resolve("aggregate-bindings"))
+        val first = SearchProvider("qidian", "起点")
+        val second = SearchProvider("jjwxc", "晋江文学城")
+        val repository = NovelCommentRepository(bindings, CommentCacheStore(directory.root.resolve("aggregate-cache")),
+            listOf(first, second), aggregateEnabled = { true })
+        val book = ReaderCommentBook("local", "剑来", "烽火戏诸侯", null, null)
+        val primary = CommentSourceBinding("local", "qidian", "起点", "123", "起点版", manual = true)
+        val set = CommentBindingSet(localBookKey = "local", activeProviderId = "qidian", sources = listOf(primary))
+        runBlocking { bindings.saveSet(set) }
+        val load = ReaderCommentLoad(false).apply {
+            comments = ReaderChapterComments(chapterCommentParagraphs("第一段"),
+                ChapterCommentUiBundle(binding = primary, bindingSet = set))
+        }
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuDecorativeMotion provides false) {
+                    CommentSourceMatchSheet(repository, book, load, onChanged = {}, onClose = {}, initialProviderId = second.id)
+                }
+            }
+        }
+        val title = second.resultTitle(book.title)
+        waitForResult(title)
+        compose.onNodeWithText(title).performClick()
+        fun stored() = runBlocking { bindings.getSet("local") }
+        compose.waitUntil(5_000) { stored()?.sources?.size == 2 }
+        val list = compose.onNodeWithTag("comment-match-list")
+        list.performScrollToNode(hasTestTag("comment-bound-jjwxc"))
+        compose.onNodeWithContentDescription("晋江").assertIsOn().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasContentDescription("晋江") and
+                SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("晋江").assertIsOff()
+        assertEquals(true, stored()?.sources?.last()?.disabled)
+        val offset = hasText("+1") and hasAnyAncestor(hasTestTag("comment-bound-qidian"))
+        list.performScrollToNode(offset)
+        compose.onNode(offset).performClick()
+        compose.waitUntil(5_000) { stored()?.sources?.first()?.chapterOffset == 1 }
+        list.performScrollToNode(hasTestTag("comment-bound-jjwxc"))
+        compose.onNodeWithTag("comment-bound-jjwxc").performTouchInput { longClick() }
+        list.performScrollToNode(hasText("移除"))
+        compose.onNodeWithText("移除").performClick()
+        compose.waitUntil(5_000) { stored()?.excludedProviderIds == setOf("jjwxc") }
+        assertEquals("qidian", stored()?.sources?.single()?.providerId)
     }
 
     private fun waitForResult(title: String) {

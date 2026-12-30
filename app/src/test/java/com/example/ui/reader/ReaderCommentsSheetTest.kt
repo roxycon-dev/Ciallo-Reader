@@ -1,6 +1,10 @@
 package com.example.ui.reader
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -9,7 +13,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -18,6 +25,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import com.example.comments.*
@@ -29,6 +38,7 @@ import com.example.ui.wenku.LocalWenkuDecorativeMotion
 import com.example.ui.wenku.LocalWenkuReduceMotion
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -106,42 +116,123 @@ class ReaderCommentsSheetTest {
         compose.onNodeWithText("搜索匹配").assertIsDisplayed()
     }
 
-    @Test fun guestQuoteFocusShowsOneHighlightWithItsCountAndOffersWeReadLogin() {
-        val quote = "深夜下起了雨"
-        val highlight = NovelCommentItem("mark", "", content = quote, quoteText = quote,
-            likes = 68882, isHot = true, providerId = "weread", highlightAvatars = listOf(
-                "android.resource://android/drawable/ic_menu_gallery",
-                "android.resource://android/drawable/ic_menu_camera",
-                "android.resource://android/drawable/ic_menu_myplaces",
-            ))
-        val summary = ChapterCommentSummary("weread", "微信读书", "book", "12",
-            paragraphSummaries = listOf(ParagraphCommentSummary(null, quote, 68882, "mark")),
-            highlights = listOf(highlight))
-        val anchors = CommentMatcher.anchorParagraphs(listOf(quote), summary, false)
-        val binding = CommentSourceBinding("local", "weread", "微信读书", "book", "测试书")
-        val load = ReaderCommentLoad(false).apply {
-            comments = ReaderChapterComments(chapterCommentParagraphs(quote), ChapterCommentUiBundle(summary, anchors, binding))
-        }
-        val repository = NovelCommentRepository(CommentBindingStore(directory.root.resolve("bindings.json")),
-            CommentCacheStore(directory.root.resolve("cache.json")), emptyList())
-        val book = ReaderCommentBook("local", "测试书", "", null, null)
-        var loginProvider: String? = null
-        compose.setContent {
-            MyApplicationTheme {
-                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
-                    ReaderCommentsSheet(repository, book, CommentSheetTarget.Paragraph(0, quote, focusQuoteText = quote), load,
-                        {}, {}, {}, {}, onLoginProvider = { loginProvider = it })
-                }
-            }
-        }
-        waitForResult("登录")
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h640dp-160dpi")
+    fun fortyFivePercentPeekShowsLoginAndRealReviewBelowALongQuote() {
+        val quote = (1..8).joinToString("\n") { "窗边亮起了一盏灯 $it" }
+        val login = CopyOnWriteArrayList<String>()
+        val provider = WeReadSheetProvider()
+        showParagraph(provider, quote, focusQuote = quote, login = { login += it })
+        waitForResult("登录查看想法")
+        waitForResult("公开书评正文")
         compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
+        assertEquals(3, quoteLayout().lineCount)
+        compose.onNodeWithTag("comment-quote-toggle", useUnmergedTree = true).assertIsDisplayed()
         compose.onAllNodesWithText(quote).assertCountEquals(1)
         compose.onAllNodesWithTag("comment-highlight-avatars", useUnmergedTree = true).assertCountEquals(1)
-        compose.onAllNodesWithText("6w+").assertCountEquals(1)
         compose.onNodeWithText("6w+").assertIsDisplayed()
-        compose.onNodeWithText("登录").performClick()
-        assertEquals("weread", loginProvider)
+        compose.onNodeWithText("书评").assertIsDisplayed()
+        compose.onNodeWithText("登录查看想法").performClick()
+        assertEquals(listOf("weread"), login.toList())
+        compose.onNodeWithText("全部书评").performClick()
+        waitForResult("公开书评正文")
+        compose.onNodeWithTag("comment-quote-focus").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
+    }
+
+    @Test fun longQuoteClampsToThreeLinesAndTogglesAtMostTwelve() {
+        val quote = (1..14).joinToString("\n") { "雨夜第 $it 行。" }
+        showParagraph(WeReadSheetProvider(), quote, focusQuote = quote)
+        assertEquals(3, quoteLayout().lineCount)
+        assertTrue(quoteLayout().hasVisualOverflow)
+        compose.onNode(hasText("展开") and hasClickAction()).performClick()
+        assertEquals(12, quoteLayout().lineCount)
+        compose.onNode(hasText("收起") and hasClickAction()).performClick()
+        assertEquals(3, quoteLayout().lineCount)
+    }
+
+    @Test fun shortQuoteDoesNotHaveAnExpandToggle() {
+        val quote = "晚安。"
+        showParagraph(WeReadSheetProvider(), quote)
+        assertEquals(1, quoteLayout().lineCount)
+        compose.onNodeWithTag("comment-quote-toggle", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("comment-quote-text", useUnmergedTree = true).assertHasNoClickAction()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h640dp-160dpi")
+    fun loggedInPeekShowsTheFirstThoughtAndThreeScopesThenFallsBackToParagraph() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true }
+        val quote = provider.sentence + "。" + provider.otherSentence
+        showParagraph(provider, quote, focusQuote = provider.sentence)
+        waitForResult("本句想法")
+        compose.onNodeWithText("本句 1").assertIsSelected()
+        compose.onNodeWithText("本段 2").assertIsDisplayed()
+        compose.onNodeWithText("本章 3").assertIsDisplayed()
+        compose.onNodeWithText("本句想法").assertIsDisplayed()
+        compose.onNodeWithText("本章 3").performClick().assertIsSelected()
+        waitForResult("全章想法")
+        compose.onNodeWithContentDescription("清除划线筛选").performClick()
+        compose.onNodeWithText("本句 1").assertDoesNotExist()
+        compose.onNodeWithText("本段 2").assertIsSelected()
+        waitForResult("本句想法")
+    }
+
+    @Test fun emptySentenceScopeSelectsTheParagraphThenTheChapter() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true }
+        val paragraph = provider.otherSentence
+        showParagraph(provider, paragraph, focusQuote = "原句还有没有评论")
+        waitForResult("别句想法")
+        compose.onNodeWithText("本句 1").assertDoesNotExist()
+        compose.onNodeWithText("本段 1").assertIsSelected()
+        compose.onNodeWithText("本章 3").performClick().assertIsSelected()
+        waitForResult("全章想法")
+    }
+
+    @Test fun chapterScopeIsSelectedWhenTheParagraphHasNoThoughts() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true }
+        showParagraph(provider, "山峰正在积雪覆盖", focusQuote = "山峰正在积雪覆盖")
+        waitForResult("全章想法")
+        compose.onNodeWithText("本章 3").assertIsSelected()
+        compose.onNodeWithText("本段 1").assertDoesNotExist()
+    }
+
+    @Test fun noThoughtsShowsTheEmptyLabelAndKeepsTheHighlightCount() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true; hasThoughts = false }
+        showParagraph(provider, provider.sentence)
+        waitForResult("暂无想法")
+        compose.onNodeWithContentDescription("划线").assertIsDisplayed()
+        compose.onNodeWithText("6w+").assertIsDisplayed()
+        compose.onNodeWithText("书评").assertDoesNotExist()
+    }
+
+    @Test fun expiredWeReadShowsReloginAndPublicReviews() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true; expired = true }
+        val logins = CopyOnWriteArrayList<String>()
+        showParagraph(provider, provider.sentence, login = { logins += it })
+        waitForResult("重新登录")
+        waitForResult("公开书评正文")
+        compose.onNodeWithText("登录查看想法").assertDoesNotExist()
+        compose.onNodeWithText("重新登录").performClick()
+        assertEquals(listOf("weread"), logins.toList())
+    }
+
+    @Test fun loginRevisionReloadsTheSameOpenSheetWithThoughts() {
+        val provider = WeReadSheetProvider()
+        val secrets = sheetSecrets()
+        val repo = showParagraph(provider, provider.sentence, focusQuote = provider.sentence, secrets = secrets)
+        waitForResult("公开书评正文")
+        provider.loggedIn = true
+        runBlocking {
+            secrets.saveCookies("weread", "wr_vid=7; wr_skey=session")
+            repo.invalidateProviderCache("weread")
+        }
+        waitForResult("本句想法")
+        compose.onNodeWithTag("comment-quote-focus").assertIsDisplayed()
+        compose.onNodeWithText("本句 1").assertIsSelected()
+        compose.onNodeWithText("公开书评正文").assertDoesNotExist()
+        compose.onNodeWithText("登录查看想法").assertDoesNotExist()
     }
 
     @Test fun comicSheetUsesCompactTabsAndOffersOnlyComicProvidersForQuickSwitch() {
@@ -340,6 +431,253 @@ class ReaderCommentsSheetTest {
         compose.waitUntil(5_000) { manual.isNotEmpty() }
         assertEquals(listOf(unmatched.id), manual.toList())
         assertEquals(second.id, runBlocking { bindings.get(book.localBookKey) }?.providerId)
+    }
+
+    @Test fun aggregateHeaderAndDetentsShowFiltersAndFilterHidesSourceBadges() {
+        val fixture = aggregateSheet(listOf("qidian", "zongheng"))
+        waitForResult("qidian 评论 0")
+        compose.onNodeWithText("聚合").assertIsDisplayed()
+        compose.onAllNodesWithTag("comment-dot-qidian", useUnmergedTree = true).fetchSemanticsNodes().let {
+            assertTrue(it.isNotEmpty())
+        }
+        compose.onNodeWithTag("comment-provider-dropdown").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("comment-filter-zongheng").assertIsDisplayed()
+        compose.onNodeWithTag("comment-filter-all").performClick()
+        compose.onNodeWithTag("comment-detent").performClick()
+        compose.onNodeWithTag("comment-provider-filters").assertIsDisplayed()
+        compose.onAllNodesWithTag("comment-source-badge-qidian", useUnmergedTree = true).fetchSemanticsNodes().let {
+            assertTrue(it.isNotEmpty())
+        }
+        compose.onNodeWithTag("comment-filter-zongheng").performClick()
+        waitForResult("zongheng 评论 0")
+        compose.onNodeWithTag("comment-source-badge-zongheng", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("聚合").performClick()
+        compose.onNode(hasText("起点") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) { runBlocking { fixture.repository.getBindingSet("book")?.mode } == CommentBindingMode.SINGLE }
+        waitForResult("起点")
+        compose.onNodeWithTag("comment-provider-filters").assertDoesNotExist()
+        compose.onNodeWithTag("comment-source-badge-qidian", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun aggregateGuestSeesRealParagraphCommentsAndWeReadLoginChip() {
+        val logins = CopyOnWriteArrayList<String>()
+        aggregateSheet(listOf("qidian", "weread"), focusQuote = true, login = { logins += it })
+        waitForResult("qidian 评论 0")
+        compose.onNodeWithTag("login_wall").assertDoesNotExist()
+        compose.onNodeWithText("8k+").assertIsDisplayed()
+        compose.onAllNodesWithText("8k+").assertCountEquals(1)
+        compose.onNodeWithTag("comment-provider-dropdown").performClick()
+        compose.onNode(hasContentDescription("登录") and hasAnyAncestor(hasTestTag("comment-filter-weread")),
+            useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("comment-filter-weread").performClick()
+        assertEquals(listOf("weread"), logins.toList())
+    }
+
+    @Test fun aggregateGuestWithOnlyHighlightsCanFilterPublicWeReadReviewsWithoutLogin() {
+        val logins = CopyOnWriteArrayList<String>()
+        aggregateSheet(listOf("weread", "douban"), login = { logins += it })
+        waitForResult("登录查看想法")
+        assertEquals(3, quoteLayout().lineCount)
+        compose.onNodeWithTag("login_wall").assertIsDisplayed()
+        compose.onNodeWithTag("comment-detent").performClick()
+        waitForResult("weread 书评")
+        waitForResult("douban 书评")
+        compose.onNodeWithText("书评").assertIsDisplayed()
+        compose.onNodeWithTag("comment-source-badge-weread", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("comment-source-badge-douban", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("微读 5k+").assertIsDisplayed()
+        compose.onNode(hasContentDescription("登录") and hasAnyAncestor(hasTestTag("comment-filter-weread")),
+            useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("comment-filter-weread").performClick().assertIsSelected()
+        waitForResult("weread 书评")
+        compose.onNodeWithText("douban 书评").assertDoesNotExist()
+        assertTrue(logins.isEmpty())
+    }
+
+    @Test fun sourceDrawerLeavesSixDpBetweenWrappedRows() {
+        val ids = listOf("qidian", "zongheng", "jjwxc", "ihuaben", "17k", "wenku8", "weread", "douban")
+        aggregateSheet(ids)
+        compose.onNodeWithText("聚合").performClick()
+
+        val rows = ids.map { id ->
+            compose.onNode(hasText(shortCommentProvider(id)) and hasClickAction()).getUnclippedBoundsInRoot()
+        }.groupBy { it.top }.toSortedMap().values.toList()
+        assertTrue(rows.size >= 2)
+        for ((upper, lower) in rows.zipWithNext()) {
+            val gap = lower.minOf { it.top } - upper.maxOf { it.bottom }
+            assertEquals(6f, gap.value, 0.1f)
+        }
+    }
+
+    @Test fun lateProviderKeepsExpandedQuoteAndVisibleCommentStable() {
+        val fixture = aggregateSheet(listOf("qidian", "zongheng"), initial = listOf("qidian"), count = 15)
+        waitForResult("qidian 评论 0")
+        compose.onNodeWithTag("comment-detent").performClick()
+        compose.onNode(hasText("展开") and hasClickAction()).performClick()
+        val lines = quoteLayout().lineCount
+        assertTrue(lines > 3)
+        val list = compose.onNodeWithTag("comment-list")
+        list.performScrollToNode(hasText("qidian 评论 11"))
+        val top = compose.onNodeWithText("qidian 评论 11").getUnclippedBoundsInRoot().top
+        compose.runOnIdle { fixture.update(listOf("qidian", "zongheng")) }
+        compose.waitForIdle()
+        assertEquals(top.value, compose.onNodeWithText("qidian 评论 11").getUnclippedBoundsInRoot().top.value, 2f)
+        list.performScrollToIndex(0)
+        assertEquals(lines, quoteLayout().lineCount)
+        compose.onNodeWithTag("comment-provider-filters").assertIsDisplayed()
+    }
+
+    private data class AggregateSheetFixture(
+        val repository: NovelCommentRepository, val update: (List<String>) -> Unit,
+    )
+
+    private fun aggregateSheet(
+        ids: List<String>, initial: List<String> = ids, count: Int = 1, focusQuote: Boolean = false,
+        login: (String) -> Unit = {},
+    ): AggregateSheetFixture {
+        val excerpt = (1..8).joinToString("\n") { "窗边亮起了一盏灯 " + it }
+        val sources = ids.map { testBinding(it).copy(providerName = shortCommentProvider(it)) }
+        var set = CommentBindingSet(localBookKey = "book", sources = sources, activeProviderId = ids.first(), discoveredAt = 1)
+        val repository = NovelCommentRepository(CommentBindingStore(directory.root.resolve("aggregate-bindings")),
+            CommentCacheStore(directory.root.resolve("aggregate-cache")),
+            ids.map { provider -> object : NovelCommentProvider {
+                override val id = provider
+                override val name = shortCommentProvider(provider)
+                override val supportsAutoMatch = true
+                override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+                override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<CommentRemoteChapter>())
+                override suspend fun getParagraphComments(bookId: String, chapterId: String, paragraphIndex: Int,
+                    anchorId: String?, cursor: String?) = SourceResult.Success(NovelCommentPage(List(count) { index ->
+                    NovelCommentItem(index.toString(), "读者", content = id + " 评论 " + index, providerId = id,
+                        likes = count - index)
+                }))
+                override suspend fun getBookReviews(bookId: String, cursor: String?) = SourceResult.Success(
+                    NovelCommentPage(listOf(NovelCommentItem("review", "读者", content = id + " 书评", providerId = id)),
+                        totalCount = if (id == "weread") 5_000 else 1))
+            } }, aggregateEnabled = { true })
+        val book = ReaderCommentBook("book", "测试书", "作者", null, null)
+        val index = chapterCommentParagraphs(excerpt.replace("\n", " "))
+        val load = ReaderCommentLoad(false)
+        val update: (List<String>) -> Unit = { active ->
+            val partials = active.filterNot { it == "douban" }.associateWith { id ->
+                val pill = if (id == "weread") PillKind.HIGHLIGHT else PillKind.COMMENT
+                val entries = listOf(ParagraphCommentSummary(0, excerpt, if (id == "weread") 8000 else count,
+                    anchorId = "1", pillKind = pill))
+                val summary = ChapterCommentSummary(id, shortCommentProvider(id), id + "-book", id + "-chapter",
+                    chapterCommentCount = if (id == "weread") 0 else count, paragraphSummaries = entries)
+                ChapterCommentUiBundle(summary, CommentMatcher.anchorParagraphs(index.paragraphs, summary, false))
+            }
+            val statuses = ids.associateWith { id ->
+                when {
+                    id == "weread" -> ProviderStatus.LOGIN
+                    id !in active -> ProviderStatus.LOADING
+                    else -> ProviderStatus.OK
+                }
+            }
+            load.comments = ReaderChapterComments(index, CommentAggregator.merge(partials, statuses, set, active.size))
+        }
+        update(initial)
+        val target = CommentSheetTarget.Paragraph(0, excerpt, focusQuoteText = excerpt.takeIf { focusQuote })
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    val scope = rememberCoroutineScope()
+                    ReaderCommentsSheet(repository, book, target, load, {}, onBindingChanged = {
+                        scope.launch {
+                            set = repository.getBindingSet("book") ?: set
+                            update(set.effective(true).map { it.providerId })
+                        }
+                    }, onMatch = {}, onClose = {}, onLoginProvider = login)
+                }
+            }
+        }
+        return AggregateSheetFixture(repository, update)
+    }
+
+    private fun quoteLayout(): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("comment-quote-text", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    private fun sheetSecrets(): CommentSecretStore {
+        val credentials = java.util.concurrent.ConcurrentHashMap<String, String>()
+        return CommentSecretStore(credentials::get, { key, value -> credentials[key] = value }, { credentials.remove(it) })
+    }
+
+    private fun showParagraph(
+        provider: WeReadSheetProvider,
+        excerpt: String,
+        focusQuote: String? = null,
+        secrets: CommentSecretStore = sheetSecrets(),
+        login: (String) -> Unit = {},
+    ): NovelCommentRepository {
+        val book = ReaderCommentBook("local", "测试书", "", null, null)
+        val repo = NovelCommentRepository(CommentBindingStore(directory.root.resolve("bindings.json")),
+            CommentCacheStore(directory.root.resolve("cache.json")), listOf(provider), secretStore = secrets)
+        provider.excerpt = excerpt
+        runBlocking {
+            repo.saveBinding(CommentSourceBinding(book.localBookKey, provider.id, provider.name, "book", book.title))
+            if (provider.loggedIn) secrets.saveCookies("weread", "wr_vid=7; wr_skey=session")
+        }
+        val state = ReaderCommentState()
+        val target = CommentSheetTarget.Paragraph(0, excerpt, focusQuoteText = focusQuote)
+        // Keep the fixture's line breaks in the quote card while supplying one local paragraph to anchoring.
+        val chapter = ReaderCommentChapter(0, "第一章", excerpt.replace("\n", " "), null)
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    val revisions by repo.providerRevisions.collectAsStateWithLifecycle()
+                    val load = rememberReaderChapterComments(repo, book, chapter, state, revisions)
+                    ReaderCommentsSheet(repo, book, target, load, {}, state::bindingChanged, {}, {}, onLoginProvider = login)
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("comment-highlight-avatars", useUnmergedTree = true)
+            .fetchSemanticsNodes().isNotEmpty() || provider.loggedIn && !provider.expired && provider.hasThoughts &&
+                compose.onAllNodesWithText("本章", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        return repo
+    }
+
+    private class WeReadSheetProvider : NovelCommentProvider {
+        override val id = "weread"
+        override val name = "微信读书"
+        @Volatile var loggedIn = false
+        var expired = false
+        var hasThoughts = true
+        var excerpt = ""
+        val sentence = "窗边亮起了一盏灯"
+        val otherSentence = "深夜忽然下起了大雨"
+
+        override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+        override suspend fun getChapters(bookId: String) =
+            SourceResult.Success(listOf(CommentRemoteChapter("12", "第一章", 0)))
+
+        override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> {
+            val thoughts = if (loggedIn && hasThoughts && !expired) listOf(
+                NovelCommentItem("sentence", "甲", content = "本句想法", quoteText = sentence, likes = 6, providerId = id, chapterUid = 12),
+                NovelCommentItem("other", "乙", content = "别句想法", quoteText = otherSentence, likes = 2, providerId = id, chapterUid = 12),
+                NovelCommentItem("chapter", "丙", content = "全章想法", quoteText = "这句话来自别的段落", likes = 19, providerId = id, chapterUid = 12),
+            ) else emptyList()
+            val avatars = listOf("android.resource://android/drawable/ic_menu_gallery",
+                "android.resource://android/drawable/ic_menu_camera")
+            val highlight = NovelCommentItem("book_12_0-40", "", content = excerpt, quoteText = excerpt, likes = 68882,
+                isHot = true, providerId = id, highlightAvatars = avatars)
+            return SourceResult.Success(ChapterCommentSummary(id, name, bookId, chapterId,
+                paragraphSummaries = listOf(ParagraphCommentSummary(null, excerpt, highlight.likes, highlight.id,
+                    quotes = listOf(QuoteHeat(excerpt, highlight.likes, avatars)), pillKind = PillKind.HIGHLIGHT, chapterUid = 12)),
+                highlights = listOf(highlight), quotedComments = thoughts, bookReviewCount = 6, sessionStale = expired))
+        }
+
+        override suspend fun getParagraphComments(bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?) =
+            SourceResult.Success(NovelCommentPage(emptyList()))
+
+        override suspend fun getBookReviews(bookId: String, cursor: String?) =
+            SourceResult.Success(NovelCommentPage(List(6) { index ->
+                NovelCommentItem("review-$index", "书评读者 $index",
+                    content = if (index == 0) "公开书评正文" else "公开书评 $index", providerId = id)
+            }))
     }
 
     private class ReviewProvider(

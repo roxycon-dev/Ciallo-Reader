@@ -48,7 +48,10 @@ class WeReadCommentProviderTest {
             assertEquals(listOf(CommentRemoteChapter("12", "第一章 雨", 1)), provider.getChapters("b123").commentValue())
             val summary = provider.getChapterCommentSummary("b123", "12").commentValue()
             assertEquals(21, summary.bookReviewCount)
-            assertEquals(listOf("thought", "mark"), summary.paragraphSummaries.map { it.anchorId })
+            assertEquals(listOf("mark"), summary.paragraphSummaries.map { it.anchorId })
+            assertEquals(PillKind.COMMENT, summary.paragraphSummaries.single().pillKind)
+            assertEquals(1, summary.paragraphSummaries.single().count)
+            assertEquals(52, summary.paragraphSummaries.single().quotes.single().count)
             val thought = summary.quotedComments.single()
             assertEquals("深夜下起了雨", thought.quoteText)
             assertEquals("很有画面感", thought.content)
@@ -59,7 +62,7 @@ class WeReadCommentProviderTest {
             val bundle = ChapterCommentUiBundle(summary, anchors)
             val repository = NovelCommentRepository(CommentBindingStore(directory.root.resolve("bindings.json")),
                 CommentCacheStore(directory.root.resolve("cache.json")), listOf(provider))
-            assertEquals(listOf("thought", "mark"), repository.loadParagraphComments(bundle, 0).commentValue().items.map { it.id })
+            assertEquals(listOf("thought"), repository.loadParagraphComments(bundle, 0).commentValue().items.map { it.id })
             val reply = repository.loadCommentReplies(bundle, thought.id).commentValue().items.single()
             assertEquals("小明", reply.author)
             assertEquals("小雨", reply.replyToAuthor)
@@ -78,44 +81,46 @@ class WeReadCommentProviderTest {
             assertEquals("12", requests[1].requestUrl?.queryParameter("chapterUid"))
             assertEquals("8", requests[2].requestUrl?.queryParameter("listType"))
             assertEquals("12", requests[2].requestUrl?.queryParameter("chapterUid"))
+            assertEquals("3", requests[2].requestUrl?.queryParameter("listMode"))
+            assertEquals("20", requests[2].requestUrl?.queryParameter("count"))
             assertEquals("/web/review/single?reviewId=thought&commentsCount=20&synckey=0", requests[4].path)
-            assertEquals("/web/review/list/best?bookId=b123&count=20&maxIdx=20&synckey=9", requests.last().path)
+            assertEquals("/web/review/list/best?bookId=b123&listType=3&count=20&maxIdx=20&synckey=9", requests.last().path)
             assertTrue(requests.all { it.getHeader("Cookie") == cookies })
             assertTrue(requests.all { it.getHeader("Referer") == server.url("/web/reader/b123").toString() })
             assertEquals(server.url("/").toString().trimEnd('/'), requests[0].getHeader("Origin"))
         }
     }
 
-    @Test fun expiredWebSessionFallsBackToGuestChaptersHighlightsAndReviews() = runBlocking {
+    @Test fun loggedChaptersFallbackToPublicOnExpired() = runBlocking {
         MockWebServer().use { server ->
-            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"),
-                server.url("/"), 0, readCookies = { "wr_vid=7; wr_skey=expired" }) { 10_000L }
+            val provider = webProvider(server, session = "wr_vid=7; wr_skey=expired")
             server.json("""{"errcode":-2012}""")
+            server.json(publicWeReadChapters)
             server.json(publicWeReadBookmarks)
             server.enqueue(MockResponse().setBody(publicWeReadDetail))
-            server.json(publicWeReadBookmarks)
-            server.json("""{"errcode":-2010}""")
-            server.json("""{"errcode":-2012}""")
             val bookId = "b123|publicToken"
             assertEquals(listOf("public", "12"), provider.getChapters(bookId).commentValue().map { it.chapterId })
+            assertTrue(provider.sessionExpired.value)
+            assertFalse(provider.isWebLoggedIn())
             val summary = provider.getChapterCommentSummary(bookId, "12").commentValue()
             assertNull(summary.notice)
             assertTrue(summary.sessionStale)
+            assertEquals(PillKind.HIGHLIGHT, summary.paragraphSummaries.single().pillKind)
             assertEquals("mark", summary.highlights.single().id)
             assertTrue(summary.quotedComments.isEmpty())
             assertEquals("长评", provider.getBookReviews(bookId).commentValue().items.single().content)
-            val requests = List(6) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)) }
-            assertNull(requests[1].getHeader("Cookie"))
-            assertNull(requests[2].getHeader("Cookie"))
-            assertEquals(listOf("/web/book/chapterInfos", "/web/book/bestbookmarks", "/book-detail",
-                "/web/book/bestbookmarks", "/web/review/list", "/web/review/list/best"), requests.map { it.requestUrl?.encodedPath })
+            val requests = List(4) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)) }
+            assertEquals(listOf("/web/book/chapterInfos", "/web/book/publicchapterInfos", "/web/book/bestbookmarks", "/book-detail"),
+                requests.map { it.requestUrl?.encodedPath })
+            assertNotNull(requests.first().getHeader("Cookie"))
+            assertTrue(requests.drop(1).all { it.getHeader("Cookie") == null })
+            assertEquals(4, server.requestCount)
         }
     }
 
-    @Test fun emptyChapterThoughtListFallsBackToQuotedReviewsForTheSameChapter() = runBlocking {
+    @Test fun thoughtsUseModeThreeThenModeZeroForAnEmptyFirstPage() = runBlocking {
         MockWebServer().use { server ->
-            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"),
-                server.url("/"), 0, readCookies = { "wr_vid=7; wr_skey=session" }) { 10_000L }
+            val provider = webProvider(server)
             server.json(publicWeReadBookmarks)
             server.json("""{"reviews":[]}""")
             server.json("""{"reviews":[
@@ -124,11 +129,191 @@ class WeReadCommentProviderTest {
                 {"reviewId":"unquoted","chapterUid":12,"content":"没有引用"}]}""")
             server.json("""{"reviews":[]}""")
             val summary = provider.getChapterCommentSummary("b123", "12").commentValue()
-            assertEquals("right", summary.quotedComments.single().id)
+            assertEquals(listOf("right", "unquoted"), summary.quotedComments.map { it.id })
+            assertEquals("深夜下起了雨", summary.quotedComments.first().quoteText)
+            assertFalse(summary.sessionStale)
             val requests = List(4) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)) }
-            assertEquals("4", requests[2].requestUrl?.queryParameter("listType"))
-            assertEquals("0", requests[2].requestUrl?.queryParameter("mine"))
-            assertEquals("2", requests[2].requestUrl?.queryParameter("listMode"))
+            val thoughts = requests.slice(1..2).map { requireNotNull(it.requestUrl) }
+            assertEquals(listOf("3", "0"), thoughts.map { it.queryParameter("listMode") })
+            assertTrue(thoughts.all { it.queryParameter("listType") == "8" && it.queryParameter("mine") == null })
+            assertTrue(thoughts.all { it.queryParameter("chapterUid") == "12" && it.queryParameter("maxIdx") == "0" })
+            assertEquals("3", requests.last().requestUrl?.queryParameter("listType"))
+        }
+    }
+
+    @Test fun guestChaptersPostTheRawBookIdAndCacheTheFullTocOnDisk() = runBlocking {
+        MockWebServer().use { server ->
+            val file = directory.root.resolve("public-toc.json")
+            var now = 10_000L
+            fun provider() = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                dataCache = CommentCacheStore(file, now = { now }), clock = { now })
+            val chapters = """{"data":[{"updated":[{"chapterUid":1,"chapterIdx":0,"title":"序"},
+                {"chapterUid":7,"chapterIdx":1,"title":"病隙碎笔"},{"chapterUid":99,"chapterIdx":2,"title":"第三章 梦"}]}]}"""
+            server.json(chapters)
+            val first = provider().getChapters("b123|token").commentValue()
+            assertEquals(listOf("public", "1", "7", "99"), first.map { it.chapterId })
+            val real = first.drop(1)
+            assertEquals("1", CommentMatcher.alignChapter(10, "序", real, allowPositionFallback = false)?.chapterId)
+            assertEquals("7", CommentMatcher.alignChapter(10, "第二章 病隙碎笔", real, allowPositionFallback = false)?.chapterId)
+            assertEquals("99", CommentMatcher.alignChapter(10, "第三章　梦", real, allowPositionFallback = false)?.chapterId)
+            assertNull(CommentMatcher.alignChapter(1, "异版新增章节", real, allowPositionFallback = false))
+            now += 6 * 24 * 60 * 60_000L
+            assertEquals(first, provider().getChapters("b123").commentValue())
+            assertEquals(1, server.requestCount)
+            val request = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals("/web/book/publicchapterInfos", request.path)
+            assertTrue(request.getHeader("Content-Type").orEmpty().startsWith("application/json"))
+            assertEquals("b123", JSONObject(request.body.readUtf8()).getJSONArray("bookIds").getString(0))
+            assertNull(request.getHeader("Cookie"))
+            now += 24 * 60 * 60_000L
+            server.json("""{"data":[{"updated":[]}]}""")
+            assertEquals(listOf("public"), provider().getChapters("b123").commentValue().map { it.chapterId })
+        }
+    }
+
+    @Test fun sessionGuardPrefersCamelCaseAndDistinguishesAnEmptyObjectFromAnEmptyList() = runBlocking {
+        MockWebServer().use { server ->
+            for (gate in listOf("""{"errCode":-2010,"errcode":0}""", """{"errcode":-2012}""", "{}")) {
+                val provider = webProvider(server)
+                server.json(gate)
+                val error = provider.getParagraphComments("b123", "12", 0) as SourceResult.Error
+                assertEquals(SourceException.LoginFailureKind.CREDENTIALS, (error.exception as SourceException.LoginError).kind)
+                assertTrue(provider.sessionExpired.value)
+                assertFalse(provider.isWebLoggedIn())
+                val count = server.requestCount
+                assertTrue(provider.getParagraphComments("b123", "12", 0).commentValue().items.isEmpty())
+                assertEquals(count, server.requestCount)
+            }
+            val provider = webProvider(server)
+            server.json("""{"errCode":0,"errcode":-2010,"reviews":[]}""")
+            server.json("""{"reviews":[]}""")
+            assertTrue(provider.getParagraphComments("b123", "12", 0).commentValue().items.isEmpty())
+            assertTrue(provider.isWebLoggedIn())
+            assertFalse(provider.sessionExpired.value)
+            server.json("{}")
+            server.enqueue(MockResponse().setBody(publicWeReadDetail))
+            assertEquals("长评", provider.getBookReviews("b123|token").commentValue().items.single().content)
+            assertTrue(provider.sessionExpired.value)
+            assertEquals(7, server.requestCount)
+        }
+    }
+
+    @Test fun guestNeverCallsAuthenticatedReviewEndpoints() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server, session = null)
+            assertTrue(provider.getParagraphComments("b123", "12", 0).commentValue().items.isEmpty())
+            assertTrue(provider.getCommentReplies("b123", "12", "review", null, null).commentValue().items.isEmpty())
+            server.enqueue(MockResponse().setBody(publicWeReadDetail))
+            assertEquals("长评", provider.getBookReviews("b123|token").commentValue().items.single().content)
+            assertEquals("/book-detail", server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun paragraphCommentsDeriveTheUidAndParseBothWrapperShapesAcrossPages() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            server.json("""{"synckey":47,"hasMore":true,"reviews":[
+                {"idx":20,"likesCount":18,"commentsCount":4,"comments":[
+                    {"comment":{"commentId":"r1","content":"同感","author":{"name":"甲"}}},
+                    {"commentId":"r2","content":"也是","replyAuthor":{"name":"甲"}},
+                    {"commentId":"r3","content":"略"}],
+                  "review":{"reviewId":"nested","likesCount":1,"review":{"content":"  长夜  ","abstract":"夜色",
+                  "markText":"另一个引用","range":"100-120","chapterUid":12,"createTime":1735732800,
+                  "author":{"name":"乙","avatar":"avatar-url"}}}},
+                {"reviewId":"empty","content":"   " ,"idx":20}]}""")
+            server.json("""{"maxIdx":44,"reviewsHasMore":1,"synckey":48,"reviews":[
+                {"review":{"reviewId":"wrapper","content":"同意","markText":"雨声","range":"101-115","chapterUid":12,
+                "likesCount":4,"commentsCount":1}}]}""")
+            server.json("""{"reviews":[{"reviewId":"flat","content":"末页","chapterUid":12}]}""")
+            val page = provider.getParagraphComments("b123|token", "public", 0, "b123_12_100-120").commentValue()
+            assertEquals(listOf("nested", "wrapper", "flat"), page.items.map { it.id })
+            val (nested, wrapper, _) = page.items
+            assertEquals("长夜", nested.content)
+            assertEquals("夜色", nested.quoteText)
+            assertEquals("100-120", nested.quoteRange)
+            assertEquals(12, nested.chapterUid)
+            assertEquals("乙", nested.author)
+            assertEquals("avatar-url", nested.avatarUrl)
+            assertEquals(18, nested.likes)
+            assertEquals(4, nested.replyCount)
+            assertNotNull(nested.createdAtText)
+            assertEquals(listOf("r1", "r2"), nested.replies.map { it.id })
+            assertEquals("甲", nested.replies.last().replyToAuthor)
+            assertTrue(nested.canLoadMoreReplies)
+            assertEquals("雨声", wrapper.quoteText)
+            assertEquals("101-115", wrapper.quoteRange)
+            assertEquals(4, wrapper.likes)
+            assertEquals(1, wrapper.replyCount)
+            assertFalse(page.hasMore)
+            assertEquals(page, provider.getParagraphComments("b123", "12", 0).commentValue())
+            val queries = List(3) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl) }
+            assertEquals(listOf("0", "20", "44"), queries.map { it.queryParameter("maxIdx") })
+            assertEquals(listOf("0", "47", "48"), queries.map { it.queryParameter("synckey") })
+            assertTrue(queries.all { it.queryParameter("chapterUid") == "12" && it.queryParameter("listType") == "8" })
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun thoughtsStopAtTwoHundredRowsAndExpireAfterTenMinutes() = runBlocking {
+        MockWebServer().use { server ->
+            var clock = 1L
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/"), server.url("/"), 0,
+                readCookies = { "wr_vid=7; wr_skey=session" }, clock = { clock })
+            repeat(10) { page ->
+                val rows = JSONArray((0 until 20).map { JSONObject().put("reviewId", "$page-$it").put("content", "想法") })
+                server.json(JSONObject().put("reviews", rows).put("hasMore", true).put("maxIdx", (page + 1) * 20).toString())
+            }
+            assertEquals(200, provider.getParagraphComments("book", "12", 0).commentValue().items.size)
+            clock += 10 * 60_000L - 1
+            assertEquals(200, provider.getParagraphComments("book", "12", 1).commentValue().items.size)
+            assertEquals(10, server.requestCount)
+            clock++
+            server.json("""{"reviews":[{"reviewId":"new","content":"新想法"}]}""")
+            assertEquals("new", provider.getParagraphComments("book", "12", 1).commentValue().items.single().id)
+            assertEquals(11, server.requestCount)
+        }
+    }
+
+    @Test fun publicChapterThoughtsUseAtMostTwoBookmarkChaptersAndMergeWithoutDoubleCounting() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            server.json("""{"bestBookMarks":{"items":[
+                {"bookmarkId":"b_12_100-116","markText":"深夜下起了雨窗边亮起了灯","totalCount":52,
+                "users":[{"avatar":"a"},{"avatar":"b"},{"avatar":"c"}]},
+                {"bookmarkId":"b_12_200-216","markText":"深夜下起了雨窗边亮起了灯","totalCount":30},
+                {"bookmarkId":"b_13_10-20","markText":"屋外已经看不见月亮","totalCount":15},
+                {"bookmarkId":"b_14_10-20","markText":"河边响起了回荡的歌","totalCount":5}]}}""")
+            server.json("""{"reviews":[
+                {"reviewId":"nearest","content":"准确","abstract":"深夜下起了雨窗边亮起了灯","range":"206-214","author":{"avatar":"a"}},
+                {"reviewId":"first","content":"一起读","abstract":"窗边亮起了灯","range":"100-108","author":{"avatar":"b"}},
+                {"reviewId":"same-avatar","content":"同感","abstract":"窗边亮起了灯","range":"103-112","author":{"avatar":"b"}},
+                {"reviewId":"new-avatar","content":"好句","abstract":"窗边亮起了灯","range":"105-113","author":{"avatar":"d"}},
+                {"reviewId":"orphan","content":"别有用心","abstract":"海风徐徐吹过沙滩","range":"501-510"}]}""")
+            server.json("""{"reviews":[]}""")
+            server.json("""{"reviews":[]}""")
+            server.json("""{"reviews":[]}""")
+            val summary = provider.getChapterCommentSummary("b", "public").commentValue()
+            assertFalse(summary.sessionStale)
+            val anchors = summary.paragraphSummaries.associateBy { it.anchorId }
+            val first = anchors.getValue("b_12_100-116")
+            assertEquals(3, first.count)
+            assertEquals(PillKind.COMMENT, first.pillKind)
+            assertEquals(52, first.quotes.single().count)
+            assertEquals(listOf("b", "d", "a"), first.quotes.single().avatars)
+            assertEquals(1, anchors.getValue("b_12_200-216").count)
+            assertEquals(15, anchors.getValue("b_13_10-20").count)
+            assertEquals(PillKind.HIGHLIGHT, anchors.getValue("b_13_10-20").pillKind)
+            assertEquals(PillKind.HIGHLIGHT, anchors.getValue("b_14_10-20").pillKind)
+            val orphan = anchors.getValue("orphan")
+            assertEquals(12, orphan.chapterUid)
+            assertEquals("501-510", orphan.quoteRange)
+            assertEquals(PillKind.COMMENT, orphan.pillKind)
+            assertEquals("b_12_200-216", summary.quotedComments.first().paragraphAnchorId)
+            val queries = List(5) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl) }
+            assertEquals(listOf("12", "13", "13"), queries.filter { it.encodedPath == "/web/review/list" }
+                .map { it.queryParameter("chapterUid") })
         }
     }
 
@@ -137,6 +322,8 @@ class WeReadCommentProviderTest {
             val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/api/agent/gateway"),
                 webHost = server.url("/"), minimumIntervalMs = 0, clock = { 10_000L })
             server.json(publicWeReadSearch)
+            server.json("""{"data":[{"updated":[{"chapterUid":1,"chapterIdx":1,"title":"八百年后"},
+                {"chapterUid":12,"chapterIdx":2,"title":"绯红"},{"chapterUid":17,"chapterIdx":3,"title":"孟川和云青萍"}]}]}""")
             val marks = JSONArray().apply {
                 repeat(100) { index ->
                     put(JSONObject().put("bookmarkId", "mark-$index").put("chapterUid", if (index == 99) 12 else 1)
@@ -185,6 +372,8 @@ class WeReadCommentProviderTest {
             assertFalse(page.hasMore)
 
             val search = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            val toc = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("/web/book/publicchapterInfos", toc.path)
             val bookmarks = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
             val detail = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
             assertEquals("/api/store/search", search.requestUrl?.encodedPath)
@@ -196,7 +385,7 @@ class WeReadCommentProviderTest {
                 assertNull(request.getHeader("Authorization"))
                 assertNull(request.getHeader("Cookie"))
             }
-            assertEquals(3, server.requestCount)
+            assertEquals(4, server.requestCount)
         }
     }
 
@@ -210,6 +399,7 @@ class WeReadCommentProviderTest {
         MockWebServer().use { server ->
             val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/api/agent/gateway"),
                 webHost = server.url("/"), minimumIntervalMs = 0, clock = { 10_000L })
+            server.json("""{"data":[{"updated":[]}]}""")
             server.enqueue(MockResponse().setResponseCode(403))
             server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody(html))
 
@@ -222,11 +412,12 @@ class WeReadCommentProviderTest {
             val page = provider.getBookReviews(bookId).commentValue()
             assertEquals("长评", page.items.single().content)
             assertEquals(106215, page.totalCount)
+            assertEquals("/web/book/publicchapterInfos", server.takeRequest(3, TimeUnit.SECONDS)?.path)
             assertEquals("/web/book/bestbookmarks", server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
             val request = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
             assertEquals("/book-detail?type=1&v=publicToken", request.path)
             assertNull(request.getHeader("Authorization"))
-            assertEquals(2, server.requestCount)
+            assertEquals(3, server.requestCount)
         }
 
         val book = requireNotNull(WeReadNuxtParser.parseState(html)).getJSONArray("data")
@@ -299,6 +490,7 @@ class WeReadCommentProviderTest {
             val cacheFile = directory.root.resolve("guest-bookmarks.json")
             fun provider() = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"),
                 server.url("/"), 0, dataCache = CommentCacheStore(cacheFile)) { 10_000L }
+            server.json(publicWeReadChapters)
             server.json("""{"bestBookMarks":{"chapters":[
                 {"chapterUid":21,"chapterIdx":1,"title":"第一章"},
                 {"chapterUid":12,"chapterIdx":10,"title":"第十章"},
@@ -317,7 +509,7 @@ class WeReadCommentProviderTest {
             assertEquals(listOf("near", "other", "short"), summary.highlights.map { it.id })
             val public = provider().getChapterCommentSummary("b123", "public").commentValue()
             assertEquals(3, public.paragraphSummaries.size)
-            assertEquals(1, server.requestCount)
+            assertEquals(2, server.requestCount)
         }
     }
 
@@ -335,7 +527,6 @@ class WeReadCommentProviderTest {
                     "deepLink":"https://weread.qq.com/book-detail?type=1&v=catalogued"}}]},
                 {"scope":14,"books":[{"bookInfo":{"bookId":"audio","title":"有声版"}}]}
             ]}""")
-            server.json("""{"bestBookMarks":{"items":[]}}""")
             server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody(publicWeReadDetail))
 
             val books = provider.searchBooks("蛊真人").commentValue()
@@ -344,9 +535,8 @@ class WeReadCommentProviderTest {
             assertEquals("蛊真人", match.title)
             assertEquals("长评", provider.getBookReviews(match.bookId).commentValue().items.single().content)
             assertEquals("/api/store/search", server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
-            assertEquals("/web/book/bestbookmarks?bookId=490081&maxIdx=0&count=100", server.takeRequest(3, TimeUnit.SECONDS)?.path)
             assertEquals("/book-detail?type=1&v=ca232fc0577a61ca2b08758", server.takeRequest(3, TimeUnit.SECONDS)?.path)
-            assertEquals(3, server.requestCount)
+            assertEquals(2, server.requestCount)
         }
     }
 
@@ -411,6 +601,10 @@ class WeReadCommentProviderTest {
         }
     }
 
+    private fun webProvider(server: MockWebServer, session: String? = "wr_vid=7; wr_skey=session") =
+        WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+            readCookies = { session }, clock = { 10_000L })
+
     private fun provider(server: MockWebServer) = WeReadCommentProvider(
         { "wrk-example" }, OkHttpClient(), server.url("/api/agent/gateway"), minimumIntervalMs = 0, clock = { 10_000L },
     )
@@ -436,6 +630,9 @@ class WeReadCommentProviderTest {
 
 internal const val publicWeReadSearch = """{"results":[{"scope":0,"books":[{"bookInfo":{"bookId":"b123",
     "title":"长夜","author":"作者","deepLink":"https://weread.qq.com/book-detail?type=1&v=publicToken"}}]}]}"""
+
+internal const val publicWeReadChapters =
+    """{"data":[{"updated":[{"chapterUid":12,"chapterIdx":1,"title":"第一章 雨"}]}]}"""
 
 internal const val publicWeReadBookmarks = """{"bestBookMarks":{"chapters":[{"chapterUid":12,"chapterIdx":1,"title":"第一章 雨"}],
     "items":[{"bookmarkId":"mark","chapterUid":12,"markText":"深夜下起了雨","totalCount":52}]}}"""

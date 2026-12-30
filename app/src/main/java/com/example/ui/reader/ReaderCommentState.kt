@@ -39,6 +39,7 @@ internal sealed interface CommentSheetTarget {
 internal data class ReaderCommentBook(
     val localBookKey: String, val title: String, val author: String,
     val nativeSourceId: String?, val nativeBookId: String?,
+    val chapterTitles: List<String> = emptyList(),
 )
 
 internal data class ReaderCommentChapter(
@@ -86,11 +87,19 @@ internal fun rememberReaderChapterComments(
     state: ReaderCommentState, revisions: Map<String, Long>, refresh: ReaderCommentState.Refresh? = null,
     isComic: Boolean = false,
 ): ReaderCommentLoad {
-    val load = remember(repository, book, chapter, revisions, refresh, state.bindingRevision, isComic) {
-        ReaderCommentLoad(chapter != null)
+    val expired = !isComic && repository.weReadProvider?.sessionExpired?.collectAsStateWithLifecycle()?.value == true
+    val context = LocalContext.current
+    val prefs = remember(context) { PreferencesManager(context.applicationContext) }
+    var aggregate by remember(repository) { mutableStateOf(repository.isAggregationEnabled()) }
+    DisposableEffect(repository, prefs) {
+        val stop = prefs.observeCommentAvailability { aggregate = repository.isAggregationEnabled() }
+        aggregate = repository.isAggregationEnabled()
+        onDispose(stop)
     }
+    val load = remember(repository, book, chapter, isComic) { ReaderCommentLoad(chapter != null) }
     if (chapter != null) {
-        LaunchedEffect(load) {
+        LaunchedEffect(load, revisions, refresh, state.bindingRevision, expired, aggregate) {
+            load.loading = load.comments == null || refresh?.force == true
             val index = if (isComic) ChapterCommentParagraphs(emptyList()) else withContext(Dispatchers.Default) {
                 val context = currentCoroutineContext()
                 chapterCommentParagraphs(chapter.formatted, context::ensureActive)
@@ -99,9 +108,12 @@ internal fun rememberReaderChapterComments(
             val bundle = repository.loadChapterSummary(
                 book.localBookKey, book.title, book.author, chapter.index, chapter.title, index.paragraphs,
                 book.nativeSourceId, book.nativeBookId, chapter.nativeChapterId, forceRefresh = force, isComic = isComic,
+                localChapters = book.chapterTitles,
                 onUpdate = { update ->
                     load.comments = ReaderChapterComments(index, update)
-                    load.loading = false
+                    load.loading = update.summary == null && update.providerStatus.values.any {
+                        it == com.example.comments.ProviderStatus.LOADING
+                    }
                 },
             )
             load.comments = ReaderChapterComments(index, bundle)
@@ -150,6 +162,7 @@ internal fun ComicReaderCommentHost(
                 onRefresh = { state.reload(chapter.index, force = true) },
                 onBindingChanged = state::bindingChanged,
                 onMatch = { state.open(chapter.index, CommentSheetTarget.MatchSource(it)) }, onClose = state::close,
+                    chapterKey = chapter.index,
                 onLoginProvider = { loginProvider = it }, isComic = true)
         else -> Unit
     }

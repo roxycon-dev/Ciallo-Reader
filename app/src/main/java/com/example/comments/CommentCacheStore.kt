@@ -1,6 +1,7 @@
 package com.example.comments
 
 import android.util.AtomicFile
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -16,6 +17,7 @@ class CommentCacheStore(
     private val summaryTtlMs: Long = 30 * 60_000L,
     private val pageTtlMs: Long = 15 * 60_000L,
     private val now: () -> Long = System::currentTimeMillis,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private data class Entry(val savedAt: Long, val ttl: Long, val value: JSONObject, val bytes: Int)
     private val atomic = AtomicFile(file)
@@ -89,7 +91,7 @@ class CommentCacheStore(
         null
     }
 
-    private suspend fun <T> disk(block: () -> T): T = withContext(Dispatchers.IO) { synchronized(lock, block) }
+    private suspend fun <T> disk(block: () -> T): T = withContext(dispatcher) { synchronized(lock, block) }
 
     private fun get(key: String): JSONObject? {
         val entry = entries[key] ?: return null

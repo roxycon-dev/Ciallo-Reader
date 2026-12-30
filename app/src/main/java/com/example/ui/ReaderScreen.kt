@@ -123,6 +123,9 @@ import com.example.ui.reader.VerticalNovelBody
 import com.example.data.ListeningChapter
 import com.example.data.spokenParagraphs
 import com.example.data.paragraphAt
+import com.example.ui.components.AppNoticeHost
+import com.example.ui.components.rememberAppNoticeQueue
+import com.example.ui.components.showAppSnackbar
 import com.example.ui.components.pullOutClickable
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -544,7 +547,8 @@ fun ReaderScreen(
 
     var showBars by remember { mutableStateOf(false) }
     val commentBook = if (prefs.novelCommentsEnabled && localBookKey != null && commentRepository != null) {
-        ReaderCommentBook(localBookKey, bookTitle, commentAuthor, nativeSourceId, nativeBookId)
+        val titles = remember(chapters) { chapters.map { it.title } }
+        ReaderCommentBook(localBookKey, bookTitle, commentAuthor, nativeSourceId, nativeBookId, titles)
     } else null
     val commentState = remember(commentBook, currentChapterIndex) { ReaderCommentState() }
     val commentHits = remember(commentBook) { ReaderCommentBadgeHits() }
@@ -703,6 +707,18 @@ fun ReaderScreen(
         rememberReaderChapterComments(commentRepository, commentBook, commentInput(currentChapterIndex),
             commentState, commentRevisions, commentState.refresh?.takeIf { it.chapter == currentChapterIndex })
     } else null
+    val commentNotices = rememberAppNoticeQueue()
+    val activeCommentBinding = currentComments?.comments?.bundle?.binding
+    LaunchedEffect(commentRepository, activeCommentBinding) {
+        if (commentRepository != null && activeCommentBinding != null) {
+            val upgrade = commentRepository.takeAutoBindingUpgrade(activeCommentBinding)
+            if (upgrade != null && commentNotices.host.showAppSnackbar(
+                    tr("已切换至 %s").format(tr(activeCommentBinding.providerName)), actionLabel = tr("撤销"),
+                    duration = SnackbarDuration.Long,
+                ) == SnackbarResult.ActionPerformed && commentRepository.undoAutoBindingUpgrade(upgrade)
+            ) commentState.bindingChanged()
+        }
+    }
     val commentSheet = commentState.sheet
     var commentLoginProvider by remember { mutableStateOf<String?>(null) }
     val sheetComments = if (commentSheet != null && commentSheet.chapter != currentChapterIndex &&
@@ -3602,6 +3618,7 @@ fun ReaderScreen(
             } else LaunchedEffect(Unit) { scrubberVisible = false }
         }
         } // viewport
+        AppNoticeHost(commentNotices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp))
     } // reading surface
 
     if (commentSheet != null && sheetComments != null && commentBook != null && commentRepository != null) {
@@ -3618,6 +3635,7 @@ fun ReaderScreen(
                 onBindingChanged = commentState::bindingChanged,
                 onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it)) }, onClose = commentState::close,
                 onLoginProvider = { commentLoginProvider = it },
+                chapterKey = chapter,
                 onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
                     commentState.close()
                     pendingCommentLocate = chapter to paragraph

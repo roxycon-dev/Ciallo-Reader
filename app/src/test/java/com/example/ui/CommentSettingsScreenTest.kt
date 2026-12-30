@@ -106,6 +106,16 @@ class CommentSettingsScreenTest {
         compose.onNodeWithText("12/12").assertIsDisplayed()
     }
 
+    @Test fun aggregateSwitchDefaultsOnAndPersists() {
+        val prefs = preferences()
+        show { CommentSettingsScreen(prefs, repository(), onBack = {}) }
+        assertTrue(prefs.commentAggregateEnabled)
+        compose.onNodeWithContentDescription("聚合多评论源").assertIsOn().performClick().assertIsOff()
+        assertFalse(PreferencesManager(RuntimeEnvironment.getApplication()).commentAggregateEnabled)
+        compose.onNodeWithContentDescription("聚合多评论源").performClick().assertIsOn()
+        assertTrue(prefs.commentAggregateEnabled)
+    }
+
     @Test fun keyDialogKeepsTheSecretMaskedAndCanSaveAndClearIt() {
         val values = mutableMapOf<String, String>()
         val secrets = CommentSecretStore(values::get, values::set, { values.remove(it) })

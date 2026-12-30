@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.comments.CommentMatcher
+import com.example.comments.CommentBindingSet
+import com.example.comments.SourceScope
 import com.example.comments.CommentRemoteBook
 import com.example.comments.CommentSourceBinding
 import com.example.comments.NovelCommentRepository
@@ -70,7 +75,7 @@ private sealed interface CommentSearchStatus {
     data class Found(val count: Int) : CommentSearchStatus
 }
 
-@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun CommentSourceMatchSheet(
     repository: NovelCommentRepository, book: ReaderCommentBook, load: ReaderCommentLoad,
@@ -79,13 +84,35 @@ internal fun CommentSourceMatchSheet(
 ) {
     var binding by remember(book) { mutableStateOf(load.comments?.bundle?.binding) }
     val loaded = load.comments
+    val multiSource = repository.isAggregationEnabled()
+    var set by remember(book) { mutableStateOf(loaded?.bundle?.bindingSet) }
+    var suggestions by remember(book) { mutableStateOf(repository.cachedDiscoverySuggestions(book.localBookKey)) }
     LaunchedEffect(loaded) {
-        if (loaded != null) binding = loaded.bundle.binding
+        if (loaded != null) {
+            binding = loaded.bundle.binding
+            set = loaded.bundle.bindingSet
+        }
+    }
+    LaunchedEffect(book, multiSource, initialProviderId) {
+        if (multiSource && initialProviderId == null) {
+            val existing = set
+            if (existing != null) repository.ensureBindingSet(existing)
+            val discovered = repository.discoverAll(book.localBookKey, book.title, book.author, isComic,
+                native = existing?.sources?.firstOrNull { it.providerId == book.nativeSourceId && it.remoteBookId == book.nativeBookId },
+                localChapters = book.chapterTitles, forceRefresh = true)
+            suggestions = repository.cachedDiscoverySuggestions(book.localBookKey)
+            if (discovered != existing) {
+                set = discovered
+                onChanged(false)
+            }
+        }
     }
     val bound = binding?.takeIf { it.providerId.isNotBlank() }
     val revisions by repository.providerRevisions.collectAsStateWithLifecycle()
-    val providers = remember(repository, revisions, isComic) {
-        repository.providerDescriptors(isComic).filter { repository.isProviderEnabled(it.id) }
+    val providers = remember(repository, revisions, isComic, multiSource) {
+        repository.providerDescriptors(isComic).filter {
+            repository.isProviderEnabled(it.id) && (!multiSource || repository.isDiscoveryProvider(it.id, isComic))
+        }
     }
     var pickedProvider by remember(book, repository, initialProviderId) { mutableStateOf(initialProviderId) }
     val providerId = providers.firstOrNull { it.id == pickedProvider }?.id
@@ -116,7 +143,10 @@ internal fun CommentSourceMatchSheet(
         }
     }
     val results = searchResult.takeIf { searchComplete }
-    val books = (results as? SourceResult.Success)?.data.orEmpty().distinctBy { it.bookId }
+    val books = ((results as? SourceResult.Success)?.data.orEmpty() +
+        suggestions.filter { it.providerId == providerId && (request == null || request.query == book.title) })
+        .distinctBy { it.bookId }
+    val boundSources = set?.sources.orEmpty().filter { it.providerId.isNotBlank() }
     val status = when (results) {
         null -> if (request != null && canSearch) CommentSearchStatus.Loading else CommentSearchStatus.Idle
         is SourceResult.Error -> CommentSearchStatus.Failed
@@ -148,6 +178,14 @@ internal fun CommentSourceMatchSheet(
         repository.saveBinding(binding)
         return binding
     }
+    fun editSources(block: suspend () -> Unit) {
+        edit {
+            set?.let { repository.ensureBindingSet(it) }
+            block()
+            set = repository.getBindingSet(book.localBookKey)
+            set?.primaryBinding()
+        }
+    }
     fun offset(value: Int) {
         if (bound != null && value != bound.chapterOffset) edit {
             save(bound.copy(chapterOffset = value))
@@ -168,11 +206,12 @@ internal fun CommentSourceMatchSheet(
             if (request != null && canSearch) {
                 withFrameNanos { }
                 val layout = listState.layoutInfo
-                val firstIndex = if (status is CommentSearchStatus.Found) 2 else 1
+                val statusIndex = if (multiSource) boundSources.size + (if (editError) 1 else 0) else 1
+                val firstIndex = statusIndex + (if (status is CommentSearchStatus.Found) 1 else 0)
                 val firstResult = layout.visibleItemsInfo.firstOrNull { it.index == firstIndex }
-                if (layout.totalItemsCount > 1 && (firstResult == null ||
+                if (layout.totalItemsCount > statusIndex && (firstResult == null ||
                         firstResult.offset + firstResult.size > layout.viewportEndOffset)) {
-                    listState.scrollToItem(1)
+                    listState.scrollToItem(statusIndex)
                 }
             }
         }
@@ -208,10 +247,45 @@ internal fun CommentSourceMatchSheet(
                     WenkuTextButton(tr("搜索"), submit, enabled = query.isNotBlank())
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = listState,
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("comment-match-list"), state = listState,
                 contentPadding = PaddingValues(bottom = DesignTokens.SpaceLg),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm)) {
-                item("binding") {
+                if (multiSource) {
+                    items(boundSources, key = { "bound:" + it.providerId }) { source ->
+                        var showRemove by remember(source.providerId) { mutableStateOf(false) }
+                        GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Card) {
+                            Column(Modifier.fillMaxWidth().testTag("comment-bound-" + source.providerId).combinedClickable(
+                                onClick = { showRemove = !showRemove }, onLongClick = { showRemove = true })
+                                .padding(DesignTokens.SpaceMd), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    CommentBrandDot(source.providerId)
+                                    Box(Modifier.weight(1f)) {
+                                        CommentSwitch(tr(shortCommentProvider(source.providerId, source.providerName)),
+                                            !source.disabled, enabled = !busy) {
+                                            editSources { repository.setBindingSourceDisabled(book.localBookKey, source.providerId, !it) }
+                                        }
+                                    }
+                                }
+                                Text(source.remoteBookTitle, style = style.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (source.scope == SourceScope.CHAPTER) Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(tr("偏移"), style = style.labelSmall)
+                                    WenkuTextButton("−1", {
+                                        editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, -1) }
+                                    }, compact = true, enabled = !busy && source.chapterOffset > Int.MIN_VALUE)
+                                    Text("%+d".format(source.chapterOffset), style = style.labelMedium)
+                                    WenkuTextButton("+1", {
+                                        editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, 1) }
+                                    }, compact = true, enabled = !busy && source.chapterOffset < Int.MAX_VALUE)
+                                }
+                                if (showRemove) WenkuTextButton(tr("移除"), {
+                                    editSources { repository.removeBindingSource(book.localBookKey, source.providerId) }
+                                }, compact = true, enabled = !busy)
+                            }
+                        }
+                    }
+                    if (editError) item("save-error") { Icon(Icons.Filled.CloudOff, tr("保存失败"), tint = colors.error) }
+                } else item("binding") {
                     GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Card) {
                         Column(Modifier.padding(DesignTokens.SpaceMd), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(bound?.remoteBookTitle ?: book.title, style = style.titleMedium, maxLines = 2,
@@ -270,21 +344,25 @@ internal fun CommentSourceMatchSheet(
                     }
                 }
                 items(books, key = { "book:${it.providerId}:${it.bookId}" }) { remote ->
-                    val selected = bound?.providerId == remote.providerId && bound.remoteBookId == remote.bookId
+                    val existing = if (multiSource) set?.sources?.firstOrNull { it.providerId == remote.providerId } else bound
+                    val selected = existing?.providerId == remote.providerId && existing.remoteBookId == remote.bookId
                     val placement = if (motion) Modifier.animateItem() else Modifier
                     GlassCard(placement.fillMaxWidth().then(if (selected) Modifier.border(.75.dp,
                         colors.primary.copy(alpha = .45f), PaperCrystal.Card) else Modifier),
                         shape = PaperCrystal.Card, onClick = {
                         if (busy || !repository.isProviderEnabled(remote.providerId)) return@GlassCard
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        edit(showComments = true) {
-                            save(CommentSourceBinding(
-                                book.localBookKey, remote.providerId, remote.providerName, remote.bookId,
-                                remote.title, remote.author,
-                                chapterOffset = if (selected) bound?.chapterOffset ?: 0 else 0,
-                                disabled = binding?.disabled == true,
-                            ))
-                        }
+                        val candidate = CommentSourceBinding(
+                            book.localBookKey, remote.providerId, remote.providerName, remote.bookId, remote.title, remote.author,
+                            chapterOffset = if (selected) existing?.chapterOffset ?: 0 else 0,
+                            disabled = !multiSource && binding?.disabled == true,
+                        )
+                        if (multiSource) {
+                            if (!selected) editSources {
+                                val updated = repository.addBindingSource(candidate, isComic)
+                                check(updated?.sources?.any { it.providerId == remote.providerId && it.remoteBookId == remote.bookId } == true)
+                            }
+                        } else edit(showComments = true) { save(candidate) }
                     }) {
                         Row(Modifier.padding(DesignTokens.SpaceMd), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Box(Modifier.size(42.dp, 60.dp).clip(PaperCrystal.Micro)
@@ -301,7 +379,8 @@ internal fun CommentSourceMatchSheet(
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (remote.author.isNotBlank()) Text(remote.author, style = style.labelMedium,
                                     color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (selected) CommentPill(tr("已绑定"), colors.primary)
+                                if (selected) CommentPill(if (multiSource) "✓" else tr("已绑定"), colors.primary)
+                                else if (multiSource) CommentPill("+", colors.primary)
                             }
                         }
                     }

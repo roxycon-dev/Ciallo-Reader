@@ -1,0 +1,125 @@
+package com.example.comments
+
+import com.example.source.SourceException
+import com.example.source.SourceResult
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [34])
+class CommentAutoMatcherDiscoveryTest {
+    @get:Rule val directory = TemporaryFolder()
+
+    @Test fun discoveryIsParallelBoundedAndPreservesManualAndExcludedSources() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
+        val manual = testBinding("qidian").copy(remoteBookId = "manual", chapterOffset = 3, manual = true)
+        store.saveSet(CommentBindingSet(localBookKey = "book", sources = listOf(manual), excludedProviderIds = setOf("ihuaben")))
+        val called = mutableListOf<String>()
+        var inFlight = 0
+        var peak = 0
+        val providers = listOf("qidian", "zongheng", "jjwxc", "ihuaben", "17k", "wenku8", "weread", "douban").map { id ->
+            TestAggregateProvider(id, search = { title ->
+                called += id
+                inFlight++
+                peak = maxOf(peak, inFlight)
+                try {
+                    delay(if (id == "zongheng") 5_000L else 100L)
+                    if (id == "jjwxc") SourceResult.Error(SourceException.NetworkError("offline"))
+                    else SourceResult.Success(listOf(CommentRemoteBook(id, id, id, title, "Author")))
+                } finally { inFlight-- }
+            })
+        }
+        val repo = NovelCommentRepository(store, CommentCacheStore(directory.root.resolve("cache"), dispatcher = dispatcher), providers,
+            autoMatch = { true }, aggregateEnabled = { true }, networkDispatcher = dispatcher, anchorDispatcher = dispatcher,
+            now = { 1 + testScheduler.currentTime })
+        val set = repo.discoverAll("book", "Book", "Author")
+        assertEquals(setOf("qidian", "17k", "wenku8"), set.chapterScoped().map { it.providerId }.toSet())
+        assertEquals("douban", set.sources.single { it.scope == SourceScope.BOOK_REVIEW }.providerId)
+        assertEquals(manual, set.sources.first())
+        assertFalse(called.contains("qidian"))
+        assertFalse(called.contains("ihuaben"))
+        assertEquals(4, peak)
+        assertEquals(4_000L, testScheduler.currentTime)
+        val prior = called.toList()
+        assertEquals(set, repo.discoverAll("book", "Book", "Author"))
+        assertEquals(prior, called)
+    }
+
+    @Test fun comicsUseNativeAndTwoReviewSourcesWithFallbackForMissingBangumi() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
+        val repo = NovelCommentRepository(store, CommentCacheStore(directory.root.resolve("cache"), dispatcher = dispatcher),
+            listOf("tencentcomic", "anilist", "kitsu", "douban").map(::TestAggregateProvider),
+            autoMatch = { true }, aggregateEnabled = { true }, networkDispatcher = dispatcher, anchorDispatcher = dispatcher)
+        val native = testBinding("tencentcomic").copy(remoteBookId = "native")
+        val set = repo.discoverAll("book", "Book", "Author", isComic = true, native = native)
+        assertEquals(listOf(native), set.chapterScoped())
+        assertEquals(listOf("douban", "anilist"), set.reviewScoped().map { it.providerId })
+    }
+
+    @Test fun authorlessDiscoveryRejectsARivalAuthorWhenThreeProvidersAgree() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
+        val authors = mapOf("qidian" to "蝴蝶蓝", "weread" to "蝴蝶藍 著", "douban" to "蝴蝶蓝", "jjwxc" to "阿青")
+        val repo = authorDiscoveryRepository(store, dispatcher, authors)
+
+        val set = repo.discoverAll("book", "全职高手", "未知作者")
+
+        assertEquals(setOf("qidian", "weread", "douban"), set.sources.map { it.providerId }.toSet())
+    }
+
+    @Test fun savedAndNativeSourcesCanEstablishConsensusAndKeepCandidatesWithoutAnAuthor() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
+        val saved = testBinding("qidian").copy(manual = true)
+        val native = testBinding("zongheng")
+        store.saveSet(CommentBindingSet(localBookKey = "book", sources = listOf(saved)))
+        val repo = authorDiscoveryRepository(store, dispatcher, mapOf("weread" to "", "jjwxc" to "Other Author"))
+
+        val set = repo.discoverAll("book", "Book", "", native = native)
+
+        assertEquals(listOf(saved, native), set.sources.take(2))
+        assertEquals(setOf("qidian", "zongheng", "weread"), set.sources.map { it.providerId }.toSet())
+    }
+
+    @Test fun tiedAuthorsStayTiedWhenOneProviderIsBothSavedAndDiscovered() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
+        store.saveSet(CommentBindingSet(localBookKey = "book", sources = listOf(testBinding("qidian")), discoveredAt = 1))
+        val authors = mapOf("qidian" to "Author", "weread" to "Author", "zongheng" to "Other Author", "jjwxc" to "Other Author")
+        val repo = authorDiscoveryRepository(store, dispatcher, authors)
+
+        val set = repo.discoverAll("book", "Book", "", forceRefresh = true)
+
+        assertEquals(setOf("qidian", "zongheng", "jjwxc"), set.sources.map { it.providerId }.toSet())
+    }
+
+    @Test fun scoringSeparatesTitleOnlySuggestionsFromConfirmedAuthorship() {
+        val exact = CommentRemoteBook("qidian", "Qidian", "1", "The Mirror", "Author")
+        val catalogue = listOf(CommentRemoteChapter("1", "Chapter 1 Rain", 0))
+        assertEquals(1.0, CommentMatcher.discoveryScore("The Mirror", "Author", exact,
+            listOf("Chapter 1 Rain"), catalogue), .001)
+        assertTrue(CommentMatcher.discoveryScore("The Mirrors", "Author", exact,
+            listOf("An unrelated first chapter", "Epilogue"), catalogue) in .70..<.85)
+        assertTrue(CommentMatcher.discoveryScore("The Mirror", "Someone else", exact) < .70)
+    }
+
+    private fun authorDiscoveryRepository(
+        store: CommentBindingStore, dispatcher: CoroutineDispatcher, authors: Map<String, String>,
+    ) = NovelCommentRepository(store, CommentCacheStore(directory.root.resolve("cache"), dispatcher = dispatcher),
+        authors.map { (id, author) -> TestAggregateProvider(id, search = { title ->
+            SourceResult.Success(listOf(CommentRemoteBook(id, id, id, title, author)))
+        }) }, autoMatch = { true }, aggregateEnabled = { true }, networkDispatcher = dispatcher, anchorDispatcher = dispatcher)
+}

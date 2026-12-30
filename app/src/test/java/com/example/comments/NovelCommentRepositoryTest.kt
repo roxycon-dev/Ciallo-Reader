@@ -85,6 +85,7 @@ class NovelCommentRepositoryTest {
         val repo = repository(listOf(provider, bangumi))
         val first = repo.quickSwitchProvider("local", "测试书", "作者", "p").commentValue()
         assertEquals("remote-book", first?.remoteBookId)
+        assertTrue(first?.manual == true)
         assertEquals(first, repo.resolveBinding("local", "测试书", "作者", native.id, "native-book"))
         val next = repo.quickSwitchProvider("local", "《测试书》", "作者", "bangumi").commentValue()
         assertEquals("bangumi", next?.providerId)
@@ -447,6 +448,7 @@ class NovelCommentRepositoryTest {
             val weread = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0) { clock }
             val repo = repository(listOf(weread))
             server.enqueue(MockResponse().setBody(publicWeReadSearch))
+            server.enqueue(MockResponse().setBody(publicWeReadChapters))
             server.enqueue(MockResponse().setBody(publicWeReadBookmarks.replace("深夜下起了雨", "深夜下起了雨，窗边亮起了灯")))
             server.enqueue(MockResponse().setBody(publicWeReadDetail))
             val bundle = repo.loadChapterSummary("local", "长夜", "作者", 84, "第八十五章 新章", listOf("深夜下起了雨，窗边亮起了灯。"))
@@ -457,7 +459,7 @@ class NovelCommentRepositoryTest {
             assertEquals("长评", repo.loadBookReviews(bundle).commentValue().items.single().content)
             assertEquals("12", repo.loadChapterSummary("local", "长夜", "作者", 2, "第一章 雨", emptyList())
                 .summary?.remoteChapterId)
-            assertEquals(3, server.requestCount)
+            assertEquals(4, server.requestCount)
         }
     }
 
@@ -605,6 +607,132 @@ class NovelCommentRepositoryTest {
         }
     }
 
+    @Test fun paragraphKeepsSubstringRangeAndLocalTextMatchesAndAssignsAmbiguityOnce() = runBlocking {
+        val quote = "深夜下起了雨"
+        val anchor = ParagraphCommentSummary(null, quote, 52, "b123_12_100-120",
+            pillKind = PillKind.HIGHLIGHT, quoteRange = "100-120", chapterUid = 12)
+        fun thought(id: String, text: String?, range: String? = null, uid: Int = 12) =
+            NovelCommentItem(id, "读者", content = id, providerId = "weread", quoteText = text,
+                quoteRange = range, chapterUid = uid)
+        val summary = ChapterCommentSummary("weread", "微信读书", "b123", "12", quotedComments = listOf(
+            thought("substring", "窗外深夜下起了雨"),
+            thought("overlap", null, "103-114"),
+            thought("local-text", "窗边亮起了一盏灯"),
+            thought("foreign", null, "103-114", 99),
+            thought("unmatched", "月亮在沙丘上升起来"),
+            thought("best-only", "寂静的长街上响起了钟声"),
+            thought("tie", "独一无二的引用"),
+        ))
+        val competing = ParagraphCommentSummary(null, "寂静的长街上响起了钟声", 1, "different")
+        val candidate = ParagraphCommentSummary(null, "寂静的长街上响起了钟声之前", 1, "longer")
+        val tied = ParagraphCommentSummary(null, "独一无二的引用", 1, "tied")
+        val bundle = ChapterCommentUiBundle(summary, mapOf(
+            1 to ResolvedParagraphComments(1, 1, listOf(competing, tied)),
+            0 to ResolvedParagraphComments(0, 52, listOf(anchor, candidate, tied),
+                localParagraphText = "深夜下起了雨。窗边亮起了一盏灯。"),
+        ))
+        val repo = repository()
+        assertEquals(listOf("substring", "overlap", "local-text", "tie"),
+            repo.loadParagraphComments(bundle, 0).commentValue().items.map { it.id })
+        assertEquals(listOf("best-only"), repo.loadParagraphComments(bundle, 1).commentValue().items.map { it.id })
+    }
+
+    @Test fun loggedInWeReadFetchesByBookmarkWhenTheParagraphHasNoStoredThoughts() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { "wr_vid=7; wr_skey=session" }, clock = { clock })
+            val repo = repository(listOf(provider))
+            val summary = ChapterCommentSummary("weread", "微信读书", "b123", "public")
+            val anchor = ParagraphCommentSummary(null, "深夜下起了雨", 52, "b123_12_10-20", pillKind = PillKind.HIGHLIGHT)
+            val bundle = ChapterCommentUiBundle(summary, mapOf(0 to ResolvedParagraphComments(0, 52, listOf(anchor))))
+            server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"match","content":"读后感","markText":"深夜下起了雨"},
+                {"reviewId":"other","content":"别段","markText":"屋外已经看不见月亮"}]}"""))
+            assertEquals("match", repo.loadParagraphComments(bundle, 0).commentValue().items.single().id)
+            assertEquals("12", server.takeRequest().requestUrl?.queryParameter("chapterUid"))
+        }
+    }
+
+    @Test fun guestWeReadAutoBindingUpgradesToQidianAndUndoRestoresItAsManual() = runBlocking {
+        autoMatch = true
+        val store = CommentBindingStore(directory.root.resolve("bindings.json")) { clock }
+        val saved = binding().copy(providerId = "weread")
+        store.save(saved)
+        val qidian = TestProvider("qidian")
+        val disabled = TestProvider("jjwxc")
+        val weread = TestProvider("weread")
+        val douban = TestProvider("douban")
+        val repo = repository(listOf(qidian, disabled, weread, douban), providerEnabled = { it != disabled.id })
+        val result = repo.loadChapterSummary("local", "测试书", "作者", 0, "第一章 雨", listOf("正文"))
+        val upgraded = requireNotNull(result.binding)
+        assertEquals("qidian", upgraded.providerId)
+        assertEquals("qidian", result.summary?.providerId)
+        assertFalse(upgraded.manual)
+        assertEquals(upgraded, store.get("local"))
+        assertEquals(listOf(1, 0, 0, 0), listOf(qidian, disabled, weread, douban).map { it.searches })
+        val undo = requireNotNull(repo.takeAutoBindingUpgrade(upgraded))
+        assertTrue(repo.undoAutoBindingUpgrade(undo))
+        assertEquals(saved.copy(manual = true, updatedAtMs = clock), repo.resolveBinding("local", "测试书", "作者", null, null))
+        assertNull(repo.takeAutoBindingUpgrade(upgraded))
+    }
+
+    @Test fun keepsUnmatchedPublishedAndManualWeReadBindingsWithoutRepeatedSearches() = runBlocking {
+        autoMatch = true
+        val store = CommentBindingStore(directory.root.resolve("bindings.json")) { clock }
+        store.save(binding().copy(providerId = "weread"))
+        val qidian = TestProvider("qidian", remoteTitle = "诡秘之主")
+        val repo = repository(listOf(qidian))
+        assertEquals("weread", repo.resolveBinding("local", "病隙碎笔", "史铁生", null, null)?.providerId)
+        assertEquals(1, qidian.searches)
+        clock += 6 * 60_000L
+        assertEquals("weread", repo.resolveBinding("local", "病隙碎笔", "史铁生", null, null)?.providerId)
+        assertEquals(1, qidian.searches)
+        repo.saveBinding(binding().copy(providerId = "weread", localBookKey = "manual"))
+        val manual = repo.resolveBinding("manual", "诡秘之主", "作者", null, null)
+        assertEquals("weread", manual?.providerId)
+        assertTrue(manual?.manual == true)
+        assertEquals(1, qidian.searches)
+        clock += 30 * 60_000L
+        assertEquals("weread", repo.resolveBinding("local", "病隙碎笔", "史铁生", null, null)?.providerId)
+        assertEquals(2, qidian.searches)
+    }
+
+    @Test fun loginChangesPriorityForNewBooksButKeepsTheWorkingQidianBinding() = runBlocking {
+        autoMatch = true
+        val credentials = mutableMapOf<String, String>()
+        val secrets = CommentSecretStore(credentials::get, { k, v -> credentials[k] = v }, { credentials.remove(it) })
+        val qidian = TestProvider("qidian")
+        val weread = TestProvider("weread")
+        val repo = repository(listOf(weread, qidian), secretStore = secrets)
+        val guest = repo.resolveBinding("guest", "测试书", "作者", null, null)
+        assertEquals("qidian", guest?.providerId)
+        secrets.saveCookies("weread", "wr_vid=7; wr_skey=session")
+        repo.invalidateProviderCache("weread")
+        assertEquals(guest, repo.resolveBinding("guest", "测试书", "作者", null, null))
+        assertEquals("weread", repo.resolveBinding("logged-in", "测试书", "作者", null, null)?.providerId)
+    }
+
+    @Test fun authChangeClearsWeReadThoughtsAndFailedSession() = runBlocking {
+        MockWebServer().use { server ->
+            var cookies = "wr_vid=7; wr_skey=old"
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { cookies }, clock = { clock })
+            val repo = repository(listOf(provider))
+            server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"old","content":"以前"}]}"""))
+            assertEquals("old", provider.getParagraphComments("b", "12", 0).commentValue().items.single().id)
+            server.enqueue(MockResponse().setBody("{}"))
+            assertTrue(provider.getParagraphComments("b", "13", 0) is SourceResult.Error)
+            assertTrue(provider.sessionExpired.value)
+            cookies = "wr_vid=7; wr_skey=new"
+            repo.invalidateProviderCache("weread")
+            assertFalse(provider.sessionExpired.value)
+            assertEquals(1L, repo.providerRevisions.value.getValue("weread"))
+            server.enqueue(MockResponse().setBody("""{"reviews":[{"reviewId":"new","content":"现在"}]}"""))
+            assertEquals("new", provider.getParagraphComments("b", "12", 0).commentValue().items.single().id)
+            val headers = List(3) { server.takeRequest().getHeader("Cookie") }
+            assertEquals(listOf("wr_vid=7; wr_skey=old", "wr_vid=7; wr_skey=old", cookies), headers)
+        }
+    }
+
     @Test fun progressiveUpdatesEmitBeforeEnrichmentAndCancelWithTheChapter() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
@@ -635,11 +763,12 @@ class NovelCommentRepositoryTest {
     private fun repository(providers: List<NovelCommentProvider> = listOf(provider),
         providerEnabled: (String) -> Boolean = { true },
         directSource: TestNative = native,
+        secretStore: CommentSecretStore? = null,
     ) = NovelCommentRepository(
         CommentBindingStore(File(directory.root, "bindings.json")) { clock },
         CommentCacheStore(File(directory.root, "cache.json"), now = { clock }),
         providers, { if (it == "biquge_co") TestNative("biquge_co", false) else directSource.takeIf { source -> source.id == it } },
-        { enabled }, { autoMatch }, { clock }, providerEnabled,
+        { enabled }, { autoMatch }, { clock }, providerEnabled, secretStore,
     )
 
     private suspend fun loadNative(

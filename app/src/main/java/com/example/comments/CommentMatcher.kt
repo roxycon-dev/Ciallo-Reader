@@ -5,6 +5,8 @@ import java.text.BreakIterator
 import java.text.Normalizer
 import java.security.MessageDigest
 import java.util.Locale
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
 import kotlin.math.max
 
 data class AnchoringResult(
@@ -16,6 +18,7 @@ object CommentMatcher {
     private val edition = Regex("(?:精校版|校对版|修订版|完整版|全本|全集|完本|典藏版|电子书|txt|套装)$")
     private val statusSuffix = Regex("(?:[\\s\\-·•/]+)?(?:连载中|連載中|已完结|已完結|完结|完結|更新中|全彩|无修|無修)+$")
     private val openingBrackets = mapOf(')' to '(', ']' to '[', '】' to '【', '）' to '（', '］' to '［')
+    private val bracketTitlePrefixes = setOf('[', '［', '【')
     private val numberPattern = "[0-9零〇一二两三四五六七八九十百千万]+"
     private val explicitChapterPrefix = "第\\s*($numberPattern)\\s*[章节回话篇]|chapter\\s*([0-9]+)\\b"
     private val outerChapterIndex = Regex("^[0-9]+[.、]\\s*(?=$explicitChapterPrefix)")
@@ -88,6 +91,31 @@ object CommentMatcher {
             ?: candidates.maxByOrNull { similarity(title, normalizeBookTitle(it)) }
     }
 
+    internal fun discoveryScore(
+        title: String, author: String, book: CommentRemoteBook,
+        localTitles: List<String> = emptyList(), remoteChapters: List<CommentRemoteChapter> = emptyList(),
+    ): Double {
+        val titleScore = similarity(normalizeBookTitle(title), normalizeBookTitle(book.title))
+        val localAuthor = normalizeAuthor(author)
+        val remoteAuthor = normalizeAuthor(book.author)
+        val authorScore = if (localAuthor.isEmpty() || localAuthor == remoteAuthor) 1.0 else 0.0
+        val tocScore = if (localTitles.isEmpty()) 1.0 else if (remoteChapters.isEmpty()) 0.0 else {
+            val ordered = remoteChapters.sortedBy { it.order }
+            val countMatches = kotlin.math.abs(localTitles.size - ordered.size) * 10 <= localTitles.size
+            val titles = localTitles.take(5).zip(ordered.take(5)).map { (local, remote) ->
+                val a = chapterTitle(local)
+                val b = chapterTitle(remote.title)
+                if (a.key == b.key) 1.0 else similarity(a.name, b.name)
+            }
+            (if (countMatches) .5 else 0.0) + .5 * (titles.average().takeIf { it.isFinite() } ?: 0.0)
+        }
+        val score = .5 * titleScore + .35 * authorScore + .15 * tocScore
+        return if (title.trim().firstOrNull() !in bracketTitlePrefixes &&
+            book.title.trim().firstOrNull() in bracketTitlePrefixes) {
+            score * .70
+        } else score
+    }
+
     fun rankBooks(title: String, author: String, books: List<CommentRemoteBook>): List<BookMatch> {
         val normalizedTitle = normalizeBookTitle(title)
         val normalizedAuthor = normalizeAuthor(author)
@@ -141,12 +169,14 @@ object CommentMatcher {
         )?.book
     }
 
-    internal fun providerPriority(providerId: String): Int = when (providerId) {
-        "weread" -> 0
-        "qidian" -> 1
-        "jjwxc" -> 2
-        "zongheng" -> 3
-        "ihuaben" -> 4
+    internal fun providerPriority(providerId: String): Int = providerPriority(providerId, weReadLoggedIn = false)
+
+    internal fun providerPriority(providerId: String, weReadLoggedIn: Boolean): Int = when (providerId) {
+        "weread" -> if (weReadLoggedIn) 0 else 4
+        "qidian" -> if (weReadLoggedIn) 1 else 0
+        "jjwxc" -> if (weReadLoggedIn) 2 else 1
+        "zongheng" -> if (weReadLoggedIn) 3 else 2
+        "ihuaben" -> if (weReadLoggedIn) 4 else 3
         "douban" -> 5
         "wenku8" -> 6
         "17k" -> 7
@@ -203,6 +233,7 @@ object CommentMatcher {
     fun alignChapter(
         chapterIndex: Int, title: String, chapters: List<CommentRemoteChapter>, chapterOffset: Int = 0,
         allowPositionFallback: Boolean = true,
+        rejectMismatch: Boolean = false,
     ): CommentRemoteChapter? {
         val target = chapterTitle(title)
         val ordered = chapters.sortedBy { it.order }
@@ -229,22 +260,48 @@ object CommentMatcher {
                 if (best != null && (near.size == 1 || best.second >= 0.55)) return shifted(best.first.first)
             }
         }
-        return if (allowPositionFallback) shifted(chapterIndex) else null
+        if (rejectMismatch && title.isNotBlank() && target.name.isNotBlank()) {
+            val similar = ordered.withIndex().map { (index, remote) ->
+                index to similarity(target.name, chapterTitle(remote.title).name)
+            }.filter { it.second >= .6 }.sortedByDescending { it.second }
+            val best = similar.firstOrNull()
+            if (best != null && (similar.size == 1 || best.second > similar[1].second)) return shifted(best.first)
+        }
+        val positional = shifted(chapterIndex).takeIf { allowPositionFallback } ?: return null
+        if (rejectMismatch && chapterOffset == 0) {
+            val remote = chapterTitle(positional.title)
+            if (target.number != null && remote.number != null && target.number != remote.number) return null
+        }
+        return positional
     }
 
     private data class IndexedText(val text: String, val starts: IntArray, val ends: IntArray) {
         fun originalRange(start: Int, end: Int): IntRange = starts[start]..ends[end - 1]
     }
 
-    private fun indexText(original: String): IndexedText {
-        val inputOffsets = IntArray(original.length)
+    private fun indexText(original: String, from: Int = 0): IndexedText {
+        val inputStarts = IntArray(original.length)
+        val inputEnds = IntArray(original.length)
         val input = buildString {
-            original.forEachIndexed { offset, char ->
+            fun appendVisible(char: Char, start: Int, end: Int) {
                 if (!char.isWhitespace() && !Character.isSpaceChar(char) && char !in "\u200B\u200C\u200D\uFEFF") {
-                    inputOffsets[length] = offset
+                    inputStarts[length] = start
+                    inputEnds[length] = end
                     append(char)
                 }
             }
+            var literalStart = from
+            if ('<' in original || '&' in original) for (match in markup.findAll(original, from)) {
+                for (offset in literalStart until match.range.first) appendVisible(original[offset], offset, offset)
+                if (match.value.startsWith('&')) {
+                    val decoded = Parser.unescapeEntities(match.value, false)
+                    if (decoded == match.value) {
+                        for (offset in match.range) appendVisible(original[offset], offset, offset)
+                    } else decoded.forEach { appendVisible(it, match.range.first, match.range.last) }
+                }
+                literalStart = match.range.last + 1
+            }
+            for (offset in literalStart until original.length) appendVisible(original[offset], offset, offset)
         }
         val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(input) }
         val starts = IntArrayBuilder()
@@ -260,8 +317,8 @@ object CommentMatcher {
                     if (Character.getType(cp) !in punctuation && !Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
                         appendCodePoint(cp)
                         repeat(Character.charCount(cp)) {
-                            starts.add(inputOffsets[start])
-                            ends.add(inputOffsets[end - 1])
+                            starts.add(inputStarts[start])
+                            ends.add(inputEnds[end - 1])
                         }
                     }
                 }
@@ -273,7 +330,78 @@ object CommentMatcher {
         return IndexedText(convertReaderChinese(normalized, 1), starts.toArray(), ends.toArray())
     }
 
-    internal fun normalizeAnchorText(text: String): String = indexText(text).text
+    private val tags = Regex("""</?[a-zA-Z][^>]*>""")
+    private val markup = Regex("""</?[a-zA-Z][^>]*>|&(?:#\d+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);""")
+    private val speaker = Regex("""^[^:：\r\n]{1,8}[:：][ \t]*""")
+    private val truncation = Regex("""(?:…+|\.{3,})\s*$""")
+    private val authorNote = Regex("""^作者(?:有话要说|有話要說|的话|的話)(?:[:：]|$)""")
+    private val chapterTail = Regex("""^(?:ps[:：]|求[月推]|[月推][票荐薦])""", RegexOption.IGNORE_CASE)
+    private val cosplayHeader = Regex("""^[【\[][^】\]]{1,8}[】\]]$""")
+
+    internal fun plainAnchorText(text: String): String =
+        if (tags.containsMatchIn(text)) Jsoup.parseBodyFragment(text).text()
+        else if ('&' in text) Parser.unescapeEntities(text, false) else text
+
+    internal fun normalizeAnchorText(text: String): String = indexText(plainAnchorText(text)).text
+
+    internal fun paragraphHashVariants(text: String): Set<String> {
+        val raw = text.trim()
+        val punctuation = Normalizer.normalize(plainAnchorText(raw), Normalizer.Form.NFKC)
+            .replace(Regex("[“”「」『』＂]"), "\"").replace(Regex("[‘’]"), "'")
+            .replace(Regex("""\.{3,}"""), "…").replace("--", "—")
+        val digest = MessageDigest.getInstance("MD5")
+        return setOf(raw, normalizeAnchorText(raw), punctuation, punctuation.filterNot {
+            it.isWhitespace() || Character.isSpaceChar(it) || it in "\u200B\u200C\u200D\uFEFF"
+        }).mapTo(linkedSetOf()) { variant ->
+            digest.digest(variant.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    const val QUOTE_MATCH_THRESHOLD = 0.6f
+
+    internal fun parseQuoteRange(value: String?): IntRange? {
+        val start = value?.substringBefore('-')?.toIntOrNull() ?: return null
+        val end = value.substringAfter('-', "").toIntOrNull() ?: return null
+        return (start..end).takeUnless { it.isEmpty() }
+    }
+
+    internal fun quoteRangeOverlap(a: IntRange, b: IntRange): Float {
+        val overlap = (minOf(a.last, b.last).toLong() - maxOf(a.first, b.first) + 1).coerceAtLeast(0)
+        val shorter = minOf(a.last.toLong() - a.first + 1, b.last.toLong() - b.first + 1)
+        return overlap.toFloat() / shorter
+    }
+
+    fun quoteScore(
+        a: String?, b: String?, rangeA: String? = null, rangeB: String? = null, sameChapter: Boolean = false,
+    ): Float {
+        if (sameChapter) {
+            val first = parseQuoteRange(rangeA)
+            val second = parseQuoteRange(rangeB)
+            if (first != null && second != null && quoteRangeOverlap(first, second) >= 0.5f) return 1f
+        }
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return 0f
+        val normalizedA = normalizeAnchorText(a)
+        val normalizedB = normalizeAnchorText(b)
+        if (normalizedA.isEmpty() || normalizedB.isEmpty()) return 0f
+        if (normalizedA == normalizedB) return 0.95f
+        val (shorter, longer) = if (normalizedA.length <= normalizedB.length) normalizedA to normalizedB
+            else normalizedB to normalizedA
+        if (shorter.length < 6) return 0f
+        if (shorter in longer) return 0.8f + 0.15f * shorter.length / longer.length
+        val required = maxOf(8, (shorter.length + 1) / 2)
+        if (required > 400) return 0f
+        val shortPrefix = shorter.take(400)
+        val lengths = IntArray(shortPrefix.length + 1)
+        var best = 0
+        for (char in longer.take(400)) {
+            for (index in shortPrefix.indices.reversed()) {
+                val length = if (char == shortPrefix[index]) lengths[index] + 1 else 0
+                lengths[index + 1] = length
+                best = maxOf(best, length)
+            }
+        }
+        return if (best >= required) 0.6f + 0.2f * best / shorter.length else 0f
+    }
 
     private class IntArrayBuilder {
         private var values = IntArray(32)
@@ -314,105 +442,179 @@ object CommentMatcher {
     ): AnchoringResult {
         val title = chapterTitle.takeIf { it.isNotBlank() }?.let(::chapterTitle)
         val nonblank = paragraphs.indices.filter { paragraphs[it].isNotBlank() }
-        val first = nonblank.firstOrNull()?.let { chapterTitle(paragraphs[it]) }
+        val firstText = nonblank.firstOrNull()?.let { paragraphs[it] }
+        val first = firstText?.let(::chapterTitle)
+        val normalizedTitle = normalizeAnchorText(chapterTitle)
+        val normalizedFirst = firstText?.let(::normalizeAnchorText).orEmpty()
         val repeated = title != null && first != null && (first.key == title.key ||
-            first.name.isEmpty() && first.number != null && first.kind == title.kind && first.number == title.number)
-        val body = if (repeated) nonblank.drop(1) else nonblank
+            first.name.isEmpty() && first.number != null && first.kind == title.kind && first.number == title.number ||
+            normalizedTitle.isNotEmpty() && normalizedTitle in normalizedFirst && normalizedFirst.length <= normalizedTitle.length + 6)
+        val withoutHeader = if (repeated) nonblank.drop(1) else nonblank
+        val body = when (summary.providerId) {
+            "jjwxc" -> withoutHeader.takeWhile { !authorNote.containsMatchIn(paragraphs[it].trim()) }
+            "qidian", "zongheng" -> withoutHeader.dropLastWhile {
+                val text = Normalizer.normalize(paragraphs[it].trim(), Normalizer.Form.NFKC)
+                text.length <= 40 && chapterTail.containsMatchIn(text)
+            }
+            "ihuaben" -> withoutHeader.filterNot { index ->
+                val text = paragraphs[index].trim()
+                speaker.matchEntire(text) != null || cosplayHeader.matches(text)
+            }
+            else -> withoutHeader
+        }
         val positions = body.withIndex().associate { (position, index) -> index to position }
         val nextParagraph = body.zipWithNext().toMap()
         val indexed = HashMap<Int, IndexedText>()
+        fun withoutSpeaker(text: String): String =
+            if (summary.providerId == "ihuaben") speaker.replaceFirst(text.trimStart(), "") else text
         fun indexedAt(index: Int): IndexedText {
             checkActive()
-            return indexed.getOrPut(index) { indexText(paragraphs[index]) }
-        }
-        val grams = HashMap<Int, Set<String>>()
-        val byHash by lazy {
-            val digest = MessageDigest.getInstance("MD5")
-            nonblank.groupBy { index ->
-                checkActive()
-                digest.digest(paragraphs[index].trim().toByteArray(Charsets.UTF_8))
-                    .take(4).joinToString("") { "%02x".format(it) }
+            return indexed.getOrPut(index) {
+                val raw = paragraphs[index]
+                indexText(raw, raw.length - withoutSpeaker(raw).length)
             }
         }
+        val byHash by lazy {
+            buildMap<String, MutableList<Int>> {
+                for (index in body) {
+                    checkActive()
+                    for (hash in paragraphHashVariants(paragraphs[index])) {
+                        for (key in listOf(hash, hash.take(8))) getOrPut(key, ::mutableListOf).add(index)
+                    }
+                }
+            }.mapValues { it.value.distinct() }
+        }
         val sourceMax = summary.paragraphSummaries.mapNotNull { it.paragraphIndex }.maxOrNull()
-        // The highest source index estimates paragraph count. For fewer than 20 local paragraphs
-        // allow one paragraph of difference; at 20 or more the limit is strictly five percent.
         val ordinalAllowed = isNativeSource || sourceMax != null && sourceMax >= 0 && body.isNotEmpty() &&
             kotlin.math.abs(body.size - (sourceMax.toLong() + 1)).let { difference ->
                 if (body.size < 20) difference <= 1 else difference * 20 <= body.size
             }
+        val nativeRawOrdinals = isNativeSource && summary.providerId !in setOf("qidian", "ihuaben", "jjwxc", "zongheng")
         val grouped = linkedMapOf<Int, ParagraphMatches>()
         val unanchored = mutableListOf<ParagraphCommentSummary>()
+        val deferred = mutableListOf<ParagraphCommentSummary>()
+        val verifiedPositions = linkedMapOf<Int, Int>()
         for ((entryIndex, entry) in summary.paragraphSummaries.withIndex()) {
             checkActive()
             val hint = entry.paragraphIndex?.takeIf { it >= 0 }?.let { remote ->
-                if (isNativeSource && summary.providerId != "qidian") {
-                    positions[remote] ?: body.count { it < remote }
-                } else remote
+                if (nativeRawOrdinals) positions[remote] ?: body.count { it < remote } else remote
             }
             fun distance(index: Int): Long = hint?.let { kotlin.math.abs((positions[index] ?: index).toLong() - it) } ?: 0L
             val candidates = if (hint == null) body else body.sortedWith(compareBy<Int> { distance(it) }.thenBy { it })
-            val nearby = if (hint == null) candidates else candidates.takeWhile { distance(it) <= 8 }
-            val quotes = (entry.quotes + listOfNotNull(entry.quoteText?.let { QuoteHeat(it, entry.count) }))
-                .map { normalizeAnchorText(it.text) to it }.distinctBy { it.first }
-            val matched = linkedMapOf<Int, MutableList<QuoteSpan>>()
+            val nearby = if (hint == null) candidates else candidates.takeWhile { distance(it) <= 6 }
+            val hash = entry.paragraphHash ?: entry.anchorId?.takeIf {
+                summary.providerId == "zongheng" && it.length == 32 && it.all { c -> c.digitToIntOrNull(16) != null }
+            }
+            val hashMatches = hash?.lowercase(Locale.ROOT)?.let { byHash[it] }.orEmpty()
+            val exactHash = hashMatches.singleOrNull() ?: candidates.firstOrNull {
+                it in hashMatches && hint != null && distance(it) == 0L
+            }
+            val preview = entry.anchorText ?: entry.hotPreview.takeIf { summary.providerId == "zongheng" }
+            val previewQuote = preview.takeIf { summary.providerId == "zongheng" && exactHash == null }
+            val quotes = (entry.quotes + listOfNotNull((entry.quoteText ?: previewQuote)?.let { QuoteHeat(it, entry.count) }))
+                .map { normalizeAnchorText(withoutSpeaker(it.text)) to it }.distinctBy { it.first }
+            val matched = linkedMapOf<Int, ParagraphMatches>()
             for ((quoteIndex, pair) in quotes.withIndex()) {
                 val (normalized, quote) = pair
                 if (normalized.isEmpty() || entry.exactQuoteOnly && normalized.length < 8) continue
-                val hits = findQuote(normalized, candidates, nextParagraph, entry.exactQuoteOnly, ::indexedAt, checkActive)
+                val location = exactHash?.let(::listOf) ?: candidates
+                val truncated = normalized.length >= 12 && (truncation.containsMatchIn(quote.text) ||
+                    entry.anchorConfidence == AnchorConfidence.PREFIX)
+                var hits = findQuote(normalized, location, nextParagraph, ::indexedAt, checkActive)
+                val confidence = when {
+                    hits.isNotEmpty() && exactHash != null -> AnchorConfidence.EXACT_HASH
+                    hits.isNotEmpty() && truncated -> AnchorConfidence.PREFIX
+                    hits.isNotEmpty() -> AnchorConfidence.QUOTE
+                    entry.exactQuoteOnly || exactHash != null -> continue
+                    else -> {
+                        hits = findFuzzyQuote(normalized, nearby, ::indexedAt, checkActive)
+                        AnchorConfidence.FUZZY
+                    }
+                }
                 val key = "${entry.anchorId ?: entryIndex}:$quoteIndex"
                 for (hit in hits) {
-                    matched.getOrPut(hit.paragraph, ::mutableListOf).add(
-                        QuoteSpan(indexedAt(hit.paragraph).originalRange(hit.start, hit.end),
-                            CommentHeat.WARM, key, quote.count, quote.text, quote.avatars)
-                    )
+                    val group = matched.getOrPut(hit.paragraph, ::ParagraphMatches)
+                    if (group.summaries.isEmpty() || confidence < group.summaries.single().anchorConfidence) {
+                        group.summaries.clear()
+                        group.summaries.add(entry.copy(anchorConfidence = confidence))
+                    }
+                    group.spans.add(QuoteSpan(indexedAt(hit.paragraph).originalRange(hit.start, hit.end),
+                        CommentHeat.WARM, key, quote.count, quote.text, quote.avatars,
+                        providerIds = setOf(summary.providerId).filterTo(linkedSetOf()) { it.isNotBlank() },
+                        pillKind = entry.pillKind))
                 }
             }
             if (matched.isNotEmpty()) {
-                for ((index, spans) in matched) {
+                for ((index, result) in matched) {
                     val group = grouped.getOrPut(index, ::ParagraphMatches)
-                    group.summaries.add(entry)
-                    group.spans.addAll(spans)
+                    group.summaries.addAll(result.summaries)
+                    group.spans.addAll(result.spans)
                     group.kind = AnchorKind.QUOTE
                 }
+                val index = matched.keys.first()
+                entry.paragraphIndex?.let { verifiedPositions.putIfAbsent(it, index) }
                 continue
             }
-            val anchor = entry.anchorText?.let(::normalizeAnchorText).orEmpty()
-            val direct = entry.paragraphIndex?.let { remote ->
-                if (isNativeSource && summary.providerId != "qidian") remote.takeIf { it in paragraphs.indices }
-                else body.getOrNull(remote)
-            }
-            val textMatch = if (anchor.isEmpty()) null else candidates.mapNotNull { index ->
+            val anchor = normalizeAnchorText(withoutSpeaker(preview.orEmpty()))
+            val textMatch = if (anchor.isEmpty() || exactHash != null) null else candidates.mapNotNull { index ->
                 val local = indexedAt(index).text
                 if (anchor in local || local.length >= 8 && local in anchor) {
                     index to minOf(local.length, anchor.length).toDouble() / maxOf(local.length, anchor.length)
                 } else null
-            }.maxByOrNull { it.second }?.first ?: run {
-                val remoteGrams = fourGrams(anchor)
-                nearby.mapNotNull { index ->
-                    val localGrams = grams.getOrPut(index) { fourGrams(indexedAt(index).text) }
-                    val shared = remoteGrams.count { it in localGrams }
-                    val union = remoteGrams.size + localGrams.size - shared
-                    if (union == 0 || shared * 5 < union * 3) null else index to shared.toDouble() / union
-                }.maxByOrNull { it.second }?.first
-            }
-            val hashMatches = entry.paragraphHash?.lowercase(Locale.ROOT)?.let { byHash[it] }.orEmpty()
-            val verifiedText = textMatch ?: hashMatches.singleOrNull() ?: direct?.takeIf { it in hashMatches }
-            val index = verifiedText ?: direct?.takeIf { ordinalAllowed && hashMatches.isEmpty() }
-            if (index == null) {
-                unanchored.add(entry)
+            }.maxByOrNull { it.second }?.let {
+                it.first to if (anchor.length >= 12 && truncation.containsMatchIn(preview.orEmpty())) AnchorConfidence.PREFIX
+                    else AnchorConfidence.QUOTE
+            } ?: nearby.mapNotNull { index ->
+                val local = indexedAt(index).text
+                val score = maxOf(shingleSimilarity(anchor, local, 8), shingleSimilarity(anchor, local, 4) * .84)
+                if (score >= .5) index to score else null
+            }.maxByOrNull { it.second }?.let { it.first to AnchorConfidence.FUZZY }
+            val verified = exactHash?.let { it to AnchorConfidence.EXACT_HASH } ?: textMatch
+            if (verified == null) {
+                if (hashMatches.isEmpty()) deferred += entry else unanchored += entry
                 continue
             }
+            val (index, confidence) = verified
             val group = grouped.getOrPut(index, ::ParagraphMatches)
-            group.summaries.add(entry)
-            if (verifiedText != null && group.kind != AnchorKind.QUOTE) group.kind = AnchorKind.PARAGRAPH_TEXT
+            group.summaries.add(entry.copy(anchorConfidence = confidence))
+            if (group.kind != AnchorKind.QUOTE) group.kind = AnchorKind.PARAGRAPH_TEXT
+            entry.paragraphIndex?.let { verifiedPositions.putIfAbsent(it, index) }
         }
+
+        val firstBody = body.firstOrNull() ?: 0
+        fun deltas(positionOf: (Int) -> Int) = verifiedPositions.map { (remote, local) -> positionOf(local) - remote }.sorted()
+        fun median(values: List<Int>) = values.takeIf { it.size >= 3 }?.let { it[it.size / 2] }
+        val compactDeltas = deltas(positions::getValue)
+        val rawDeltas = deltas { it - firstBody }
+        val rawDelta = median(rawDeltas)
+        val compactDelta = median(compactDeltas)
+        val useRawJjwxc = summary.providerId == "jjwxc" && if (rawDelta != null && compactDelta != null) {
+            rawDeltas.sumOf { kotlin.math.abs(it - rawDelta) } < compactDeltas.sumOf { kotlin.math.abs(it - compactDelta) }
+        } else rawDeltas.all { it == 0 } && sourceMax != null && body.isNotEmpty() &&
+            sourceMax == body.last() - firstBody && sourceMax >= body.size
+        for (entry in deferred) {
+            val index = entry.paragraphIndex?.let { remote ->
+                if (remote < 0 || entry.exactQuoteOnly) null
+                else if (useRawJjwxc) (firstBody + remote + (rawDelta ?: 0)).takeIf { it in positions }
+                else if (compactDelta != null) body.getOrNull(remote + compactDelta)
+                else if (!ordinalAllowed) null
+                else if (nativeRawOrdinals) remote.takeIf { it in paragraphs.indices } else body.getOrNull(remote)
+            }
+            if (index == null) unanchored += entry
+            else grouped.getOrPut(index, ::ParagraphMatches).summaries.add(entry.copy(anchorConfidence = AnchorConfidence.ORDINAL))
+        }
+        val originalOrder = summary.paragraphSummaries.withIndex().associate { (index, entry) ->
+            entry.copy(anchorConfidence = AnchorConfidence.QUOTE) to index
+        }
+        fun entryOrder(entry: ParagraphCommentSummary) =
+            originalOrder[entry.copy(anchorConfidence = AnchorConfidence.QUOTE)] ?: Int.MAX_VALUE
         val paragraphsByIndex = grouped.mapValues { (index, group) ->
-            val total = group.summaries.sumOf { it.count.coerceAtLeast(0).toLong() }
+            val kind = if (group.summaries.any { it.pillKind == PillKind.COMMENT }) PillKind.COMMENT else PillKind.HIGHLIGHT
+            val total = group.summaries.filter { it.pillKind == kind }.sumOf { it.count.coerceAtLeast(0).toLong() }
                 .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val spans = group.spans.sortedWith(compareBy({ it.range.first }, { it.range.last }, { it.key }))
-            ResolvedParagraphComments(index, total, group.summaries, spans.map { it.range }.distinct(),
-                spans = spans, kind = group.kind)
+            ResolvedParagraphComments(index, total, group.summaries.sortedBy(::entryOrder), spans.map { it.range }.distinct(),
+                spans = spans, kind = group.kind, pillKind = kind, localParagraphText = paragraphs[index])
         }.toSortedMap()
         val paragraphHeat = rankHeat(paragraphsByIndex.mapValues { it.value.totalCount })
         val spanCounts = buildMap {
@@ -425,10 +627,16 @@ object CommentMatcher {
             paragraph.copy(heat = paragraphHeat.getValue(index), spans = paragraph.spans.mapIndexed { position, span ->
                 span.copy(heat = spanHeat.getValue(index to position))
             })
-        }, unanchored)
+        }, unanchored.sortedBy(::entryOrder))
     }
 
-    private fun fourGrams(text: String): Set<String> = text.windowed(4).toSet()
+    private fun shingleSimilarity(first: String, second: String, width: Int): Double {
+        val a = first.windowed(width).toSet()
+        val b = second.windowed(width).toSet()
+        val common = a.count { it in b }
+        val union = a.size + b.size - common
+        return if (union == 0) 0.0 else common.toDouble() / union
+    }
 
     // Stable sorting preserves the caller's paragraph/range order for tied counts.
     private fun <K> rankHeat(counts: Map<K, Int>): Map<K, CommentHeat> {
@@ -443,7 +651,7 @@ object CommentMatcher {
     }
 
     private fun findQuote(
-        quote: String, candidates: List<Int>, nextParagraph: Map<Int, Int>, exactOnly: Boolean,
+        quote: String, candidates: List<Int>, nextParagraph: Map<Int, Int>,
         paragraph: (Int) -> IndexedText, checkActive: () -> Unit,
     ): List<Hit> {
         for (index in candidates) {
@@ -462,10 +670,27 @@ object CommentMatcher {
                 }
             }
         }
-        if (exactOnly || quote.length < 8) return emptyList()
+        return emptyList()
+    }
+
+    private fun findFuzzyQuote(
+        quote: String, candidates: List<Int>, paragraph: (Int) -> IndexedText, checkActive: () -> Unit,
+    ): List<Hit> {
+        if (quote.length < 8) return emptyList()
         val needle = quote.take(256)
-        return listOfNotNull(candidates.mapNotNull { fuzzyFind(needle, paragraph(it).text, it, checkActive) }
-            .maxByOrNull { it.score })
+        return listOfNotNull(candidates.mapNotNull { index ->
+            val text = paragraph(index).text
+            val editHit = fuzzyFind(needle, text, index, checkActive)
+            if (editHit != null) editHit
+            else {
+                val score = shingleSimilarity(needle, text, 8)
+                if (score < .5) null else {
+                    val grams = needle.windowed(8).toSet()
+                    val offsets = (0..text.length - 8).filter { text.substring(it, it + 8) in grams }
+                    Hit(index, offsets.first(), offsets.last() + 8, score)
+                }
+            }
+        }.maxByOrNull { it.score })
     }
 
     /** Edit distance against any substring, retaining the original start for each window. */

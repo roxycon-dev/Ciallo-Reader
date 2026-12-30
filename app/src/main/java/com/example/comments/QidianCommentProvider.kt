@@ -154,7 +154,7 @@ class QidianCommentProvider internal constructor(
                 try {
                     val enriched = summary.enrichParagraphs(10) { entry ->
                         val paragraph = entry.anchorId?.toIntOrNull()?.takeIf { it > 0 } ?: return@enrichParagraphs entry
-                        if (entry.anchorText != null) return@enrichParagraphs entry
+                        if (entry.anchorText != null && entry.quotes.isNotEmpty()) return@enrichParagraphs entry
                         val page = cachedQuotePage(summary, paragraph, stale) ?: return@enrichParagraphs entry
                         val fromQuotes = entry.withCommentQuotes(page.items)
                         val text = if (fromQuotes.anchorText == null && page.items.isNotEmpty()) {

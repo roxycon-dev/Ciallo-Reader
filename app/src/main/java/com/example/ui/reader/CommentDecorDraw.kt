@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.comments.AnchorKind
 import com.example.comments.CommentHeat
+import com.example.comments.PillKind
 import com.example.ui.wenku.rememberCommentMotion
 import com.example.i18n.tr
 import kotlinx.coroutines.coroutineScope
@@ -48,7 +49,9 @@ import kotlinx.coroutines.launch
 private data class QuoteInk(
     val target: CommentHitTarget.Quote, val heat: CommentHeat, val segments: List<UnderlineSegment>,
 )
-private data class PillInk(val target: CommentHitTarget.Paragraph, val heat: CommentHeat, val count: Int)
+private data class PillInk(
+    val target: CommentHitTarget.Paragraph, val heat: CommentHeat, val count: Int, val pillKind: PillKind,
+)
 private data class ParagraphInk(
     val lines: List<UnderlineSegment>, val rail: Rect?, val railAlpha: Float,
     val pill: PillInk?, val endLine: LineBox?, val gapBelow: Float, val located: Boolean,
@@ -122,7 +125,7 @@ internal fun Modifier.commentDecor(
                 layout.getLineTop(following) - clipTop
             } else lineBottom + gapBelow
             val pill = if (placed) PillInk(CommentHitTarget.Paragraph(decor.chapterIndex, index, excerpt),
-                paragraph.heat, paragraph.totalCount) else null
+                paragraph.heat, paragraph.totalCount, paragraph.pillKind) else null
             val line = if (placed) LineBox(layout.getLineLeft(last) + textLeft,
                 layout.getLineRight(last) + textLeft, lineTop, lineBottom) else null
             ParagraphInk(lines, railRect, if (paragraph.heat == CommentHeat.BLAZING) .55f else .35f,
@@ -135,7 +138,7 @@ internal fun Modifier.commentDecor(
         paragraphs.mapNotNull { paragraph ->
             val pill = paragraph.pill ?: return@mapNotNull null
             val style = TextStyle(
-                color = if (pill.heat == CommentHeat.WARM) ink.ink.copy(alpha = .62f) else ink.pillText,
+                color = pill.tint(ink),
                 fontSize = (10f / density.fontScale.coerceAtLeast(1f)).sp,
                 fontFeatureSettings = "tnum",
                 fontWeight = when (pill.heat) {
@@ -217,8 +220,11 @@ internal fun Modifier.commentDecor(
                 customActions = targets.distinct().map { target ->
                     val label = when (target) {
                         is CommentHitTarget.Quote -> target.quoteText
-                        is CommentHitTarget.Paragraph -> tr("查看段评") + " " +
-                            formatPillCount(decor.paragraphs.getValue(target.paragraphIndex).totalCount)
+                        is CommentHitTarget.Paragraph -> {
+                            val paragraph = decor.paragraphs.getValue(target.paragraphIndex)
+                            val action = tr(if (paragraph.pillKind == PillKind.HIGHLIGHT) "查看划线" else "查看段评")
+                            "$action ${formatPillCount(paragraph.totalCount)}"
+                        }
                     }
                     CustomAccessibilityAction(label) { overlay.open(target); true }
                 }
@@ -338,18 +344,42 @@ private fun DrawScope.drawPill(pill: DrawPill, ink: CommentInk, alpha: Float, gl
         CommentHeat.HOT -> ink.pillFill
         CommentHeat.BLAZING -> ink.pillFill.copy(alpha = .22f + glow)
     }
-    val tint = if (pill.ink.heat == CommentHeat.WARM) ink.ink.copy(alpha = .62f) else ink.pillText
+    val tint = pill.ink.tint(ink)
     drawCapsule(fill.copy(alpha = fill.alpha * alpha), rect, rect.height / 2f)
     val full = pill.form == PillForm.FULL
     if (pill.form != PillForm.COMPACT) {
         val glyph = if (full) 9f * dp else minOf(9f * dp, rect.width - 2f * dp)
         val center = if (full) Offset(rect.left + 9.5f * dp, rect.center.y) else rect.center
-        drawCommentBubble(tint.copy(alpha = tint.alpha * alpha), center, glyph)
+        val color = tint.copy(alpha = tint.alpha * alpha)
+        when (pill.ink.pillKind) {
+            PillKind.COMMENT -> drawCommentBubble(color, center, glyph)
+            PillKind.HIGHLIGHT -> drawHighlightMark(color, center, glyph)
+        }
     }
     if (pill.form != PillForm.GLYPH) {
         val left = if (full) rect.left + 17f * dp else rect.center.x - pill.label.size.width / 2f
         drawText(pill.label, topLeft = Offset(left, rect.center.y - pill.label.size.height / 2f), alpha = alpha)
     }
+}
+
+private fun PillInk.tint(ink: CommentInk): Color = when {
+    pillKind == PillKind.HIGHLIGHT -> ink.underline.copy(alpha = ink.underline.alpha * .85f)
+    heat == CommentHeat.WARM -> ink.ink.copy(alpha = .62f)
+    else -> ink.pillText
+}
+
+private fun DrawScope.drawHighlightMark(color: Color, center: Offset, width: Float) {
+    val origin = center - Offset(width / 2f, width / 2f)
+    fun point(x: Float, y: Float) = origin + Offset(x * width, y * width)
+    val tip = point(.08f, .91f)
+    val body = Path().apply {
+        moveTo(tip.x, tip.y)
+        listOf(point(.19f, .58f), point(.71f, .06f), point(.94f, .29f), point(.42f, .81f))
+            .forEach { lineTo(it.x, it.y) }
+        close()
+    }
+    drawPath(body, color, style = Stroke(width * .10f, cap = StrokeCap.Round))
+    drawLine(color, point(.61f, .16f), point(.84f, .39f), width * .10f, StrokeCap.Round)
 }
 
 internal fun DrawScope.drawCommentBubble(color: Color, center: Offset, width: Float) {

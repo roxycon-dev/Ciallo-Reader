@@ -70,18 +70,28 @@ class JjwxcCommentProvider internal constructor(
 
     override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> =
         commentResult("晋江评论摘要") {
-            val page = getChapterComments(bookId, chapterId).commentValue()
-            val quoted = page.items.filter { it.quoteText != null }
+            val feed = chapterFeed(bookId, chapterId, null).commentValue()
+            val page = feed.page
+            val quoted = page.items.filter { it.quoteText != null || it.paragraphAnchorId != null }
             ChapterCommentSummary(
                 id, name, bookId, chapterId, chapterCommentCount = page.totalCount ?: page.items.size,
-                paragraphSummaries = quoted.groupingBy { checkNotNull(it.quoteText) }.eachCount().map { (quote, count) ->
-                    ParagraphCommentSummary(paragraphIndex = null, quoteText = quote, count = count)
+                paragraphSummaries = quoted.groupBy { it.paragraphAnchorId ?: it.quoteText }.values.map { items ->
+                    val anchor = items.first().paragraphAnchorId
+                    val quotedItem = items.filter { it.quoteText != null }.maxByOrNull { it.quoteText.orEmpty().length }
+                    val confidence = if (quotedItem != null && quotedItem.id in feed.truncatedIds) AnchorConfidence.PREFIX else AnchorConfidence.QUOTE
+                    ParagraphCommentSummary(paragraphIndex = anchor?.toIntOrNull()?.minus(1), quoteText = quotedItem?.quoteText,
+                        count = items.size, anchorId = anchor, anchorConfidence = confidence)
                 },
                 quotedComments = quoted,
             )
         }
 
     override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> =
+        chapterFeed(bookId, chapterId, cursor).map { it.page }
+
+    private data class ChapterFeed(val page: NovelCommentPage, val truncatedIds: Set<String>)
+
+    private suspend fun chapterFeed(bookId: String, chapterId: String, cursor: String?): SourceResult<ChapterFeed> =
         commentResult("晋江章评") {
             val offset = cursor?.let {
                 it.toIntOrNull()?.takeIf { value -> value in 1..Int.MAX_VALUE - PAGE_SIZE }
@@ -94,19 +104,34 @@ class JjwxcCommentProvider internal constructor(
             val data = json(url).getJSONObject("data")
             val total = data.intOrNull("commentTotal")?.coerceAtLeast(0)
             val rows = data.getJSONArray("commentList")
-            val items = rows.objects().mapNotNull(::comment).distinctBy { it.id }
+            val truncated = mutableSetOf<String>()
+            val items = rows.objects().mapNotNull { row ->
+                val raw = row.stringOrNull("paragraph_content")?.let(CommentMatcher::plainAnchorText)?.trim()
+                val item = comment(row, raw?.replace(ELLIPSIS, "")?.trimEnd()?.takeIf { it.isNotBlank() })
+                if (item != null && raw != null && ELLIPSIS.containsMatchIn(raw)) truncated += item.id
+                item
+            }.distinctBy { it.id }
             val next = rows.length().takeIf { it in 1..PAGE_SIZE }
                 ?.let { offset + it }?.takeIf { it < (total ?: 0) }
-            NovelCommentPage(items, hasMore = next != null, nextCursor = next?.toString(), totalCount = total)
+            ChapterFeed(NovelCommentPage(items, hasMore = next != null, nextCursor = next?.toString(), totalCount = total),
+                truncated)
         }
 
-    private fun comment(row: JSONObject): NovelCommentItem? {
+    override suspend fun getParagraphComments(
+        bookId: String, chapterId: String, paragraphIndex: Int, anchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentPage> = getChapterComments(bookId, chapterId, cursor).map { page ->
+        val paragraphId = anchorId ?: (paragraphIndex + 1).toString()
+        page.copy(items = page.items.filter { it.paragraphAnchorId == paragraphId }, totalCount = null)
+    }
+
+    private fun comment(row: JSONObject, quote: String?): NovelCommentItem? {
         val commentId = row.stringOrNull("commentId") ?: return null
         val body = row.stringOrNull("commentBody") ?: return null
         val replies = row.optJSONArray("replyAll")?.objects().orEmpty().mapNotNull(::reply).distinctBy { it.id }
         return NovelCommentItem(
             commentId, row.optString("commentAuthor", ""), row.stringOrNull("userCover"), body,
-            quoteText = row.stringOrNull("paragraph_content")?.trim(),
+            quoteText = quote,
+            paragraphAnchorId = row.intOrNull("paragraph_id")?.takeIf { it > 0 }?.toString(),
             likes = row.count("agreenum"), replyCount = maxOf(row.count("replyTotal"), replies.size),
             createdAtText = row.stringOrNull("commentDate"), isAuthor = row.flag("isAuthor"), providerId = id,
             replies = replies,
@@ -133,6 +158,7 @@ class JjwxcCommentProvider internal constructor(
     private companion object {
         val GB18030: Charset = Charset.forName("GB18030")
         val BOOK_ID = Regex("""[?&]novelid=([0-9]+)(?:[&#]|$)""", RegexOption.IGNORE_CASE)
+        val ELLIPSIS = Regex("""(?:…+|\.{3,})$""")
         const val PAGE_SIZE = 20
     }
 }

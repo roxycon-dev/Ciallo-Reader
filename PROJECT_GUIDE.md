@@ -1617,7 +1617,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/reader` | `ListeningDestination.kt` | 172 | 听书与迷你入口展示当前本地图。 |
 | `app/src/main/java/com/example/transfer` | `ArchiveImporter.kt` | 299 | 合并/替换时重定位封面及插图，保护现有数据。 |
 | `app/src/main/java/com/example` | `MainActivity.kt` | 2199 | 根导航编辑宿主、统计与存储接线，阅读中同步新封面。 |
-| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4731 | 异步评论状态、段落和引用焦点、页脚计数与划线定位。 |
+| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4749 | 小说阅读器及章评数据入口，向评论匹配传递目录并按章节标识管理面板。 |
 | `app/src/main/java/com/example/ui` | `ComicReaderScreen.kt` | 174 | 为本地漫画匹配作品，下载章节沿用原站作品与章节标识。 |
 | `app/src/main/java/com/example/ui/shelf` | `ShelfSearch.kt` | 395 | 搜索结果回退与当前封面优先级。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverPreview.kt` | 195 | 真实书卡、实体书渲染器及原书/自动/自定义状态。 |
@@ -1891,25 +1891,26 @@ python tools/check_project_guide.py --check-lines
 
 | 源码目录 | 文件 | 行数 | 职责 |
 | --- | --- | ---: | --- |
-| `app/src/main/java/com/example/comments` | `NovelCommentModels.kt` | 152 | 评论、会话过期、未匹配段评、引用头像、锚点类型和热度分级。 |
+| `app/src/main/java/com/example/comments` | `NovelCommentModels.kt` | 265 | 绑定集合、来源状态和置信度，包含段评归因、逐源引用与独立划线计数。 |
+| `app/src/main/java/com/example/comments` | `CommentAggregator.kt` | 330 | 确定性合并段评、划线、热度与范围，编码无状态游标并实现逐源热度排序、去重和多样性。 |
 | `app/src/main/java/com/example/comments` | `NovelCommentCapable.kt` | 45 | 小说书源评论协议与可取消的章节摘要补全。 |
-| `app/src/main/java/com/example/comments` | `NovelCommentRepository.kt` | 635 | 十二源注册、缓存、熔断和手动刷新。小说和漫画按各自的来源顺序回退到书名完全匹配的结果。 |
-| `app/src/main/java/com/example/comments` | `CommentMatcher.kt` | 528 | 书籍与章节对齐、占位作者清理、同源同名冲突检查，以及保留原文 UTF-16 区间的锚定。 |
-| `app/src/main/java/com/example/comments` | `CommentBindingStore.kt` | 103 | AtomicFile 按书保存绑定、偏移和禁用状态 |
-| `app/src/main/java/com/example/comments` | `CommentCacheStore.kt` | 156 | 摘要、分页和源数据的 AtomicFile TTL 缓存、按提供者失效。 |
-| `app/src/main/java/com/example/comments` | `CommentJson.kt` | 145 | 评论、绑定、划线头像、段落文本锚点与会话状态的 JSON 编解码。 |
+| `app/src/main/java/com/example/comments` | `NovelCommentRepository.kt` | 1235 | discoverAll 并行匹配来源并保留手动绑定。章节缓存先显示，再合并逐源结果；按段落引用翻页，按评论自身标识路由回复。 |
+| `app/src/main/java/com/example/comments` | `CommentMatcher.kt` | 748 | 标题、作者和目录评分；章节匹配；指纹、引用、前缀、模糊及中位数偏移锚定。 |
+| `app/src/main/java/com/example/comments` | `CommentBindingStore.kt` | 240 | 惰性迁移 v1/v2 绑定、损坏文件备份、原子写入、逐源禁用、排除与章节偏移。 |
+| `app/src/main/java/com/example/comments` | `CommentCacheStore.kt` | 158 | 带有效期与来源修订检查的有界磁盘缓存，保存章节映射、摘要、分页与来源数据。 |
+| `app/src/main/java/com/example/comments` | `CommentJson.kt` | 186 | 向后兼容的绑定集合、段评归因、评论分页与回复序列化。 |
 | `app/src/main/java/com/example/comments` | `CommentHttp.kt` | 173 | 限速、可配置并发、退避、取消与大小受限的公开评论传输。 |
 | `app/src/main/java/com/example/comments` | `CommentSecretStore.kt` | 59 | 使用 EncryptedSecretStore 保存微信读书 API Key 与三个网站的会话 Cookie，按提供者校验键名和请求头值。 |
-| `app/src/main/java/com/example/comments` | `WeReadCommentProvider.kt` | 595 | 按书缓存六小时访客划线。优先当章和附近章节，支持跨章原文匹配与会话过期回退。 |
+| `app/src/main/java/com/example/comments` | `WeReadCommentProvider.kt` | 781 | 缓存公开目录和书评，按会话分页获取真实想法及回复，合并段落划线与想法并处理过期回退。 |
 | `app/src/main/java/com/example/comments` | `WeReadNuxtParser.kt` | 260 | 解析 Nuxt 2 页面状态、IIFE 参数和静态转义，限制嵌套深度 |
 | `app/src/main/java/com/example/comments` | `BangumiCommentProvider.kt` | 149 | 公开搜书、同名条目按收藏总量优先、全书短评与偏移游标分页 |
 | `app/src/main/java/com/example/comments` | `AniListCommentProvider.kt` | 137 | 公共 GraphQL 漫画与轻小说搜索、多语言标题匹配和全书书评分页。 |
-| `app/src/main/java/com/example/comments` | `JjwxcCommentProvider.kt` | 138 | 晋江公开搜索、目录、章评分页、原文引用和内嵌回复 |
+| `app/src/main/java/com/example/comments` | `JjwxcCommentProvider.kt` | 164 | 解析目录、章节留言、实体引用、数字段落 ID 与内联回复。 |
 | `app/src/main/java/com/example/comments` | `DoubanCommentProvider.kt` | 166 | Rexxar 搜书、十分制短评和带会话标识的 401 访客回退。 |
-| `app/src/main/java/com/example/comments` | `QidianCommentProvider.kt` | 422 | 起点公开评论、访客回退和两阶段段评。段评第一页缓存 24 小时，免费章原文补充缺失的段落文本。 |
+| `app/src/main/java/com/example/comments` | `QidianCommentProvider.kt` | 422 | 起点章节、段评与书评，分阶段获取引用以供段序对齐。 |
 | `app/src/main/java/com/example/comments` | `Wenku8CommentProvider.kt` | 174 | 双域名吐槽吧主题及回复，公开域名请求超时后重试直连。 |
 | `app/src/main/java/com/example/comments` | `IhuabenCommentProvider.kt` | 249 | 目录、段评与书评分页。后台检查热门段评是否附带原文。 |
-| `app/src/main/java/com/example/comments` | `ZonghengCommentProvider.kt` | 198 | 目录、章评、段评与论坛编号。正文段落文本和引用片段分别保存。 |
+| `app/src/main/java/com/example/comments` | `ZonghengCommentProvider.kt` | 190 | 纵横段评摘要、归一化 MD5 变体、原文预览及段评分页。 |
 | `app/src/main/java/com/example/comments` | `K17CommentProvider.kt` | 118 | 公开搜书、作品讨论与携带讨论组编号的分页回复。 |
 | `app/src/main/java/com/example/comments` | `TencentComicCommentProvider.kt` | 142 | 漫画搜索、讨论及回复。首屏合并置顶和全部讨论，后续翻页读取全部讨论。 |
 | `app/src/main/java/com/example/comments` | `KitsuCommentProvider.kt` | 87 | JSON:API 漫画搜索、多语言书名匹配、关联读者资料与十分制书评。 |
@@ -1926,12 +1927,21 @@ python tools/check_project_guide.py --check-lines
 | `app/src/test/java/com/example/source/impl` | `ManagedComickCommentTest.kt` | 49 | 离线验证 ComicK 章节标识、递归回复、净赞数与公开字段白名单。 |
 | `app/src/test/java/com/example/source/js` | `JsComicCommentBridgeTest.kt` | 288 | 验证评论回调、分页、回复与 subId 缓存，覆盖绅士漫画片段以及漫蛙吧原生钩子和旧脚本回退。 |
 | `app/src/main/java/com/example/source/js` | `JsComicCommentBridge.kt` | 160 | 调用 Venera 作品及章节评论回调，解析内嵌回复、绅士漫画片段及漫蛙吧回退 JSON。 |
-| `app/src/test/java/com/example/comments` | `CommentMatcherTest.kt` | 298 | 验证标题与占位作者清理、来源优先级、同源同名冲突、章节偏移、引用锚定及起点段号。 |
-| `app/src/test/java/com/example/comments` | `CommentStoreTest.kt` | 75 | 绑定重载、禁用与清理、缓存 TTL/LRU 及划线头像往返。 |
+| `app/src/test/java/com/example/comments` | `CommentMatcherTest.kt` | 364 | 验证目录与引用文本归一化、模糊引用、同分登录优先级、UTF-16 区间和分类计数。 |
+| `app/src/test/java/com/example/comments` | `CommentStoreTest.kt` | 104 | 验证旧 JSON 默认值、绑定和评论字段往返、缓存 TTL 及 LRU。 |
 | `app/src/test/java/com/example/comments` | `JsNovelCommentBridgeTest.kt` | 64 | JS 回调参数、摘要、回复与分页协议 |
-| `app/src/test/java/com/example/comments` | `NovelCommentRepositoryTest.kt` | 734 | 验证十二个公开评论源、本地 TXT 首章段评、小说与漫画的回退顺序、原站优先、缓存及章节对齐。 |
+| `app/src/test/java/com/example/comments` | `NovelCommentRepositoryTest.kt` | 863 | 验证访客绑定升级和撤销、手动绑定保留、登录不切换既有来源、想法模糊匹配与缓存失效。 |
+| `app/src/test/java/com/example/comments` | `CommentBindingStoreMigrationTest.kt` | 66 | 验证惰性迁移、扩展字段、排除来源和损坏备份。 |
+| `app/src/test/java/com/example/comments` | `CommentAutoMatcherDiscoveryTest.kt` | 125 | 验证并行超时、阈值、作者共识、手动与排除规则、小说与漫画上限。 |
+| `app/src/test/java/com/example/comments` | `CommentAggregatorMergeTest.kt` | 78 | 验证顺序无关、单源一致性、范围裁剪、热度与归因。 |
+| `app/src/test/java/com/example/comments` | `ProgressiveChapterLoadTest.kt` | 145 | 验证缓存首屏、快慢源隔离、合并节流和硬超时。 |
+| `app/src/test/java/com/example/comments` | `ParagraphAnchorerTest.kt` | 115 | 验证章节头尾、指纹、引用处理、讲者前缀与中位数偏移，使用 50 条标注段落检验五源锚定。 |
+| `app/src/test/java/com/example/comments` | `ChapterMatcherTest.kt` | 12 | 验证章节编号、偏移与错章拒绝。 |
+| `app/src/test/java/com/example/comments` | `AggregateCursorTest.kt` | 71 | 验证无状态游标、断点、晚到来源、去重与失败隔离。 |
+| `app/src/test/java/com/example/comments` | `AggregateRankingTest.kt` | 25 | 验证归一化热度、多样性和最新排序。 |
+| `app/src/test/java/com/example/comments` | `CommentRepliesRoutingTest.kt` | 47 | 验证关闭来源后回复路由与缺失来源的降级。 |
 | `app/src/test/java/com/example/comments` | `PublicNovelCommentGatewayTest.kt` | 95 | 番茄和 SF 网关离线响应、正文锚点和错误识别 |
-| `app/src/test/java/com/example/comments` | `WeReadCommentProviderTest.kt` | 447 | MockWebServer 验证微信读书目录、想法、回复、书评、过期回退及访客头像。 |
+| `app/src/test/java/com/example/comments` | `WeReadCommentProviderTest.kt` | 644 | MockWebServer 验证公开目录、分页想法、内联回复、会话校验、公共书评与分类计数。 |
 | `app/src/test/java/com/example/comments` | `PixivNovelCommentTest.kt` | 121 | Pixiv 评论与回复请求、删除项过滤、分页及原作品匹配。 |
 | `app/src/test/java/com/example/comments` | `WeReadNuxtParserTest.kt` | 43 | Nuxt 2 IIFE 参数映射、转义、划线与书评提取、畸形输入 |
 | `app/src/test/java/com/example/comments` | `BangumiCommentProviderTest.kt` | 82 | MockWebServer 搜书、同名收藏量排序、短评评分与游标分页 |
@@ -2136,13 +2146,13 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | `app/src/main/java/com/example` | `MainActivity.kt` | 2292 | 共享评论仓库接入在线漫画、本地书架与小说阅读路由。 |
 | `app/src/main/java/com/example/library` | `LibraryViewModel.kt` | 1549 | 主实例惰性创建评论仓库，搜索会话共享主实例 |
 | `app/src/main/java/com/example/data` | `EncryptedSecretStore.kt` | 41 | 加密凭据存储，支持等待提交并报告清除失败 |
-| `app/src/main/java/com/example/data` | `PreferencesManager.kt` | 540 | 评论总开关、显示与匹配偏好、逐源选择与来源状态监听。 |
-| `app/src/main/java/com/example/i18n` | `Strings.kt` | 4035 | 界面中英词表，包括评论账号、来源状态与设置操作。 |
+| `app/src/main/java/com/example/data` | `PreferencesManager.kt` | 545 | 评论总开关、聚合开关、显示与匹配偏好、逐源选择与状态监听。 |
+| `app/src/main/java/com/example/i18n` | `Strings.kt` | 4094 | 界面中英词表，包括评论账号、来源状态与设置操作。 |
 | `app/src/main/java/com/example/ui` | `OnlineBookReader.kt` | 244 | 为在线阅读器传递书源、作品与随章节变化的原生目录键 |
-| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4731 | 异步评论状态、段落和引用焦点、页脚计数与划线定位。 |
+| `app/src/main/java/com/example/ui` | `ReaderScreen.kt` | 4749 | 小说阅读器及章评数据入口，向评论匹配传递目录并按章节标识管理面板。 |
 | `app/src/main/java/com/example/ui` | `ReaderPageContent.kt` | 271 | 裁剪原正文布局后绘制引用、气泡和边条，双页共用当前页命中代。 |
 | `app/src/main/java/com/example/ui` | `SettingsTabScreen.kt` | 1683 | 阅读分组提供小说评论导航入口。 |
-| `app/src/main/java/com/example/ui` | `CommentSettingsScreen.kt` | 371 | 显示十二个来源和三个独立段评开关，复用正文绘制做即时预览。 |
+| `app/src/main/java/com/example/ui` | `CommentSettingsScreen.kt` | 380 | 评论源、聚合开关、显示预览与账号设置。 |
 | `app/src/main/java/com/example/ui` | `NovelCommentSettingsSection.kt` | 288 | 复用内嵌设置、三站账号及微信读书 API Key 弹窗。 |
 | `app/src/main/java/com/example/ui/components` | `AppSwitch.kt` | 84 | 评论开关支持即时切换和开关语义。 |
 | `app/src/main/java/com/example/ui/pageturn` | `PageTurnContainer.kt` | 542 | 暂停翻页动效中的评论命中，稳定时先处理评论及插图轻触。 |
@@ -2152,13 +2162,13 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | `app/src/main/java/com/example/ui/reader` | `ScrollBlockText.kt` | 115 | 独立处理文本排版与绘制层，并采集带评论正文块的布局。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderFolio.kt` | 108 | 保留原有进度页脚高度，叠加右侧评论计数与触摸区域。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderPeekFooter.kt` | 271 | 保留进度翻角，挂载当前章节的页脚评论入口。 |
-| `app/src/main/java/com/example/ui/reader` | `ReaderCommentState.kt` | 194 | 随章节取消的摘要和引用补全，更新正文评论状态。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderCommentState.kt` | 207 | 跨章节评论状态与持久面板身份，响应增量摘要及聚合偏好变化。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderCommentBadges.kt` | 27 | 将章节锚点映射到正文块偏移，并传递绘制与交互参数。 |
-| `app/src/main/java/com/example/ui/reader` | `ReaderCommentsSheet.kt` | 930 | 两级面板、章评与书评列表、划线焦点和画廊。微信读书访客的焦点卡片集中展示同条划线的头像和计数。 |
-| `app/src/main/java/com/example/ui/reader` | `CommentSourceMatchSheet.kt` | 312 | 漫画优先列出支持匹配的来源，提供搜索、手动绑定和章节偏移。 |
-| `app/src/main/java/com/example/ui/reader` | `CommentVisuals.kt` | 116 | 十二个评论源的圆标和品牌色，以及按压反馈与弹窗动效。 |
-| `app/src/test/java/com/example/ui/reader` | `CommentSourceMatchSheetTest.kt` | 153 | Robolectric 搜索、IME 交互、保存绑定和指定来源预选 |
-| `app/src/test/java/com/example/ui/reader` | `ReaderCommentsSheetTest.kt` | 368 | Robolectric 验证访客划线焦点和登录操作、小说评论交互、漫画精简标签及快捷来源。 |
+| `app/src/main/java/com/example/ui/reader` | `ReaderCommentsSheet.kt` | 1282 | 两级评论面板、聚合来源抽屉、逐源筛选与标记、三行引用卡、游客书评与增量合并。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentSourceMatchSheet.kt` | 391 | 按来源搜索和追加绑定，支持逐源禁用、移除与章节偏移。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentVisuals.kt` | 165 | 短来源名与品牌圆点，展示进行中、失效和登录状态。 |
+| `app/src/test/java/com/example/ui/reader` | `CommentSourceMatchSheetTest.kt` | 214 | Robolectric 验证搜索和 IME、保存绑定、来源预选、追加来源与逐源偏移、禁用和排除。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderCommentsSheetTest.kt` | 677 | Robolectric 验证两级面板、来源筛选、登录分流、逐源标记与晚到结果的状态保留。 |
 | `app/src/test/java/com/example/comments` | `ReaderCommentAnchorsTest.kt` | 80 | 验证默认标签、跨页锚点和 Key 掩码。 |
 | `app/src/test/java/com/example/comments` | `ReaderCommentBadgeGestureTest.kt` | 103 | 实际 Compose 分页与卷页容器的气泡轻触验证 |
 
@@ -2174,7 +2184,7 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | `app/src/test/java/com/example/comments` | `CommentSecretStoreTest.kt` | 57 | 会话键名与头字段校验、Cookie 合并及三站登录判断。 |
 | `app/src/test/java/com/example/source/impl` | `NativeSourceCommentsTest.kt` | 111 | MockWebServer 验证起点、轻小说文库和话本的站内评论接线。 |
 | `app/src/test/java/com/example/ui` | `NovelCommentSettingsSectionTest.kt` | 85 | Robolectric 验证 12/12 来源计数、新增来源、三站账号与 API Key 弹窗。 |
-| `app/src/test/java/com/example/ui` | `CommentSettingsScreenTest.kt` | 160 | 验证来源选择、三个段评开关、即时预览和密钥操作。 |
+| `app/src/test/java/com/example/ui` | `CommentSettingsScreenTest.kt` | 170 | Robolectric 验证聚合开关默认值、持久化及现有评论设置。 |
 
 ### 4.48 小说评论 Phase 13B
 
@@ -2183,9 +2193,9 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | `app/src/main/java/com/example/ui/reader` | `CommentDecor.kt` | 86 | 本地段落引用、热力墨色和对比度、每本书的首次揭示记录。 |
 | `app/src/main/java/com/example/ui/reader` | `CommentDecorGeometry.kt` | 51 | 计算裁剪窗口内的逐行引用线段、基线和局部命中范围。 |
 | `app/src/main/java/com/example/ui/reader` | `CommentPillPlacement.kt` | 53 | 格式化紧凑计数，按行尾、侧栏和段间空白选择五级气泡。 |
-| `app/src/main/java/com/example/ui/reader` | `CommentDecorDraw.kt` | 378 | 缓存划线、热力边条、背景洗色、点击区域与气泡的绘制几何。 |
+| `app/src/main/java/com/example/ui/reader` | `CommentDecorDraw.kt` | 408 | 在绘制层显示划线、热力边条、评论气泡与划线笔，登记评论命中区域。 |
 | `app/src/main/java/com/example/ui/reader` | `ReaderCommentBadgeHits.kt` | 91 | 按页代登记局部坐标，在轻触时换算窗口坐标并按命中优先级选择。 |
-| `app/src/test/java/com/example/ui/reader` | `CommentDecorComposeTest.kt` | 198 | 验证分页裁剪与滚动中的引用脚注、短按、长按选择及减少动效。 |
+| `app/src/test/java/com/example/ui/reader` | `CommentDecorComposeTest.kt` | 260 | 验证分页裁剪与滚动中的引用短按、长按及减少动效，比较评论和划线胶囊的像素与文本布局。 |
 | `app/src/test/java/com/example/ui/reader` | `HitTestTest.kt` | 71 | 验证移动后的局部坐标、气泡优先级、扩大热区及翻页期间的停用。 |
 | `app/src/test/java/com/example/ui/reader` | `PaginationDeterminismTest.kt` | 97 | 比较启用绘制层前后的真实分页断点及正文行断点。 |
 | `app/src/test/java/com/example/ui/reader` | `PillPlacementPropertyTest.kt` | 50 | 以一万组行尾、侧栏和间距数据验证气泡布局不遮文且始终可见。 |
@@ -2391,6 +2401,7 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | 抗污染 DNS | `ZLibraryDns.kt` | 黑名单前缀 + 4 家 DoH 并行 + TCP 探测排序 + 三级缓存 |
 | 断点续传 | `DownloadWorker.kt` | Range 头 + 206/200/416 分派 |
 | 真实格式魔数识别 | `DownloadFileValidator.kt` | PDF/FB2/ZIP(docx/epub/cbz)/MOBI/TXT 魔数 + 文本启发式 |
+| 本地 PDF 导入识别 | `MarkupBookImporter.kt`、`IncomingIntentRouter.kt` | 通用文件名和文本类型用文件头识别 PDF，按 PDF 路径导入并保留原件 |
 | 自动裁边 v2 | `ComicImagePipeline.kt` | RGB 容差 16 + run 连续段 + 单边 1/3 防御 |
 | 跨页 gutter 检测 | `ComicImagePipeline.kt` | 列中位数 + 窄带/等值平台差分 + 方差校验 |
 | 色调 LUT / 色矩阵 | `ComicImagePipeline.kt` | 二次权阴影提亮 + SVG `hueRotate` 矩阵 |
@@ -6872,7 +6883,7 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 
 ### 已落地
 
-- `NovelCommentRepository.create(context, sourceManager)` 由 UI 宿主按应用作用域持有。读取章节返回 `ChapterCommentUiBundle`，其中的下标对应传入的清洗段落。高亮区间是原始段落内的闭区间 UTF-16 下标。详情入口接收该 bundle，将本地下标转换成原始段评位置，游标原样回传。
+- `NovelCommentRepository.create(context, sourceManager)` 由 UI 宿主按应用作用域持有。读取章节返回 `ChapterCommentUiBundle`，其中的下标对应传入的清洗段落。高亮区间是原始段落内的闭区间 UTF-16 下标。详情入口使用 `ProviderParagraphRef` 将本地下标转换成各来源的原始位置。聚合游标保存逐源位置、终止状态和去重记录；单源筛选使用来源游标。
 - 原生评论优先，已保存的绑定和单书禁用覆盖默认选择。自动匹配本地书默认关闭。目录先用标题和章节号对齐，最后使用目录位置及 `chapterOffset`。匹配候选可通过 `searchRemoteBooks` 与 `CommentMatcher.rankBooks` 交给设置页选择。
 - 摘要 TTL 30 分钟，详情 TTL 15 分钟。缓存使用有容量上限的 AtomicFile 快照，绑定独立持久化。微信读书 API Key 仅经 `CommentSecretStore` 写入 `EncryptedSecretStore`，网关固定使用 HTTPS 与 Bearer 请求头。
 - v6 书源脚本可实现 `src.novel.loadCommentSummary`、`loadParagraphComments` 与 `loadChapterComments`。JS 运行时初始化时检查钩子，调用方可使用挂起的 `probeNovelComments()` 做冷启动探测。番茄和 SF 源清单由书源仓库工具重建。
@@ -7052,3 +7063,21 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 验证
 - 离线执行 `:app:compileDebugKotlin` 与 `:app:testDebugUnitTest`（`NovelVolumeKeyBridgeTest` 覆盖仿真/覆盖/平移/渐变/滚动 5 种翻页模式与开关/弹窗/退出、`ReaderFrameUiTest`、`ComicUpgrade28Test`），共 43 项全部通过（0 失败）。
 - `python -B tools/check_project_guide.py --check-lines` 缺漏、失效与行数漂移均为 0。
+
+## 149. 第 149 轮执行（2026-12-30，PDF 导入识别）
+
+### 已落地
+
+- 文件选择器复用外部导入的显示名读取和回退逻辑。书架导入识别错标为 TXT、ZIP 或 BIN 及缺少后缀的 PDF，分享导入也能识别发送方错标成文本的 PDF。
+
+### 未做
+
+- Android 真机整本扫描件导入尚未验证。
+
+### 踩到的坑
+
+- 文件提供方可能返回内部编号或不准确的扩展名和 MIME。只按这两项判断，会把 PDF 分到纯文本或压缩包处理路径。
+
+### 验证
+
+- `IncomingIntentRouterTest` 通过，覆盖通用文件名、文本 MIME 和大写 ZIP 后缀下的 PDF 识别。

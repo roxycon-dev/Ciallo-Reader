@@ -158,6 +158,7 @@ internal fun CommentSettingsContent(
     val (previewPaper, previewInk) = readerPaperColors(prefs.readerTheme, prefs.customBgColor, prefs.customTextColor)
     var badges by remember(prefs) { mutableStateOf(prefs.showParagraphCommentBadges) }
     var footer by remember(prefs) { mutableStateOf(prefs.showChapterCommentFooter) }
+    var aggregate by remember(prefs) { mutableStateOf(prefs.commentAggregateEnabled) }
     var autoMatch by remember(prefs) { mutableStateOf(prefs.autoMatchCommentsForLocalBooks) }
     val scope = rememberCoroutineScope()
     val motion = rememberWenkuAccessibility().decorativeMotion
@@ -182,6 +183,14 @@ internal fun CommentSettingsContent(
     val sources: @Composable () -> Unit = {
         CommentSettingsPart(availability.enabled, 2, motion) {
             CommentSettingsLabel(tr("评论源"))
+            GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    CommentSwitch(tr("聚合多评论源"), aggregate) {
+                        aggregate = it
+                        prefs.commentAggregateEnabled = it
+                    }
+                }
+            }
             for (pair in providers.chunked(2)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (source in pair) {

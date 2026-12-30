@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommentMatcherTest {
+    @Test fun discoveryPenalizesABracketedRemoteTitleWhenTheLocalTitleIsUnbracketed() {
+        for (title in listOf("[全职高手]", "［全职高手］", "【全职高手】")) {
+            val fanfic = CommentRemoteBook("jjwxc", "晋江", "1", "  $title ", "阿青")
+            assertTrue(CommentMatcher.discoveryScore("全职高手", "", fanfic) < .85)
+            assertTrue(CommentMatcher.discoveryScore(" $title ", "", fanfic) >= .85)
+        }
+    }
+
     @Test fun stripsComicStatusSuffixesAndPreservesTheSearchTitleScript() {
         val clean = "被追放的转生重骑士用游戏知识开无双"
         val tagged = "$clean 連載中"
@@ -87,22 +95,88 @@ class CommentMatcherTest {
         val bangumi = clean.copy(providerId = "bangumi")
         val other = clean.copy(providerId = "other")
         val candidates = listOf(other, bangumi, jjwxc, edition, clean, anotherClean)
-        assertEquals(clean, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", candidates))
-        assertEquals(anotherClean, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", candidates.reversed()))
-        assertEquals(edition, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(jjwxc, edition)))
+        fun loggedIn(options: List<CommentRemoteBook>) = CommentMatcher.chooseBook("剑来", "烽火戏诸侯", options) {
+            CommentMatcher.providerPriority(it, weReadLoggedIn = true)
+        }
+        assertEquals(clean, loggedIn(candidates))
+        assertEquals(anotherClean, loggedIn(candidates.reversed()))
+        assertEquals(edition, loggedIn(listOf(jjwxc, edition)))
         assertEquals(jjwxc, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(other, bangumi, jjwxc)))
         assertEquals(bangumi, CommentMatcher.chooseBook("剑来", "烽火戏诸侯", listOf(other, bangumi)))
-        assertEquals(clean, CommentMatcher.chooseBook("剑来", "", candidates))
+        assertEquals(jjwxc, CommentMatcher.chooseBook("剑来", "", candidates))
     }
 
     @Test fun prioritizesAllPublicProvidersForEquallyConfidentMatches() {
-        val priority = listOf("weread", "qidian", "jjwxc", "zongheng", "ihuaben", "douban", "wenku8", "17k",
+        val guest = listOf("qidian", "jjwxc", "zongheng", "ihuaben", "weread", "douban", "wenku8", "17k",
             "bangumi", "tencentcomic", "anilist", "kitsu", "other")
-        val candidates = priority.map { CommentRemoteBook(it, it, "1", "测试书", "作者") }
-        for (index in priority.indices) {
-            val remaining = candidates.drop(index).reversed()
-            assertEquals(priority[index], CommentMatcher.chooseBook("测试书", "作者", remaining)?.providerId)
+        val loggedIn = listOf("weread") + (guest - "weread")
+        for ((priority, logged) in listOf(guest to false, loggedIn to true)) {
+            val candidates = priority.map { CommentRemoteBook(it, it, "1", "测试书", "作者") }
+            for (index in priority.indices) {
+                assertEquals(index, CommentMatcher.providerPriority(priority[index], logged))
+                val winner = CommentMatcher.chooseBook("测试书", "作者", candidates.drop(index).reversed()) {
+                    CommentMatcher.providerPriority(it, logged)
+                }
+                assertEquals(priority[index], winner?.providerId)
+            }
         }
+        assertEquals(4, CommentMatcher.providerPriority("weread"))
+    }
+
+    @Test fun priorityOnlyBreaksTiesBetweenConfidentMatches() {
+        val qidian = CommentRemoteBook("qidian", "起点", "1", "病隙碎笔", "史铁生")
+        val weRead = qidian.copy(providerId = "weread", bookId = "2", author = "另一位作者")
+        assertEquals(qidian, CommentMatcher.chooseBook("病隙碎笔", "史铁生", listOf(weRead, qidian)) {
+            CommentMatcher.providerPriority(it, true)
+        })
+        assertNull(CommentMatcher.chooseBook("病隙碎笔", "史铁生", listOf(weRead)))
+    }
+
+    @Test fun quoteScoreUsesValidOverlappingRangesOnlyWithinTheSameChapter() {
+        assertEquals(1f, CommentMatcher.quoteScore(null, null, "10-20", "14-30", sameChapter = true), 0f)
+        assertEquals(1f, CommentMatcher.quoteScore(null, null, "10-20", "20-20", sameChapter = true), 0f)
+        assertEquals(0f, CommentMatcher.quoteScore(null, null, "10-20", "14-30"), 0f)
+        assertEquals(0f, CommentMatcher.quoteScore(null, null, "10-20", "20-35", sameChapter = true), 0f)
+        assertEquals(0f, CommentMatcher.quoteScore(null, null, "20-10", "14-30", sameChapter = true), 0f)
+        assertEquals(0f, CommentMatcher.quoteScore(null, null, "10:20", "14-30", sameChapter = true), 0f)
+    }
+
+    @Test fun quoteScoreFoldsWidthPunctuationWhitespaceAndChinese() {
+        assertEquals(0.95f, CommentMatcher.quoteScore("「ＡＢＣ，長夜……」", "abc 长夜"), 0f)
+        assertEquals(0.95f, CommentMatcher.quoteScore("我们", "我們。"), 0f)
+        assertEquals(0f, CommentMatcher.quoteScore("……", "。"), 0f)
+    }
+
+    @Test fun quoteScoreSupportsContainmentBothWaysAndRejectsShortNoise() {
+        val short = "屋外已经看不见月亮"
+        val long = "他忽然发现屋外已经看不见月亮了"
+        val expected = 0.8f + 0.15f * short.length / long.length
+        assertEquals(expected, CommentMatcher.quoteScore(short, long), 0.0001f)
+        assertEquals(expected, CommentMatcher.quoteScore(long, short), 0.0001f)
+        assertEquals(0f, CommentMatcher.quoteScore("夜里下雨", "已经夜里下雨很久"), 0f)
+    }
+
+    @Test fun quoteScoreFindsACommonSubstringAcrossDifferentBoundaries() {
+        val shared = "终于听见屋外的脚步声"
+        val a = "夜里${shared}响起"
+        val b = "刚刚${shared}停了"
+        assertEquals(0.6f + 0.2f * shared.length / a.length, CommentMatcher.quoteScore(a, b), 0.0001f)
+        assertEquals(0f, CommentMatcher.quoteScore("甲".repeat(401) + shared, "乙".repeat(401) + shared), 0f)
+    }
+
+    @Test fun anchoredPillsCountOnlyCommentsWheneverAParagraphHasThem() {
+        val sentence = "屋外已经看不见月亮"
+        val highlight = ParagraphCommentSummary(null, sentence, 8000, "mark",
+            quotes = listOf(QuoteHeat(sentence, 8000)), pillKind = PillKind.HIGHLIGHT)
+        val comment = ParagraphCommentSummary(null, sentence, 2, "thought")
+        val otherHighlight = ParagraphCommentSummary(null, sentence, 40, "mark-2", pillKind = PillKind.HIGHLIGHT)
+        val mixed = CommentMatcher.anchorParagraphs(listOf(sentence), chapter(highlight, comment), false).getValue(0)
+        assertEquals(PillKind.COMMENT, mixed.pillKind)
+        assertEquals(2, mixed.totalCount)
+        assertEquals(listOf(2, 8000), mixed.spans.map { it.count }.sorted())
+        val highlights = CommentMatcher.anchorParagraphs(listOf(sentence), chapter(highlight, otherHighlight), false).getValue(0)
+        assertEquals(PillKind.HIGHLIGHT, highlights.pillKind)
+        assertEquals(8040, highlights.totalCount)
     }
 
     @Test fun placeholderAuthorsUseTitleOnlyScoring() {
@@ -232,7 +306,7 @@ class CommentMatcherTest {
             for (prefix in listOf(emptyList(), listOf(title))) {
                 val result = CommentMatcher.anchorParagraphs(prefix + paragraphs, summary, native, title)
                 assertEquals((prefix.size until prefix.size + 3).toList(), result.keys.toList())
-                assertEquals(entries, result.values.flatMap { it.summaries })
+                assertEquals(entries.map { it.copy(anchorConfidence = AnchorConfidence.ORDINAL) }, result.values.flatMap { it.summaries })
             }
         }
     }
