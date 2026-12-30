@@ -28,6 +28,10 @@ interface BookDao {
     @Query("SELECT COUNT(*) FROM books")
     suspend fun getBooksCount(): Int
 
+    // Avoid materializing every shelf row and its category relations for each selection.
+    @Query("SELECT filePath FROM books WHERE (contentType = 'COMIC') = :comic")
+    suspend fun importCandidates(comic: Boolean): List<String>
+
     @Query("SELECT COUNT(*) FROM books WHERE filePath = :filePath")
     suspend fun getBookCountByFilePath(filePath: String): Int
 

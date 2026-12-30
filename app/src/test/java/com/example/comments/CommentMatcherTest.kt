@@ -24,9 +24,10 @@ class CommentMatcherTest {
     }
 
     @Test fun parsesChapterFormatsAndTraditionalNumerals() {
-        val examples = mapOf("第十二章 再会" to 12, "第12章" to 12, "Chapter 12" to 12, "１２．再会" to 12,
-            "第一百零二回" to 102, "第二〇三話" to 203, "第一萬二千三百四十五章" to 12345, "序章" to 0, "Prologue" to 0)
-        examples.forEach { (title, expected) -> assertEquals(title, expected, CommentMatcher.chapterNumber(title)) }
+        assertEquals(mapOf("第十二章 再会" to 12, "第12章" to 12, "第一节" to 1, "Chapter 12" to 12, "１２．再会" to 12,
+            "第一百零二回" to 102, "第二〇三話" to 203, "第一萬二千三百四十五章" to 12345, "序章" to 0, "Prologue" to 0).also {
+            it.forEach { (title, expected) -> assertEquals(title, expected, CommentMatcher.chapterNumber(title)) }
+        }.size, 10)
         assertNull(CommentMatcher.chapterNumber("番外三"))
         assertNull(CommentMatcher.chapterNumber("无编号"))
     }

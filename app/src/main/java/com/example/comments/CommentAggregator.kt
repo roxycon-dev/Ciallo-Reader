@@ -123,8 +123,19 @@ internal object CommentAggregator {
                 val contained = b.first in a && b.last in a || a.first in b && a.last in b
                 if (intersection.toFloat() / union >= .6f ||
                     contained && kotlin.math.abs(a.first - b.first) <= 4 && kotlin.math.abs(a.last - b.last) <= 4) {
-                    accepted[index] = winner.copy(heat = maxOf(winner.heat, span.heat),
-                        providerIds = winner.providerIds + span.providerIds)
+                    val mergedCount = when {
+                        winner.pillKind == PillKind.COMMENT && span.pillKind == PillKind.COMMENT ->
+                            (winner.count.toLong() + span.count.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        winner.pillKind == PillKind.HIGHLIGHT && span.pillKind == PillKind.HIGHLIGHT ->
+                            maxOf(winner.count, span.count)
+                        else -> winner.count
+                    }
+                    accepted[index] = winner.copy(
+                        count = mergedCount,
+                        heat = maxOf(winner.heat, span.heat),
+                        avatars = (winner.avatars + span.avatars).distinct().take(3),
+                        providerIds = winner.providerIds + span.providerIds,
+                    )
                     remaining = emptyList()
                     break
                 }
@@ -176,7 +187,11 @@ internal object CommentAggregator {
             when (result) {
                 is SourceResult.Success -> pages[id] = result.data
                 is SourceResult.Error -> positions[id] = position.copy(done = true,
-                    error = if (result.isCredentialError()) ProviderStatus.LOGIN else ProviderStatus.FAILED)
+                    error = when {
+                        result.isUnsupportedComment() -> null
+                        result.isCredentialError() -> ProviderStatus.LOGIN
+                        else -> ProviderStatus.FAILED
+                    })
                 null -> if (!position.done) positions[id] = position.copy(done = true, error = ProviderStatus.TIMEOUT)
             }
         }
@@ -236,8 +251,14 @@ internal object CommentAggregator {
             items.mapIndexed { index, item ->
                 val date = timestamp(item.createdAtText)
                 val recency = date?.let { exp(-ln(2.0) * (now - it).coerceAtLeast(0L) / TimeUnit.HOURS.toMillis(72)) } ?: 0.0
-                Ranked(item, date, .7 * ln1p(item.likes.coerceAtLeast(0).toDouble()) / likes +
-                    .2 * ln1p(item.replyCount.coerceAtLeast(0).toDouble()) / replies + .1 * recency, index)
+                val hotBoost = if (item.isHot) 0.10 else 0.0
+                val authorBoost = if (item.isAuthor) 0.04 else 0.0
+                val ratingSignal = if (item.likes <= 0 && item.replyCount <= 0) {
+                    (item.ratingOutOfTen?.coerceIn(1, 10) ?: 0) / 10.0 * 0.08
+                } else 0.0
+                Ranked(item, date, .60 * ln1p(item.likes.coerceAtLeast(0).toDouble()) / likes +
+                    .18 * ln1p(item.replyCount.coerceAtLeast(0).toDouble()) / replies +
+                    .08 * recency + hotBoost + authorBoost + ratingSignal, index)
             }
         }
         val byScore = compareByDescending<Ranked> { it.score }

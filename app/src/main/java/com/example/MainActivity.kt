@@ -278,18 +278,20 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(libraryViewModel) { libraryViewModel.runSourceSmokeTest(intent) }
 
-            val autoNightMode by viewModel.autoNightMode.collectAsStateWithLifecycle()
+            val darkThemeMode by viewModel.darkThemeMode.collectAsStateWithLifecycle()
+            val systemDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+            val effectiveDarkTheme = com.example.data.resolveDarkTheme(darkThemeMode, systemDarkTheme)
 
             // ── A5 系统栏图标对比度跟随 App 自己的主题 ────────────────────
             // enableEdgeToEdge() 裸调用后，状态栏/导航栏图标颜色跟随**系统** uimode，
-            // 与 App 内的 autoNightMode 开关不同步：用户在 App 里开了夜间模式、
+            // 与 App 内的深色模式设置不同步：用户在 App 里开了夜间模式、
             // 系统是白天时，会出现「深色背景 + 深色图标」看不见的情况。
             val view = LocalView.current
-            DisposableEffect(autoNightMode) {
+            DisposableEffect(effectiveDarkTheme) {
                 val controller = WindowCompat.getInsetsController(window, view)
                 // 浅色背景 -> 图标用深色（isAppearanceLightStatusBars = true）
-                controller.isAppearanceLightStatusBars = !autoNightMode
-                controller.isAppearanceLightNavigationBars = !autoNightMode
+                controller.isAppearanceLightStatusBars = !effectiveDarkTheme
+                controller.isAppearanceLightNavigationBars = !effectiveDarkTheme
                 onDispose {}
             }
             val blueLightFilter = viewModel.blueLightFilter.collectAsStateWithLifecycle()
@@ -322,7 +324,7 @@ class MainActivity : ComponentActivity() {
                 privateMode = viewModel.privacyModeEnabled.collectAsStateWithLifecycle().value,
             )
             MyApplicationTheme(
-                darkTheme = autoNightMode,
+                darkTheme = effectiveDarkTheme,
                 colorPrimaryIndex = colorPrimaryIndex,
                 colorSecondaryIndex = colorSecondaryIndex
             ) {
@@ -591,11 +593,19 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val importReport by viewModel.importReport.collectAsStateWithLifecycle()
-                    importReport?.takeIf { incomingRoute == "home" && selectedTab == 2 }?.let { report ->
+                    importReport?.takeIf { importProgress == null && incomingRoute == "home" && selectedTab == 2 }?.let { result ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = viewModel::clearImportReport,
                             title = { androidx.compose.material3.Text("导入结果") },
-                            text = { androidx.compose.material3.Text(report.message()) },
+                            text = { androidx.compose.material3.Text(result.report.message()) },
+                            dismissButton = {
+                                result.retry?.let { retry ->
+                                    androidx.compose.material3.TextButton(onClick = {
+                                        viewModel.clearImportReport()
+                                        retry()
+                                    }) { androidx.compose.material3.Text("仅重试失败项") }
+                                }
+                            },
                             confirmButton = {
                                 androidx.compose.material3.TextButton(onClick = viewModel::clearImportReport) {
                                     androidx.compose.material3.Text("完成")
@@ -1269,7 +1279,9 @@ class MainActivity : ComponentActivity() {
                                                 onOpenSourceManager = {
                                                     navController.openPaperPage("source_management")
                                                 },
-                                                autoNightModeVal = autoNightMode,
+                                                darkThemeModeVal = darkThemeMode,
+                                                onDarkThemeModeChange = { viewModel.updateDarkThemeMode(it) },
+                                                autoNightModeVal = effectiveDarkTheme,
                                                 onAutoNightModeChange = { viewModel.updateAutoNightMode(it) },
                                                 blueLightFilterVal = blueLightFilter.value,
                                                 onBlueLightFilterChange = { viewModel.updateBlueLightFilter(it) },
@@ -1373,7 +1385,9 @@ class MainActivity : ComponentActivity() {
                                 onBack = {
                                     navController.dismissPaperPage()
                                 },
-                                autoNightModeVal = autoNightMode,
+                                darkThemeModeVal = darkThemeMode,
+                                onDarkThemeModeChange = { viewModel.updateDarkThemeMode(it) },
+                                autoNightModeVal = effectiveDarkTheme,
                                 onAutoNightModeChange = { viewModel.updateAutoNightMode(it) },
                                 blueLightFilterVal = blueLightFilter.value,
                                 onBlueLightFilterChange = { viewModel.updateBlueLightFilter(it) },

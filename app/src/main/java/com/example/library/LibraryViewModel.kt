@@ -47,10 +47,10 @@ import com.example.ui.components.AppToast
 
 // 阅读器无法打开的格式（与 BookRepository.unsupportedBinaryExtensions 对齐）：
 // PDF 不拦——下载后由 ComicParser 逐页位图渲染，以翻页模式打开；
-// KFX/DJVU/DOC/RTF/CHM 无任何阅读管线，下载前拦截。
-internal val READER_UNSUPPORTED_FORMATS = setOf("kfx", "djvu", "doc", "rtf", "chm")
+// KFX/DJVU/CHM 无任何阅读管线，下载前拦截。
+internal val READER_UNSUPPORTED_FORMATS = setOf("kfx", "djvu", "chm")
 
-/** 过滤掉阅读器不支持的下载格式（PDF / KFX / DJVU / DOC / RTF / CHM）。 */
+/** 过滤掉阅读器不支持的下载格式（KFX / DJVU / CHM）。 */
 internal fun filterReadableFormats(formats: List<BookFormat>): List<BookFormat> =
     formats.filter { it.format.trim().lowercase() !in READER_UNSUPPORTED_FORMATS }
 

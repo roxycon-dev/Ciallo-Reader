@@ -33,7 +33,10 @@ class ZonghengCommentProviderTest {
             assertEquals("星河传", url.queryParameter("keyword"))
             assertEquals("1", url.queryParameter("pageNo"))
             assertEquals("10", url.queryParameter("pageNum"))
-            assertEquals("/showchapter/42.html", server.takeRequest().path)
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, server.takeRequest().let {
+                assertEquals("/showchapter/42.html", it.path)
+                it.getHeader("User-Agent")
+            })
         }
     }
 
@@ -73,12 +76,97 @@ class ZonghengCommentProviderTest {
             assertEquals("https://read.zongheng.com/chapter/42/52.html", codes.getHeader("Referer"))
             assertEquals("", codes.requestUrl?.queryParameter("fontVersion"))
             assertEquals("cb", codes.requestUrl?.queryParameter("callback"))
-            assertEquals("/chapter/42/52.html", server.takeRequest().path)
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, codes.getHeader("User-Agent"))
+            val chapterReq = server.takeRequest()
+            assertEquals("/chapter/42/52.html", chapterReq.path)
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, chapterReq.getHeader("User-Agent"))
             val requests = List(6) { server.takeRequest().requestUrl!! }
             assertTrue(requests.all { it.encodedPath == "/api/forums/comments" && it.queryParameter("forumId") == "17" })
             assertEquals(listOf("0", "2", "0", "0", "2", "2"), requests.map { it.queryParameter("commentsType") })
             assertEquals(listOf(null, "opaque-b", null, null, "opaque-b", "opaque-b"), requests.map { it.queryParameter("refParagraphCode") })
             assertEquals(listOf(null, null, null, "88", null, "90"), requests.map { it.queryParameter("lastThreadId") })
+        }
+    }
+
+    @Test fun fallsBackToBookPageForumIdWhenChapterHtmlOmitsIt() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = provider(server)
+            server.enqueue(MockResponse().setBody("""cb({"data":[{"refParagraphCode":"p1","count":2}]});"""))
+            server.enqueue(MockResponse().setBody("""<html><body>stub without forum id</body></html>"""))
+            server.enqueue(MockResponse().setBody("""<script>var detailForumsInfoBookId:5668;</script>"""))
+            server.enqueue(MockResponse().setBody(feed(89, 0, "Chapter comment", total = 1)))
+            server.enqueue(MockResponse().setBody(feed(91, 0, "Paragraph comment", "Quote text")))
+
+            val summary = provider.getChapterCommentSummary("42", "52").commentValue()
+            assertEquals(1, summary.chapterCommentCount)
+            assertEquals(listOf("p1"), summary.paragraphSummaries.map { it.anchorId })
+
+            assertEquals("/api/forums/paragraphCodes", server.takeRequest().requestUrl?.encodedPath)
+            assertEquals("/chapter/42/52.html", server.takeRequest().path)
+            val bookReq = server.takeRequest()
+            assertEquals("/book/42.html", bookReq.path)
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, bookReq.getHeader("User-Agent"))
+            val commentsReq = server.takeRequest().requestUrl!!
+            assertEquals("/api/forums/comments", commentsReq.encodedPath)
+            assertEquals("5668", commentsReq.queryParameter("forumId"))
+            assertEquals("5668", server.takeRequest().requestUrl?.queryParameter("forumId"))
+        }
+    }
+
+    @Test fun loadsPaginatedRepliesAndBookReviewsWithRelativeAvatarsAndDates() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = provider(server)
+            server.enqueue(MockResponse().setBody("""<article data-forumid="5668"><p>正文</p></article>"""))
+            server.enqueue(MockResponse().setBody("""{"status":1,"msg":"OK","data":{"postId":33260824,"postList":[
+                {"threadId":33260824,"nickName":"甲","beRepliedNickName":"楼主","content":"<p>回复内容</p>",
+                 "upvoteNum":5,"createTime":"2020-12-23T12:13:11+08:00"}]}}"""))
+            server.enqueue(MockResponse().setBody("""{"status":1,"msg":"OK","data":{"postId":null,"postList":[
+                {"threadId":33260825,"nickName":"乙","beRepliedNickName":"","content":"末页回复",
+                 "upvoteNum":0,"createTime":"2020-12-24T09:05:00+08:00"}]}}"""))
+            server.enqueue(MockResponse().setBody("""cb({"status":1,"data":{"threadNum":12,"mark":"nextMark==",
+                "ThreadList":[{"threadId":135768668,"nickName":"丙","title":"书评标题",
+                "content":"书评正文<em>!</em>","upvoteNum":25,"postNum":3,"sticky":0,
+                "userImgUrl":"/default/image_120_120.gif","createTime":1735732800000}]}});"""))
+
+            val firstReplies = provider.getCommentReplies("42", "52", "30593206").commentValue()
+            assertEquals("33260824", firstReplies.nextCursor)
+            val reply = firstReplies.items.single()
+            assertEquals("甲", reply.author)
+            assertEquals("楼主", reply.replyToAuthor)
+            assertEquals("回复内容", reply.content)
+            assertEquals(5, reply.likes)
+            assertEquals("2020-12-23 12:13", reply.createdAtText)
+
+            val secondReplies = provider.getCommentReplies("42", "52", "30593206", cursor = firstReplies.nextCursor).commentValue()
+            assertNull(secondReplies.nextCursor)
+            assertNull(secondReplies.items.single().replyToAuthor)
+            assertEquals("2020-12-24 09:05", secondReplies.items.single().createdAtText)
+
+            val reviews = provider.getBookReviews("42").commentValue()
+            assertEquals(12, reviews.totalCount)
+            assertTrue(reviews.hasMore)
+            assertEquals("nextMark==", reviews.nextCursor)
+            val review = reviews.items.single()
+            assertEquals("书评标题\n书评正文!", review.content)
+            assertEquals("https://static.zongheng.com/userimage/default/image_120_120.gif", review.avatarUrl)
+            assertEquals(25, review.likes)
+            assertEquals(3, review.replyCount)
+            assertTrue(review.isHot && review.hasReplies && review.canLoadMoreReplies)
+            assertTrue(Regex("""\d{4}-\d{2}-\d{2}""").matches(review.createdAtText.orEmpty()))
+
+            assertEquals("/chapter/42/52.html", server.takeRequest().path)
+            val r1 = server.takeRequest()
+            assertEquals("/api/forums/details/postList", r1.requestUrl?.encodedPath)
+            assertEquals("5668", r1.requestUrl?.queryParameter("forumId"))
+            assertEquals("30593206", r1.requestUrl?.queryParameter("refThreadId"))
+            assertEquals("", r1.requestUrl?.queryParameter("postId"))
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, r1.getHeader("User-Agent"))
+            assertEquals("33260824", server.takeRequest().requestUrl?.queryParameter("postId"))
+            val b1 = server.takeRequest()
+            assertEquals("/api/forums/postlist", b1.requestUrl?.encodedPath)
+            assertEquals("5668", b1.requestUrl?.queryParameter("forumId"))
+            assertEquals("0", b1.requestUrl?.queryParameter("forumType"))
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, b1.getHeader("User-Agent"))
         }
     }
 

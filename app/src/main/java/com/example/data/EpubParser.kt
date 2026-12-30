@@ -12,12 +12,12 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.StringReader
 import java.net.URLDecoder
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
-import java.util.zip.ZipInputStream
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 
 object EpubParser {
 
@@ -40,49 +40,25 @@ object EpubParser {
         bookDao: BookDao,
         targetBookId: Int? = null
     ): Result<Book> = withContext(Dispatchers.IO) {
-        val tempDir = File(context.cacheDir, "epub_${System.currentTimeMillis()}")
+        val tempDir = File(context.cacheDir, "epub_${java.util.UUID.randomUUID()}").canonicalFile
         try {
             Log.d(TAG, "[EpubParser] Starting EPUB import for $fileName, uri: $uri")
-            if (!tempDir.exists()) tempDir.mkdirs()
-
-            // 1. Unzip EPUB contents into tempDir
-            val unzipped = unzipEpub(context, uri, tempDir)
-            if (!unzipped) {
-                tempDir.deleteRecursively()
-                return@withContext Result.failure(Exception(tr("无法解压 EPUB 文件")))
-            }
-
-            val encryption=File(tempDir,"META-INF/encryption.xml")
-            if(encryption.isFile) {
-                val document=org.jsoup.Jsoup.parse(encryption.readText(),"",org.jsoup.parser.Parser.xmlParser())
-                require(document.select("EncryptionMethod").all { node ->
-                    node.attr("Algorithm") in setOf("http://www.idpf.org/2008/embedding","http://ns.adobe.com/pdf/enc#RC")
+            check(tempDir.mkdirs()) { "无法创建 EPUB 临时目录" }
+            val files = unzipEpub(context, uri, tempDir)
+            val opfFile = files.packageDocument()
+            for (encryption in files.matching("META-INF/encryption.xml")) {
+                val document = org.jsoup.Jsoup.parse(encryption.readText(), "", org.jsoup.parser.Parser.xmlParser())
+                require(document.getAllElements().filter { it.tagName().substringAfter(':') == "EncryptionMethod" }.all { node ->
+                    node.attr("Algorithm") in setOf("http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC")
                 }) { "EPUB 正文受 DRM 加密，无法导入" }
             }
-            // 2. Read META-INF/container.xml to find the OPF file path
-            val containerFile = File(tempDir, "META-INF/container.xml")
-            if (!containerFile.exists()) {
-                tempDir.deleteRecursively()
-                return@withContext Result.failure(Exception(tr("EPUB 缺少 META-INF/container.xml")))
-            }
-
-            val opfRelativePath = parseContainerXml(containerFile)
-            if (opfRelativePath.isNullOrBlank()) {
-                tempDir.deleteRecursively()
-                return@withContext Result.failure(Exception(tr("无法解析 EPUB container.xml 中的 OPF 路径")))
-            }
-
-            val opfFile = ArchiveBudget.destination(tempDir, decodeUrl(opfRelativePath))
-            if (!opfFile.exists()) {
-                tempDir.deleteRecursively()
-                return@withContext Result.failure(Exception("找不到 OPF 文件: $opfRelativePath"))
-            }
-
-            val opfDir = opfFile.parentFile ?: tempDir
+            val opfDir = opfFile?.parentFile ?: tempDir
 
             // 3. Parse OPF file (metadata, manifest, spine)
-            val parsedOpf = parseOpfXml(opfFile)
-            val opfData = parsedOpf.copy(tocTitles = readTocTitles(opfFile, tempDir))
+            val parsedOpf = opfFile?.let { parseOpfXml(it, files) }
+            val opfData = if (parsedOpf == null || parsedOpf.spineItemRefs.none { it in parsedOpf.manifestItems }) {
+                files.recoverSpine(opfDir, parsedOpf)
+            } else parsedOpf.copy(tocTitles = readTocTitles(opfFile, tempDir))
             val title = opfData.title.ifBlank { fileName.substringBeforeLast('.') }
             val author = opfData.author.ifBlank { "未知作者" }
 
@@ -103,7 +79,7 @@ object EpubParser {
             val chapters = mutableListOf<Chapter>()
             var chapterOrder = 0
             val cssCache = mutableMapOf<File, String>()
-            val packageMode = org.jsoup.Jsoup.parse(readTextWithCharsetDetection(opfFile), "", org.jsoup.parser.Parser.xmlParser())
+            val packageMode = org.jsoup.Jsoup.parse(opfFile?.let(::readTextWithCharsetDetection).orEmpty(), "", org.jsoup.parser.Parser.xmlParser())
                 .select("meta").mapNotNull { meta ->
                     if (meta.attr("name").equals("primary-writing-mode", true) ||
                         meta.attr("property").substringAfter(':').equals("writing-mode", true)) {
@@ -113,12 +89,10 @@ object EpubParser {
 
             // 5. Load XHTML files in spine order
             for (idref in opfData.spineItemRefs) {
+                coroutineContext.ensureActive()
                 val href = opfData.manifestItems[idref] ?: continue
-                val xhtmlFile = File(opfDir, decodeUrl(href.substringBefore('#').substringBefore('?'))).canonicalFile
-                require(xhtmlFile.canonicalPath.startsWith(tempDir.canonicalPath.trimEnd(File.separatorChar) + File.separator)) { tr("EPUB正文路径越界") }
-                if (!xhtmlFile.exists()) {
-                    error("EPUB 缺少正文文件：$href")
-                }
+                val path = decodeUrl(href.substringBefore('#').substringBefore('?')).replace('\\', '/')
+                val xhtmlFile = files.chapter(opfDir, path) ?: error("EPUB 缺少正文文件：$href")
 
                 val rawContent = if (xhtmlFile.extension.lowercase() in rasterExtensions) {
                     val escaped = android.net.Uri.encode(xhtmlFile.name)
@@ -153,7 +127,7 @@ object EpubParser {
             // 6. Handle Cover Image if available
             Log.d(TAG, "[COVER] === START, file=$fileName ===")
             Log.d(TAG, "[COVER] 开始解析: $fileName")
-            Log.d(TAG, "[COVER] container.xml 定位到 OPF 路径: ${opfFile.absolutePath}")
+            Log.d(TAG, "[COVER] container.xml 定位到 OPF 路径: ${opfFile?.absolutePath}")
             Log.d(TAG, "[COVER] 检测到 EPUB 版本: ${opfData.epubVersion}")
             Log.d(TAG, "[COVER] EPUB3 properties=cover-image 匹配结果: ${if (!opfData.epub3CoverHref.isNullOrBlank()) "找到" else tr("未找到")}, item id=${opfData.epub3CoverId ?: ""}, href=${opfData.epub3CoverHref ?: ""}")
             Log.d(TAG, "[COVER] EPUB2 meta name=cover 匹配结果: ${if (!opfData.epub2CoverId.isNullOrBlank()) "找到" else tr("未找到")}, content(id)=${opfData.epub2CoverId ?: ""}")
@@ -296,81 +270,113 @@ object EpubParser {
             Log.d(TAG, "[COVER] 写入数据库结果: 成功")
 
             Log.d(TAG, "[EpubParser] Successfully imported EPUB book '${finalBook.title}' with $chapterOrder chapters.")
-            tempDir.deleteRecursively()
             Result.success(finalBook)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Log.e(TAG, "[EpubParser] Error during EPUB import", t)
-            tempDir.deleteRecursively()
-            Result.failure(Exception(t.localizedMessage ?: "EPUB 解析失败"))
+            Result.failure(Exception(t.localizedMessage ?: "EPUB 解析失败", t))
         } finally {
             // Cancellation during parsing must not retain the expanded archive.
             tempDir.deleteRecursively()
         }
     }
 
-    private fun unzipEpub(context: Context, uri: Uri, destDir: File): Boolean {
-        val charsets = listOf(StandardCharsets.UTF_8, Charset.forName("GBK"), Charset.forName("GB18030"))
-        for (charset in charsets) {
-            try {
-                destDir.listFiles()?.forEach { it.deleteRecursively() }
-                var success = false
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    val budget = ArchiveBudget()
-                    ZipInputStream(inputStream, charset).use { zip ->
-                        var entry = zip.nextEntry
-                        while (entry != null) {
-                            val outFile = ArchiveBudget.destination(destDir, entry.name)
-                            if (entry.isDirectory) {
-                                outFile.mkdirs()
-                                budget.copyEntry(zip)
-                            } else {
-                                outFile.parentFile?.mkdirs()
-                                FileOutputStream(outFile).use { out ->
-                                    budget.copyEntry(zip, out)
-                                }
-                            }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
-                        }
-                        success = true
-                    }
-                }
-                if (success) {
-                    val container = File(destDir, "META-INF/container.xml")
-                    if (container.exists()) {
-                        return true
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "[EpubParser] Unzip with charset $charset failed, trying fallback", e)
+    // Keep actual paths for epzip image references. Only recover mismatched
+    // casing if the archive has exactly one matching file.
+    private class EpubFiles(private val root: File, private val files: List<File>) {
+        private val byPath = files.groupBy { it.path.lowercase() }
+
+        fun matching(suffix: String) = files.filter {
+            it.relativeTo(root).invariantSeparatorsPath.let { path ->
+                path.equals(suffix, true) || path.endsWith("/$suffix", true)
             }
         }
-        return false
+
+        fun resolve(base: File, path: String): File? {
+            val prefix = base.relativeTo(root).invariantSeparatorsPath
+            val target = ArchiveBudget.destination(root, if (prefix.isEmpty()) path else "$prefix/$path")
+            return target.takeIf { it.isFile } ?: byPath[target.path.lowercase()]?.singleOrNull()
+        }
+
+        private val byName by lazy { files.groupBy { it.name.lowercase() } }
+
+        fun chapter(base: File, path: String): File? {
+            // Resolve and validate containment before trying a moved chapter.
+            val exact = if (path.startsWith('/')) resolve(root, path.drop(1)) else resolve(base, path)
+            return exact ?: byName[path.substringAfterLast('/').lowercase()]?.singleOrNull()
+        }
+
+        fun recoverSpine(base: File, original: OpfData?): OpfData {
+            val documents = files.filter {
+                it.extension.lowercase() in setOf("xhtml", "html", "htm") &&
+                    it.nameWithoutExtension.lowercase() !in setOf("nav", "toc", "cover") &&
+                    it.relativeTo(root).invariantSeparatorsPath.split('/').none { part -> part == "__MACOSX" || part.startsWith('.') }
+            }.sortedWith { a, b -> ComicParser.naturalOrderCompare(a.path, b.path) }
+            require(documents.isNotEmpty()) { "EPUB 缺少有效目录和正文文件" }
+            val manifest = documents.mapIndexed { index, file ->
+                index.toString() to Uri.encode(file.relativeTo(base).invariantSeparatorsPath, "/")
+            }.toMap()
+            val data = original ?: OpfData("", "", null, "2", manifestItems = manifest, spineItemRefs = emptyList())
+            return data.copy(manifestItems = manifest, spineItemRefs = manifest.keys.toList())
+        }
+
+        fun packageDocument(): File? {
+            val container = resolve(root, "META-INF/container.xml") ?: matching("META-INF/container.xml").singleOrNull()
+            if (container != null) {
+                val path = parseContainerXml(container)
+                if (!path.isNullOrBlank()) {
+                    resolve(container.parentFile!!.parentFile!!, decodeUrl(path))?.let { return it }
+                }
+            }
+            val packages = files.filter { it.extension.equals("opf", true) }
+            require(packages.size <= 1) { "EPUB 中存在多个 OPF 文件，请检查 META-INF/container.xml" }
+            return packages.singleOrNull()
+        }
     }
 
-    private fun parseContainerXml(containerFile: File): String? {
+    private suspend fun unzipEpub(context: Context, uri: Uri, destDir: File): EpubFiles {
+        val job = coroutineContext
+        val local = uri.path?.takeIf { uri.scheme == "file" }?.let(::File)
+        val archive = local ?: File.createTempFile("book-", ".epub", context.cacheDir)
         try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = false
-            val parser = factory.newPullParser()
-            parser.setInput(containerFile.inputStream(), "UTF-8")
-
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG && parser.name == "rootfile") {
-                    val fullPath = parser.getAttributeValue(null, "full-path")
-                    if (!fullPath.isNullOrBlank()) {
-                        return fullPath
+            if (local == null) {
+                val source = context.contentResolver.openInputStream(uri) ?: error("无法读取 EPUB 文件")
+                source.use { input -> archive.outputStream().use { output ->
+                    copyLocalImportBytes(input, output, destDir::getUsableSpace) { job.ensureActive() }
+                } }
+            }
+            val files = mutableListOf<File>()
+            openBookZip(archive).use { zip ->
+                require(zip.size() <= 10_000) { tr("压缩包条目过多") }
+                val budget = ArchiveBudget()
+                for (entry in zip.entries()) {
+                    job.ensureActive()
+                    val target = ArchiveBudget.destination(destDir, entry.name)
+                    zip.getInputStream(entry).use { input ->
+                        if (entry.isDirectory) {
+                            budget.copyEntry(input, entry = entry) { job.ensureActive() }
+                        } else {
+                            require(entry.size <= destDir.usableSpace - IMPORT_RESERVE) { tr("存储空间不足") }
+                            target.parentFile?.mkdirs()
+                            target.outputStream().use { out ->
+                                budget.copyEntry(input, out, entry) { job.ensureActive() }
+                            }
+                            files.add(target)
+                        }
                     }
                 }
-                eventType = parser.next()
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "[EpubParser] Error parsing container.xml", e)
+            return EpubFiles(destDir, files)
+        } finally {
+            if (local == null) archive.delete()
         }
-        return null
     }
+
+    private fun parseContainerXml(containerFile: File): String? =
+        org.jsoup.Jsoup.parse(readTextWithCharsetDetection(containerFile), "", org.jsoup.parser.Parser.xmlParser())
+            .getAllElements().firstOrNull {
+                it.tagName().substringAfter(':').equals("rootfile", true) && it.hasAttr("full-path")
+            }?.attr("full-path")?.trim()
 
     private data class OpfData(
         val title: String,
@@ -391,13 +397,15 @@ object EpubParser {
         val cleanHref = decodeUrl(rawCoverHref.trimStart('/').substringBefore('?').substringBefore('#'))
 
         // 1. Direct match in opfDir
-        val fileOpf = File(opfDir, cleanHref)
+        val fileOpf = File(opfDir, cleanHref).canonicalFile
+        if (!fileOpf.path.startsWith(tempDir.path + File.separator)) return Pair(null, null)
         if (fileOpf.exists() && fileOpf.isFile) {
             return Pair(fileOpf, fileOpf.relativeToOrNull(tempDir)?.path ?: fileOpf.name)
         }
 
         // 2. Direct match in tempDir
-        val fileTemp = File(tempDir, cleanHref)
+        val fileTemp = File(tempDir, cleanHref).canonicalFile
+        if (!fileTemp.path.startsWith(tempDir.path + File.separator)) return Pair(null, null)
         if (fileTemp.exists() && fileTemp.isFile) {
             return Pair(fileTemp, fileTemp.relativeToOrNull(tempDir)?.path ?: fileTemp.name)
         }
@@ -428,7 +436,7 @@ object EpubParser {
         return Pair(null, null)
     }
 
-    private fun parseOpfXml(opfFile: File): OpfData {
+    private fun parseOpfXml(opfFile: File, files: EpubFiles): OpfData {
         var title = ""
         var author = ""
         var coverId: String? = null
@@ -454,7 +462,7 @@ object EpubParser {
                 when (eventType) {
                     XmlPullParser.START_TAG -> {
                         currentTag = parser.name
-                        val tagLower = currentTag.lowercase()
+                        val tagLower = currentTag.substringAfter(':').lowercase()
                         if (tagLower == "package") {
                             for (i in 0 until parser.attributeCount) {
                                 if (parser.getAttributeName(i).lowercase() == "version") {
@@ -558,8 +566,8 @@ object EpubParser {
         } else if (!guideCoverHref.isNullOrBlank()) {
             Log.d(TAG, "[EpubParser] [Fallback Branch] Trying guide reference cover fallback: $guideCoverHref")
             if (guideCoverHref.endsWith(".xhtml", ignoreCase = true) || guideCoverHref.endsWith(".html", ignoreCase = true)) {
-                val guideFile = File(opfFile.parentFile, decodeUrl(guideCoverHref))
-                if (guideFile.exists() && guideFile.isFile) {
+                val guideFile = files.resolve(opfFile.parentFile!!, decodeUrl(guideCoverHref))
+                if (guideFile != null) {
                     val htmlText = guideFile.readText()
                     val imgMatcher = java.util.regex.Pattern.compile("<(?:img|image)[^>]+(?:src|href)=[\"']([^\"']+)[\"']", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(htmlText)
                     if (imgMatcher.find()) {
@@ -588,7 +596,12 @@ object EpubParser {
             epub2CoverId = coverId,
             epub2CoverHref = epub2CoverHref,
             manifestItems = manifest,
-            spineItemRefs = spine
+            spineItemRefs = spine.ifEmpty {
+                manifest.filterValues { href ->
+                    href.substringBefore('#').substringBefore('?').substringAfterLast('.').lowercase() in
+                        setOf("html", "xhtml", "htm")
+                }.keys.toList()
+            }
         )
     }
 

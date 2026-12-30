@@ -20,7 +20,7 @@ object CommentMatcher {
     private val openingBrackets = mapOf(')' to '(', ']' to '[', '】' to '【', '）' to '（', '］' to '［')
     private val bracketTitlePrefixes = setOf('[', '［', '【')
     private val numberPattern = "[0-9零〇一二两三四五六七八九十百千万]+"
-    private val explicitChapterPrefix = "第\\s*($numberPattern)\\s*[章节回话篇]|chapter\\s*([0-9]+)\\b"
+    private val explicitChapterPrefix = "第\\s*($numberPattern)\\s*[章节回话篇节]|chapter\\s*([0-9]+)\\b"
     private val outerChapterIndex = Regex("^[0-9]+[.、]\\s*(?=$explicitChapterPrefix)")
     private val chapterPrefix = Regex("^(?:$explicitChapterPrefix|([0-9]+)(?:[.、:：)）]|\\s+|$))\\s*[.、:：\\-]*")
     private val prologue = Regex("^(?:序章|楔子|引子|前言|prologue)(?![a-z])\\s*[.、:：\\-]*")

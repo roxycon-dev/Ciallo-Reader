@@ -38,7 +38,9 @@ class JjwxcCommentProvider internal constructor(
             val url = searchHost.newBuilder().addPathSegment("search.php")
                 .addEncodedQueryParameter("kw", URLEncoder.encode(query, GB18030.name()))
                 .addQueryParameter("t", "1").build()
-            val document = Jsoup.parse(transport.html(Request.Builder().url(url).build(), GB18030))
+            val document = Jsoup.parse(
+                transport.html(Request.Builder().url(url).header("User-Agent", COMMENT_DESKTOP_USER_AGENT).build(), GB18030),
+            )
             val links = document.select("#search_result > div > h3.title > a[href*=onebook.php]")
                 .ifEmpty { document.select("tr > td > a[href*=onebook.php]") }
             links.mapNotNull { link ->
@@ -124,17 +126,40 @@ class JjwxcCommentProvider internal constructor(
         page.copy(items = page.items.filter { it.paragraphAnchorId == paragraphId }, totalCount = null)
     }
 
+    override suspend fun getCommentReplies(
+        bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentReplyPage> = commentResult("晋江回复") {
+        val novelId = requireId(bookId)
+        val cid = requireId(commentId)
+        val offset = cursor?.let {
+            it.toIntOrNull()?.takeIf { value -> value in 1..Int.MAX_VALUE - PAGE_SIZE }
+                ?: throw SourceException.ParseError("晋江回复分页游标无效")
+        } ?: 0
+        val url = apiHost.newBuilder().addPathSegments("comment/getReplyList")
+            .addQueryParameter("novelId", novelId)
+            .addQueryParameter("commentId", cid)
+            .addQueryParameter("limit", PAGE_SIZE.toString())
+            .addQueryParameter("offset", offset.toString())
+            .addQueryParameter("versionCode", "353").build()
+        val response = json(url)
+        val rows = response.optJSONArray("data") ?: response.optJSONObject("data")?.optJSONArray("replyList")
+        val items = rows?.objects().orEmpty().mapNotNull(::reply).distinctBy { it.id }
+        val next = rows?.length()?.takeIf { it >= PAGE_SIZE }?.let { (offset + it).toString() }
+        NovelCommentReplyPage(items, next)
+    }
+
     private fun comment(row: JSONObject, quote: String?): NovelCommentItem? {
         val commentId = row.stringOrNull("commentId") ?: return null
         val body = row.stringOrNull("commentBody") ?: return null
         val replies = row.optJSONArray("replyAll")?.objects().orEmpty().mapNotNull(::reply).distinctBy { it.id }
+        val replyCount = maxOf(row.count("replyTotal"), replies.size)
         return NovelCommentItem(
             commentId, row.optString("commentAuthor", ""), row.stringOrNull("userCover"), body,
             quoteText = quote,
             paragraphAnchorId = row.intOrNull("paragraph_id")?.takeIf { it > 0 }?.toString(),
-            likes = row.count("agreenum"), replyCount = maxOf(row.count("replyTotal"), replies.size),
+            likes = row.count("agreenum"), replyCount = replyCount,
             createdAtText = row.stringOrNull("commentDate"), isAuthor = row.flag("isAuthor"), providerId = id,
-            replies = replies,
+            replies = replies, hasReplies = replyCount > 0, canLoadMoreReplies = replyCount > replies.size,
         )
     }
 
@@ -147,7 +172,8 @@ class JjwxcCommentProvider internal constructor(
         )
     }
 
-    private suspend fun json(url: HttpUrl): JSONObject = transport.json(Request.Builder().url(url).build())
+    private suspend fun json(url: HttpUrl): JSONObject =
+        transport.json(Request.Builder().url(url).header("User-Agent", COMMENT_DESKTOP_USER_AGENT).build())
 
     private fun requireId(value: String): String = value.takeIf(::isId)
         ?: throw SourceException.ParseError("晋江书籍或章节 ID 无效")

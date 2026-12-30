@@ -41,5 +41,15 @@ interface NovelCommentProvider : NovelCommentCapable {
     suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>>
 }
 
-internal fun unsupportedComments(message: String = "该书源暂不支持此类评论"): SourceResult.Error =
+internal const val UNSUPPORTED_COMMENT_MESSAGE = "该书源暂不支持此类评论"
+
+internal fun unsupportedComments(message: String = UNSUPPORTED_COMMENT_MESSAGE): SourceResult.Error =
     SourceResult.Error(SourceException.ParseError(message))
+
+internal fun SourceResult.Error.isUnsupportedComment(): Boolean {
+    if (exception !is SourceException.ParseError) return false
+    val message = exception.errorMsg
+    return message == UNSUPPORTED_COMMENT_MESSAGE ||
+        message.contains("暂不支持此类评论") ||
+        message.contains("暂未提供可公开访问的")
+}

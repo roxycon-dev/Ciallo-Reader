@@ -785,6 +785,113 @@ class NovelCommentRepositoryTest {
         }
     }
 
+    @Test fun loggedInWeReadEditionMismatchFallsBackToPublicAndLoadsInferredChapters() = runBlocking {
+        MockWebServer().use { server ->
+            val credentials = mutableMapOf("comment_web_cookies_weread" to "wr_vid=7; wr_skey=session")
+            val secrets = CommentSecretStore(credentials::get, { k, v -> credentials[k] = v }, { credentials.remove(it) })
+            val weread = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { secrets.readCookies("weread") }, clock = { clock })
+            val cache = CommentCacheStore(directory.root.resolve("edition-cache.json"), now = { clock })
+            val repo = NovelCommentRepository(
+                CommentBindingStore(directory.root.resolve("edition-bindings.json")) { clock },
+                cache, listOf(weread), secretStore = secrets, now = { clock },
+            )
+            repo.saveBinding(CommentSourceBinding("local", "weread", "微信读书", "22737189", "病隙碎笔", "史铁生"))
+
+            // 1. chapterInfos does not match "第一节" (none titled "第一节" or chapter 1)
+            server.enqueue(MockResponse().setBody("""{"data":[{"updated":[
+                {"chapterUid":1,"chapterIdx":1,"title":"封面"},
+                {"chapterUid":503,"chapterIdx":4,"title":"一"},
+                {"chapterUid":506,"chapterIdx":7,"title":"四"}
+            ]}]}"""))
+            // 2. webSummary for "public" -> bestbookmarks with marks in 503 and 506
+            server.enqueue(MockResponse().setBody("""{"bestBookMarks":{"items":[
+                {"bookmarkId":"22737189_503_10-30","chapterUid":503,"markText":"所谓命运就是需要各种各样的角色","totalCount":39728},
+                {"bookmarkId":"22737189_506_868-903","chapterUid":506,"markText":"其实每时每刻我们都是幸运的","totalCount":81802}
+            ]}}"""))
+            // 3. webSummary fetches thoughts for up to 2 bookmark chapters (503, 506)
+            server.enqueue(MockResponse().setBody("""{"reviews":[
+                {"reviewId":"t503","chapterUid":503,"range":"10-30","abstract":"所谓命运就是需要各种各样的角色","content":"503的想法"}
+            ]}"""))
+            server.enqueue(MockResponse().setBody("""{"reviews":[
+                {"reviewId":"t506","chapterUid":506,"range":"868-903","abstract":"其实每时每刻我们都是幸运的","content":"506的想法"},
+                {"reviewId":"ch506","chapterUid":506,"content":"全章想法"}
+            ]}"""))
+            // 4. reviewCount via /web/review/list/best
+            server.enqueue(MockResponse().setBody("""{"reviews":[],"reviewsCnt":5557}"""))
+
+            val paragraphs = listOf("所谓命运就是需要各种各样的角色。", "其实每时每刻我们都是幸运的。")
+            val bundle = repo.loadChapterSummary("local", "病隙碎笔", "史铁生", 0, "第一节", paragraphs)
+            assertEquals("public", bundle.summary?.remoteChapterId)
+            assertEquals(5557, bundle.bookReviewCount)
+            assertEquals(listOf("t503"), repo.loadParagraphComments(bundle, 0).commentValue().items.map { it.id })
+            assertEquals(listOf("t506"), repo.loadParagraphComments(bundle, 1).commentValue().items.map { it.id })
+            val chapterItems = repo.loadChapterComments(bundle).commentValue().items.map { it.id }.toSet()
+            assertEquals(setOf("t503", "t506", "ch506"), chapterItems)
+            // First request must be chapterInfos, not binding chapterIdx=1 "封面"
+            val firstReq = requireNotNull(server.takeRequest().requestUrl)
+            assertEquals("/web/book/chapterInfos", firstReq.encodedPath)
+            val secondReq = requireNotNull(server.takeRequest().requestUrl)
+            assertEquals("/web/book/bestbookmarks", secondReq.encodedPath)
+            assertNull(secondReq.queryParameter("chapterUid"))
+        }
+    }
+
+    @Test fun aggregateForceRefreshDoesNotEmitStaleCachedSummary() = runBlocking {
+        val store = CommentBindingStore(directory.root.resolve("force-bindings.json")) { clock }
+        val cache = CommentCacheStore(directory.root.resolve("force-cache.json"), now = { clock })
+        val p = TestAggregateProvider("qidian")
+        store.saveSet(CommentBindingSet(localBookKey = "book", sources = listOf(testBinding("qidian")), discoveredAt = 1L))
+        val repo = NovelCommentRepository(store, cache, listOf(p), aggregateEnabled = { true }, now = { clock })
+        // Warm cache
+        val initial = repo.loadChapterSummary("book", "Book", "Author", 0, "Chapter 1 Rain", emptyList())
+        assertEquals(1, initial.chapterCommentCount)
+        val emitted = mutableListOf<ChapterCommentUiBundle>()
+        val refreshed = repo.loadChapterSummary("book", "Book", "Author", 0, "Chapter 1 Rain", emptyList(),
+            forceRefresh = true) { emitted += it }
+        assertTrue(emitted.none { it.providerStatus["qidian"] == ProviderStatus.LOADING && it.summary != null })
+        assertEquals(1, refreshed.chapterCommentCount)
+    }
+
+    @Test fun aggregatedChapterSkipsBookOnlyProvidersAndBookReviewsIncludeZongheng() = runBlocking {
+        val store = CommentBindingStore(directory.root.resolve("agg-scope-bindings.json")) { clock }
+        val cache = CommentCacheStore(directory.root.resolve("agg-scope-cache.json"), now = { clock })
+        val queriedChapter = mutableListOf<String>()
+        val queriedBook = mutableListOf<String>()
+        fun fake(id: String) = object : NovelCommentProvider {
+            override val id = id
+            override val name = id
+            override val supportsAutoMatch = true
+            override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<CommentRemoteChapter>())
+            override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?): SourceResult<NovelCommentPage> {
+                queriedChapter += id
+                return SourceResult.Success(NovelCommentPage(listOf(NovelCommentItem("c-$id", "甲", content = "章评 $id", providerId = id))))
+            }
+            override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> {
+                queriedBook += id
+                return SourceResult.Success(NovelCommentPage(listOf(NovelCommentItem("b-$id", "乙", content = "书评 $id", providerId = id)), totalCount = 5))
+            }
+        }
+        val set = CommentBindingSet(localBookKey = "book", sources = listOf("qidian", "zongheng", "ihuaben", "wenku8").map(::testBinding), discoveredAt = 1L)
+        store.saveSet(set)
+        val summaries = listOf("qidian", "zongheng", "ihuaben", "wenku8").associateWith {
+            ChapterCommentSummary(it, it, "$it-book", "$it-chapter", chapterCommentCount = if (it in setOf("qidian", "zongheng")) 1 else 0)
+        }
+        val bundle = ChapterCommentUiBundle(summary = summaries["qidian"], binding = set.primaryBinding(),
+            bindingSet = set, sourceSummaries = summaries, isAggregated = true)
+        val repo = NovelCommentRepository(store, cache, listOf("qidian", "zongheng", "ihuaben", "wenku8").map(::fake),
+            aggregateEnabled = { true }, now = { clock })
+
+        val chapterPage = repo.loadChapterComments(bundle).commentValue()
+        assertEquals(setOf("qidian", "zongheng"), queriedChapter.toSet())
+        assertTrue(chapterPage.providerStatus.isEmpty())
+
+        val bookPage = repo.loadBookReviews(bundle).commentValue()
+        assertTrue("zongheng" in queriedBook)
+        assertTrue(bookPage.items.any { it.providerId == "zongheng" })
+    }
+
     @Test fun progressiveUpdatesEmitBeforeEnrichmentAndCancelWithTheChapter() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()

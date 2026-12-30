@@ -12,10 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
-import java.util.regex.Pattern
 
 class BookRepository(
     private val context: Context,
@@ -29,62 +26,13 @@ class BookRepository(
     // 无阅读管线的格式（PDF 不在此列：走 ComicParser 逐页渲染）
     private val unsupportedBinaryExtensions = listOf(
         ".kfx", ".djvu",
-        ".doc", ".rtf", ".chm"
+        ".chm"
     )
 
     val allBooks: Flow<List<Book>> = bookDao.getAllBooks().distinctUntilChanged()
     val allCategories: Flow<List<CategoryEntity>> = bookDao.getAllCategories().distinctUntilChanged()
     val allReadingRecords: Flow<List<ReadingRecord>> = bookDao.getAllReadingRecordsFlow().distinctUntilChanged()
     val allReadingSessions: Flow<List<ReadingSession>> = bookDao.getAllReadingSessionsFlow().distinctUntilChanged()
-
-    private fun detectCharset(context: Context, uri: Uri): java.nio.charset.Charset {
-        // 1 MiB catches chapter titles/body style even when the file starts with a long
-        // ASCII preface. Keep reading until the buffer is full or EOF: a single read()
-        // is not guaranteed to fill the array for content-provider streams.
-        val buffer = ByteArray(1 shl 20)
-        var bytesRead = 0
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                while (bytesRead < buffer.size) {
-                    val read = input.read(buffer, bytesRead, buffer.size - bytesRead)
-                    if (read <= 0) break
-                    bytesRead += read
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("BookImport", "Error reading bytes for encoding detection", e)
-        }
-
-        if (bytesRead <= 0) return java.nio.charset.StandardCharsets.UTF_8
-
-        val data = if (bytesRead < buffer.size) buffer.copyOf(bytesRead) else buffer
-        // CharsetSniffer owns BOM, UTF-16/UTF-32, UTF-8 and legacy encoding decisions.
-        return CharsetSniffer.detect(data, bytesRead < buffer.size)
-    }
-
-    private fun hasChapterTitles(context: Context, uri: Uri, charset: java.nio.charset.Charset): Boolean {
-        val chapterPattern = Pattern.compile("^第[0-9一二三四五六七八九十百千万]+[章回卷节\\s].*")
-        try {
-            context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                BufferedReader(InputStreamReader(inputStream, charset)).use { reader ->
-                    var line: String?
-                    var lineCount = 0
-                    while (reader.readLine().also { line = it } != null) {
-                        lineCount++
-                        val cleanLine = line?.trim() ?: ""
-                        if (cleanLine.isNotEmpty() && chapterPattern.matcher(cleanLine).matches()) {
-                            android.util.Log.d("BookImport", "Found chapter pattern at line $lineCount: $cleanLine")
-                            return@hasChapterTitles true
-                        }
-                        if (lineCount > 20000) break
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("BookImport", "Error scanning for chapter titles", e)
-        }
-        return false
-    }
 
     suspend fun recoverBookLayout(book: Book) {
         recoverArchivedEpubLayout(context, book, bookDao)
@@ -290,7 +238,10 @@ class BookRepository(
         }
     }
 
-    companion object { private val importMutex = ContentMutationGate.mutex }
+    companion object {
+        private val importMutex = ContentMutationGate.mutex
+        private val DIGEST = Regex("[a-f0-9]{64}")
+    }
 
     suspend fun importBookFromUri(
         uri: Uri, fileName: String, sourceId: String? = null, resourceId: String? = null,
@@ -298,8 +249,30 @@ class BookRepository(
         externalDigest: String? = null,
         onExisting: () -> Unit = {},
     ): Result<Book> = withContext(Dispatchers.IO) {
-        require(externalDigest == null || externalDigest.matches(Regex("[a-f0-9]{64}")))
-        val stableComic = externalDigest?.takeIf { ComicParser.isComicFile(fileName) }?.let {
+        // Shelf selections get the same signature detection, stable identity and
+        // transaction cleanup as shares. Only ever move our own staged copy.
+        if (uri.scheme == "content" && externalDigest == null && sourceId == null && resourceId == null) {
+            return@withContext try {
+                val staged = IncomingIntentRouter.stage(context.contentResolver,
+                    File(context.cacheDir, "incoming-books"), uri, null, fileName)
+                try {
+                    require(!staged.backup) { "这是备份文件，请在设置中恢复备份" }
+                    importBookFromUri(Uri.fromFile(staged.file), staged.name, firstGroups = firstGroups,
+                        externalDigest = staged.digest, onExisting = onExisting)
+                } finally {
+                    staged.file.delete()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+        require(externalDigest == null || externalDigest.matches(DIGEST))
+        val stableComic = externalDigest?.takeIf {
+            ComicParser.isComicFile(fileName) && !(fileName.endsWith(".zip", true) &&
+                recognizeBookMarkup(context, uri, fileName) == "chapters")
+        }?.let {
             File(context.filesDir, "comics_import_$it")
         }
         importMutex.lock()
@@ -320,14 +293,21 @@ class BookRepository(
             }
             if (existing != null) {
                 val linked = if (sourceId != null && resourceId != null) existing.copy(sourceId = sourceId, comicId = resourceId) else existing
-                db.withTransaction {
+                val ready = db.withTransaction {
                     requireCurrent(existing)
-                    if (linked != existing) bookDao.updateBook(linked)
-                    requireCurrent(linked)
+                    // Earlier versions kept DOC/RTF originals with one unreadable placeholder.
+                    val format = fileName.substringAfterLast('.').lowercase()
+                    val result = if (format in setOf("doc", "rtf") && linked.totalChapters == 1 &&
+                        bookDao.getChaptersMetadataList(linked.id).singleOrNull()?.title == UNSUPPORTED_CHAPTER_TITLE) {
+                        importTextNovel(context, uri, fileName, bookDao, format, linked)
+                    } else linked
+                    if (result != existing) bookDao.updateBook(result)
+                    requireCurrent(result)
+                    result
                 }
-                DownloadPlacement.consumed(context, linked)
+                DownloadPlacement.consumed(context, ready)
                 onExisting()
-                return@withContext Result.success(linked)
+                return@withContext Result.success(ready)
             }
             privateCopy = when {
                 stableSource != null -> {
@@ -346,7 +326,7 @@ class BookRepository(
                 val parsed = if (stableComic != null) {
                     // A terminated import can leave extracted files without a committed shelf row.
                     if (stableComic.exists()) check(stableComic.deleteRecursively())
-                    ComicParser.importComic(context, effectiveUri, fileName, bookDao, stableComic).getOrThrow()
+                    ComicParser.importComic(context, effectiveUri, fileName, bookDao, stableComic, moveStaged = true).getOrThrow()
                         .also { comicCover = it.coverUri }
                 } else importBookUnchecked(effectiveUri, fileName).getOrThrow()
                 val linked = if (sourceId != null && resourceId != null)
@@ -384,17 +364,24 @@ class BookRepository(
     private suspend fun findEarlierImport(staged: File, digest: String, comic: Boolean): Book? {
         val size = staged.length()
         val job = kotlinx.coroutines.currentCoroutineContext()
-        for (book in bookDao.getAllBooksSync()) {
+        for (filePath in bookDao.importCandidates(comic)) {
             job.ensureActive()
-            if (book.isComic != comic) continue
-            val path = Uri.parse(book.filePath).let {
+            val path = Uri.parse(filePath).let {
                 when (it.scheme) {
                     "file" -> it.path
-                    null -> book.filePath
+                    null -> filePath
                     else -> null
                 }
             } ?: continue
             val stored = File(path)
+            // Files already named by digest need no stat or full-file hash.
+            if (!comic && stored.nameWithoutExtension.matches(DIGEST) &&
+                stored.parentFile == File(context.filesDir, "imports")) {
+                if (stored.nameWithoutExtension == digest) return bookDao.getBookByFilePath(filePath)
+                continue
+            }
+            if (comic && stored.name.startsWith("comics_import_") &&
+                stored.name.removePrefix("comics_import_").matches(DIGEST)) continue
             val source = if (comic) File(stored, "original").listFiles()?.singleOrNull { it.isFile } else stored
             if (source == null || !source.isFile || source.length() != size) continue
             val same = try {
@@ -412,7 +399,7 @@ class BookRepository(
             } catch (_: java.io.IOException) {
                 false
             }
-            if (same) return book
+            if (same) return bookDao.getBookByFilePath(filePath)
         }
         return null
     }
@@ -536,59 +523,14 @@ class BookRepository(
                 return@withContext DocxParser.importDocx(context, effectiveUri, fileName, bookDao)
             }
             // PDF 与 CBZ/ZIP 一样走 ComicParser 逐页位图渲染（翻页模式阅读，位图渲染不会乱码）
-            if (ComicParser.isComicFile(fileName)) {
+            if (recognized != "chapters" && ComicParser.isComicFile(fileName)) {
                 return@withContext ComicParser.importComic(context, effectiveUri, fileName, bookDao)
             }
             if (unsupportedBinaryExtensions.any { fileName.lowercase().endsWith(it) }) {
                 return@withContext importUnsupportedFormat(effectiveUri, fileName)
             }
 
-            val charset = detectCharset(context, effectiveUri)
-            val hasChapters = hasChapterTitles(context, effectiveUri, charset)
-            val initialBook = Book(title = fileName.substringBeforeLast('.'), filePath = effectiveUri.toString())
-            val bookId = bookDao.insertBook(initialBook).toInt()
-            val chapterPattern = Pattern.compile("^第[0-9一二三四五六七八九十百千万]+[章回卷节\\s].*")
-            val batch = mutableListOf<Chapter>()
-            var chapterCount = 0
-            var currentTitle = if (hasChapters) tr("前言") else tr("第 1 部分")
-            val content = StringBuilder()
-            suspend fun emit(title: String, text: String) {
-                splitChapterText(text).forEachIndexed { index, part ->
-                    batch.add(Chapter(bookId = bookId, chapterOrder = chapterCount++,
-                        title = if (index == 0) title else "$title (续${index + 1})", content = part))
-                    if (batch.size >= 50) { bookDao.insertChapters(batch); batch.clear() }
-                }
-            }
-            val input = context.contentResolver.openInputStream(effectiveUri) ?: error("无法打开文件")
-            BufferedReader(InputStreamReader(input, charset)).use { reader ->
-                while (true) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val line = reader.readLine() ?: break
-                    val cleanLine = line.trim().removePrefix("\uFEFF")
-                    if (hasChapters && cleanLine.isNotEmpty() && chapterPattern.matcher(cleanLine).matches()) {
-                        if (content.isNotEmpty()) emit(currentTitle, content.toString())
-                        currentTitle = cleanLine
-                        content.setLength(0)
-                    } else {
-                        if (content.isNotEmpty()) content.append('\n')
-                        content.append(line.removePrefix("\uFEFF"))
-                        // One enormous line must also be split; never store it in a single Room row.
-                        val limit = if (hasChapters) MAX_CHAPTER_LENGTH else 5000
-                        if (content.length >= limit) {
-                            emit(currentTitle, content.toString())
-                            content.setLength(0)
-                            currentTitle = if (hasChapters) ChapterMerger.cleanSplitTitle(currentTitle) + " (续)"
-                                else "第 ${chapterCount + 1} 部分"
-                        }
-                    }
-                }
-            }
-            if (content.isNotEmpty()) emit(currentTitle, content.toString())
-            if (batch.isNotEmpty()) bookDao.insertChapters(batch)
-            require(chapterCount > 0) { tr("文件中没有可阅读的正文") }
-            val book = initialBook.copy(id = bookId, totalChapters = chapterCount)
-            bookDao.updateBook(book)
-            Result.success(book)
+            Result.success(importTextNovel(context, effectiveUri, fileName, bookDao, recognized))
 
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t

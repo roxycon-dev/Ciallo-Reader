@@ -192,8 +192,27 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit().putInt("rest_reminder_minutes", value).apply()
 
     var autoNightMode: Boolean
-        get() = prefs.getBoolean("auto_night_mode", false)
-        set(value) = prefs.edit().putBoolean("auto_night_mode", value).apply()
+        get() = darkThemeMode == DARK_MODE_DARK
+        set(value) {
+            darkThemeMode = if (value) DARK_MODE_DARK else DARK_MODE_LIGHT
+        }
+
+    var darkThemeMode: Int
+        get() = when {
+            prefs.contains(DARK_THEME_MODE) ->
+                prefs.getInt(DARK_THEME_MODE, DARK_MODE_FOLLOW_SYSTEM)
+                    .coerceIn(DARK_MODE_FOLLOW_SYSTEM, DARK_MODE_DARK)
+            prefs.getBoolean("auto_night_mode", false) -> DARK_MODE_DARK
+            prefs.contains("auto_night_mode") -> DARK_MODE_LIGHT
+            else -> DARK_MODE_FOLLOW_SYSTEM
+        }
+        set(value) {
+            val clamped = value.coerceIn(DARK_MODE_FOLLOW_SYSTEM, DARK_MODE_DARK)
+            prefs.edit()
+                .putInt(DARK_THEME_MODE, clamped)
+                .putBoolean("auto_night_mode", clamped == DARK_MODE_DARK)
+                .apply()
+        }
 
     var blueLightFilter: Boolean
         get() = prefs.getBoolean("blue_light_filter", false)
@@ -238,6 +257,10 @@ class PreferencesManager(context: Context) {
         internal const val SHELF_USES_3D_VIEW = "shelf_uses_3d_view"
         internal const val FAVORITES_USE_3D_VIEW = "favorites_use_3d_view"
         internal const val APP_LANGUAGE = "app_language"
+        internal const val DARK_THEME_MODE = "dark_theme_mode"
+        const val DARK_MODE_FOLLOW_SYSTEM = 0
+        const val DARK_MODE_LIGHT = 1
+        const val DARK_MODE_DARK = 2
     }
 
     /**
@@ -324,6 +347,10 @@ class PreferencesManager(context: Context) {
         get() = prefs.getBoolean("show_comment_underlines", true)
         set(value) = prefs.edit().putBoolean("show_comment_underlines", value).apply()
 
+    var commentHighlightMinCount: Int
+        get() = prefs.getInt("comment_highlight_min_count", 0).coerceIn(0, 100_000)
+        set(value) = prefs.edit().putInt("comment_highlight_min_count", value.coerceIn(0, 100_000)).apply()
+
     var showCommentHeatRail: Boolean
         get() = prefs.getBoolean("show_comment_heat_rail", true)
         set(value) = prefs.edit().putBoolean("show_comment_heat_rail", value).apply()
@@ -359,6 +386,16 @@ class PreferencesManager(context: Context) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == "novel_comments_enabled" || key == "disabled_comment_providers_v1" ||
                 key == "comment_aggregate_enabled") onChange()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    internal fun observeCommentDisplay(onChange: () -> Unit): () -> Unit {
+        val keys = setOf("show_comment_underlines", "show_comment_heat_rail", "show_paragraph_comment_badges",
+            "show_chapter_comment_footer", "comment_highlight_min_count")
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in keys) onChange()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -542,4 +579,10 @@ class PreferencesManager(context: Context) {
     var updateMuteDays: Int
         get() = prefs.getInt("update_mute_days", 0)
         set(value) = prefs.edit().putInt("update_mute_days", value.coerceIn(0, 365)).apply()
+}
+
+fun resolveDarkTheme(mode: Int, systemInDarkTheme: Boolean): Boolean = when (mode) {
+    PreferencesManager.DARK_MODE_FOLLOW_SYSTEM -> systemInDarkTheme
+    PreferencesManager.DARK_MODE_DARK -> true
+    else -> false
 }

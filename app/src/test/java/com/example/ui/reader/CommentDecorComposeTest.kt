@@ -245,6 +245,29 @@ class CommentDecorComposeTest {
         assertTrue("The visible pill should use a different glyph and tint", changes > 0)
     }
 
+    @Test fun highlightThresholdFiltersLowHighlightsAndPreservesComments() {
+        val highlightSpanLow = QuoteSpan(0..4, CommentHeat.WARM, "low", 40, "low quote", pillKind = PillKind.HIGHLIGHT)
+        val highlightSpanHigh = QuoteSpan(5..9, CommentHeat.HOT, "high", 150, "high quote", pillKind = PillKind.HIGHLIGHT)
+        val commentSpan = QuoteSpan(10..14, CommentHeat.WARM, "cmt", 2, "cmt quote", pillKind = PillKind.COMMENT)
+        val lowOnly = ResolvedParagraphComments(0, 40, emptyList(), spans = listOf(highlightSpanLow),
+            kind = AnchorKind.QUOTE, pillKind = PillKind.HIGHLIGHT, highlightCount = 40)
+        val mixedHighlight = ResolvedParagraphComments(1, 150, emptyList(),
+            spans = listOf(highlightSpanLow, highlightSpanHigh), kind = AnchorKind.QUOTE,
+            pillKind = PillKind.HIGHLIGHT, highlightCount = 150)
+        val commentWithLowHighlight = ResolvedParagraphComments(2, 2, emptyList(),
+            spans = listOf(highlightSpanLow, commentSpan), kind = AnchorKind.QUOTE,
+            pillKind = PillKind.COMMENT, commentCount = 2, highlightCount = 40)
+
+        assertSame(lowOnly, filterHighlightThreshold(lowOnly, 0))
+        assertNull(filterHighlightThreshold(lowOnly, 100))
+        val keptHighlight = filterHighlightThreshold(mixedHighlight, 100)!!
+        assertEquals(listOf("high"), keptHighlight.spans.map { it.key })
+        val keptComment = filterHighlightThreshold(commentWithLowHighlight, 100)!!
+        assertEquals(listOf("cmt"), keptComment.spans.map { it.key })
+        assertEquals(0, keptComment.highlightCount)
+        assertEquals(2, keptComment.commentCount)
+    }
+
     private fun locate(registry: ReaderCommentBadgeHits, host: LayoutCoordinates): Offset {
         for (y in 20 until minOf(host.size.height, 650) step 4) {
             for (x in 24 until minOf(host.size.width, 260) step 4) {

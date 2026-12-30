@@ -12,9 +12,14 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
@@ -98,6 +103,30 @@ internal fun CommentBrandDot(providerId: String, status: ProviderStatus? = null,
     Box(Modifier.size(6.dp).testTag("comment-dot-" + providerId).background(tint, CircleShape)) {
         if (status == ProviderStatus.LOGIN) Icon(Icons.Filled.Lock, tr("登录"),
             Modifier.size(4.dp).align(Alignment.BottomEnd), tint = colors.surface)
+    }
+}
+
+internal fun commentBrandColor(providerId: String, fallback: Color): Color =
+    commentBrands[providerId]?.ink ?: fallback
+
+@Composable
+internal fun CommentSourceBadge(providerId: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val tint = commentBrandColor(providerId, colors.primary)
+    Row(
+        modifier.background(tint.copy(alpha = .11f), CircleShape)
+            .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CommentBrandDot(providerId)
+        Text(
+            tr(shortCommentProvider(providerId)),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = lerp(tint, colors.onSurface, .38f),
+            maxLines = 1,
+        )
     }
 }
 

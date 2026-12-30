@@ -125,6 +125,9 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 | MOBI, AZW, AZW3, PRC | Readable Kindle, PDB, and KF8 files with supported styling |
 | DOCX, FB2 | Formatted text and chapter recognition |
 | Markdown, HTML, XHTML | Rendered text |
+| DOC, RTF, ODT, FODT | Extract plain text from unencrypted Word 97–2003, Rich Text and OpenDocument files |
+| UMD, PDB | Text UMD and PalmDOC novels, including uncompressed and PalmDOC-compressed records |
+| ZIP, GZ | Unwrap one novel. ZIPs of TXT, Markdown or HTML chapters are read in natural filename order. Extract collections of independent ebooks before importing. |
 | CBZ, ZIP | Ordered comic images |
 | PDF | Original page display |
 

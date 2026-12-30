@@ -731,9 +731,29 @@ fun ReaderScreen(
             ))
         }
     }
+    var showCommentUnderlines by remember(prefs) { mutableStateOf(prefs.showCommentUnderlines) }
+    var showParagraphCommentBadges by remember(prefs) { mutableStateOf(prefs.showParagraphCommentBadges) }
+    var showCommentHeatRail by remember(prefs) { mutableStateOf(prefs.showCommentHeatRail) }
+    var showChapterCommentFooter by remember(prefs) { mutableStateOf(prefs.showChapterCommentFooter) }
+    var commentHighlightMinCount by remember(prefs) { mutableIntStateOf(prefs.commentHighlightMinCount) }
+    DisposableEffect(prefs) {
+        val unregister = prefs.observeCommentDisplay {
+            showCommentUnderlines = prefs.showCommentUnderlines
+            showParagraphCommentBadges = prefs.showParagraphCommentBadges
+            showCommentHeatRail = prefs.showCommentHeatRail
+            showChapterCommentFooter = prefs.showChapterCommentFooter
+            commentHighlightMinCount = prefs.commentHighlightMinCount
+        }
+        showCommentUnderlines = prefs.showCommentUnderlines
+        showParagraphCommentBadges = prefs.showParagraphCommentBadges
+        showCommentHeatRail = prefs.showCommentHeatRail
+        showChapterCommentFooter = prefs.showChapterCommentFooter
+        commentHighlightMinCount = prefs.commentHighlightMinCount
+        onDispose(unregister)
+    }
     fun commentOverlay(index: Int, data: com.example.ui.reader.ReaderChapterComments?) = ReaderCommentOverlay(
-        index, data, prefs.showCommentUnderlines, prefs.showParagraphCommentBadges, prefs.showCommentHeatRail,
-        commentHits, commentHistory, openParagraphComments, locatedComment,
+        index, data, showCommentUnderlines, showParagraphCommentBadges, showCommentHeatRail,
+        commentHits, commentHistory, openParagraphComments, locatedComment, commentHighlightMinCount,
     )
     val pageComments = if (commentBook != null) commentOverlay(currentChapterIndex, currentComments?.comments) else null
     val hitComment by rememberUpdatedState<(Offset) -> Boolean>({ position ->
@@ -2134,7 +2154,7 @@ fun ReaderScreen(
 
                     Text(
 
-                        text = tr("该文件格式暂不支持阅读（KFX / DJVU / DOC / RTF / CHM 等）\n请导入 EPUB、PDF、TXT 或漫画格式"),
+                        text = tr("该文件格式暂不支持阅读（KFX / DJVU / CHM 等）\n请导入 EPUB、PDF、TXT 或漫画格式"),
 
                         color = textColor.copy(alpha = 0.75f),
 
@@ -2299,7 +2319,7 @@ fun ReaderScreen(
                                                     commentOverlay(index, load.comments)
                                                 },
                                                 badgeKey = scrollBadgeKey,
-                                                commentFooter = if (commentBook != null && prefs.showChapterCommentFooter) { index ->
+                                                commentFooter = if (commentBook != null && showChapterCommentFooter) { index ->
                                                     ChapterCommentFooter(scrollingComments[index], textColor) {
                                                         openComments(index, ChapterCommentTab.Chapter)
                                                     }
@@ -2915,7 +2935,7 @@ fun ReaderScreen(
                                         .wenkuReaderLocation(chrome),
                                     chapterComments = if (!waiting && readerLoadError == null &&
                                         !secondaryOpen && !isAutoScrolling && !showBars &&
-                                        commentBook != null && prefs.showChapterCommentFooter) {
+                                        commentBook != null && showChapterCommentFooter) {
                                         {
                                             Row {
                                                 if ((paged && leaves.last >= pagesList.lastIndex) || (isVertical && verticalAtEnd)) {
@@ -3574,6 +3594,7 @@ fun ReaderScreen(
         onLoginProviderChange = { commentLoginProvider = it },
         currentChapterIndex = currentChapterIndex,
         isVertical = isVertical,
+        highlightMinCount = commentHighlightMinCount,
         onLocate = { chapter, paragraph -> pendingCommentLocate = chapter to paragraph },
     )
 
@@ -4394,10 +4415,14 @@ private fun ReaderTocModal(
                 modifier = Modifier
                     .widthIn(max = AdaptiveSpec.sheetMaxWidth)
                     .fillMaxWidth()
-                    .padding(DesignTokens.SpaceLg)
-                    .padding(bottom = DesignTokens.SpaceSection),
+                    .padding(top = DesignTokens.SpaceLg, bottom = DesignTokens.SpaceSection),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DesignTokens.SpaceLg),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         "目录 (${chapters.size}章)",
                         Modifier.weight(1f),
@@ -4419,27 +4444,47 @@ private fun ReaderTocModal(
                     placeholder = { Text(com.example.i18n.AppLocale.t("搜索章节...")) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = DesignTokens.SpaceLg),
                 )
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceMd))
-                LazyColumn(state = tocListState, modifier = Modifier.paperOverscroll(allowStart = false)) {
-                    itemsIndexed(
-                        filteredChapters,
-                        key = { _, chapter -> chapter.chapterOrder },
-                    ) { _, chapter ->
-                        val index = chapter.chapterOrder
-                        PullOutTextButton(
-                            onClick = com.example.ui.components.paperDismiss { onSelectChapter(index) },
-                            modifier = Modifier.animateItemPlacement().fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = chapter.title,
-                                color = if (index == currentChapterIndex) MintPrimary else MaterialTheme.colorScheme.onSurface,
-                                fontWeight = if (index == currentChapterIndex) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
-                            )
+                com.example.ui.reader.TocFastScrollContainer(
+                    listState = tocListState,
+                    itemCount = filteredChapters.size,
+                    labelForIndex = { idx -> filteredChapters.getOrNull(idx)?.title.orEmpty() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    accentColor = MintPrimary,
+                ) { fastScrollerActive ->
+                    LazyColumn(
+                        state = tocListState,
+                        contentPadding = PaddingValues(
+                            start = DesignTokens.SpaceLg,
+                            end = if (fastScrollerActive) 34.dp else DesignTokens.SpaceLg,
+                        ),
+                        modifier = Modifier.paperOverscroll(allowStart = false),
+                    ) {
+                        itemsIndexed(
+                            filteredChapters,
+                            key = { _, chapter -> chapter.chapterOrder },
+                        ) { _, chapter ->
+                            val index = chapter.chapterOrder
+                            PullOutTextButton(
+                                onClick = com.example.ui.components.paperDismiss { onSelectChapter(index) },
+                                modifier = Modifier.animateItemPlacement().fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = chapter.title,
+                                    color = if (index == currentChapterIndex) MintPrimary else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (index == currentChapterIndex) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                                )
+                            }
                         }
                     }
                 }
@@ -4790,6 +4835,7 @@ private fun ReaderCommentModals(
     onLoginProviderChange: (String?) -> Unit,
     currentChapterIndex: Int,
     isVertical: Boolean,
+    highlightMinCount: Int = 0,
     onLocate: (Int, Int) -> Unit,
 ) {
     val commentSheet = commentState.sheet
@@ -4808,6 +4854,7 @@ private fun ReaderCommentModals(
                 onMatch = { commentState.open(chapter, CommentSheetTarget.MatchSource(it, target)) }, onClose = commentState::close,
                 onLoginProvider = onLoginProviderChange,
                 chapterKey = chapter,
+                highlightMinCount = highlightMinCount,
                 onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
                     commentState.close()
                     onLocate(chapter, paragraph)

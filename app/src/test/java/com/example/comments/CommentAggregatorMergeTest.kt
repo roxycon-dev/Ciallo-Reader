@@ -2,7 +2,12 @@ package com.example.comments
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [34])
 class CommentAggregatorMergeTest {
     private val text = "A long paragraph with plenty of quoted words to match exactly."
     private fun partial(id: String, entries: List<ParagraphCommentSummary>, paragraphs: List<String> = listOf(text)): ChapterCommentUiBundle {
@@ -74,5 +79,29 @@ class CommentAggregatorMergeTest {
         assertEquals(old.pillKind, new.pillKind)
         assertEquals(old.totalCount, new.totalCount)
         assertEquals(a.unanchoredSummaries, merged.unanchoredSummaries)
+    }
+
+    @Test fun mergeSpansCombinesAvatarsAndCountsByKind() {
+        val c1 = QuoteSpan(5..15, CommentHeat.WARM, "c1", 12, "text", listOf("u1", "u2"), setOf("qidian"), PillKind.COMMENT)
+        val c2 = QuoteSpan(5..15, CommentHeat.HOT, "c2", 8, "text", listOf("u2", "u3", "u4"), setOf("zongheng"), PillKind.COMMENT)
+        val mergedComment = CommentAggregator.mergeSpans(listOf(c1, c2)).single()
+        assertEquals(20, mergedComment.count)
+        assertEquals(listOf("u1", "u2", "u3"), mergedComment.avatars)
+        assertEquals(setOf("qidian", "zongheng"), mergedComment.providerIds)
+
+        val h1 = QuoteSpan(5..15, CommentHeat.HOT, "h1", 500, "text", listOf("a1"), setOf("weread"), PillKind.HIGHLIGHT)
+        val h2 = QuoteSpan(6..14, CommentHeat.BLAZING, "h2", 800, "text", listOf("a2"), setOf("weread"), PillKind.HIGHLIGHT)
+        val mergedHighlight = CommentAggregator.mergeSpans(listOf(h1, h2)).single()
+        assertEquals(800, mergedHighlight.count)
+        assertEquals(listOf("a2", "a1"), mergedHighlight.avatars)
+    }
+
+    @Test fun pageTreatsUnsupportedCommentExceptionAsDoneWithoutError() = kotlinx.coroutines.runBlocking {
+        val page = CommentAggregator.page(setOf("qidian", "ihuaben"), null, CommentSort.HOT, 0L) { id, _ ->
+            if (id == "ihuaben") unsupportedComments()
+            else com.example.source.SourceResult.Success(NovelCommentPage(listOf(comment(id, 1, 10))))
+        }
+        assertEquals(listOf("qidian"), page.items.map { it.providerId })
+        assertTrue(page.providerStatus.isEmpty())
     }
 }

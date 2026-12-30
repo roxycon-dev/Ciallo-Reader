@@ -13,14 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.charset.Charset
 import java.util.UUID
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 object ComicParser {
     private const val TAG = "BookImport"
-    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "jpe", "jfif", "avif", "heic", "heif")
 
     fun isComicFile(fileName: String): Boolean =
         fileName.substringAfterLast('.').lowercase() in setOf("cbz", "zip", "pdf", "cbr", "cb7", "rar", "7z")
@@ -28,6 +26,7 @@ object ComicParser {
     suspend fun importComic(
         context: Context, uri: Uri, fileName: String, bookDao: BookDao,
         comicDir: File = File(context.filesDir, "comics_${UUID.randomUUID()}"),
+        moveStaged: Boolean = false,
     ): Result<Book> =
         withContext(Dispatchers.IO) {
             var coverFile: File? = null
@@ -36,19 +35,18 @@ object ComicParser {
                 require(extension in setOf("pdf", "cbz", "zip")) { tr("请转换为CBZ、ZIP或PDF格式后导入。") }
                 check(comicDir.mkdirs()) { "无法创建漫画目录" }
                 // Own the original alongside extracted pages. Sharing PDF/CBZ must retain its bytes.
-                val original = File(comicDir, "original/${File(fileName).name.replace(Regex("[\\\\/:*?\"<>|]"), "_")}")
+                val originalName = File(fileName).name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    .takeIf { it.toByteArray().size <= 240 } ?: "original.$extension"
+                val original = File(comicDir, "original/$originalName")
                 check(original.parentFile!!.mkdirs()) { "无法保存漫画源文件" }
-                val input = context.contentResolver.openInputStream(uri) ?: error("无法读取漫画源文件")
-                input.use { src -> original.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val count = src.read(buffer)
-                        if (count < 0) break
-                        require(comicDir.usableSpace >= count + 16L * 1024 * 1024) { tr("存储空间不足") }
-                        out.write(buffer, 0, count)
-                    }
-                } }
+                // Private staging and the library normally share a filesystem.
+                if (!moveStaged || !File(requireNotNull(uri.path)).renameTo(original)) {
+                    val job = coroutineContext
+                    val input = context.contentResolver.openInputStream(uri) ?: error("无法读取漫画源文件")
+                    input.use { src -> original.outputStream().use { out ->
+                        copyLocalImportBytes(src, out, comicDir::getUsableSpace) { job.ensureActive() }
+                    } }
+                }
                 // Sort original paths, not generated names that encode extraction order.
                 val pages = mutableListOf<Pair<String, File>>()
                 if (extension == "pdf") {
@@ -80,37 +78,7 @@ object ComicParser {
                         }
                     }
                 } else {
-                    var extracted = false
-                    var lastFailure: Exception? = null
-                    for (charset in listOf(Charsets.UTF_8, Charset.forName("GBK"))) {
-                        comicDir.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
-                        pages.clear()
-                        try {
-                            val budget = ArchiveBudget()
-                            val input = original.inputStream()
-                            input.use { stream ->
-                                ZipInputStream(stream, charset).use { zip ->
-                                    while (true) {
-                                        coroutineContext.ensureActive()
-                                        val entry = zip.nextEntry ?: break
-                                        val name = entry.name.replace('\\', '/')
-                                        ArchiveBudget.destination(comicDir, name)
-                                        val visible = name.split('/').none { it.startsWith('.') || it == "__MACOSX" }
-                                        if (!entry.isDirectory && visible && name.substringAfterLast('.').lowercase() in IMAGE_EXTENSIONS) {
-                                            val file = File(comicDir, "img_${pages.size}.${name.substringAfterLast('.').lowercase()}")
-                                            file.outputStream().use { budget.copyEntry(zip, it) }
-                                            pages.add(name to file)
-                                        } else budget.copyEntry(zip)
-                                        zip.closeEntry()
-                                    }
-                                }
-                            }
-                            extracted = true
-                            break
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { lastFailure = e }
-                    }
-                    if (!extracted) throw lastFailure ?: IllegalStateException(tr("无法解压漫画文件"))
+                    extractPages(original, comicDir, pages)
                 }
                 require(pages.isNotEmpty()) { tr("未在文件中找到有效漫画页面") }
                 pages.sortWith { a, b -> naturalOrderCompare(a.first, b.first) }
@@ -133,6 +101,58 @@ object ComicParser {
                 Result.failure(e)
             }
         }
+
+    private suspend fun extractPages(original: File, directory: File, pages: MutableList<Pair<String, File>>) {
+        // A large CBZ mostly contains already-compressed images. Allow growth
+        // with the input size while bounding both expansion and available storage.
+        val totalLimit = (original.length().coerceAtMost(1L shl 30) * 2).coerceAtLeast(512L shl 20)
+        val budget = ArchiveBudget(maxTotalBytes = totalLimit)
+        val job = coroutineContext
+        openBookZip(original).use { zip ->
+            require(zip.size() <= 10_000) { tr("压缩包条目过多") }
+            for (entry in zip.entries()) {
+                job.ensureActive()
+                val name = entry.name.replace('\\', '/')
+                ArchiveBudget.destination(directory, name)
+                val visible = !entry.isDirectory && name.split('/').none { it.startsWith('.') || it == "__MACOSX" }
+                zip.getInputStream(entry).buffered().use { input ->
+                    val ext = if (visible) name.substringAfterLast('.', "").lowercase()
+                        .takeIf { it in IMAGE_EXTENSIONS } ?: imageSignature(input) else null
+                    if (ext == null || entry.size == 0L) {
+                        budget.copyEntry(input, entry = entry) { job.ensureActive() }
+                    } else {
+                        require(entry.size <= directory.usableSpace - IMPORT_RESERVE) { tr("存储空间不足") }
+                        val file = File(directory, "img_" + pages.size + ".$ext")
+                        file.outputStream().use { out ->
+                            budget.copyEntry(input, out, entry) { job.ensureActive() }
+                        }
+                        pages.add(name to file)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun imageSignature(input: java.io.BufferedInputStream): String? {
+        input.mark(16)
+        val bytes = ByteArray(12)
+        var n = 0
+        while (n < bytes.size) {
+            val count = input.read(bytes, n, bytes.size - n)
+            if (count <= 0) break
+            n += count
+        }
+        input.reset()
+        val head = String(bytes, 0, n, Charsets.ISO_8859_1)
+        return when {
+            head.startsWith("\u00ff\u00d8\u00ff") -> "jpg"
+            head.startsWith("\u0089PNG\r\n\u001a\n") -> "png"
+            head.startsWith("GIF87a") || head.startsWith("GIF89a") -> "gif"
+            head.startsWith("RIFF") && head.endsWith("WEBP") -> "webp"
+            head.endsWith("ftypavif") -> "avif"
+            else -> null
+        }
+    }
 
     /** Numeric runs compare without overflow, regex allocation, or integer parsing. */
     internal fun naturalOrderCompare(a: String, b: String): Int {

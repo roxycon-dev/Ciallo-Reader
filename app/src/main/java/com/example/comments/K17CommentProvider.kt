@@ -100,7 +100,11 @@ class K17CommentProvider internal constructor(
     private fun likes(row: JSONObject) = row.intOrNull("likeCount")?.coerceAtLeast(0) ?: row.count("praiseCount")
 
     private suspend fun fetch(url: HttpUrl, requireStatus: Boolean = false): JSONObject {
-        val response = transport.json(Request.Builder().url(url).header("Accept", "application/json").build())
+        val response = transport.json(
+            Request.Builder().url(url)
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
+                .header("Accept", "application/json").build(),
+        )
         val code = response.optJSONObject("status")?.intOrNull("code")
         if ((requireStatus || code != null) && code != 0) {
             throw SourceException.ParseError("17K接口返回异常")

@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "zh-rCN-w420dp-h1200dp-160dpi")
+@Config(sdk = [33], qualifiers = "zh-rCN-w420dp-h1400dp-160dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NovelCommentSettingsSectionTest {
     @get:Rule val compose = createComposeRule()

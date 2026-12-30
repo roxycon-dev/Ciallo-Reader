@@ -116,6 +116,21 @@ class CommentSettingsScreenTest {
         assertTrue(prefs.commentAggregateEnabled)
     }
 
+    @Test fun highlightThresholdChipsPersistAndCollapseWithUnderlines() {
+        val prefs = preferences().apply { commentHighlightMinCount = 0 }
+        show { CommentSettingsScreen(prefs, repository(), onBack = {}) }
+        val list = compose.onNode(hasScrollAction())
+        list.performScrollToNode(hasText("划线显示门槛"))
+        compose.onNodeWithTag("comment-highlight-threshold-100").assertIsDisplayed().performClick()
+        assertEquals(100, PreferencesManager(RuntimeEnvironment.getApplication()).commentHighlightMinCount)
+        compose.onNodeWithTag("comment-highlight-threshold-1000").performClick()
+        assertEquals(1000, prefs.commentHighlightMinCount)
+        compose.onNodeWithTag("comment-highlight-threshold-0").performClick()
+        assertEquals(0, prefs.commentHighlightMinCount)
+        compose.onNodeWithContentDescription("下划线").performClick()
+        compose.onNodeWithTag("comment-highlight-threshold-100").assertDoesNotExist()
+    }
+
     @Test fun keyDialogKeepsTheSecretMaskedAndCanSaveAndClearIt() {
         val values = mutableMapOf<String, String>()
         val secrets = CommentSecretStore(values::get, values::set, { values.remove(it) })
@@ -144,6 +159,7 @@ class CommentSettingsScreenTest {
         novelCommentsEnabled = true
         showParagraphCommentBadges = true
         showCommentUnderlines = true
+        commentHighlightMinCount = 0
         showCommentHeatRail = true
         showChapterCommentFooter = true
         disabledCommentProviders = emptySet()

@@ -1,5 +1,9 @@
 # releases
 
+**2.0.5 / 333** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.5) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.5/Ciallo-Reader-v2.0.5.apk) · [SHA-256](SHA256SUMS-v2.0.5.txt)
+
+全量评论源修复与聚合段评/章评/书评/划线全适配（热门排序、出处徽章与划线显示门槛），同时整合目录快速滚动条、深色模式跟随系统及多格式本地电子书导入增强。
+
 **2.0.2 / 329（待发布）** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.2) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.2/Ciallo-Reader-v2.0.2.apk) · [SHA-256](SHA256SUMS-v2.0.2.txt) · [发布说明](../docs/release-2.0.2-2026-12-30.md)
 
 重构小说与漫画评论体验，加入纯绘制热力划线、五级段评气泡、引用定位，以及评论源容灾与熔断。

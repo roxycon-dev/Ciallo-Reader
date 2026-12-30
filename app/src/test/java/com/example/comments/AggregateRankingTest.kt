@@ -22,4 +22,13 @@ class AggregateRankingTest {
         assertEquals(listOf(b, a, c, d), CommentAggregator.rank(
             mapOf("weread" to listOf(d, b), "qidian" to listOf(c, a)), CommentSort.LATEST, true, 0L, 20))
     }
+
+    @Test fun hotScoreBoostsHotFlagAndUsesRatingWhenLikesAreZero() {
+        val plain = comment("qidian", 1, 5)
+        val hot = plain.copy(id = "hot", isHot = true)
+        val unrated = NovelCommentItem("u", "A", content = "unrated", providerId = "douban")
+        val tenStar = NovelCommentItem("r", "B", content = "great", providerId = "douban", ratingOutOfTen = 10)
+        assertEquals("hot", CommentAggregator.rank(mapOf("qidian" to listOf(plain, hot)), CommentSort.HOT, false, 0L, 2).first().id)
+        assertEquals("r", CommentAggregator.rank(mapOf("douban" to listOf(unrated, tenStar)), CommentSort.HOT, false, 0L, 2).first().id)
+    }
 }

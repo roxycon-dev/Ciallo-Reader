@@ -126,7 +126,8 @@ class BackupManager(
                 "novelVolumeKeyTurn" to prefs.novelVolumeKeyTurn.toString(),
                 "splashPureMode" to prefs.splashPureMode.toString(),
                 "screenOrientationLock" to prefs.screenOrientationLock.toString(),
-                "restReminderMinutes" to prefs.restReminderMinutes.toString()
+                "restReminderMinutes" to prefs.restReminderMinutes.toString(),
+                "darkThemeMode" to prefs.darkThemeMode.toString()
             )
         )
         val json = JSONObject()
@@ -173,6 +174,7 @@ class BackupManager(
             preferences.optString("splashPureMode").toBooleanStrictOrNull()?.let { prefs.splashPureMode = it }
             preferences.optString("screenOrientationLock").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.screenOrientationLock = it }
             preferences.optString("restReminderMinutes").toIntOrNull()?.takeIf { it in 0..1440 }?.let { prefs.restReminderMinutes = it }
+            preferences.optString("darkThemeMode").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.darkThemeMode = it }
 
             // 神回：同 (bookId, chapterId) 覆盖；缺失字段走默认值，旧备份文件照样能读
             payload.optJSONArray("godMoments")?.let { godRepository?.importJson(it) }

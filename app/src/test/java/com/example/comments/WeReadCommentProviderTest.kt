@@ -82,9 +82,10 @@ class WeReadCommentProviderTest {
             assertEquals("8", requests[2].requestUrl?.queryParameter("listType"))
             assertEquals("12", requests[2].requestUrl?.queryParameter("chapterUid"))
             assertEquals("3", requests[2].requestUrl?.queryParameter("listMode"))
-            assertEquals("20", requests[2].requestUrl?.queryParameter("count"))
+            assertNull(requests[2].requestUrl?.queryParameter("count"))
+            assertNull(requests[2].requestUrl?.queryParameter("maxIdx"))
             assertEquals("/web/review/single?reviewId=thought&commentsCount=20&synckey=0", requests[4].path)
-            assertEquals("/web/review/list/best?bookId=b123&listType=3&count=20&maxIdx=20&synckey=9", requests.last().path)
+            assertEquals("/web/review/list/best?bookId=b123&count=20&maxIdx=20&synckey=9", requests.last().path)
             assertTrue(requests.all { it.getHeader("Cookie") == cookies })
             assertTrue(requests.all { it.getHeader("Referer") == server.url("/web/reader/b123").toString() })
             assertEquals(server.url("/").toString().trimEnd('/'), requests[0].getHeader("Origin"))
@@ -136,8 +137,8 @@ class WeReadCommentProviderTest {
             val thoughts = requests.slice(1..2).map { requireNotNull(it.requestUrl) }
             assertEquals(listOf("3", "0"), thoughts.map { it.queryParameter("listMode") })
             assertTrue(thoughts.all { it.queryParameter("listType") == "8" && it.queryParameter("mine") == null })
-            assertTrue(thoughts.all { it.queryParameter("chapterUid") == "12" && it.queryParameter("maxIdx") == "0" })
-            assertEquals("3", requests.last().requestUrl?.queryParameter("listType"))
+            assertTrue(thoughts.all { it.queryParameter("chapterUid") == "12" && it.queryParameter("maxIdx") == null && it.queryParameter("count") == null })
+            assertNull(requests.last().requestUrl?.queryParameter("listType"))
         }
     }
 
@@ -252,7 +253,7 @@ class WeReadCommentProviderTest {
             assertFalse(page.hasMore)
             assertEquals(page, provider.getParagraphComments("b123", "12", 0).commentValue())
             val queries = List(3) { requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl) }
-            assertEquals(listOf("0", "20", "44"), queries.map { it.queryParameter("maxIdx") })
+            assertEquals(listOf(null, "20", "44"), queries.map { it.queryParameter("maxIdx") })
             assertEquals(listOf("0", "47", "48"), queries.map { it.queryParameter("synckey") })
             assertTrue(queries.all { it.queryParameter("chapterUid") == "12" && it.queryParameter("listType") == "8" })
             assertEquals(3, server.requestCount)
@@ -598,6 +599,156 @@ class WeReadCommentProviderTest {
             val result = provider.getChapterCommentSummary("b", "12").commentValue()
             assertEquals(5, result.paragraphSummaries.single().count)
             assertTrue(result.notice.orEmpty().contains("503"))
+        }
+    }
+
+    @Test fun bookReviewsOmitListTypeAndParseIdxPaginationAndStarRating() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            server.json("""{"synckey":99,"reviewsHasMore":1,"reviewsCnt":5557,"reviews":[
+                {"idx":1,"review":{"reviewId":"r1","likesCount":1050,"commentsCount":29,
+                    "review":{"reviewId":"r1","content":"好书","star":100,"author":{"name":"读者1"}}}},
+                {"idx":20,"review":{"reviewId":"r2","likesCount":12,"commentsCount":0,
+                    "review":{"reviewId":"r2","content":"不错","star":80,"author":{"name":"读者2"}}}}]}""")
+            server.json("""{"synckey":100,"reviewsHasMore":0,"reviewsCnt":5557,"reviews":[
+                {"idx":60,"review":{"reviewId":"r3","likesCount":5,"review":{"reviewId":"r3","content":"末页","star":60}}}]}""")
+
+            val page1 = provider.getBookReviews("b123").commentValue()
+            assertEquals(5557, page1.totalCount)
+            assertTrue(page1.hasMore)
+            assertEquals("20:99", page1.nextCursor)
+            assertEquals(listOf(10, 8), page1.items.map { it.ratingOutOfTen })
+            assertEquals(listOf(1050, 12), page1.items.map { it.likes })
+            assertEquals(29, page1.items.first().replyCount)
+
+            val page2 = provider.getBookReviews("b123", page1.nextCursor).commentValue()
+            assertFalse(page2.hasMore)
+            assertEquals(listOf("r3"), page2.items.map { it.id })
+            assertEquals(6, page2.items.single().ratingOutOfTen)
+
+            val r1 = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl)
+            val r2 = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl)
+            assertEquals("/web/review/list/best", r1.encodedPath)
+            assertNull(r1.queryParameter("listType"))
+            assertEquals("0", r1.queryParameter("maxIdx"))
+            assertEquals("20", r2.queryParameter("maxIdx"))
+            assertEquals("99", r2.queryParameter("synckey"))
+        }
+    }
+
+    @Test fun initialThoughtsOmitCountAndParseChapterTotalAndCommentsForList() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            server.json("""{"chapterTotalCount":14234,"hasMore":0,"synckey":123,"reviews":[
+                {"reviewId":"t1","commentsCount":2,"commentsForList":[
+                    {"commentId":"c1","content":"回复1","author":{"name":"甲"},"createTime":1735732800},
+                    {"commentId":"c2","content":"回复2","author":{"name":"乙"},"createTime":1735732900}
+                ],"review":{"reviewId":"t1","chapterUid":506,"abstract":"其实每时每刻我们都是幸运的","range":"868-903","content":"珍惜"}}]}""")
+            val page = provider.getParagraphComments("22737189", "506", 0).commentValue()
+            assertEquals(14234, page.totalCount)
+            assertFalse(page.hasMore)
+            val thought = page.items.single()
+            assertEquals(listOf("c1", "c2"), thought.replies.map { it.id })
+            assertEquals(2, thought.replyCount)
+            val req = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl)
+            assertEquals("/web/review/list", req.encodedPath)
+            assertNull(req.queryParameter("count"))
+            assertNull(req.queryParameter("maxIdx"))
+            assertEquals("506", req.queryParameter("chapterUid"))
+        }
+    }
+
+    @Test fun commentRepliesPaginateViaCommentLoadMoreWithCommentsMaxIdx() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            val firstComments = JSONArray((0 until 20).map { i ->
+                JSONObject().put("commentId", "c$i").put("content", "回复$i").put("author", JSONObject().put("name", "用户$i"))
+            })
+            server.json(JSONObject().put("commentsCount", 29).put("comments", firstComments).toString())
+            server.json("""{"commentsCount":29,"commentsHasMore":false,"comments":[
+                {"commentId":"c20","content":"第21条","author":{"name":"用户20"}}]}""")
+
+            val p1 = provider.getCommentReplies("22737189", "506", "r1", null, null).commentValue()
+            assertEquals(20, p1.items.size)
+            assertEquals("20", p1.nextCursor)
+            val p2 = provider.getCommentReplies("22737189", "506", "r1", null, p1.nextCursor).commentValue()
+            assertEquals(listOf("c20"), p2.items.map { it.id })
+            assertNull(p2.nextCursor)
+
+            val u1 = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl)
+            val u2 = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl)
+            assertEquals("/web/review/single", u1.encodedPath)
+            assertEquals("/web/review/commentloadmore", u2.encodedPath)
+            assertEquals("20", u2.queryParameter("commentsMaxIdx"))
+            assertEquals("20", u2.queryParameter("commentsCount"))
+        }
+    }
+
+    @Test fun autoRenewalRetriesOnStaleCodeAndEmptyResponseAndPersistsUpdatedCookies() = runBlocking {
+        MockWebServer().use { server ->
+            var savedCookie: String? = null
+            val cookies = "wr_vid=7; wr_skey=old; wr_rt=refresh123; wr_ql=0"
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"), server.url("/"), 0,
+                readCookies = { savedCookie ?: cookies }, saveCookies = { savedCookie = it }, clock = { 10_000L })
+
+            // Case 1: -2012 triggers renewal then retries successfully
+            server.json("""{"errcode":-2012}""")
+            server.enqueue(MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .addHeader("Set-Cookie", "wr_skey=newSkey; Path=/")
+                .addHeader("Set-Cookie", "wr_rt=newRt; Path=/")
+                .setBody("""{"succ":1}"""))
+            server.json("""{"reviews":[{"reviewId":"ok1","content":"续期成功","chapterUid":506}]}""")
+            val page1 = provider.getParagraphComments("b1", "506", 0).commentValue()
+            assertEquals(listOf("ok1"), page1.items.map { it.id })
+            assertFalse(provider.sessionExpired.value)
+            assertTrue(savedCookie.orEmpty().contains("wr_skey=newSkey"))
+            assertTrue(savedCookie.orEmpty().contains("wr_rt=newRt"))
+
+            // Case 2: empty {} on review list also triggers renewal
+            server.json("{}")
+            server.enqueue(MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .addHeader("Set-Cookie", "wr_skey=newerSkey; Path=/")
+                .setBody("""{"succ":1}"""))
+            server.json("""{"reviews":[{"reviewId":"ok2","content":"空响应续期","chapterUid":507}]}""")
+            val page2 = provider.getParagraphComments("b1", "507", 0).commentValue()
+            assertEquals(listOf("ok2"), page2.items.map { it.id })
+            assertTrue(savedCookie.orEmpty().contains("wr_skey=newerSkey"))
+
+            // Case 3: renewal returns -2012 -> marks sessionExpired
+            server.json("""{"errcode":-2012}""")
+            server.json("""{"errcode":-2012}""")
+            val err = provider.getParagraphComments("b1", "508", 0)
+            assertTrue(err is SourceResult.Error)
+            assertTrue(provider.sessionExpired.value)
+
+            val paths = List(8) { server.takeRequest(3, TimeUnit.SECONDS)?.requestUrl?.encodedPath }
+            assertEquals(listOf(
+                "/web/review/list", "/web/login/renewal", "/web/review/list",
+                "/web/review/list", "/web/login/renewal", "/web/review/list",
+                "/web/review/list", "/web/login/renewal",
+            ), paths)
+        }
+    }
+
+    @Test fun mergeThoughtsGroupsDuplicateOrphanQuotesIntoSingleSummary() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = webProvider(server)
+            server.json("""{"bestBookMarks":{"items":[{"bookmarkId":"b1_506_1-5","chapterUid":506,"markText":"无关的一段文字","totalCount":5}]}}""")
+            server.json("""{"reviews":[
+                {"reviewId":"o1","chapterUid":506,"range":"712-725","abstract":"生病的经验是一步步懂得满足","content":"想法1","author":{"avatar":"a1"}},
+                {"reviewId":"o2","chapterUid":506,"range":"712-725","abstract":"生病的经验是一步步懂得满足","content":"想法2","author":{"avatar":"a2"}},
+                {"reviewId":"o3","chapterUid":506,"range":"712-726","abstract":"生病的经验是一步步懂得满足。","content":"想法3","author":{"avatar":"a3"}}
+            ]}""")
+            server.json("""{"reviews":[],"reviewsCnt":0}""")
+            val summary = provider.getChapterCommentSummary("b1", "506").commentValue()
+            assertEquals(2, summary.paragraphSummaries.size)
+            val orphan = summary.paragraphSummaries.single { it.pillKind == PillKind.COMMENT }
+            assertEquals(3, orphan.count)
+            assertEquals(PillKind.COMMENT, orphan.pillKind)
+            assertEquals(listOf("a1", "a2", "a3"), orphan.quotes.single().avatars)
+            assertTrue(summary.quotedComments.all { it.paragraphAnchorId == orphan.anchorId })
         }
     }
 

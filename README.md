@@ -129,6 +129,9 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 | MOBI、AZW、AZW3、PRC | 导入可读的 Kindle/PDB/KF8 正文与支持的样式 |
 | DOCX、FB2 | 渲染文字格式并识别章节 |
 | Markdown、HTML、XHTML | 将标记渲染为可读正文 |
+| DOC、RTF、ODT、FODT | 提取未加密的 Word 97–2003、富文本和 OpenDocument 正文，不保留原排版 |
+| UMD、PDB | 文字版 UMD 和 PalmDOC 小说，支持未压缩与 PalmDOC 压缩记录 |
+| ZIP、GZ | 单层解包后导入单本小说。多份 TXT、Markdown 或 HTML 的 ZIP 按文件名自然顺序合为一本，独立电子书合集需先解压 |
 | CBZ、ZIP | 按顺序阅读压缩包中的漫画图像 |
 | PDF | 按原页显示 |
 

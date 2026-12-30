@@ -17,11 +17,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import okhttp3.Cookie
 
 class WeReadCommentProvider internal constructor(
     private val readKey: suspend () -> String?,
@@ -32,6 +34,7 @@ class WeReadCommentProvider internal constructor(
     private val readCookies: suspend () -> String? = { null },
     private val dataCache: CommentCacheStore? = null,
     private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val saveCookies: suspend (String) -> Unit = {},
 ) : NovelCommentProvider {
     constructor(secretStore: CommentSecretStore) : this(secretStore, null)
 
@@ -40,7 +43,9 @@ class WeReadCommentProvider internal constructor(
         SharedHttpTransport.builder().callTimeout(15, TimeUnit.SECONDS).build(),
         "https://i.weread.qq.com/api/agent/gateway".toHttpUrl(),
         "https://weread.qq.com/".toHttpUrl(),
-        readCookies = { secretStore.readCookies("weread") }, dataCache = dataCache,
+        readCookies = { secretStore.readCookies("weread") },
+        dataCache = dataCache,
+        saveCookies = { secretStore.saveCookies("weread", it) },
     )
 
     override val id = "weread"
@@ -288,15 +293,37 @@ class WeReadCommentProvider internal constructor(
     override suspend fun getCommentReplies(
         bookId: String, chapterId: String, commentId: String, paragraphAnchorId: String?, cursor: String?,
     ): SourceResult<NovelCommentReplyPage> = commentResult("微信读书回复") {
-        val cookies = activeCookies()
-        if (cookies == null || cursor != null) return@commentResult NovelCommentReplyPage(emptyList())
+        val cookies = activeCookies() ?: return@commentResult NovelCommentReplyPage(emptyList())
         val rawId = rawBookId(bookId)
-        val url = webHost.newBuilder().addPathSegments("web/review/single")
-            .addQueryParameter("reviewId", commentId).addQueryParameter("commentsCount", "20")
-            .addQueryParameter("synckey", "0").build()
-        val json = webJson(url, rawId, cookies)
-        val rows = json.optJSONArray("comments") ?: json.optJSONObject("review")?.optJSONArray("comments")
-        NovelCommentReplyPage(rows?.objects().orEmpty().mapNotNull(::reviewReply).distinctBy { it.id })
+        if (cursor == null) {
+            val url = webHost.newBuilder().addPathSegments("web/review/single")
+                .addQueryParameter("reviewId", commentId).addQueryParameter("commentsCount", "20")
+                .addQueryParameter("synckey", "0").build()
+            val json = webJson(url, rawId, cookies)
+            val rows = json.optJSONArray("comments") ?: json.optJSONObject("review")?.optJSONArray("comments")
+            val items = rows?.objects().orEmpty().mapNotNull(::reviewReply).distinctBy { it.id }
+            val total = json.intOrNull("commentsCount")
+            val next = items.size.toString().takeIf { items.isNotEmpty() && total != null && items.size < total }
+            NovelCommentReplyPage(items, next)
+        } else {
+            val offset = cursor.toIntOrNull()?.takeIf { it > 0 }
+                ?: throw SourceException.ParseError("微信读书回复分页游标无效")
+            val url = webHost.newBuilder().addPathSegments("web/review/commentloadmore")
+                .addQueryParameter("reviewId", commentId)
+                .addQueryParameter("commentsMaxIdx", offset.toString())
+                .addQueryParameter("commentsCount", "20")
+                .addQueryParameter("synckey", "0").build()
+            val json = webJson(url, rawId, cookies)
+            val rows = json.optJSONArray("comments")
+            val items = rows?.objects().orEmpty().mapNotNull(::reviewReply).distinctBy { it.id }
+            val hasMore = json.flag("commentsHasMore")
+            val total = json.intOrNull("commentsCount")
+            val nextOffset = offset + 20
+            val next = nextOffset.toString().takeIf {
+                hasMore && items.isNotEmpty() && (total == null || nextOffset < total)
+            }
+            NovelCommentReplyPage(items, next)
+        }
     }
 
     private fun reviewReply(row: JSONObject): NovelCommentReply? {
@@ -377,13 +404,54 @@ class WeReadCommentProvider internal constructor(
             }
         }
         return mergeThoughts(summary, thoughts).copy(bookReviewCount = reviewCount,
-            chapterCommentCount = if (chapterUid != null) thoughts.size else 0,
+            chapterCommentCount = if (chapterUid != null) maxOf(thoughts.size, batches.sumOf { it.totalCount ?: it.items.size }) else 0,
             chapterCountPartial = chapterUid != null && (batches.isEmpty() || batches.any { it.hasMore }))
     }
 
+    internal suspend fun attachInferredChapterThoughts(
+        summary: ChapterCommentSummary, chapterUids: List<Int>,
+    ): ChapterCommentSummary {
+        val cookies = activeCookies() ?: return summary
+        val targets = chapterUids.filter { it > 0 }.distinct().take(5)
+        if (targets.isEmpty()) return summary
+        val covered = summary.quotedComments.mapNotNull { it.chapterUid }.toSet()
+        if (targets.all { it in covered }) return summary
+        val rawId = rawBookId(summary.remoteBookId)
+        val batches = targets.mapNotNull { uid ->
+            val result = commentResult("微信读书想法") { webThoughts(rawId, uid, cookies) }
+            if (result.isCredentialError()) result.commentValue()
+            result.getOrNull()
+        }
+        val thoughts = batches.flatMap { it.items }.distinctBy { it.id }
+        if (thoughts.isEmpty()) return summary
+        val highlightIds = summary.highlights.mapTo(HashSet()) { it.id }
+        val baseAnchors = summary.paragraphSummaries.filter {
+            it.pillKind == PillKind.HIGHLIGHT || it.anchorId in highlightIds
+        }.map { anchor ->
+            if (anchor.anchorId in highlightIds && anchor.pillKind == PillKind.COMMENT) {
+                val originalCount = anchor.quotes.firstOrNull()?.count ?: anchor.count
+                anchor.copy(count = originalCount, pillKind = PillKind.HIGHLIGHT)
+            } else anchor
+        }
+        val baseSummary = summary.copy(paragraphSummaries = baseAnchors, quotedComments = emptyList())
+        return mergeThoughts(baseSummary, thoughts).copy(
+            remoteChapterId = targets.singleOrNull()?.toString() ?: summary.remoteChapterId,
+            chapterCommentCount = maxOf(thoughts.size, batches.sumOf { it.totalCount ?: it.items.size }),
+            chapterCountPartial = batches.any { it.hasMore },
+        )
+    }
+
+    private class OrphanGroup(
+        val anchorId: String,
+        val chapterUid: Int?,
+        var quoteRange: String?,
+        var quoteText: String,
+        val thoughts: MutableList<NovelCommentItem>,
+    )
+
     private fun mergeThoughts(summary: ChapterCommentSummary, thoughts: List<NovelCommentItem>): ChapterCommentSummary {
         val attached = mutableMapOf<Int, MutableList<NovelCommentItem>>()
-        val orphans = mutableListOf<ParagraphCommentSummary>()
+        val orphanGroups = mutableListOf<OrphanGroup>()
         val anchors = summary.paragraphSummaries
         val quoted = thoughts.map { thought ->
             val thoughtRange = CommentMatcher.parseQuoteRange(thought.quoteRange)
@@ -404,13 +472,39 @@ class WeReadCommentProvider internal constructor(
             val anchorId = if (best != null) {
                 attached.getOrPut(best.index, ::mutableListOf).add(thought)
                 anchors[best.index].anchorId
-            } else thought.quoteText?.let { quote ->
-                orphans += ParagraphCommentSummary(null, quote, 1, thought.id,
-                    quotes = listOf(QuoteHeat(quote, 1, listOfNotNull(thought.avatarUrl))),
-                    quoteRange = thought.quoteRange, chapterUid = thought.chapterUid)
-                thought.id
+            } else thought.quoteText?.takeIf(String::isNotBlank)?.let { quote ->
+                val existing = orphanGroups.maxByOrNull { group ->
+                    if (group.chapterUid != null && thought.chapterUid != null && group.chapterUid != thought.chapterUid) {
+                        return@maxByOrNull 0f
+                    }
+                    val sameChapter = group.chapterUid != null && group.chapterUid == thought.chapterUid
+                    CommentMatcher.quoteScore(quote, group.quoteText, thought.quoteRange, group.quoteRange, sameChapter)
+                }?.takeIf { group ->
+                    val sameChapter = group.chapterUid != null && group.chapterUid == thought.chapterUid
+                    CommentMatcher.quoteScore(quote, group.quoteText, thought.quoteRange, group.quoteRange, sameChapter) >=
+                        CommentMatcher.QUOTE_MATCH_THRESHOLD
+                }
+                if (existing != null) {
+                    existing.thoughts += thought
+                    if (quote.length > existing.quoteText.length) {
+                        existing.quoteText = quote
+                        if (thought.quoteRange != null) existing.quoteRange = thought.quoteRange
+                    } else if (existing.quoteRange == null && thought.quoteRange != null) {
+                        existing.quoteRange = thought.quoteRange
+                    }
+                    existing.anchorId
+                } else {
+                    OrphanGroup(thought.id, thought.chapterUid, thought.quoteRange, quote, mutableListOf(thought))
+                        .also { orphanGroups += it }.anchorId
+                }
             }
             thought.copy(paragraphAnchorId = anchorId)
+        }
+        val orphans = orphanGroups.map { group ->
+            val avatars = group.thoughts.mapNotNull { it.avatarUrl }.distinct().take(3)
+            ParagraphCommentSummary(null, group.quoteText, group.thoughts.size, group.anchorId,
+                quotes = listOf(QuoteHeat(group.quoteText, group.thoughts.size, avatars)),
+                pillKind = PillKind.COMMENT, quoteRange = group.quoteRange, chapterUid = group.chapterUid)
         }
         val merged = anchors.mapIndexed { index, anchor ->
             val matches = attached[index] ?: return@mapIndexed anchor
@@ -439,6 +533,7 @@ class WeReadCommentProvider internal constructor(
             var continuation: String? = null
             val thoughts = mutableListOf<NovelCommentItem>()
             var rowsRead = 0
+            var chapterTotalCount = 0
             // Leave time for the rest of the chapter summary within the aggregate timeout.
             val started = clock()
             while (rowsRead < 200 && (rowsRead == 0 || clock() - started < 2500L)) {
@@ -446,9 +541,15 @@ class WeReadCommentProvider internal constructor(
                 val url = webHost.newBuilder().addPathSegments("web/review/list")
                     .addQueryParameter("bookId", bookId).addQueryParameter("listType", "8")
                     .addQueryParameter("listMode", mode.toString()).addQueryParameter("chapterUid", chapterUid.toString())
-                    .addQueryParameter("maxIdx", offset.toString()).addQueryParameter("count", "20")
+                    .apply {
+                        if (offset > 0) {
+                            addQueryParameter("maxIdx", offset.toString())
+                            addQueryParameter("count", "20")
+                        }
+                    }
                     .addQueryParameter("synckey", syncKey.toString()).build()
-                val json = webJson(url, bookId, cookies)
+                val json = webJson(url, bookId, cookies, maxBytes = THOUGHTS_MAX_BYTES)
+                chapterTotalCount = maxOf(chapterTotalCount, json.intOrNull("chapterTotalCount") ?: 0)
                 val reviews = json.getJSONArray("reviews")
                 if (reviews.length() == 0 && offset == 0 && mode == 3) {
                     mode = 0
@@ -469,7 +570,9 @@ class WeReadCommentProvider internal constructor(
                 syncKey = json.stringOrNull("synckey")?.toLongOrNull() ?: syncKey
                 continuation = "$offset:$syncKey:$mode"
             }
-            NovelCommentPage(thoughts.distinctBy { it.id }, continuation != null, continuation).also {
+            val deduped = thoughts.distinctBy { it.id }
+            val totalCount = maxOf(deduped.size, chapterTotalCount).takeIf { deduped.isNotEmpty() || chapterTotalCount > 0 }
+            NovelCommentPage(deduped, continuation != null, continuation, totalCount).also {
                 if (revision == reviewRevision.get()) {
                     thoughtCache[key] = CachedThoughts(revision, clock() + 10 * 60_000L, it)
                     if (thoughtCache.size > 48) thoughtCache.remove(thoughtCache.keys.first())
@@ -487,7 +590,7 @@ class WeReadCommentProvider internal constructor(
             ?: throw SourceException.ParseError("微信读书书评分页游标无效")
         val syncKey = position?.getOrNull(1)?.toLongOrNull() ?: 0L
         val url = webHost.newBuilder().addPathSegments("web/review/list/best").addQueryParameter("bookId", bookId)
-            .addQueryParameter("listType", "3").addQueryParameter("count", "20").addQueryParameter("maxIdx", offset.toString())
+            .addQueryParameter("count", "20").addQueryParameter("maxIdx", offset.toString())
             .addQueryParameter("synckey", syncKey.toString()).build()
         val json = webJson(url, bookId, cookies)
         val rows = json.getJSONArray("reviews").objects()
@@ -503,32 +606,104 @@ class WeReadCommentProvider internal constructor(
 
     private fun JSONObject.weReadError() = intOrNull("errCode") ?: intOrNull("errcode")
 
-    private suspend fun webJson(url: HttpUrl, bookId: String, cookies: String, body: JSONObject? = null): JSONObject {
+    private suspend fun renewWebSession(cookies: String, requestPath: String): Pair<String?, Boolean> {
+        val cookieMap = parseCookieMap(cookies)
+        if (cookieMap["wr_rt"].isNullOrBlank()) return null to false
+        val renewalUrl = webHost.newBuilder().addPathSegments("web/login/renewal").build()
+        val body = JSONObject()
+            .put("rq", URLEncoder.encode(requestPath, "UTF-8"))
+            .put("ql", cookieMap["wr_ql"]?.toIntOrNull() ?: 0)
+        val request = webRequest(renewalUrl).newBuilder()
+            .header("Cookie", cookies)
+            .header("Origin", webHost.resolve("/").toString().trimEnd('/'))
+            .header("Accept", "application/json")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return try {
+            val (raw, headers) = webSessionTransport.htmlWithHeaders(request, Charsets.UTF_8)
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            if (json?.weReadError() in STALE_CODES) return null to true
+            val merged = cookieMap.toMutableMap()
+            for (header in headers.values("Set-Cookie")) {
+                val cookie = Cookie.parse(renewalUrl, header) ?: continue
+                if (cookie.expiresAt <= System.currentTimeMillis()) merged.remove(cookie.name)
+                else merged[cookie.name] = cookie.value
+            }
+            if (CommentLoginSpec.WEREAD.isLoggedIn(merged) &&
+                (json?.intOrNull("succ") == 1 || merged["wr_skey"] != cookieMap["wr_skey"])) {
+                val header = merged.toCookieHeader()
+                saveCookies(header)
+                header to false
+            } else {
+                null to false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SourceException.LoginError) {
+            if (e.kind == SourceException.LoginFailureKind.CREDENTIALS) null to true else null to false
+        } catch (_: Exception) {
+            null to false
+        }
+    }
+
+    private suspend fun webJson(
+        url: HttpUrl, bookId: String, cookies: String, body: JSONObject? = null,
+        maxBytes: Long = 2L * 1024 * 1024,
+    ): JSONObject {
         check(cookies.isNotBlank())
         val revision = reviewRevision.get()
         return webRequestLock.withLock {
             if (expired.value || revision != reviewRevision.get() || cookies != activeCookies()) throw staleSession()
-            val request = webRequest(url).newBuilder().header("Cookie", cookies)
-                .header("Origin", webHost.resolve("/").toString().trimEnd('/'))
-                .header("Referer", webHost.newBuilder().addPathSegments("web/reader").addPathSegment(bookId).build().toString())
-                .header("Accept", "application/json").apply {
-                    if (body != null) post(body.toString().toRequestBody("application/json".toMediaType()))
-                }.build()
-            try {
-                val json = webSessionTransport.json(request, checkServiceCodes = false)
-                if (revision != reviewRevision.get()) throw staleSession()
-                val code = json.weReadError()
-                if (code in STALE_CODES) throw staleSession()
-                if (json.length() == 0 && url.encodedPath in REVIEW_LIST_PATHS)
-                    throw SourceException.ParseError("微信读书返回空响应，请重试")
-                if (code != null && code != 0) throw SourceException.ParseError("微信读书暂时不可用")
-                json.optJSONObject("data") ?: json
-            } catch (error: SourceException.LoginError) {
-                if (error.kind == SourceException.LoginFailureKind.CREDENTIALS) synchronized(authLock) {
-                    if (revision == reviewRevision.get()) expired.value = true
+            var currentCookies = cookies
+            var renewed = false
+            while (true) {
+                val request = webRequest(url).newBuilder().header("Cookie", currentCookies)
+                    .header("Origin", webHost.resolve("/").toString().trimEnd('/'))
+                    .header("Referer", webHost.newBuilder().addPathSegments("web/reader").addPathSegment(bookId).build().toString())
+                    .header("Accept", "application/json").apply {
+                        if (body != null) post(body.toString().toRequestBody("application/json".toMediaType()))
+                    }.build()
+                try {
+                    val json = webSessionTransport.json(request, checkServiceCodes = false, maxBytes = maxBytes)
+                    if (revision != reviewRevision.get()) throw staleSession()
+                    val code = json.weReadError()
+                    val emptyReviewList = json.length() == 0 && url.encodedPath in REVIEW_LIST_PATHS
+                    if (code in STALE_CODES || emptyReviewList) {
+                        if (!renewed) {
+                            renewed = true
+                            val (nextCookies, staleCredentials) = renewWebSession(currentCookies, url.encodedPath)
+                            if (nextCookies != null) {
+                                currentCookies = nextCookies
+                                continue
+                            }
+                            if (staleCredentials) {
+                                synchronized(authLock) {
+                                    if (revision == reviewRevision.get()) expired.value = true
+                                }
+                                throw staleSession()
+                            }
+                        }
+                        if (code in STALE_CODES) throw staleSession()
+                        throw SourceException.ParseError("微信读书返回空响应，请重试")
+                    }
+                    if (code != null && code != 0) throw SourceException.ParseError("微信读书暂时不可用")
+                    return@withLock json.optJSONObject("data") ?: json
+                } catch (error: SourceException.LoginError) {
+                    if (error.kind == SourceException.LoginFailureKind.CREDENTIALS && !renewed) {
+                        renewed = true
+                        val (nextCookies, _) = renewWebSession(currentCookies, url.encodedPath)
+                        if (nextCookies != null) {
+                            currentCookies = nextCookies
+                            continue
+                        }
+                    }
+                    if (error.kind == SourceException.LoginFailureKind.CREDENTIALS) synchronized(authLock) {
+                        if (revision == reviewRevision.get()) expired.value = true
+                    }
+                    throw error
                 }
-                throw error
             }
+            error("Unreachable")
         }
     }
 
@@ -721,16 +896,21 @@ class WeReadCommentProvider internal constructor(
         val content = review.stringOrNull("content")?.trim() ?: return null
         val author = shapes.asReversed().firstNotNullOfOrNull { it.optJSONObject("author") }
         val replyCount = shapes.firstNotNullOfOrNull { it.intOrNull("commentsCount") }?.coerceAtLeast(0) ?: 0
-        val replies = if (web) shapes.firstNotNullOfOrNull { it.optJSONArray("comments") }
-            ?.objects().orEmpty().mapNotNull(::reviewReply).distinctBy { it.id }.take(2) else emptyList()
+        val replies = if (web) shapes.firstNotNullOfOrNull {
+            it.optJSONArray("comments") ?: it.optJSONArray("commentsForList")
+        }?.objects().orEmpty().mapNotNull(::reviewReply).distinctBy { it.id }.take(2) else emptyList()
         val quote = if (web) shapes.asReversed().firstNotNullOfOrNull {
             (it.stringOrNull("abstract") ?: it.stringOrNull("markText"))?.trim()
         } else null
         val likes = shapes.firstNotNullOfOrNull { it.intOrNull("likesCount") }?.coerceAtLeast(0) ?: 0
+        val rating = if (web) shapes.asReversed().firstNotNullOfOrNull {
+            it.intOrNull("star")?.takeIf { s -> s in 10..100 }?.div(10)
+        } else null
         return NovelCommentItem(reviewId, author?.stringOrNull("name").orEmpty(), author?.stringOrNull("avatar"),
             content, quoteText = quote, likes = likes, replyCount = replyCount,
             createdAtText = shapes.asReversed().firstNotNullOfOrNull(::reviewDate), providerId = id,
             replies = replies, canLoadMoreReplies = loadReplies && replyCount > replies.size,
+            ratingOutOfTen = rating,
             quoteRange = shapes.asReversed().firstNotNullOfOrNull { it.stringOrNull("range") }.takeIf { web },
             chapterUid = shapes.asReversed().firstNotNullOfOrNull { it.intOrNull("chapterUid")?.takeIf { uid -> uid > 0 } }
                 .takeIf { web })
@@ -772,6 +952,7 @@ class WeReadCommentProvider internal constructor(
         private const val PUBLIC_TTL_MS = 6 * 60 * 60_000L
         private const val PUBLIC_REVIEW_TTL_MS = 24 * 60 * 60_000L
         private const val PUBLIC_CHAPTER_TTL_MS = 7 * PUBLIC_REVIEW_TTL_MS
+        private const val THOUGHTS_MAX_BYTES = 4L * 1024 * 1024
         private val REVIEW_LIST_PATHS = setOf("/web/review/list", "/web/review/list/best")
         private val STALE_CODES = setOf(-2010, -2012)
         private val BOOK_SCOPES = setOf(0, 3, 10, 16, 17)

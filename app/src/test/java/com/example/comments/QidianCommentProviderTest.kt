@@ -295,6 +295,44 @@ class QidianCommentProviderTest {
         }
     }
 
+    @Test fun parsesInlineRepliesAndUsesServerReportedPageSize() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = QidianCommentProvider(OkHttpClient(), server.url("/"), 0,
+                readCookies = { "_csrfToken=guest" }) { 100L }
+            server.enqueue(json("""{"code":0,"data":{"size":10,"total":15,"list":[
+                {"reviewId":"1","nickName":"甲","content":"主评","rootReviewReplyCount":66,"createTime":1735732800000,
+                 "replyList":[
+                   {"reviewId":"11","nickName":"乙","quoteNickName":"甲","content":"回复一","likeCount":3,"createTime":1735732800000},
+                   {"reviewId":"12","nickName":"丙","quoteNickName":"","content":"回复二","likeCount":0,"createTime":1735732800000},
+                   {"reviewId":"11","nickName":"乙","content":"重复回复"}
+                 ]}]}}"""))
+            server.enqueue(json("""{"code":0,"data":{"size":5,"total":15,"list":[
+                {"reviewId":"2","nickName":"丁","content":"第二页"}]}}"""))
+            server.enqueue(json("""{"code":0,"data":{"size":12,"total":12,"list":[
+                {"reviewId":"3","nickName":"戊","content":"仅一页"}]}}"""))
+
+            val p1 = provider.getParagraphComments("10", "32", 0, "1").commentValue()
+            assertTrue(p1.hasMore)
+            assertEquals("2", p1.nextCursor)
+            val item = p1.items.single()
+            assertEquals(66, item.replyCount)
+            assertTrue(item.hasReplies)
+            assertFalse(item.canLoadMoreReplies)
+            assertEquals(2, item.replies.size)
+            assertEquals("甲", item.replies[0].replyToAuthor)
+            assertEquals(3, item.replies[0].likes)
+            assertNull(item.replies[1].replyToAuthor)
+
+            val p2 = provider.getParagraphComments("10", "32", 0, "1", p1.nextCursor).commentValue()
+            assertFalse(p2.hasMore)
+            assertNull(p2.nextCursor)
+
+            val singlePage = provider.getParagraphComments("10", "32", 1, "2").commentValue()
+            assertFalse(singlePage.hasMore)
+            assertNull(singlePage.nextCursor)
+        }
+    }
+
     private fun json(body: String) = MockResponse().setBody(body).setHeader("Content-Type", "application/json")
 
     private fun ssr(pageData: String, htmlPrefix: String = "") = MockResponse().setBody(htmlPrefix + """

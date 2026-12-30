@@ -88,7 +88,8 @@ class JjwxcCommentProviderTest {
             assertEquals(4, comment.replyCount)
             assertEquals(NovelCommentReply("101", "乙", content = "回复内容", likes = 2, createdAtText = "2026-12-28"),
                 comment.replies.single())
-            assertFalse(comment.canLoadMoreReplies)
+            assertTrue(comment.hasReplies)
+            assertTrue(comment.canLoadMoreReplies)
             assertEquals("2", page.nextCursor)
             assertTrue(page.hasMore)
             val last = provider.getChapterComments("10", "1", page.nextCursor).commentValue()
@@ -100,6 +101,35 @@ class JjwxcCommentProviderTest {
             assertEquals("2", request.queryParameter("offset"))
             assertEquals("20", request.queryParameter("limit"))
             assertEquals("353", request.queryParameter("versionCode"))
+        }
+    }
+
+    @Test fun loadsAndPaginatesCommentRepliesWithDesktopUserAgent() = runBlocking {
+        MockWebServer().use { server ->
+            val firstBatch = (1..20).joinToString(",") {
+                """{"replyId":"$it","replyAuthor":"读者$it","replyBody":"回复$it","replyDate":"1天前","agreenum":"$it"}"""
+            }
+            server.enqueue(MockResponse().setBody("""{"code":200,"data":[$firstBatch]}"""))
+            server.enqueue(MockResponse().setBody("""{"code":200,"data":{"replyList":[
+                {"replyId":"21","replyAuthor":"末页","replyBody":"最后一条","replyDate":"刚刚","agreenum":"0"}]}}"""))
+            val provider = provider(server)
+            val p1 = provider.getCommentReplies("10", "1", "100").commentValue()
+            assertEquals(20, p1.items.size)
+            assertEquals("20", p1.nextCursor)
+            val p2 = provider.getCommentReplies("10", "1", "100", cursor = p1.nextCursor).commentValue()
+            assertEquals("21", p2.items.single().id)
+            assertNull(p2.nextCursor)
+
+            val r1 = server.takeRequest()
+            assertEquals("/comment/getReplyList", r1.requestUrl?.encodedPath)
+            assertEquals("10", r1.requestUrl?.queryParameter("novelId"))
+            assertEquals("100", r1.requestUrl?.queryParameter("commentId"))
+            assertEquals("20", r1.requestUrl?.queryParameter("limit"))
+            assertEquals("0", r1.requestUrl?.queryParameter("offset"))
+            assertEquals("353", r1.requestUrl?.queryParameter("versionCode"))
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, r1.getHeader("User-Agent"))
+            val r2 = server.takeRequest()
+            assertEquals("20", r2.requestUrl?.queryParameter("offset"))
         }
     }
 

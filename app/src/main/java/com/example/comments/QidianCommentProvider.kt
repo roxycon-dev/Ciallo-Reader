@@ -250,13 +250,27 @@ class QidianCommentProvider internal constructor(
             val items = rows?.objects().orEmpty().mapNotNull { row ->
                 val reviewId = row.stringOrNull("reviewId") ?: return@mapNotNull null
                 val content = row.stringOrNull("content") ?: return@mapNotNull null
+                val replies = row.optJSONArray("replyList")?.objects().orEmpty().mapNotNull(::inlineReply).distinctBy { it.id }
+                val replyCount = maxOf(row.count("rootReviewReplyCount"), replies.size)
                 NovelCommentItem(reviewId, row.stringOrNull("nickName").orEmpty(), imageUrl(row.stringOrNull("avatar")),
                     content, quoteText = row.stringOrNull("quoteContent"), likes = row.count("likeCount"),
-                    createdAtText = postDate(row), isHot = row.flag("essenceStatus") || row.flag("authorLike"),
-                    isAuthor = row.flag("authorReview"), providerId = id, paragraphAnchorId = paragraphId.toString())
+                    replyCount = replyCount, createdAtText = postDate(row),
+                    isHot = row.flag("essenceStatus") || row.flag("authorLike"),
+                    isAuthor = row.flag("authorReview"), providerId = id,
+                    replies = replies, hasReplies = replyCount > 0, canLoadMoreReplies = false,
+                    paragraphAnchorId = paragraphId.toString())
             }.distinctBy { it.id }
             val total = data.intOrNull("total")?.coerceAtLeast(0)
-            val more = items.isNotEmpty() && if (total == null) (rows?.length() ?: 0) >= PAGE_SIZE else page.toLong() * PAGE_SIZE < total
+            val returnedSize = data.intOrNull("size")
+            val more = when {
+                items.isEmpty() -> false
+                returnedSize != null -> when {
+                    returnedSize <= 0 -> false
+                    page == 1 -> if (total == null) returnedSize >= SERVER_PAGE_SIZE else returnedSize < total
+                    else -> returnedSize >= SERVER_PAGE_SIZE && (total == null || page.toLong() * SERVER_PAGE_SIZE < total)
+                }
+                else -> if (total == null) (rows?.length() ?: 0) >= PAGE_SIZE else page.toLong() * PAGE_SIZE < total
+            }
             NovelCommentPage(items, more, (page + 1).toString().takeIf { more }, total)
         }
 
@@ -385,6 +399,16 @@ class QidianCommentProvider internal constructor(
         )
     }
 
+    private fun inlineReply(row: JSONObject): NovelCommentReply? {
+        val replyId = row.stringOrNull("reviewId") ?: return null
+        val content = row.stringOrNull("content") ?: return null
+        return NovelCommentReply(
+            replyId, row.stringOrNull("nickName").orEmpty(),
+            replyToAuthor = row.stringOrNull("quoteNickName")?.takeIf { it.isNotBlank() },
+            content = content, likes = row.count("likeCount"), createdAtText = postDate(row),
+        )
+    }
+
     private fun postDate(row: JSONObject): String? {
         val time = row.stringOrNull("createTime")?.toLongOrNull() ?: return null
         val seconds = if (time > 100_000_000_000L) time / 1_000 else time
@@ -415,6 +439,7 @@ class QidianCommentProvider internal constructor(
     companion object {
         internal const val BOOK_CHAPTER_ID = "book"
         private const val PAGE_SIZE = 20
+        private const val SERVER_PAGE_SIZE = 10
         private const val QUOTE_TTL_MS = 24 * 60 * 60_000L
         private val AUTH_CODES = setOf(401, 1001, -2010, -2012)
         private const val CATALOG_MAX_BYTES = 8L * 1024 * 1024

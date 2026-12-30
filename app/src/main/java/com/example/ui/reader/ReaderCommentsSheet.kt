@@ -142,6 +142,7 @@ internal fun ReaderCommentsSheet(
     isComic: Boolean = false,
     onLocate: ((Int) -> Unit)? = null,
     chapterKey: Int = 0,
+    highlightMinCount: Int = 0,
 ) {
     val paragraph = target as? CommentSheetTarget.Paragraph
     var quoteFilter by remember(chapterKey, target) { mutableStateOf(paragraph?.focusQuoteText) }
@@ -165,6 +166,7 @@ internal fun ReaderCommentsSheet(
     val unanchored = bundle?.unanchoredSummaries.orEmpty()
     val remoteTargets = remember(bundle) {
         unanchored.filter { it.count > 0 && (it.paragraphIndex != null || (it.providerId.ifBlank { summary?.providerId.orEmpty() }) == "zongheng" && it.anchorId != null) }
+            .sortedByDescending { it.count }
     }
     val unanchoredThoughts = remember(bundle) {
         val ids = unanchored.mapNotNull { it.anchorId }.toSet()
@@ -172,12 +174,19 @@ internal fun ReaderCommentsSheet(
     }
     val unanchoredCount = (remoteTargets.sumOf { it.count.toLong() } + unanchoredThoughts.size)
         .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val gallery = remember(bundle) { commentGallery(bundle) }
+    val rawGallery = remember(bundle) { commentGallery(bundle, 0) }
+    val gallery = remember(rawGallery, highlightMinCount) {
+        if (highlightMinCount <= 0) rawGallery
+        else rawGallery.filter { it.pillKind != PillKind.HIGHLIGHT || it.count >= highlightMinCount }
+    }
+    var liveBookCount by remember(chapterKey, target, bindingSet?.sources, load.refreshGeneration) { mutableIntStateOf(0) }
     val reviewSources = bindingSet?.effective(true).orEmpty().filter { repository.isProviderEnabled(it.providerId) }.reviewScoped()
     val tabSummary = if (aggregated && summary != null) summary.copy(
         chapterCommentCount = bundle?.chapterCommentCount ?: 0,
-        bookReviewCount = bundle?.bookReviewCount ?: 0,
-    ) else summary
+        bookReviewCount = maxOf(bundle?.bookReviewCount ?: 0, liveBookCount),
+    ) else summary?.let {
+        if (liveBookCount > it.bookReviewCount) it.copy(bookReviewCount = liveBookCount) else it
+    }
     val tabs = commentTabCounts(tabSummary, isComic, unanchoredCount, gallery.size, reviewSources.isNotEmpty())
     var inferredTab by remember(chapterKey, target, bindingSet?.mode,
         binding?.providerId.takeUnless { aggregateMode }) { mutableStateOf<ChapterCommentTab?>(null) }
@@ -193,7 +202,11 @@ internal fun ReaderCommentsSheet(
         if (summary != null && inferredTab == null) inferredTab = defaultTab
     }
     val tab = if (paragraph != null) ChapterCommentTab.Chapter
-        else if (!isComic && initialTab != null) initialTab
+        else if (!isComic && initialTab == ChapterCommentTab.Book) initialTab
+        else if (!isComic && initialTab == ChapterCommentTab.Chapter) {
+            selectedTab?.takeIf { it != ChapterCommentTab.Book && tabs.any { option -> option.tab == it } }
+                ?: ChapterCommentTab.Chapter
+        }
         else listOfNotNull(selectedTab, initialTab, inferredTab).firstOrNull { option -> tabs.any { it.tab == option } }
             ?: defaultTab
     val colors = MaterialTheme.colorScheme
@@ -255,8 +268,10 @@ internal fun ReaderCommentsSheet(
         }
         val avatars = span?.avatars?.takeIf { it.isNotEmpty() } ?: if (quoteFilter != null) galleryQuote?.avatars.orEmpty()
             else relevant.flatMap { it.quotes.flatMap { quote -> quote.avatars } }.distinct().take(3)
+        val sourceIds = (span?.providerIds?.takeIf { it.isNotEmpty() } ?: resolved?.refs.orEmpty().map { it.providerId })
+            .filter { it.isNotBlank() }.distinct().sortedWith(compareBy(::aggregationPriority))
         GalleryQuote(quoteFilter ?: paragraph?.excerpt.orEmpty(), count, avatars,
-            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT, kind)
+            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT, kind, sourceIds)
     }
     val providers = remember(repository, revisions, isComic) {
         repository.providerDescriptors(isComic).filter {
@@ -374,7 +389,14 @@ internal fun ReaderCommentsSheet(
                 }
             }
             if (paragraph == null && remoteParagraph == null) {
-                if (!isComic && initialTab != null) {
+                if (!isComic && initialTab == ChapterCommentTab.Chapter && gallery.isNotEmpty()) {
+                    val chapterTabs = tabs.filter { it.tab != ChapterCommentTab.Book }
+                    if (chapterTabs.size > 1) CommentTabs(tab, chapterTabs, motion) { selectedTab = it }
+                    else chapterTabs.firstOrNull()?.let {
+                        Text(commentEntryLabel(tr(it.label), it.count, bundle?.chapterCountPartial == true),
+                            style = style.titleMedium, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                } else if (!isComic && initialTab != null) {
                     tabs.firstOrNull { it.tab == tab }?.let {
                         val partial = tab == ChapterCommentTab.Chapter && bundle?.chapterCountPartial == true
                         Text(commentEntryLabel(tr(it.label), it.count, partial),
@@ -411,6 +433,8 @@ internal fun ReaderCommentsSheet(
                         showParagraph -> summary != null && (!isWeRead || weReadLoggedIn != null)
                         chapterSheet -> (tabSummary?.chapterCommentCount ?: 0) > 0 ||
                             bundle?.chapterCountPartial == true || aggregated && bundle?.sourceSummaries?.isNotEmpty() == true
+                        bookFeed -> bundle != null && (summary != null || reviewSources.isNotEmpty()) &&
+                            (tabs.any { it.tab == displayedTab } || initialTab == ChapterCommentTab.Book)
                         else -> summary != null && tabs.any { it.tab == displayedTab }
                     }
                     val sourceIdentity = if (aggregateMode || aggregated) null else
@@ -455,8 +479,15 @@ internal fun ReaderCommentsSheet(
                                         items.none { !it.isWeReadHighlight }) emptyRealComments = true
                                     if (providerFilter == null) {
                                         val counts = items.filterNot { it.isWeReadHighlight }.groupingBy { it.providerId }.eachCount()
-                                        allCounts = counts.mapValues { (id, count) ->
-                                            maxOf(count, next.data.providerCounts[id] ?: 0, allCounts[id] ?: 0)
+                                        val mergedCounts = (counts.keys + next.data.providerCounts.keys + allCounts.keys).associateWith { id ->
+                                            maxOf(counts[id] ?: 0, next.data.providerCounts[id] ?: 0, allCounts[id] ?: 0)
+                                        }.filterValues { it > 0 }
+                                        allCounts = mergedCounts
+                                        if (bookFeed && mergedCounts.isNotEmpty()) {
+                                            liveBookCount = maxOf(
+                                                liveBookCount,
+                                                mergedCounts.values.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                                            )
                                         }
                                     }
                                 }
@@ -497,8 +528,19 @@ internal fun ReaderCommentsSheet(
                         }
                     }
                     val activeScope = selectedScope?.takeIf { it in scopes } ?: scopes.keys.firstOrNull()
+                    val highlightProviderCounts = remember(gallery) {
+                        gallery.flatMap { it.providerIds }.groupingBy { it }.eachCount()
+                    }
+                    val visibleGallery = remember(gallery, staticHighlights, providerFilter) {
+                        if (!staticHighlights || providerFilter == null) gallery
+                        else gallery.filter { providerFilter in it.providerIds }
+                    }
                     val loginFilter = if (guestHighlight && !showGuest && aggregated) "weread" else null
-                    val filterCounts = if (loginFilter == null) allCounts else allCounts + (loginFilter to highlightCount)
+                    val filterCounts = when {
+                        staticHighlights -> highlightProviderCounts
+                        loginFilter == null -> allCounts
+                        else -> allCounts + (loginFilter to highlightCount)
+                    }
                     val showFilter = aggregated && filterCounts.size >= 2
                     val filterStatuses = if (bookFeed) page?.providerStatus.orEmpty() else statuses + page?.providerStatus.orEmpty()
                     val onFilter: (String?) -> Unit = { id ->
@@ -520,6 +562,7 @@ internal fun ReaderCommentsSheet(
                             )) {
                                 CommentQuoteCard(focus, underline = quoteFilter != null, labelHighlight = true,
                                     extraHighlights = highlightCount.takeIf { guestHighlight && !showGuest && aggregated } ?: 0,
+                                    showSources = aggregated && providerFilter == null, motion = motion,
                                     clear = quoteFilter?.let {
                                         { quoteFilter = null }
                                     }, locate = if (quoteFilter == null)
@@ -565,11 +608,14 @@ internal fun ReaderCommentsSheet(
                                 CommentStatus(Icons.Filled.CloudOff, "↻", onAction = onRefresh)
                             }
                         }
-                        if (staticHighlights) itemsIndexed(gallery, key = { index, _ -> "quote:$index" }) { _, quote ->
-                            Box(Modifier.padding(bottom = 8.dp)) {
-                                CommentQuoteCard(quote, locate = quote.paragraph?.let { index ->
-                                    onLocate?.let { action -> { action(index) } }
-                                })
+                        if (staticHighlights) itemsIndexed(visibleGallery, key = { index, quote ->
+                            "quote:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
+                        }) { _, quote ->
+                            Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
+                                CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
+                                    locate = quote.paragraph?.let { index ->
+                                        onLocate?.let { action -> { action(index) } }
+                                    })
                             }
                         }
                         if (chapterSheet) itemsIndexed(remoteTargets.filter {
@@ -578,10 +624,21 @@ internal fun ReaderCommentsSheet(
                             val excerpt = item.anchorText ?: item.quoteText ?: item.hotPreview ?: item.paragraphIndex?.let {
                                 tr("第 %d 段").format(it + 1)
                             }
-                            Row(Modifier.fillMaxWidth().clickable { remoteParagraph = item }.padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
+                            val interaction = remember { MutableInteractionSource() }
+                            Row((if (motion) Modifier.animateItem() else Modifier)
+                                .fillMaxWidth().commentPressScale(motion, interaction, .98f)
+                                .clip(PaperCrystal.Micro)
+                                .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                                    haptic()
+                                    remoteParagraph = item
+                                }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(excerpt.orEmpty(), Modifier.weight(1f), style = style.bodyMedium,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (aggregated && providerFilter == null && item.providerId.isNotBlank()) {
+                                    CommentSourceBadge(item.providerId, compact = true)
+                                }
                                 Text(formatCommentCount(item.count), style = style.labelMedium)
                                 Icon(Icons.Rounded.ChevronRight, null)
                             }
@@ -611,13 +668,14 @@ internal fun ReaderCommentsSheet(
                             })
                         }
                         if (!showGuest && !checkingSession && !incomplete && !load.loading && binding?.disabled != true && (binding != null || summary != null) &&
-                            entries.isEmpty() && (!staticHighlights || gallery.isEmpty()) && !loadingPage && !pageError &&
+                            entries.isEmpty() && (!staticHighlights || visibleGallery.isEmpty()) && !loadingPage && !pageError &&
                             bundle?.notice == null && bundle?.sessionStale != true && bundle?.requiresLogin != true &&
                             page?.hasMore != true && (!loadPage || page != null) &&
                             (!chapterSheet || remoteTargets.isEmpty())) {
                             item("empty") {
                                 CommentStatus(label = when {
                                     showParagraph && isWeRead -> tr("暂无想法")
+                                    staticHighlights && highlightMinCount > 0 && rawGallery.isNotEmpty() -> tr("当前门槛以上暂无划线")
                                     bookFeed -> tr("暂无书评")
                                     chapterSheet -> tr("暂无章评")
                                     showParagraph -> tr("暂无段评")
@@ -677,30 +735,47 @@ private fun CommentProviderFilter(
     val ids = listOf<String?>(null) + counts.keys.sortedWith(compareBy({ aggregationPriority(it) }, { it }))
     var open by remember { mutableStateOf(false) }
     val total = counts.filterKeys { it != guestLogin }.values.sum()
+    val haptic = rememberCommentHaptic()
+    val motion = rememberCommentMotion().decorative
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 32.dp) {
-        if (expanded) {
-            LazyRow(Modifier.fillMaxWidth().testTag("comment-provider-filters"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(ids, key = { it ?: "all" }) { id ->
-                    FilterChip(selected = id == selected, onClick = { onSelect(id) },
-                        modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
-                        label = { CommentFilterLabel(id, counts[id] ?: total, id == guestLogin && id != null ||
-                            id != null && statuses[id] == ProviderStatus.LOGIN) })
+        AnimatedContent(expanded, transitionSpec = {
+            if (motion) fadeIn() togetherWith fadeOut()
+            else (EnterTransition.None togetherWith ExitTransition.None).using(null)
+        }, label = "comment provider filter mode") { isExpanded ->
+            if (isExpanded) {
+                LazyRow(Modifier.fillMaxWidth().testTag("comment-provider-filters"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ids, key = { it ?: "all" }) { id ->
+                        FilterChip(selected = id == selected, onClick = {
+                            haptic()
+                            onSelect(id)
+                        },
+                            modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
+                            label = { CommentFilterLabel(id, counts[id] ?: total, id == guestLogin && id != null ||
+                                id != null && statuses[id] == ProviderStatus.LOGIN) })
+                    }
                 }
-            }
-        } else Box {
-            FilterChip(selected = selected != null, onClick = { open = true },
-                modifier = Modifier.testTag("comment-provider-dropdown"),
-                label = { CommentFilterLabel(selected, counts[selected] ?: total, false) },
-                trailingIcon = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(13.dp)) })
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                ids.forEach { id ->
-                    DropdownMenuItem(
-                        text = { CommentFilterLabel(id, counts[id] ?: total,
-                            id != null && (id == guestLogin || statuses[id] == ProviderStatus.LOGIN)) },
-                        modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
-                        onClick = { open = false; onSelect(id) },
-                    )
+            } else Box {
+                FilterChip(selected = selected != null, onClick = {
+                    haptic()
+                    open = true
+                },
+                    modifier = Modifier.testTag("comment-provider-dropdown"),
+                    label = { CommentFilterLabel(selected, counts[selected] ?: total, false) },
+                    trailingIcon = { Icon(Icons.Rounded.ExpandMore, null, Modifier.size(13.dp)) })
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    ids.forEach { id ->
+                        DropdownMenuItem(
+                            text = { CommentFilterLabel(id, counts[id] ?: total,
+                                id != null && (id == guestLogin || statuses[id] == ProviderStatus.LOGIN)) },
+                            modifier = Modifier.testTag("comment-filter-" + (id ?: "all")),
+                            onClick = {
+                                haptic()
+                                open = false
+                                onSelect(id)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -895,10 +970,8 @@ internal fun NovelCommentRow(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(name, Modifier.weight(1f, fill = false), style = style.titleSmall, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    if (showProviderBadge) Row(Modifier.testTag("comment-source-badge-" + item.providerId),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        CommentBrandDot(item.providerId)
-                        Text(tr(shortCommentProvider(item.providerId)), fontSize = 10.sp, color = colors.onSurfaceVariant)
+                    if (showProviderBadge) {
+                        CommentSourceBadge(item.providerId, Modifier.testTag("comment-source-badge-" + item.providerId))
                     }
                 }
                 item.createdAtText?.let { Text(it, style = style.labelSmall, color = colors.onSurfaceVariant) }
@@ -1144,32 +1217,67 @@ private data class GalleryQuote(
     val text: String, val count: Int, val avatars: List<String>, val paragraph: Int?,
     val heat: CommentHeat = CommentHeat.HOT,
     val pillKind: PillKind = PillKind.HIGHLIGHT,
+    val providerIds: List<String> = emptyList(),
 )
 
 private fun quoteMatches(candidate: String?, selected: String?): Boolean =
     CommentMatcher.quoteScore(candidate, selected) >= CommentMatcher.QUOTE_MATCH_THRESHOLD
 
-private fun commentGallery(bundle: com.example.comments.ChapterCommentUiBundle?): List<GalleryQuote> {
+private fun commentGallery(
+    bundle: com.example.comments.ChapterCommentUiBundle?,
+    highlightMinCount: Int = 0,
+): List<GalleryQuote> {
     val byQuote = linkedMapOf<String, GalleryQuote>()
+    fun merge(text: String, count: Int, avatars: List<String>, paragraph: Int?, heat: CommentHeat,
+        pillKind: PillKind, providers: Collection<String>) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val key = CommentMatcher.normalizeAnchorText(trimmed)
+        if (key.isEmpty()) return
+        val existing = byQuote[key]
+        val mergedProviders = (existing?.providerIds.orEmpty() + providers.filter { it.isNotBlank() })
+            .distinct().sortedWith(compareBy(::aggregationPriority))
+        val mergedKind = when {
+            existing == null -> pillKind
+            existing.pillKind == PillKind.HIGHLIGHT || pillKind == PillKind.HIGHLIGHT -> PillKind.HIGHLIGHT
+            else -> PillKind.COMMENT
+        }
+        val mergedCount = maxOf(existing?.count ?: 0, count)
+        val mergedAvatars = (existing?.avatars.orEmpty() + avatars).distinct().take(3)
+        val mergedHeat = if (existing == null) heat else maxOf(existing.heat, heat)
+        val mergedParagraph = existing?.paragraph ?: paragraph
+        val mergedText = if (existing != null && existing.text.length >= trimmed.length) existing.text else trimmed
+        byQuote[key] = GalleryQuote(mergedText, mergedCount, mergedAvatars, mergedParagraph, mergedHeat, mergedKind, mergedProviders)
+    }
     for ((index, resolved) in bundle?.paragraphs.orEmpty()) {
         for (span in resolved.spans) {
-            val key = CommentMatcher.normalizeAnchorText(span.quoteText)
-            byQuote.putIfAbsent(key, GalleryQuote(span.quoteText, span.count, span.avatars, index, span.heat))
+            merge(span.quoteText, span.count, span.avatars, index, span.heat, span.pillKind, span.providerIds)
         }
     }
-    val items = bundle?.summary?.highlights.orEmpty().map { item ->
-        val text = item.quoteText?.takeIf(String::isNotBlank) ?: item.content
-        val existing = byQuote.remove(CommentMatcher.normalizeAnchorText(text))
-        GalleryQuote(text, maxOf(item.likes, existing?.count ?: 0),
-            (item.highlightAvatars + existing?.avatars.orEmpty()).distinct(), existing?.paragraph,
-            existing?.heat ?: CommentHeat.HOT)
+    val summaries = bundle?.sourceSummaries?.values.orEmpty().ifEmpty { listOfNotNull(bundle?.summary) }
+    for (summary in summaries) {
+        for (item in summary.highlights) {
+            val text = item.quoteText?.takeIf(String::isNotBlank) ?: item.content
+            val provider = item.providerId.ifBlank { summary.providerId }
+            merge(text, item.likes, item.highlightAvatars, null, CommentHeat.HOT, PillKind.HIGHLIGHT, listOf(provider))
+        }
     }
-    return items.distinctBy { CommentMatcher.normalizeAnchorText(it.text) } + byQuote.values
+    return byQuote.values
+        .filter { highlightMinCount <= 0 || it.pillKind != PillKind.HIGHLIGHT || it.count >= highlightMinCount }
+        .sortedWith(compareByDescending<GalleryQuote> { it.count }
+            .thenByDescending { it.heat }
+            .thenBy { it.paragraph ?: Int.MAX_VALUE })
 }
 
 @Composable
 private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) {
     val current by rememberUpdatedState(onDetent)
+    val motion = rememberCommentMotion()
+    val width by animateDpAsState(if (expanded) 40.dp else 32.dp, motion.sheetSpring(), label = "comment detent width")
+    val tint by animateColorAsState(
+        if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = .55f) else MaterialTheme.colorScheme.outlineVariant,
+        motion.standard(), label = "comment detent tint",
+    )
     val threshold = with(LocalDensity.current) { 18.dp.toPx() }
     Box(Modifier.fillMaxWidth().height(20.dp).testTag("comment-detent")
         .clickable(role = Role.Button, onClickLabel = tr(if (expanded) "收起" else "展开")) { current(!expanded) }
@@ -1182,7 +1290,8 @@ private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) 
                 total += amount
             }
         }, contentAlignment = Alignment.Center) {
-        Spacer(Modifier.size(32.dp, 4.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+        Spacer(Modifier.size(if (motion.decorative) width else if (expanded) 40.dp else 32.dp, 4.dp)
+            .background(if (motion.decorative) tint else MaterialTheme.colorScheme.outlineVariant, CircleShape))
     }
 }
 
@@ -1190,10 +1299,12 @@ private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) 
 private fun CommentQuoteCard(
     quote: GalleryQuote, underline: Boolean = true, clear: (() -> Unit)? = null, locate: (() -> Unit)? = null,
     extraHighlights: Int = 0, labelHighlight: Boolean = false,
+    showSources: Boolean = false, motion: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val paper = colors.surfaceContainerLow
     val ink = remember(paper, colors.onSurface) { commentInkFor(paper, colors.onSurface) }
+    val motionSpec = rememberCommentMotion()
     val text = quote.text.trim()
     val decor = remember(text, quote.heat) {
         val span = QuoteSpan(text.indices, quote.heat, text, quote.count, text)
@@ -1207,13 +1318,16 @@ private fun CommentQuoteCard(
     var overflows by remember(text) { mutableStateOf(false) }
     val toggle = overflows || quoteExpanded
     val toggleLabel = tr(if (quoteExpanded) "收起" else "展开")
+    val chevronAngle by animateFloatAsState(if (quoteExpanded) 180f else 0f, motionSpec.sheetSpring(), label = "quote chevron")
+    val interaction = remember { MutableInteractionSource() }
     val textStyle = TextStyle(fontFamily = AppFonts.Serif, fontSize = 14.sp, lineHeight = 22.sp,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both))
     Column(Modifier.fillMaxWidth().clip(PaperCrystal.Inset).background(paper)
-        .then(if (toggle) Modifier.clickable(role = Role.Button, onClickLabel = toggleLabel) {
-            quoteExpanded = !quoteExpanded
-        } else Modifier)
+        .then(if (toggle) Modifier.commentPressScale(motion, interaction, .99f)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = toggleLabel) {
+                quoteExpanded = !quoteExpanded
+            } else Modifier)
         .commentSpine(3.dp, ink.underline).padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text(text, style = textStyle, maxLines = if (quoteExpanded) 12 else 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().testTag("comment-quote-text")
@@ -1237,12 +1351,19 @@ private fun CommentQuoteCard(
                 Icon(Icons.Filled.Edit, tr("划线"), Modifier.size(13.dp), tint = ink.pillText)
                 Text(formatPillCount(extraHighlights), style = MaterialTheme.typography.labelSmall, color = ink.pillText)
             }
+            if (showSources && quote.providerIds.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (providerId in quote.providerIds.take(3)) {
+                        CommentSourceBadge(providerId, Modifier.testTag("comment-quote-source-" + providerId), compact = true)
+                    }
+                }
+            }
             Spacer(Modifier.weight(1f))
             if (toggle) {
                 Text(toggleLabel, style = MaterialTheme.typography.labelSmall, color = ink.pillText,
                     modifier = Modifier.testTag("comment-quote-toggle"))
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp)
-                    .graphicsLayer { rotationZ = if (quoteExpanded) 180f else 0f }, tint = ink.pillText)
+                    .graphicsLayer { rotationZ = if (motion) chevronAngle else if (quoteExpanded) 180f else 0f }, tint = ink.pillText)
             }
             if (locate != null) AppIconButton(Icons.Filled.MyLocation, tr("定位"), locate,
                 modifier = Modifier.size(28.dp), glyphSize = 16.dp)

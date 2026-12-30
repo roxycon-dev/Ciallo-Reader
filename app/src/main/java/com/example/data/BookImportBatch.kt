@@ -18,6 +18,7 @@ data class BookImportReport(val succeeded: Int, val failed: Int, val failures: L
 internal suspend fun <T> importBookBatch(
     items: List<T>,
     onProgress: (BookImportProgress) -> Unit,
+    onFailure: (T) -> Unit = {},
     importOne: suspend (T, (String) -> Unit) -> Unit
 ): BookImportReport {
     var succeeded = 0
@@ -38,7 +39,16 @@ internal suspend fun <T> importBookBatch(
                 throw e
             } catch (e: Exception) {
                 failed++
-                if (failures.size < 5) failures += "$name：${e.localizedMessage ?: "未知错误"}"
+                onFailure(item)
+                if (failures.size < 5) {
+                    val reason = when (e) {
+                        is SecurityException -> "无法访问文件，请在文件管理器中重新选择并允许读取"
+                        is java.io.FileNotFoundException -> "文件不存在或暂时无法读取，请确认文件已下载到本机"
+                        is java.util.zip.ZipException -> "压缩包损坏或格式不支持，请检查文件是否下载完整"
+                        else -> e.localizedMessage?.take(200) ?: "未知错误"
+                    }
+                    failures += name.take(120) + "：" + reason
+                }
             }
             onProgress(BookImportProgress(index + 1, files.size, name))
         }

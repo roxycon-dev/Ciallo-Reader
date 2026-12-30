@@ -11,6 +11,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class IhuabenCommentProvider internal constructor(
@@ -38,7 +41,9 @@ class IhuabenCommentProvider internal constructor(
             if (query.isEmpty()) return@commentResult emptyList()
             val url = searchHost.newBuilder().addPathSegment("search")
                 .addQueryParameter("keyword", query).addQueryParameter("page", "1").build()
-            val request = Request.Builder().url(url).header("Referer", WEB_REFERER).build()
+            val request = Request.Builder().url(url)
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
+                .header("Referer", WEB_REFERER).build()
             val document = Jsoup.parse(transport.html(request, Charsets.UTF_8), WEB_REFERER)
             document.select(".searchresult a[href*='/book/'], .booklist li a[href*='/book/']").mapNotNull { link ->
                 val bookId = BOOK_ID.find(link.attr("href"))?.groupValues?.get(1)
@@ -59,7 +64,9 @@ class IhuabenCommentProvider internal constructor(
         commentResult("话本条目") {
             val subjectId = requireNumericCommentId(bookId, name)
             val url = bookHost.resolve("book/$subjectId.html")!!
-            val request = Request.Builder().url(url).header("Referer", WEB_REFERER).build()
+            val request = Request.Builder().url(url)
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
+                .header("Referer", WEB_REFERER).build()
             val document = Jsoup.parse(transport.html(request, Charsets.UTF_8), url.toString())
             val chapters = document.select("a[href]").mapNotNull { link ->
                 val chapterId = chapterNumber(subjectId, link.attr("href")) ?: return@mapNotNull null
@@ -92,7 +99,9 @@ class IhuabenCommentProvider internal constructor(
             val url = bookHost.newBuilder().addPathSegments("book/comment/getFirstComments")
                 .addQueryParameter("bookId", subjectId).addQueryParameter("page", page.toString())
                 .addQueryParameter("size", PAGE_SIZE.toString()).build()
-            val request = Request.Builder().url(url).header("Accept", "application/json")
+            val request = Request.Builder().url(url)
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
+                .header("Accept", "application/json")
                 .header("Referer", "${WEB_REFERER}book/$subjectId.html").build()
             val json = transport.json(request)
             if (json.intOrNull("code") != 0) throw SourceException.ParseError("话本评论接口返回异常")
@@ -162,7 +171,9 @@ class IhuabenCommentProvider internal constructor(
         val page = commentPageNumber(cursor, name)
         val url = replyHost.newBuilder().addPathSegments("reply/list").addQueryParameter("topicId", topic)
             .addQueryParameter("page", page.toString()).addQueryParameter("callback", "cb").build()
-        val request = Request.Builder().url(url).header("Referer", "${WEB_REFERER}book/$subjectId.html").build()
+        val request = Request.Builder().url(url)
+            .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
+            .header("Referer", "${WEB_REFERER}book/$subjectId.html").build()
         val paging = commentJsonp(transport.html(request, Charsets.UTF_8)).getJSONObject("pageUtil")
         val rows = paging.getJSONArray("pageList")
         NovelCommentReplyPage(rows.objects().mapNotNull(::toReply), nextPage(paging, page, rows.length(), PAGE_SIZE))
@@ -197,6 +208,7 @@ class IhuabenCommentProvider internal constructor(
     private fun chapterReferer(bookId: String, chapterId: String) = "${WEB_REFERER}book/$bookId/$chapterId.html"
 
     private fun jsonRequest(url: HttpUrl, referer: String) = Request.Builder().url(url)
+        .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
         .header("Accept", "application/json").header("Referer", referer).build()
 
     private fun nextPage(paging: JSONObject, page: Int, rowCount: Int, pageSize: Int): String? {
@@ -213,13 +225,26 @@ class IhuabenCommentProvider internal constructor(
         return next.toString().takeIf { more && rowCount > 0 }
     }
 
+    private fun formatTime(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val epoch = trimmed.takeIf { it.length in 10..13 && it.all(Char::isDigit) }?.toLongOrNull()
+        if (epoch != null && epoch >= 100_000_000L) {
+            val seconds = if (epoch > 100_000_000_000L) epoch / 1_000 else epoch
+            if (seconds in 1..253402300799L) {
+                return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(seconds * 1_000))
+            }
+        }
+        return trimmed
+    }
+
     private fun toReply(row: JSONObject): NovelCommentReply? {
         val replyId = row.stringOrNull("id") ?: row.stringOrNull("replyId") ?: return null
         val marks = row.optJSONObject("marks")
         val content = row.stringOrNull("content") ?: marks?.stringOrNull("content") ?: return null
         return NovelCommentReply(replyId, marks?.stringOrNull("nickName").orEmpty(), content = content,
             likes = row.intOrNull("likeCount")?.coerceAtLeast(0) ?: marks?.count("likeCount") ?: 0,
-            createdAtText = marks?.stringOrNull("createTimeFull") ?: row.stringOrNull("createTime"))
+            createdAtText = formatTime(marks?.stringOrNull("createTimeFull") ?: row.stringOrNull("createTime")))
     }
 
     private fun avatar(path: String?) = path?.let(AVATAR_HOST::resolve)?.toString()
@@ -232,7 +257,7 @@ class IhuabenCommentProvider internal constructor(
         val replyCount = row.count("commentCount")
         return NovelCommentItem(
             commentId, row.stringOrNull("nickname").orEmpty(), avatar, content, likes = likes,
-            replyCount = replyCount, createdAtText = row.stringOrNull("createTime"),
+            replyCount = replyCount, createdAtText = formatTime(row.stringOrNull("createTime")),
             isHot = row.optBoolean("top") || likes >= 20, providerId = id,
             canLoadMoreReplies = replyCount > 0, hasReplies = replyCount > 0,
         )

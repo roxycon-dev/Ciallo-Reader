@@ -34,6 +34,7 @@ class Wenku8CommentProviderTest {
             assertEquals("1", request.requestUrl?.queryParameter("page"))
             assertEquals("10", request.requestUrl?.queryParameter("limit"))
             assertEquals("https://wenku8.ywy.moe/", request.getHeader("Referer"))
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, request.getHeader("User-Agent"))
             assertNull(request.getHeader("Authorization"))
         }
     }
@@ -68,7 +69,9 @@ class Wenku8CommentProviderTest {
             assertEquals("匿名读者", last.items.single().author)
             assertTrue(last.items.single().canLoadMoreReplies)
             for (page in listOf(1, 1, 2)) {
-                assertEquals("/modules/article/reviews.php?aid=123&page=$page", server.takeRequest().path)
+                val request = server.takeRequest()
+                assertEquals("/modules/article/reviews.php?aid=123&page=$page", request.path)
+                assertEquals(COMMENT_DESKTOP_USER_AGENT, request.getHeader("User-Agent"))
             }
         }
     }
@@ -94,7 +97,9 @@ class Wenku8CommentProviderTest {
             assertNull(second.nextCursor)
             assertEquals(3, (first.items + second.items).map { it.id }.toSet().size)
             for (page in listOf(1, 2)) {
-                assertEquals("/modules/article/reviewshow.php?rid=901&page=$page", server.takeRequest().path)
+                val request = server.takeRequest()
+                assertEquals("/modules/article/reviewshow.php?rid=901&page=$page", request.path)
+                assertEquals(COMMENT_DESKTOP_USER_AGENT, request.getHeader("User-Agent"))
             }
             assertTrue(provider.getCommentReplies("123", "123", "../901") is SourceResult.Error)
             assertEquals(2, server.requestCount)

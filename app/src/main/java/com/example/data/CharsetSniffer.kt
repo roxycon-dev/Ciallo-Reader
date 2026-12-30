@@ -52,13 +52,7 @@ internal object CharsetSniffer {
         if (data.size >= 2 && data[0] == 0xfe.toByte() && data[1] == 0xff.toByte()) return charset("UTF-16BE")
 
         val sample = data.copyOf(minOf(data.size, SAMPLE_LIMIT))
-        val pairs = sample.size / 2
-        if (pairs > 8) {
-            val even = (0 until pairs).count { sample[it * 2] == 0.toByte() }
-            val odd = (0 until pairs).count { sample[it * 2 + 1] == 0.toByte() }
-            if (odd > pairs / 4 && even < pairs / 10) return charset("UTF-16LE")
-            if (even > pairs / 4 && odd < pairs / 10) return charset("UTF-16BE")
-        }
+        unicodeWithoutBom(sample)?.let { return it }
 
         val endOfInput = complete && sample.size == data.size
 
@@ -80,6 +74,11 @@ internal object CharsetSniffer {
         }.getOrNull()
 
         if (decode("UTF-8") != null) return Charsets.UTF_8
+        // One damaged byte in an otherwise valid UTF-8 novel must not make
+        // every other page decode as a different legacy encoding.
+        val utf8 = sample.toString(Charsets.UTF_8)
+        val replacements = utf8.count { it == '\uFFFD' }
+        if (replacements > 0 && utf8.count { it.code > 127 } >= replacements * 100L) return Charsets.UTF_8
 
         // A mostly-ASCII file that is not valid UTF-8 is almost always Windows-1252
         // (curly quotes, dashes, accented names). Do not let an EUC-KR coincidence win.
@@ -115,6 +114,34 @@ internal object CharsetSniffer {
 
         return candidates.maxByOrNull { it.second.score() }?.second?.charset
             ?: error("无法可靠识别文字编码，请将文件转换为 UTF-8")
+    }
+
+    // Chinese UTF-16 often has almost no zero bytes. Use aligned separators
+    // plus common ideographs, rather than guessing from CJK code points alone.
+    internal fun unicodeWithoutBom(bytes: ByteArray): Charset? {
+        val n = minOf(bytes.size, 32 * 1024)
+        if (n < 8) return null
+        val groups = n / 4
+        if (groups >= 4) {
+            val low = (0 until groups).count { bytes[it * 4 + 3].toInt() == 0 && bytes[it * 4 + 2].toInt() in 0..16 }
+            val high = (0 until groups).count { bytes[it * 4].toInt() == 0 && bytes[it * 4 + 1].toInt() in 0..16 }
+            if (low >= groups * 0.95 && high < groups / 2) return runCatching { charset("UTF-32LE") }.getOrNull()
+            if (high >= groups * 0.95 && low < groups / 2) return runCatching { charset("UTF-32BE") }.getOrNull()
+        }
+        val pairs = n / 2
+        val even = (0 until pairs).count { bytes[it * 2].toInt() == 0 }
+        val odd = (0 until pairs).count { bytes[it * 2 + 1].toInt() == 0 }
+        if (odd > pairs / 4 && even * 10 < pairs) return Charsets.UTF_16LE
+        if (even > pairs / 4 && odd * 10 < pairs) return Charsets.UTF_16BE
+        if (even + odd == 0 && bytes[0] != 0x2c.toByte() && bytes[0] != 0x7b.toByte()) return null
+        for (cs in listOf(Charsets.UTF_16LE, Charsets.UTF_16BE)) {
+            val text = String(bytes, 0, pairs * 2, cs)
+            if (text.any { it == '\u0000' || it == '\uFFFD' }) continue
+            if (!text.startsWith("第") && '\n' !in text && '\r' !in text) continue
+            val metrics = stats(text)
+            if (metrics.cjk >= 0.65 && metrics.common >= 0.18 && metrics.bad <= 0.01) return cs
+        }
+        return null
     }
 
     private fun stats(text: String): TextStats {

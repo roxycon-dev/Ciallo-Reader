@@ -494,16 +494,18 @@ class NovelCommentRepository(
         val revision = revisions[provider.id] ?: 0L
         if (revision != cache.revision(provider.id)) return first
         val enriched = withContext(Dispatchers.IO) {
-            commentResult("章节评论") { provider.enrichSummary(summary) }.getOrNull()
+            commentResult("章节评论") { enrichBundleSummary(provider, first, summary) }.getOrNull()
         } ?: return first
         if (enriched == summary || !available(provider) || revision != cache.revision(provider.id)) return first
         val sameEdition = summary.providerId == nativeSourceId && summary.remoteBookId == nativeBookId &&
             summary.remoteChapterId == nativeAnchorId(summary.providerId, nativeChapterId)
         val updated = resolveAnchors(first, enriched, paragraphs, sameEdition, chapterTitle)
-        val cacheKey = summaryKey(summary.providerId, summary.remoteBookId, summary.remoteChapterId)
-        lock(cacheKey).withLock {
-            val cached = cache.getSummary(cacheKey)
-            if (cached == summary) cache.putSummary(cacheKey, enriched, revision)
+        if (!(summary.providerId == "weread" && summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID)) {
+            val cacheKey = summaryKey(summary.providerId, summary.remoteBookId, summary.remoteChapterId)
+            lock(cacheKey).withLock {
+                val cached = cache.getSummary(cacheKey)
+                if (cached == summary) cache.putSummary(cacheKey, enriched, revision)
+            }
         }
         if (revision != cache.revision(provider.id)) return first
         onUpdate?.invoke(updated)
@@ -585,10 +587,11 @@ class NovelCommentRepository(
                 statuses[id] = ProviderStatus.LOADING
                 val alias = providerCacheKey("chapter-alias", id, source.remoteBookId, request.key, request.index,
                     request.chapterTitle, source.chapterOffset, request.nativeChapter)
-                val cachedId = cache.getProviderData(alias)?.takeIf { it.has("chapter") }?.optString("chapter")
-                    ?: nativeAnchorId(id, request.nativeChapter).takeIf {
-                        matchesNative(source, request) && source.chapterOffset == 0
-                    }
+                val cachedId = if (request.force) null else
+                    cache.getProviderData(alias)?.takeIf { it.has("chapter") }?.optString("chapter")
+                        ?: nativeAnchorId(id, request.nativeChapter).takeIf {
+                            matchesNative(source, request) && source.chapterOffset == 0
+                        }
                 val cached = cachedId?.let { cache.getSummary(summaryKey(id, source.remoteBookId, it)) }
                 if (cached != null) partials[id] = resolveAnchors(
                     ChapterCommentUiBundle(binding = source, isNativeSource = matchesNative(source, request)), cached,
@@ -641,15 +644,19 @@ class NovelCommentRepository(
                     }
                     val provider = providerMap[id]?.takeIf(::available) ?: return@launch
                     val enriched = withTimeoutOrNull(8_000L) {
-                        withContext(networkDispatcher) { commentResult("章节评论") { provider.enrichSummary(summary) }.getOrNull() }
+                        withContext(networkDispatcher) {
+                            commentResult("章节评论") { enrichBundleSummary(provider, partial, summary) }.getOrNull()
+                        }
                     } ?: return@launch
                     if (summary == enriched || cache.revision(id) != providerRevision || !available(provider)) return@launch
                     val updated = resolveAnchors(partial, enriched, request.paragraphs,
                         matchesNative(source, request) && source.chapterOffset == 0, request.chapterTitle)
                     events.send(ChapterEvent.Partial(id, updated, status))
-                    val key = summaryKey(id, summary.remoteBookId, summary.remoteChapterId)
-                    lock(key).withLock {
-                        if (cache.getSummary(key) == summary) cache.putSummary(key, enriched, providerRevision)
+                    if (!(id == "weread" && summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID)) {
+                        val key = summaryKey(id, summary.remoteBookId, summary.remoteChapterId)
+                        lock(key).withLock {
+                            if (cache.getSummary(key) == summary) cache.putSummary(key, enriched, providerRevision)
+                        }
                     }
                 } finally {
                     events.trySend(ChapterEvent.Finished)
@@ -752,24 +759,44 @@ class NovelCommentRepository(
                 .substringAfterLast('/').removeSuffix(".html").takeIf(::isNumericCommentId) ?: it else it
         }
 
+    private suspend fun enrichBundleSummary(
+        provider: NovelCommentProvider, bundle: ChapterCommentUiBundle, summary: ChapterCommentSummary,
+    ): ChapterCommentSummary {
+        if (provider is WeReadCommentProvider && isProviderLoggedIn("weread") &&
+            (summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID ||
+                summary.chapterCountPartial && summary.quotedComments.isEmpty())) {
+            val uids = bundle.paragraphs.values.flatMap { it.summaries }.mapNotNull {
+                it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
+            }.distinct().ifEmpty {
+                listOfNotNull(summary.remoteChapterId.toIntOrNull()?.takeIf { it > 0 })
+            }
+            if (uids.isNotEmpty()) return provider.attachInferredChapterThoughts(summary, uids)
+        }
+        return provider.enrichSummary(summary)
+    }
+
     private suspend fun resolveAnchors(
         bundle: ChapterCommentUiBundle, summary: ChapterCommentSummary, paragraphs: List<String>,
         sameEdition: Boolean, chapterTitle: String,
     ): ChapterCommentUiBundle = withContext(anchorDispatcher) {
         val context = currentCoroutineContext()
         val anchors = CommentMatcher.anchorParagraphsDetailed(paragraphs, summary, sameEdition, chapterTitle, context::ensureActive)
-        // A public snapshot covers the entire book. Only infer a chapter if local quotes agree.
+        // A public snapshot covers the entire book. Only infer chapters if local quotes agree.
         val localSummary = if (summary.providerId == "weread" &&
-            summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID) {
-            val uid = anchors.anchored.values.flatMap { it.summaries }.mapNotNull {
+            summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID && isProviderLoggedIn("weread")) {
+            val uids = anchors.anchored.values.flatMap { it.summaries }.mapNotNull {
                 it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
-            }.distinct().singleOrNull()
-            if (uid == null || !isProviderLoggedIn("weread")) summary else summary.copy(
-                remoteChapterId = uid.toString(),
-                quotedComments = summary.quotedComments.filter { it.chapterUid == uid },
-                chapterCommentCount = summary.quotedComments.count { it.chapterUid == uid },
-                chapterCountPartial = true,
-            )
+            }.distinct()
+            if (uids.isEmpty()) summary else {
+                val matching = summary.quotedComments.filter { it.chapterUid in uids }
+                summary.copy(
+                    remoteChapterId = uids.singleOrNull()?.toString() ?: summary.remoteChapterId,
+                    quotedComments = matching,
+                    chapterCommentCount = if (matching.isNotEmpty()) matching.size else 0,
+                    chapterCountPartial = matching.isEmpty() || uids.any { u -> matching.none { it.chapterUid == u } } ||
+                        summary.chapterCountPartial,
+                )
+            }
         } else summary
         bundle.copy(summary = localSummary, paragraphs = anchors.anchored, unanchoredSummaries = anchors.unanchored,
             sessionStale = summary.sessionStale)
@@ -809,10 +836,20 @@ class NovelCommentRepository(
                     binding.providerId == "weread" && it.chapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID
                 }
                 val numbered = if (public == null) chapters else chapters.drop(1)
-                (CommentMatcher.alignChapter(chapterIndex, chapterTitle, numbered, binding.chapterOffset,
-                    allowPositionFallback = public == null, rejectMismatch = strictChapter) ?: public ?:
-                    chapters.singleOrNull()?.takeIf { !strictChapter || chapterIndex == 0 && binding.chapterOffset == 0 })?.chapterId
-                    ?: throw SourceException.ParseError(CHAPTER_MISMATCH)
+                val matchedChapter = if (binding.providerId == "weread" && binding.chapterOffset == 0 &&
+                    chapterTitle.isNotBlank()) {
+                    CommentMatcher.alignChapter(chapterIndex, chapterTitle, numbered, 0,
+                        allowPositionFallback = false, rejectMismatch = strictChapter)
+                        ?: public
+                        ?: CommentRemoteChapter(WeReadCommentProvider.PUBLIC_CHAPTER_ID, "全书热门划线与书评", 0)
+                            .takeIf { chapters.size > 1 }
+                } else {
+                    CommentMatcher.alignChapter(chapterIndex, chapterTitle, numbered, binding.chapterOffset,
+                        allowPositionFallback = public == null, rejectMismatch = strictChapter) ?: public
+                }
+                (matchedChapter ?: chapters.singleOrNull()?.takeIf {
+                    !strictChapter || chapterIndex == 0 && binding.chapterOffset == 0
+                })?.chapterId ?: throw SourceException.ParseError(CHAPTER_MISMATCH)
             }
             val cacheKey = summaryKey(binding.providerId, binding.remoteBookId, chapterId)
             lock(cacheKey).withLock {
@@ -895,24 +932,45 @@ class NovelCommentRepository(
                     !item.isWeReadHighlight && bestThoughtParagraph(item, bundle.paragraphs) == paragraphIndex
                 }
             }
-        val thoughts = if (cursor == null) matchingThoughts(summary.quotedComments) else emptyList()
+        val thoughts = if (cursor == null && !forceRefresh) matchingThoughts(summary.quotedComments) else emptyList()
         if (summary.providerId == "weread") {
             // WeRead paginates by chapter. Never expose raw chapter rows to a paragraph.
-            val uid = resolved.summaries.mapNotNull {
+            val uids = resolved.summaries.mapNotNull {
                 it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
-            }.distinct().singleOrNull() ?: summary.remoteChapterId.toIntOrNull()?.takeIf { it > 0 }
-            val needsPage = cursor != null || summary.chapterCountPartial || thoughts.isEmpty() ||
-                summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID
-            val remote = if (needsPage && uid != null && isProviderLoggedIn("weread")) {
-                loadParagraphComments(summary.copy(remoteChapterId = uid.toString()), 0, cursor,
-                    forceRefresh = forceRefresh).commentValue()
-            } else null
-            val known = summary.quotedComments.mapTo(hashSetOf()) { it.id }
-            val fetched = matchingThoughts(remote?.items.orEmpty().filterNot { it.id in known })
-            val items = (thoughts + fetched).map { it.withRemoteIds(summary) }
-            val next = remote?.nextCursor
-            return@commentResult NovelCommentPage(items, next != null, next,
-                totalCount = items.size.takeIf { cursor == null && next == null })
+            }.distinct().ifEmpty {
+                listOfNotNull(summary.remoteChapterId.toIntOrNull()?.takeIf { it > 0 })
+            }
+            if (uids.size == 1) {
+                val uid = uids.single()
+                val covered = !forceRefresh && cursor == null && !summary.chapterCountPartial &&
+                    summary.quotedComments.any { it.chapterUid == uid } &&
+                    (summary.remoteChapterId == uid.toString() || thoughts.isNotEmpty())
+                val remote = if (!covered && isProviderLoggedIn("weread")) {
+                    loadParagraphComments(summary.copy(remoteChapterId = uid.toString()), 0, cursor,
+                        forceRefresh = forceRefresh).commentValue()
+                } else null
+                val known = if (forceRefresh) emptySet() else summary.quotedComments.mapTo(hashSetOf()) { it.id }
+                val fetched = matchingThoughts(remote?.items.orEmpty().filterNot { it.id in known })
+                val items = (thoughts + fetched).map { it.withRemoteIds(summary) }
+                val next = remote?.nextCursor
+                return@commentResult NovelCommentPage(items, next != null, next,
+                    totalCount = items.size.takeIf { cursor == null && next == null })
+            }
+            if (uids.size > 1 && cursor == null && isProviderLoggedIn("weread")) {
+                val known = if (forceRefresh) emptySet() else summary.quotedComments.mapTo(hashSetOf()) { it.id }
+                val fetchedAll = uids.take(3).flatMap { uid ->
+                    val alreadyCovered = !forceRefresh && !summary.chapterCountPartial &&
+                        summary.quotedComments.any { it.chapterUid == uid }
+                    if (alreadyCovered) emptyList()
+                    else loadParagraphComments(summary.copy(remoteChapterId = uid.toString()), 0, null,
+                        forceRefresh = forceRefresh).getOrNull()?.items.orEmpty()
+                }.distinctBy { it.id }.filterNot { it.id in known }
+                val fetched = matchingThoughts(fetchedAll)
+                val items = (thoughts + fetched).distinctBy { it.id }.map { it.withRemoteIds(summary) }
+                return@commentResult NovelCommentPage(items, false, null, totalCount = items.size)
+            }
+            val items = thoughts.map { it.withRemoteIds(summary) }
+            return@commentResult NovelCommentPage(items, false, null, totalCount = items.size.takeIf { cursor == null })
         }
         val targets = resolved.summaries.filter {
             it.paragraphIndex != null || summary.providerId == "zongheng" && it.anchorId != null
@@ -936,8 +994,8 @@ class NovelCommentRepository(
             targetIndex + 1 < targets.size -> JSONArray(listOf(targetIndex + 1, JSONObjectNull)).toString()
             else -> null
         }
-        page.copy(items = if (cursor == null) (thoughts + page.items + highlights).distinctBy { it.id }
-            .map { it.withRemoteIds(remoteSummary) } else page.items,
+        page.copy(items = if (cursor == null) (if (forceRefresh) (page.items + highlights) else (thoughts + page.items + highlights))
+            .distinctBy { it.id }.map { it.withRemoteIds(remoteSummary) } else page.items,
             hasMore = next != null, nextCursor = next, totalCount = resolved.totalCount)
     }
 
@@ -1058,20 +1116,52 @@ class NovelCommentRepository(
         }
     }
 
+    private suspend fun loadWeReadChapterComments(
+        bundle: ChapterCommentUiBundle, summary: ChapterCommentSummary, cursor: String?, forceRefresh: Boolean,
+    ): SourceResult<NovelCommentPage> {
+        if (summary.providerId != "weread" || summary.remoteChapterId != WeReadCommentProvider.PUBLIC_CHAPTER_ID) {
+            return loadChapterComments(summary, cursor, forceRefresh)
+        }
+        if (cursor != null) return SourceResult.Success(NovelCommentPage(emptyList()))
+        if (!forceRefresh && summary.quotedComments.isNotEmpty() && !summary.chapterCountPartial) {
+            val total = summary.chapterCommentCount.takeIf { it > 0 } ?: summary.quotedComments.size
+            return SourceResult.Success(NovelCommentPage(summary.quotedComments.map { it.withRemoteIds(summary) },
+                totalCount = total))
+        }
+        val uids = bundle.paragraphs.values.flatMap { it.summaries }.mapNotNull {
+            it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
+        }.distinct().take(5)
+        if (uids.isEmpty() || !isProviderLoggedIn("weread")) {
+            return SourceResult.Success(NovelCommentPage(emptyList()))
+        }
+        val pages = uids.map { uid ->
+            loadChapterComments(summary.copy(remoteChapterId = uid.toString()), null, forceRefresh)
+        }
+        val succeeded = pages.mapNotNull { it.getOrNull() }
+        if (succeeded.isEmpty()) {
+            return pages.filterIsInstance<SourceResult.Error>().firstOrNull()
+                ?: SourceResult.Success(NovelCommentPage(emptyList()))
+        }
+        val items = succeeded.flatMap { it.items }.distinctBy { it.id }
+        val total = maxOf(items.size, succeeded.sumOf { it.totalCount ?: it.items.size })
+        return SourceResult.Success(NovelCommentPage(items, false, null, total))
+    }
+
     suspend fun loadChapterComments(
         bundle: ChapterCommentUiBundle, cursor: String? = null, forceRefresh: Boolean = false,
         providerFilter: String? = null, sort: CommentSort = CommentSort.HOT,
     ): SourceResult<NovelCommentPage> = commentResult("章节评论") {
         if (bundle.aggregatePagination() || providerFilter != null) {
             commentPages(bundle.sourceSummaries.values.ifEmpty { listOfNotNull(bundle.summary) }.filter {
-                it.providerId !in reviewOnlyCommentProviders
+                providerFilter != null || it.providerId !in chapterCommentUnsupportedProviders || it.chapterCommentCount > 0
             }.toList(), providerFilter, cursor, sort) { summary, position ->
-                loadChapterComments(summary, position, forceRefresh)
+                loadWeReadChapterComments(bundle, summary, position, forceRefresh)
             }
         } else {
             (if (bundle.bindingSet != null) bundle.summary else activeSummary(bundle))
                 ?.takeUnless { bundle.bindingSet != null && it.providerId in reviewOnlyCommentProviders }
-                ?.let { loadChapterComments(it, cursor, forceRefresh).commentValue() } ?: NovelCommentPage(emptyList())
+                ?.let { loadWeReadChapterComments(bundle, it, cursor, forceRefresh).commentValue() }
+                ?: NovelCommentPage(emptyList())
         }
     }
 
@@ -1142,7 +1232,7 @@ class NovelCommentRepository(
         val provider = providerMap[summary.providerId]
         if (provider != null && !available(provider)) throw SourceException.ParseError(PROVIDER_UNAVAILABLE)
         val native = findNative(summary.providerId)
-        val source = if (kind == "book" || summary.providerId == "qidian") provider ?: native else native ?: provider
+        val source = if (kind == "book" || summary.providerId in setOf("qidian", "ihuaben")) provider ?: native else native ?: provider
         if (source == null) throw SourceException.ParseError(PROVIDER_UNAVAILABLE)
         val key = providerCacheKey(kind, summary.providerId, summary.remoteBookId,
             summary.remoteChapterId.takeUnless { kind == "book" }, paragraphIndex, anchorId, cursor)

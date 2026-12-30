@@ -20,6 +20,18 @@ class BookImportBatchTest {
         assertTrue(report.message().contains("book2.txt：文件损坏"))
         assertEquals(BookImportProgress(3, 3, "book3.txt"), progress.last())
     }
+    @Test fun retryListIncludesEvenFailuresBeyondTheFiveDisplayed() = runBlocking {
+        val failed = mutableListOf<Int>()
+        val first = importBookBatch((1..20).toList() + 2, {}, onFailure = { failed += it }) { item, _ ->
+            if (item % 2 == 0) throw java.io.IOException()
+        }
+        assertEquals(5, first.failures.size)
+        assertEquals((2..20 step 2).toList(), failed)
+        val retry = importBookBatch(failed, {}) { _, _ -> }
+        assertEquals(10, retry.succeeded)
+        assertEquals(0, retry.failed)
+    }
+
     @Test fun cancellationStopsRemainingImports() = runBlocking {
         val processed = mutableListOf<Int>()
         try {

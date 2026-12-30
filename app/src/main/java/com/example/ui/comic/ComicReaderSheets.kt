@@ -1637,35 +1637,52 @@ internal fun ComicTocSheet(
             LaunchedEffect(Unit) {
                 runCatching { listState.scrollToItem(currentChapterIndex.coerceAtLeast(0)) }
             }
-            LazyColumn(state = listState, modifier = Modifier.paperOverscroll(allowStart = false)) {
-                // 2026-09-21：补 key（章节 id 稳定唯一），并挂重排动画。
-                itemsIndexed(toc, key = { _, entry -> entry.id }) { i, entry ->
-                    val active = i == currentChapterIndex
-                    Row(
-                        Modifier
-                            .animateItemPlacement()
-                            .fillMaxWidth()
-                            .background(if (active) PanelChipActiveBg else Color.Transparent, PaperCrystal.Small)
-                            .clickableNoRipple { onJumpToChapter?.invoke(i) }
-                            .padding(horizontal = DesignTokens.SpaceMd, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+            com.example.ui.reader.TocFastScrollContainer(
+                listState = listState,
+                itemCount = toc.size,
+                labelForIndex = { idx -> toc.getOrNull(idx)?.title.orEmpty() },
+                modifier = Modifier.fillMaxSize(),
+                accentColor = PanelAccent,
+                thumbIdleColor = ReadingPalette.OnGlassMuted,
+                trackColor = ReadingPalette.GlassStroke,
+                bubbleSurfaceColor = ReadingPalette.DialogSurface,
+                bubbleContentColor = ReadingPalette.OnGlassStrong,
+                bubbleBorderColor = ReadingPalette.GlassStroke,
+            ) { fastScrollerActive ->
+                LazyColumn(
+                    state = listState,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(end = if (fastScrollerActive) 28.dp else 0.dp),
+                    modifier = Modifier.paperOverscroll(allowStart = false),
+                ) {
+                    // 2026-09-21：补 key（章节 id 稳定唯一），并挂重排动画。
+                    itemsIndexed(toc, key = { _, entry -> entry.id }) { i, entry ->
+                        val active = i == currentChapterIndex
+                        Row(
                             Modifier
-                                .size(width = 3.dp, height = DesignTokens.SpaceLoose)
-                                .clip(CircleShape)
-                                .background(if (active) PanelAccent else Color.Transparent)
-                        )
-                        Spacer(Modifier.width(DesignTokens.SpaceTight))
-                        Text(
-                            entry.title,
-                            color = if (active) PanelAccent else ReadingPalette.OnGlassStrong,
-                            fontSize = DesignTokens.TypeLabel,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (active) {
-                            Icon(Icons.Filled.Check, null, tint = PanelAccent, modifier = Modifier.size(15.dp))
+                                .animateItemPlacement()
+                                .fillMaxWidth()
+                                .background(if (active) PanelChipActiveBg else Color.Transparent, PaperCrystal.Small)
+                                .clickableNoRipple { onJumpToChapter?.invoke(i) }
+                                .padding(horizontal = DesignTokens.SpaceMd, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(width = 3.dp, height = DesignTokens.SpaceLoose)
+                                    .clip(CircleShape)
+                                    .background(if (active) PanelAccent else Color.Transparent)
+                            )
+                            Spacer(Modifier.width(DesignTokens.SpaceTight))
+                            Text(
+                                entry.title,
+                                color = if (active) PanelAccent else ReadingPalette.OnGlassStrong,
+                                fontSize = DesignTokens.TypeLabel,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (active) {
+                                Icon(Icons.Filled.Check, null, tint = PanelAccent, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }

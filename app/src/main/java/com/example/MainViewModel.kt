@@ -487,6 +487,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _autoNightMode = MutableStateFlow(prefs.autoNightMode)
     val autoNightMode: StateFlow<Boolean> = _autoNightMode.asStateFlow()
 
+    private val _darkThemeMode = MutableStateFlow(prefs.darkThemeMode)
+    val darkThemeMode: StateFlow<Int> = _darkThemeMode.asStateFlow()
+
     private val _blueLightFilter = MutableStateFlow(prefs.blueLightFilter)
     val blueLightFilter: StateFlow<Boolean> = _blueLightFilter.asStateFlow()
 
@@ -518,7 +521,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAutoNightMode(enabled: Boolean) {
         prefs.autoNightMode = enabled
-        _autoNightMode.value = enabled
+        _darkThemeMode.value = prefs.darkThemeMode
+        _autoNightMode.value = prefs.autoNightMode
+    }
+
+    fun updateDarkThemeMode(mode: Int) {
+        prefs.darkThemeMode = mode
+        _darkThemeMode.value = prefs.darkThemeMode
+        _autoNightMode.value = prefs.autoNightMode
     }
 
     fun updateBlueLightFilter(enabled: Boolean) {
@@ -965,11 +975,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _importProgress = MutableStateFlow<BookImportProgress?>(null)
     val importProgress: StateFlow<BookImportProgress?> = _importProgress
 
-    private val _importReport = MutableStateFlow<BookImportReport?>(null)
-    val importReport: StateFlow<BookImportReport?> = _importReport
-    fun clearImportReport() { _importReport.value = null }
+    internal class ImportResult(val report: BookImportReport, val retry: (() -> Unit)? = null)
+    private val pendingReports = ArrayDeque<ImportResult>()
+    private val _importReport = MutableStateFlow<ImportResult?>(null)
+    internal val importReport = _importReport.asStateFlow()
 
-    private var importJob: kotlinx.coroutines.Job? = null
+    private fun showImportReport(result: ImportResult) {
+        if (_importReport.value == null) _importReport.value = result else pendingReports.addLast(result)
+    }
+
+    fun clearImportReport() { _importReport.value = pendingReports.removeFirstOrNull() }
+
     private val shelfImportMutex = Mutex()
 
     internal sealed interface ExternalImportDestination {
@@ -985,6 +1001,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _externalImportDestinations.update { it - destination }
     }
 
+    private data class SharedFile(
+        val uri: Uri, val name: String, val staged: Result<IncomingIntentRouter.Staged>,
+    )
+
     internal fun importExternal(request: IncomingIntentRouter.Request) {
         val app = getApplication<Application>()
         viewModelScope.launch {
@@ -994,8 +1014,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val files = withContext(Dispatchers.IO) {
                     val directory = java.io.File(app.cacheDir, "incoming-books")
                     request.uris.map { uri ->
-                        try {
-                            val file = IncomingIntentRouter.stage(app.contentResolver, directory, uri, request.mime)
+                        val name = IncomingIntentRouter.displayName(app.contentResolver, uri)
+                        val result = try {
+                            val file = IncomingIntentRouter.stage(app.contentResolver, directory, uri, request.mime, name)
                             staged.add(file)
                             Result.success(file)
                         } catch (cancelled: CancellationException) {
@@ -1003,12 +1024,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } catch (failure: Exception) {
                             Result.failure(failure)
                         }
+                        SharedFile(uri, name, result)
                     }
                 }
-                val books = files.filter { it.getOrNull()?.backup != true }.toMutableList()
-                staged.filter { it.backup }.forEach { backup ->
-                    if (com.example.transfer.TransferManager.get(app).openShared(backup.file)) staged.remove(backup)
-                    else books += Result.failure(IllegalStateException(tr("正在处理另一份设备迁移文件")))
+                val books = files.mapNotNull { shared ->
+                    val backup = shared.staged.getOrNull()?.takeIf { it.backup } ?: return@mapNotNull shared
+                    if (com.example.transfer.TransferManager.get(app).openShared(backup.file)) {
+                        staged.remove(backup)
+                        null
+                    } else shared.copy(staged = Result.failure(IllegalStateException(tr("正在处理另一份设备迁移文件"))))
                 }
                 if (books.isEmpty()) return@launch
                 shelfImportMutex.withLock {
@@ -1016,19 +1040,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var opened: ExternalImportDestination.Open? = null
                     try {
                         repository.ensureDefaultCategory()
+                        val failed = mutableListOf<Uri>()
                         val report = importBookBatch(books, onProgress = {
                             if (request.batch) _importProgress.value = it
-                        }) { result, reportName ->
-                            val file = result.getOrThrow()
-                            reportName(file.name)
+                        }, onFailure = { failed += it.uri }) { shared, reportName ->
+                            reportName(shared.name)
+                            val file = shared.staged.getOrThrow()
                             var existing = false
-                            val book = repository.importBookFromUri(Uri.fromFile(file.file), file.name,
-                                externalDigest = file.digest, onExisting = { existing = true },
-                            ).getOrThrow()
+                            val book = try {
+                                repository.importBookFromUri(Uri.fromFile(file.file), file.name,
+                                    externalDigest = file.digest, onExisting = { existing = true },
+                                ).getOrThrow()
+                            } finally {
+                                withContext(Dispatchers.IO) { file.file.delete() }
+                            }
                             if (!request.batch) opened = ExternalImportDestination.Open(book, existing)
                         }
-                        if (request.batch) _importReport.value = report
-                        else {
+                        if (request.batch) {
+                            val retry = failed.takeIf { it.isNotEmpty() }?.let { request.copy(uris = it) }
+                            showImportReport(ImportResult(report, retry?.let { { importExternal(it) } }))
+                        } else {
                             val destination = opened ?: ExternalImportDestination.Failure(report.message())
                             _externalImportDestinations.update { it + destination }
                         }
@@ -1047,25 +1078,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importBooks(uris: List<Uri>, category: String = "") {
-        if (uris.isEmpty() || importJob?.isActive == true) return
-        val files = uris.distinct()
-        importJob = viewModelScope.launch {
+        enqueueBooks(uris.distinct(), category, null)
+    }
+
+    private fun enqueueBooks(files: List<Uri>, category: String, retryGroups: Set<Int>?) {
+        if (files.isEmpty()) return
+        viewModelScope.launch {
             shelfImportMutex.withLock {
                 try {
                     repository.ensureDefaultCategory()
-                    val destination = categoryUi.first(CategoryBoard.SHELF, category.takeUnless { it in setOf("全部", "未分类") })
+                    val destination = retryGroups ?: categoryUi.first(CategoryBoard.SHELF, category.takeUnless { it in setOf("全部", "未分类") })
                         ?: return@launch
                     _importProgress.value = BookImportProgress(0, files.size, "准备导入")
+                    val failed = mutableListOf<Uri>()
                     val report = withContext(Dispatchers.IO) {
-                        importBookBatch(files, onProgress = { _importProgress.value = it }) { uri, reportName ->
+                        importBookBatch(files, onProgress = { _importProgress.value = it },
+                            onFailure = { failed += it }) { uri, reportName ->
                             val resolver = getApplication<Application>().contentResolver
                             val name = IncomingIntentRouter.displayName(resolver, uri)
                             reportName(name)
                             repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
                         }
                     }
-                    if (files.size > 1) _importReport.value = report
-                    else _importStatusMessage.value = report.message()
+                    when {
+                        failed.isNotEmpty() -> showImportReport(ImportResult(report) {
+                            enqueueBooks(failed, category, destination)
+                        })
+                        files.size > 1 -> showImportReport(ImportResult(report))
+                        else -> _importStatusMessage.value = report.message()
+                    }
                 } catch (failure: CategoryDenied) {
                     _importStatusMessage.value = failure.message
                 } finally {

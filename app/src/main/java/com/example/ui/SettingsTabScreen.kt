@@ -105,6 +105,8 @@ fun SettingsTabScreen(
     extraBottomPadding: Dp? = null,
     autoNightModeVal: Boolean = prefs.autoNightMode,
     onAutoNightModeChange: (Boolean) -> Unit = { prefs.autoNightMode = it },
+    darkThemeModeVal: Int = prefs.darkThemeMode,
+    onDarkThemeModeChange: (Int) -> Unit = { prefs.darkThemeMode = it },
     blueLightFilterVal: Boolean = prefs.blueLightFilter,
     onBlueLightFilterChange: (Boolean) -> Unit = { prefs.blueLightFilter = it },
     blueLightAlphaVal: Float = prefs.blueLightAlpha,
@@ -173,6 +175,7 @@ fun SettingsTabScreen(
         updateMuteDays = prefs.updateMuteDays
     }
     var autoNightMode by remember(autoNightModeVal) { mutableStateOf(autoNightModeVal) }
+    var darkThemeMode by remember(darkThemeModeVal) { mutableIntStateOf(darkThemeModeVal) }
     var blueLightFilter by remember(blueLightFilterVal) { mutableStateOf(blueLightFilterVal) }
     var blueLightAlpha by remember(blueLightAlphaVal) { mutableStateOf(blueLightAlphaVal) }
     var pageTurnMode by remember { mutableStateOf(prefs.pageTurnMode) }
@@ -850,6 +853,8 @@ fun SettingsTabScreen(
                             shape = PaperCrystal.Panel
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
+                                val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+                                val nightOrigin = com.example.ui.theme.rememberThemeOrigin()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -857,19 +862,40 @@ fun SettingsTabScreen(
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         WenkuIcon(WenkuSymbol.Moon, size = 24.dp, tint = MaterialTheme.colorScheme.primary, entrance = false)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(str.t("夜间模式"), fontWeight = FontWeight.SemiBold)
+                                        Spacer(modifier = Modifier.width(com.example.ui.design.DesignTokens.SpaceMd))
+                                        Text(str.t("深色模式"), fontWeight = FontWeight.SemiBold)
                                     }
-                                    val nightOrigin = com.example.ui.theme.rememberThemeOrigin()
-                                    AppSwitch(
-                                        checked = autoNightMode,
-                                        modifier = nightOrigin.modifier,
-                                        onCheckedChange = { dark ->
-                                            autoNightMode = dark
-                                            nightOrigin.change(contract = !dark) { onAutoNightModeChange(dark) }
-                                        }
-                                    )
+                                    if (darkThemeMode == PreferencesManager.DARK_MODE_FOLLOW_SYSTEM) {
+                                        Text(
+                                            text = if (systemDark) str.t("当前深色") else str.t("当前浅色"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(com.example.ui.design.DesignTokens.SpaceTight))
+                                SegmentedPillSelector(
+                                    options = listOf(
+                                        PreferencesManager.DARK_MODE_FOLLOW_SYSTEM to str.t("跟随系统"),
+                                        PreferencesManager.DARK_MODE_LIGHT to str.t("浅色"),
+                                        PreferencesManager.DARK_MODE_DARK to str.t("深色"),
+                                    ),
+                                    selected = darkThemeMode,
+                                    modifier = nightOrigin.modifier.testTag("settings_dark_mode_selector"),
+                                    onSelect = { newMode ->
+                                        if (newMode != darkThemeMode) {
+                                            val wasDark = com.example.data.resolveDarkTheme(darkThemeMode, systemDark)
+                                            val willBeDark = com.example.data.resolveDarkTheme(newMode, systemDark)
+                                            darkThemeMode = newMode
+                                            autoNightMode = willBeDark
+                                            if (wasDark != willBeDark) {
+                                                nightOrigin.change(contract = !willBeDark) { onDarkThemeModeChange(newMode) }
+                                            } else {
+                                                onDarkThemeModeChange(newMode)
+                                            }
+                                        }
+                                    }
+                                )
 
                                 Spacer(modifier = Modifier.height(12.dp))
                                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))

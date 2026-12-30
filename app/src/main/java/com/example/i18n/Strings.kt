@@ -977,6 +977,12 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "60分" to "60m",
     "自定义提醒时间" to "Custom break time",
     "夜间模式" to "Night mode",
+    "深色模式" to "Dark mode",
+    "浅色" to "Light",
+    "深色" to "Dark",
+    "当前深色" to "Currently dark",
+    "当前浅色" to "Currently light",
+    "快速滚动条" to "Fast scroller",
     "护眼滤镜" to "Blue-light filter",
     "仅 Wi-Fi 预加载漫画" to "Preload comics on Wi-Fi only",
     "当前强度" to "Strength",
@@ -2375,8 +2381,8 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "收起工具" to "Hide tools",
     "缩放" to "Zoom",
     "重新校准" to "Recalibrate",
-    "该文件格式暂不支持阅读（KFX / DJVU / DOC / RTF / CHM 等）\n请导入 EPUB、PDF、TXT 或漫画格式" to
-        "This format cannot be read yet (KFX / DJVU / DOC / RTF / CHM). Import EPUB, PDF, TXT or a comic format instead",
+    "该文件格式暂不支持阅读（KFX / DJVU / CHM 等）\n请导入 EPUB、PDF、TXT 或漫画格式" to
+        "This format cannot be read yet (KFX / DJVU / CHM). Import EPUB, PDF, TXT or a comic format instead",
     // ── 第四轮：Text() 内联文案补齐 ─────────────────────────────
     "6 位数字密码" to "6-digit passcode",
     "Ciallo 阅览室" to "Ciallo reading room",

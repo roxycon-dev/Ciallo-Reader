@@ -175,7 +175,7 @@ python tools/check_project_guide.py --check-lines
 | 文件 | 作用 | 关键实现 |
 | --- | --- | --- |
 | `MainActivity.kt`（2161 行） | 单 Activity 入口 + Navigation Compose | 装配五 Tab（含发现）；`LocalSharedTransitionScope` / `LocalNavAnimatedVisibilityScope` 共享转场；`ComicJumpState` 漫画跳转；在线漫画通过 `ComicReadingLogic.navigation` 统一前后章、目录、预取和进度下标；挂 `bgBackdrop` / `tabBackdrop`（按 `RenderQuality` 门控）；启动看门狗（"极致"档 20s 内连崩两次自动降档）；`installSplashScreen()` **必须在 `super.onCreate` 之前**；`LocalHapticsEnabled` / `LocalRenderQuality` 下发；标签搜索压栈独立 `library_search/{librarySession}`，详情与在线阅读继承搜索层状态；并行工作区已接入 `NavigationMotion`（待整体验收） |
-| `MainViewModel.kt`（1236 行） | 全局状态中枢 | 主题/护眼/触觉/隐私/收藏/统计等全局状态；本地书惰性加载采用选择代校验、取消旧任务、逐章已加载集合及显式错误状态。⚠️ `init` 块必须在所有被访问属性之后（历史竞态 bug） |
+| `MainViewModel.kt`（1572 行） | 全局状态中枢 | 主题/护眼/触觉/隐私/收藏/统计等全局状态；本地书惰性加载采用选择代校验、取消旧任务、逐章已加载集合及显式错误状态。⚠️ `init` 块必须在所有被访问属性之后（历史竞态 bug） |
 
 ### 4.2 `data/` 数据层（含子包 37 文件 / 7,851 行；2026-10-11 校准）
 
@@ -1596,7 +1596,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/ui/cover` | `CoverPreviewMotion.kt` | 278 | 单进度 2D/3D 封面形变、拖拽和回弹。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverCropControls.kt` | 184 | 裁剪模式滑块、书脊色与全屏预览控件。 |
 | `app/src/main/java/com/example/ui/cover` | `BookArtworkSections.kt` | 152 | 书内插图和漫画的分页、章节与来源。 |
-| `app/src/main/java/com/example` | `MainViewModel.kt` | 1302 | 提供数据仓库、隐私快照、缺图降级、分类定向更新。 |
+| `app/src/main/java/com/example` | `MainViewModel.kt` | 1572 | 提供数据仓库、隐私快照、缺图降级、分类定向更新。 |
 | `app/src/main/java/com/example/ui/cover` | `BookCoverEditor.kt` | 261 | 共享入口、在线目标选择、授权撤回与 4 秒撤销。 |
 | `app/src/main/java/com/example/ui/reader` | `NovelImageFullscreen.kt` | 608 | 全屏查看插图时可设置书封。 |
 | `app/src/main/java/com/example/data` | `AppDatabase.kt` | 890 | v17、窄列写入、分组查询、双表引用与删除体积估算。 |
@@ -2272,6 +2272,14 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | --- | --- | ---: | --- |
 | `app/src/main/java/com/example/ui/reader` | `NovelVolumeKeyBridge.kt` | 24 | 电子书阅读器音量键拦截桥接层（组合期注册、退出/弹窗/听书播放时注销）。 |
 | `app/src/test/java/com/example/ui/reader` | `NovelVolumeKeyBridgeTest.kt` | 291 | 音量键桥接、偏好持久化/备份与全翻页模式（仿真/覆盖/平移/渐变/滚动）Robolectric 回归。 |
+
+### 4.49 目录快速滚动条与深色模式跟随系统
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/ui/reader` | `ReaderTocFastScroller.kt` | 525 | 目录右侧 Fast Scroller（`TocFastScrollerMath` 纯函数映射、`TocFastScrollContainer` 拖拽/悬浮章节气泡/弹簧动效/节流触觉/系统手势排除）。 |
+| `app/src/test/java/com/example/data` | `DarkThemeModeTest.kt` | 119 | 深色模式三态解析、旧 `auto_night_mode` 迁移与同步、备份类型及设置页分段选择器 Robolectric 测试。 |
+| `app/src/test/java/com/example/ui/reader` | `ReaderTocFastScrollerTest.kt` | 114 | Fast Scroller 阈值/进度/抓握偏移数学单测及 912 章长列表拖拽跳章与气泡显隐 Robolectric 测试。 |
 
 
 ## 5. 关键算法清单汇总
@@ -7081,3 +7089,35 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
 ### 验证
 
 - `IncomingIntentRouterTest` 通过，覆盖通用文件名、文本 MIME 和大写 ZIP 后缀下的 PDF 识别。
+
+## 150. 第 150 轮执行（2026-12-30，目录快速滚动条与深色模式跟随系统）
+
+### 已落地
+
+- **目录快速滚动条（Fast Scroller）**：新增 `ui/reader/ReaderTocFastScroller.kt`（525 行），提供 `TocFastScrollerMath` 纯函数与 `TocFastScrollContainer` 容器。
+  - 仅在条目数 ≥ 10 且列表可滚动时显示；静态贴边细条，滚动时轻微加宽着色，拖拽时同轴展开为带微握纹和柔光晕的拇指滑块与细轨进度线，并在左侧弹簧弹出章节预览气泡（章名 + `当前/总数 · 百分比`）。
+  - 40dp 触控热区、混合抓握/直达点击（抓握拇指不跳变，点轨道即跳）、右侧 180dp 动态 `systemGestureExclusion` 防系统返回手势误触、消费指针事件避免与 `WenkuSheetDialog` 拖拽关闭冲突、48ms 节流触觉反馈与两端刻度触感，并尊重 `LocalReduceMotion` / `RenderQuality`。
+  - 接入 `ReaderScreen.kt` 的 `ReaderTocModal`（本地与在线小说共用，长标题补 `TextOverflow.Ellipsis`）及 `ComicReaderSheets.kt` 的 `ComicTocSheet`。
+- **深色模式跟随系统**：
+  - `PreferencesManager.kt` 新增 `DARK_THEME_MODE`（`0` 跟随系统 / `1` 浅色 / `2` 深色）与 `resolveDarkTheme`，兼容旧版 `auto_night_mode` 迁移并保持双向同步；未设置的新安装默认跟随系统。
+  - `MainViewModel.kt` 暴露 `darkThemeMode` 与 `updateDarkThemeMode`；`MainActivity.kt` 结合 `isSystemInDarkTheme()` 动态计算 `effectiveDarkTheme`，同步状态栏/导航栏图标对比度并透传至 `MyApplicationTheme` 与两处 `SettingsTabScreen` 调用点。
+  - `SettingsTabScreen.kt` 将「夜间模式」开关升级为「深色模式」三段选择器（`跟随系统` / `浅色` / `深色`），跟随系统时显示「当前浅色 / 当前深色」提示，仅在实际明暗变化时触发径向扩散/收缩转场动画。
+  - 同步接入 `BackupArchive.kt`、`BackupManager.kt` 备份恢复与 `Strings.kt` 英文词条。
+
+### 未做
+
+- 真机手感（边缘手势防误触、高刷拖拽与线性马达反馈）与系统深色模式实时切换尚未在实体设备验收。
+
+### 踩到的坑
+
+- `WenkuSheetDialog` 挂有垂直/水平拖拽关闭手势，快速滚动条必须在主通道消费 `down` 与后续移动事件，避免拖动滚动条时误拉动面板。
+
+### 验证
+
+- 使用 `D:\android studio\jbr`（JDK 21）离线执行 `:app:compileDebugKotlin` 与 `:app:testDebugUnitTest`，以下 5 个测试类共 **20 项全部通过（0 失败 / 0 错误 / 0 跳过）**：
+  - `com.example.data.DarkThemeModeTest`（3/3）
+  - `com.example.ui.reader.ReaderTocFastScrollerTest`（2/2）
+  - `com.example.ui.ReaderGlassPolishTest`（6/6）
+  - `com.example.ui.SettingsBottomSpacingTest`（2/2）
+  - `com.example.ui.TabletSettingsWorkspaceTest`（7/7）
+- `git diff --check` 无空白/冲突错误。

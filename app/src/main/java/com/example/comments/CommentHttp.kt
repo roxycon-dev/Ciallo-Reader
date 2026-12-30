@@ -54,6 +54,9 @@ internal fun <T> SourceResult<T>.commentValue(): T = when (this) {
 internal const val COMMENT_MOBILE_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+internal const val COMMENT_DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 private const val DEFAULT_MAX_BYTES = 2L * 1024 * 1024
 
 internal fun isNumericCommentId(value: String): Boolean =

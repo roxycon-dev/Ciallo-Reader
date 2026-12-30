@@ -38,11 +38,14 @@ object Fb2Parser {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readImportBytes() }
                 ?: return@withContext Result.failure(Exception(tr("无法读取 FB2 文件")))
             val text = decodeFb2Text(bytes)
-            if (!text.contains("<FictionBook", ignoreCase = true)) {
-                return@withContext Result.failure(Exception(tr("不是有效的 FB2 文件")))
-            }
-
             val doc = Jsoup.parse(text, "", Parser.xmlParser())
+            val root = doc.children().firstOrNull { it.tagName().substringAfter(':').equals("FictionBook", true) }
+                ?: return@withContext Result.failure(Exception(tr("不是有效的 FB2 文件")))
+            val prefix = root.tagName().substringBefore(':', "")
+            if (prefix.isNotEmpty()) {
+                root.getAllElements().filter { it.tagName().startsWith("$prefix:") }
+                    .forEach { it.tagName(it.tagName().substringAfter(':')) }
+            }
             val title = doc.selectFirst("book-title")?.text()?.trim()
                 ?.ifBlank { null }
                 ?: fileName.substringBeforeLast('.').ifBlank { fileName }
@@ -96,7 +99,7 @@ object Fb2Parser {
                             element.parents().any { it.normalName() == "title" }) return@forEach
                         builder.breakLine(element.normalName() != "v")
                         if (element.normalName() == "image") {
-                            val reference = element.attr("l:href").ifBlank { element.attr("href") }.trimStart('#')
+                            val reference = element.attr("l:href").ifBlank { element.attr("xlink:href") }.ifBlank { element.attr("href") }.trimStart('#')
                             binaryImages[reference]?.let {
                                 builder.append("[IMG:" + it.path + "|" + it.w + "|" + it.h + "]", 0)
                             }
@@ -158,36 +161,12 @@ object Fb2Parser {
 
     private data class Fb2Image(val path: String, val w: Int, val h: Int)
 
-private fun decodeFb2Text(bytes: ByteArray): String {
-        val sample = bytes.copyOf(minOf(bytes.size, 2048))
-        val header = String(sample, StandardCharsets.ISO_8859_1)
-        val encMatch = Regex(
-            """<\?xml[^>]*encoding=["']([a-zA-Z0-9_-]+)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(header)
-        return try {
-            encMatch?.groupValues?.get(1)?.let { name ->
-                if (name.equals("utf-8", true) || name.equals("utf8", true)) {
-                    return String(bytes, StandardCharsets.UTF_8)
-                }
-                return String(bytes, Charset.forName(name))
-            }
-            if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-                return String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
-            }
-            val utf8 = String(bytes, StandardCharsets.UTF_8)
-            if (!utf8.contains('\uFFFD')) {
-                utf8
-            } else {
-                try {
-                    String(bytes, Charset.forName("GBK"))
-                } catch (_: Exception) {
-                    utf8
-                }
-            }
-        } catch (_: Exception) {
-            String(bytes, StandardCharsets.UTF_8)
-        }
+    private fun decodeFb2Text(bytes: ByteArray): String {
+        val header = String(bytes, 0, minOf(2048, bytes.size), StandardCharsets.ISO_8859_1)
+        val declared = Regex("""<\?xml[^>]*encoding\s*=\s*["']([a-zA-Z0-9_-]+)["']""", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.get(1)?.let { runCatching { Charset.forName(it) }.getOrNull() }
+        val encoding = declared ?: CharsetSniffer.detect(bytes)
+        return String(bytes, encoding).removePrefix("\uFEFF")
     }
 
     private fun detectImageExt(bytes: ByteArray): String? {

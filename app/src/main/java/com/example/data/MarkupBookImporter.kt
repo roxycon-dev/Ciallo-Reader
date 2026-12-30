@@ -48,13 +48,14 @@ internal fun renderBookMarkdown(text: String): String = markdownRenderer.render(
 
 internal fun recognizeBookMarkup(context: Context, uri: Uri, fileName: String): String? {
     when (fileName.substringAfterLast('.', "").lowercase()) {
+        "rtf", "odt", "fodt", "umd", "pdb" -> return fileName.substringAfterLast('.').lowercase()
         "epub" -> return "epub"
         "docx" -> return "docx"
         "md", "markdown", "mdown", "mkd" -> return "md"
         "htm", "html", "xhtml" -> return "html"
         "fb2" -> return "fb2"
         "mobi", "azw", "azw3", "prc" -> return "mobi"
-        "txt", "zip", "bin", "" -> Unit
+        "txt", "zip", "bin", "doc", "" -> Unit
         else -> return null
     }
     val resolver = context.contentResolver
@@ -63,9 +64,13 @@ internal fun recognizeBookMarkup(context: Context, uri: Uri, fileName: String): 
         val size = it.read(bytes).coerceAtLeast(0)
         bytes.copyOf(size)
     } ?: return null
+    if (header.size >= 68 && String(header, 60, 8, Charsets.US_ASCII) == "TEXtREAd") return "pdb"
     if (header.size >= 68 && String(header, 60, 8, Charsets.US_ASCII) == "BOOKMOBI") return "mobi"
     val head = header.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
     if (header.hasPdfHeader()) return "pdf"
+    if (head.startsWith("{\\rtf", true)) return "rtf"
+    if (header.take(4).map { it.toInt() and 255 } == listOf(0xd0, 0xcf, 0x11, 0xe0)) return "doc"
+    if (header.take(4).map { it.toInt() and 255 } == listOf(0x89, 0x9b, 0x9a, 0xde)) return "umd"
     if (head.startsWith("<FictionBook", true) || head.startsWith("<?xml", true) &&
         head.contains("<FictionBook", true)) return "fb2"
     if (head.startsWith("<!doctype html", true) || head.startsWith("<html", true)) return "html"
@@ -74,10 +79,12 @@ internal fun recognizeBookMarkup(context: Context, uri: Uri, fileName: String): 
     val local = uri.path?.takeIf { uri.scheme == "file" }?.let(::File)
     if (local?.isFile == true) {
         return runCatching {
-            java.util.zip.ZipFile(local).use { zip ->
+            openBookZip(local).use { zip ->
                 when {
                     zip.getEntry("META-INF/container.xml") != null -> "epub"
                     zip.getEntry("word/document.xml") != null -> "docx"
+                    zip.getEntry("content.xml") != null && zip.getEntry("mimetype") != null -> "odt"
+                    zip.isChapterArchive() -> "chapters"
                     else -> null
                 }
             }

@@ -177,4 +177,18 @@ class IhuabenCommentProviderTest {
             assertTrue(provider.getCommentReplies("18", "52", "41") is SourceResult.Error)
         }
     }
+
+    @Test fun formatsEpochMillisTimestampsAndSendsDesktopUserAgent() = runBlocking {
+        MockWebServer().use { server ->
+            val host = server.url("/")
+            val provider = IhuabenCommentProvider(OkHttpClient(), host, host, 0, host)
+            server.enqueue(MockResponse().setBody("""{"pageUtil":{"pageList":[
+                {"id":55,"content":"段评","createTime":1760402713000,"marks":{"nickName":"读者"}}]}}"""))
+            val page = provider.getParagraphComments("18", "52", 0, "43166009").commentValue()
+            val expected = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                .format(java.util.Date(1760402713000L))
+            assertEquals(expected, page.items.single().createdAtText)
+            assertEquals(COMMENT_DESKTOP_USER_AGENT, server.takeRequest().getHeader("User-Agent"))
+        }
+    }
 }

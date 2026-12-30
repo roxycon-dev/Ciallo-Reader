@@ -175,7 +175,10 @@ object MobiParser {
     private const val MAX_DICTIONARY_TEXT_BYTES = 64 * 1024 * 1024
 
     /** File remains owned by the caller until referenced image records have been used. */
-    internal fun parseMobi(file: RandomAccessFile, checkActive: () -> Unit = {}): ParsedMobi? {
+    internal fun parseMobi(file: RandomAccessFile, checkActive: () -> Unit = {}): ParsedMobi? =
+        palmRecords(file, checkActive)?.let { parseRecords(it, false) }
+
+    private fun palmRecords(file: RandomAccessFile, checkActive: () -> Unit): FileRecords? {
         if (file.length() < 80) return null
         file.seek(76)
         val count = file.readUnsignedShort()
@@ -191,8 +194,36 @@ object MobiParser {
             offsets[i] = offset
         }
         offsets[count] = file.length()
-        val records = FileRecords(file, offsets, checkActive)
-        return parseRecords(records, false)
+        return FileRecords(file, offsets, checkActive)
+    }
+
+    /** PalmDOC has the same record table and compression as MOBI, but no MOBI header. */
+    internal suspend fun extractPalmDoc(source: File, text: File) {
+        val job = kotlinx.coroutines.currentCoroutineContext()
+        RandomAccessFile(source, "r").use { file ->
+            val records = palmRecords(file) { job.ensureActive() } ?: error("PDB 记录表损坏")
+            file.seek(60)
+            val tag = ByteArray(8).also(file::readFully)
+            require(String(tag, Charsets.US_ASCII) == "TEXtREAd") { "仅支持 PalmDOC 文字版 PDB 文件" }
+            val header = records.prefix(0, 16)
+            require(header.size == 16) { "PalmDOC 文件头不完整" }
+            val mode = readU16(header, 0)
+            require(mode == 1 || mode == 2) { "不支持的 PalmDOC 压缩方式" }
+            val count = readU16(header, 8)
+            var remaining = readU32(header, 4)
+            require(count in 1 until records.size && remaining in 1..(256L shl 20)) { "PalmDOC 正文长度异常" }
+            text.outputStream().use { out ->
+                for (i in 1..count) {
+                    if (remaining == 0L) break
+                    val bytes = if (mode == 2) decodePalmDoc(records[i]) else records[i]
+                    val size = minOf(bytes.size.toLong(), remaining).toInt()
+                    require(text.usableSpace >= size + IMPORT_RESERVE) { "存储空间不足" }
+                    out.write(bytes, 0, size)
+                    remaining -= size
+                }
+                require(remaining == 0L) { "PalmDOC 正文不完整" }
+            }
+        }
     }
 
     private class FileRecords(

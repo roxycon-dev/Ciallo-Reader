@@ -501,7 +501,8 @@ class ReaderCommentsSheetTest {
         compose.onNodeWithText("聚合").performClick()
 
         val rows = ids.map { id ->
-            compose.onNode(hasText(shortCommentProvider(id)) and hasClickAction()).getUnclippedBoundsInRoot()
+            compose.onNode(hasText(shortCommentProvider(id)) and hasClickAction() and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).getUnclippedBoundsInRoot()
         }.groupBy { it.top }.toSortedMap().values.toList()
         assertTrue(rows.size >= 2)
         for ((upper, lower) in rows.zipWithNext()) {
@@ -526,6 +527,79 @@ class ReaderCommentsSheetTest {
         list.performScrollToIndex(0)
         assertEquals(lines, quoteLayout().lineCount)
         compose.onNodeWithTag("comment-provider-filters").assertIsDisplayed()
+    }
+
+    @Test fun aggregatedBookReviewsMergeSourcesShowBadgesAndUpdateTotal() {
+        val ids = listOf("qidian", "douban")
+        val sources = ids.map { testBinding(it).copy(providerName = shortCommentProvider(it)) }
+        val set = CommentBindingSet(localBookKey = "book", sources = sources, activeProviderId = "qidian", discoveredAt = 1)
+        val repository = NovelCommentRepository(
+            CommentBindingStore(directory.root.resolve("book-agg-bindings")),
+            CommentCacheStore(directory.root.resolve("book-agg-cache")),
+            ids.map { id ->
+                object : NovelCommentProvider {
+                    override val id = id
+                    override val name = shortCommentProvider(id)
+                    override val supportsAutoMatch = true
+                    override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+                    override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<CommentRemoteChapter>())
+                    override suspend fun getBookReviews(bookId: String, cursor: String?) = SourceResult.Success(
+                        NovelCommentPage(
+                            listOf(NovelCommentItem("rev-$id", "读者", content = "来自 $id 的书评", providerId = id, likes = 20)),
+                            totalCount = if (id == "qidian") 12 else 30,
+                        ),
+                    )
+                }
+            },
+            aggregateEnabled = { true },
+        )
+        val summaries = ids.associateWith { ChapterCommentSummary(it, shortCommentProvider(it), "$it-book", "$it-ch", bookReviewCount = 1) }
+        val bundle = ChapterCommentUiBundle(summary = summaries["qidian"], binding = set.primaryBinding(),
+            bindingSet = set, sourceSummaries = summaries, isAggregated = true)
+        val load = ReaderCommentLoad(false).apply { comments = ReaderChapterComments(chapterCommentParagraphs("正文"), bundle) }
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    ReaderCommentsSheet(repository, ReaderCommentBook("book", "测试书", "作者", null, null),
+                        CommentSheetTarget.Chapter(ChapterCommentTab.Book), load, {}, {}, {}, {})
+                }
+            }
+        }
+        waitForResult("来自 qidian 的书评")
+        waitForResult("来自 douban 的书评")
+        compose.onNodeWithTag("comment-source-badge-qidian", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("comment-source-badge-douban", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("书评 42").assertIsDisplayed()
+    }
+
+    @Test fun aggregatedHighlightsMergeAllSourcesSortHotApplyThresholdAndKeepBookHiddenInChapterEntry() {
+        val ids = listOf("qidian", "weread")
+        val set = CommentBindingSet(localBookKey = "book", sources = ids.map(::testBinding), activeProviderId = "qidian", discoveredAt = 1)
+        val qidianSummary = ChapterCommentSummary("qidian", "起点", "qb", "qc", chapterCommentCount = 1,
+            highlights = listOf(NovelCommentItem("h-low", "", content = "低热度划线", quoteText = "低热度划线",
+                likes = 40, isHot = true, providerId = "qidian")))
+        val weReadSummary = ChapterCommentSummary("weread", "微读", "wb", "wc", chapterCommentCount = 0,
+            highlights = listOf(NovelCommentItem("h-high", "", content = "高热度划线", quoteText = "高热度划线",
+                likes = 600, isHot = true, providerId = "weread")))
+        val bundle = ChapterCommentUiBundle(summary = qidianSummary, binding = set.primaryBinding(), bindingSet = set,
+            sourceSummaries = mapOf("qidian" to qidianSummary, "weread" to weReadSummary), isAggregated = true)
+        val load = ReaderCommentLoad(false).apply { comments = ReaderChapterComments(chapterCommentParagraphs("正文"), bundle) }
+        val repository = NovelCommentRepository(CommentBindingStore(directory.root.resolve("hl-bindings")),
+            CommentCacheStore(directory.root.resolve("hl-cache")), emptyList(), aggregateEnabled = { true })
+
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    ReaderCommentsSheet(repository, ReaderCommentBook("book", "测试书", "作者", null, null),
+                        CommentSheetTarget.Chapter(ChapterCommentTab.Chapter), load, {}, {}, {}, {}, highlightMinCount = 100)
+                }
+            }
+        }
+        compose.onNodeWithText("书评", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("划线").performClick().assertIsSelected()
+        waitForResult("高热度划线")
+        compose.onNodeWithText("低热度划线").assertDoesNotExist()
+        compose.onNodeWithTag("comment-quote-source-weread", useUnmergedTree = true).assertIsDisplayed()
     }
 
     private data class AggregateSheetFixture(

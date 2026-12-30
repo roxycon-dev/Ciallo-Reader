@@ -52,6 +52,7 @@ class Wenku8CommentProvider internal constructor(
             val url = searchHost.newBuilder().addPathSegments("api/books").addQueryParameter("q", query)
                 .addQueryParameter("page", "1").addQueryParameter("limit", "10").build()
             val request = Request.Builder().url(url).header("Accept", "application/json")
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT)
                 .header("Referer", SEARCH_REFERER.toString()).build()
             transport.json(request).getJSONArray("items").objects().mapNotNull { row ->
                 val bookId = (row.stringOrNull("id") ?: row.stringOrNull("aid"))
@@ -134,7 +135,8 @@ class Wenku8CommentProvider internal constructor(
         failover.tryHosts { origin ->
             val url = origin.newBuilder().addPathSegments("modules/article/$file")
                 .addQueryParameter(key, itemId).addQueryParameter("page", page.toString()).build()
-            val request = Request.Builder().url(url).build()
+            val request = Request.Builder().url(url)
+                .header("User-Agent", COMMENT_DESKTOP_USER_AGENT).build()
             val html = try {
                 forumTransport.html(request, GB18030)
             } catch (error: IOException) {

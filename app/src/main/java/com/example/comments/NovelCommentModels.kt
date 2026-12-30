@@ -180,7 +180,9 @@ data class CommentBindingSet(
 
 internal val reviewOnlyCommentProviders = setOf("bangumi", "douban", "anilist", "kitsu")
 internal val reviewCapableCommentProviders = reviewOnlyCommentProviders +
-    setOf("weread", "qidian", "17k", "wenku8", "ihuaben")
+    setOf("weread", "qidian", "zongheng", "17k", "wenku8", "ihuaben")
+internal val chapterCommentUnsupportedProviders = reviewOnlyCommentProviders +
+    setOf("ihuaben", "17k", "wenku8", "tencentcomic")
 
 internal fun commentSourceScope(providerId: String) =
     if (providerId in reviewOnlyCommentProviders) SourceScope.BOOK_REVIEW else SourceScope.CHAPTER

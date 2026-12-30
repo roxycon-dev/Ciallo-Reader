@@ -59,8 +59,12 @@ import com.example.ui.reader.commentInkFor
 import com.example.ui.reader.readerPaperColors
 import com.example.comments.AnchorKind
 import com.example.comments.CommentHeat
+import com.example.comments.PillKind
 import com.example.comments.QuoteSpan
 import com.example.comments.ResolvedParagraphComments
+import com.example.ui.reader.formatPillCount
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import com.example.ui.reader.commentPressScale
@@ -154,6 +158,7 @@ internal fun CommentSettingsContent(
 ) {
     val availability = rememberCommentAvailability(prefs)
     var underlines by remember(prefs) { mutableStateOf(prefs.showCommentUnderlines) }
+    var highlightMinCount by remember(prefs) { mutableIntStateOf(prefs.commentHighlightMinCount) }
     var rail by remember(prefs) { mutableStateOf(prefs.showCommentHeatRail) }
     val (previewPaper, previewInk) = readerPaperColors(prefs.readerTheme, prefs.customBgColor, prefs.customTextColor)
     var badges by remember(prefs) { mutableStateOf(prefs.showParagraphCommentBadges) }
@@ -207,7 +212,16 @@ internal fun CommentSettingsContent(
     val display: @Composable () -> Unit = {
         CommentSettingsPart(availability.enabled, 3, motion) {
             CommentSettingsLabel(tr("段评"))
-            CommentDisplayCard(tr("下划线"), underlines, PreviewDecoration.Underline, previewPaper, previewInk) {
+            CommentDisplayCard(
+                tr("下划线"), underlines, PreviewDecoration.Underline, previewPaper, previewInk,
+                highlightMinCount = highlightMinCount,
+                footer = {
+                    HighlightThresholdSelector(highlightMinCount, underlines, motion) { value ->
+                        highlightMinCount = value
+                        prefs.commentHighlightMinCount = value
+                    }
+                },
+            ) {
                 underlines = it
                 prefs.showCommentUnderlines = it
             }
@@ -346,9 +360,88 @@ private fun CommentSourceTile(
 
 private enum class PreviewDecoration { Underline, Pill, Rail }
 
+private val highlightThresholds = listOf(
+    0 to "全部", 10 to "10+", 50 to "50+", 100 to "100+", 500 to "500+", 1000 to "1k+", 5000 to "5k+",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HighlightThresholdSelector(
+    selected: Int,
+    visible: Boolean,
+    motion: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    AnimatedVisibility(
+        visible,
+        enter = if (motion) expandVertically(WenkuMotion.spring()) + fadeIn() else EnterTransition.None,
+        exit = if (motion) shrinkVertically(WenkuMotion.spring()) + fadeOut() else ExitTransition.None,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(tr("划线显示门槛"), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant)
+                AnimatedContent(selected, transitionSpec = {
+                    if (motion) (fadeIn(tween(150)) + scaleIn(initialScale = .92f)) togetherWith fadeOut(tween(100))
+                    else (EnterTransition.None togetherWith ExitTransition.None).using(null)
+                }, label = "highlight threshold label") { value ->
+                    val summary = if (value <= 0) tr("全部显示") else tr("≥ %s 人划线").format(formatPillCount(value))
+                    Text(summary, style = MaterialTheme.typography.labelSmall, color = colors.primary,
+                        modifier = Modifier.background(colors.primary.copy(alpha = .09f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp))
+                }
+            }
+            FlowRow(
+                Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for ((value, label) in highlightThresholds) {
+                    val active = value == selected
+                    val interaction = remember { MutableInteractionSource() }
+                    val fill by animateColorAsState(
+                        if (active) colors.primary.copy(alpha = .12f) else colors.onSurface.copy(alpha = .045f),
+                        if (motion) tween(160) else snap(), label = "threshold fill",
+                    )
+                    val edge by animateColorAsState(
+                        if (active) colors.primary.copy(alpha = .45f) else colors.outlineVariant.copy(alpha = .45f),
+                        if (motion) tween(160) else snap(), label = "threshold edge",
+                    )
+                    val textTint by animateColorAsState(
+                        if (active) colors.primary else colors.onSurfaceVariant,
+                        if (motion) tween(160) else snap(), label = "threshold text",
+                    )
+                    Box(
+                        Modifier.testTag("comment-highlight-threshold-$value")
+                            .commentPressScale(motion, interaction, .95f)
+                            .clip(CircleShape)
+                            .background(fill)
+                            .border(.5.dp, edge, CircleShape)
+                            .selectable(active, interaction, indication = null, role = Role.RadioButton) {
+                                if (!active) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(value)
+                                }
+                            }
+                            .heightIn(min = 32.dp)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(tr(label), style = MaterialTheme.typography.labelMedium, color = textTint, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CommentDisplayCard(
     title: String, enabled: Boolean, decoration: PreviewDecoration, paper: Color, ink: Color,
+    highlightMinCount: Int = 0,
+    footer: @Composable (() -> Unit)? = null,
     onChange: (Boolean) -> Unit,
 ) {
     GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
@@ -357,11 +450,14 @@ private fun CommentDisplayCard(
             val excerpt = tr("风吹过窗前的树梢。")
             val palette = remember(paper, ink) { commentInkFor(paper, ink) }
             val gutter = with(LocalDensity.current) { 12.dp.toPx() }
-            val decor = remember(decoration, enabled, excerpt) {
-                val span = QuoteSpan(excerpt.indices, CommentHeat.BLAZING, "preview", 123, excerpt)
+            val decor = remember(decoration, enabled, excerpt, highlightMinCount) {
+                val showUnderlineSpan = decoration == PreviewDecoration.Underline &&
+                    (highlightMinCount <= 0 || 123 >= highlightMinCount)
+                val span = QuoteSpan(excerpt.indices, CommentHeat.BLAZING, "preview", 123, excerpt,
+                    pillKind = PillKind.HIGHLIGHT)
                 CommentDecor("preview", 0, mapOf(0 to ResolvedParagraphComments(
-                    0, 123, emptyList(), heat = CommentHeat.BLAZING, spans = if (decoration == PreviewDecoration.Underline)
-                        listOf(span) else emptyList(), kind = if (decoration == PreviewDecoration.Underline)
+                    0, 123, emptyList(), heat = CommentHeat.BLAZING, spans = if (showUnderlineSpan)
+                        listOf(span) else emptyList(), kind = if (showUnderlineSpan)
                         AnchorKind.QUOTE else AnchorKind.PARAGRAPH_TEXT,
                 )), mapOf(0 to 0), 0, showUnderlines = enabled && decoration == PreviewDecoration.Underline,
                     showPills = enabled && decoration == PreviewDecoration.Pill,
@@ -375,6 +471,7 @@ private fun CommentDisplayCard(
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Serif),
                     color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, onTextLayout = { layout = it })
             }
+            footer?.invoke()
         }
     }
 }
