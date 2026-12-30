@@ -1,5 +1,9 @@
 # releases
 
+**2.0.6 / 334** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.6) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.6/Ciallo-Reader-v2.0.6.apk) · [SHA-256](SHA256SUMS-v2.0.6.txt) · [发布说明](../docs/release-2.0.6-2026-12-31.md)
+
+修复 JM、E-Hentai 与 PicACG 漫画封面不显示（补齐 PicACG 301 图床与 JM 动态 CDN 路由、新增严格校验的 `ehgt.org` 无 SNI 缩略图直连）；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎与「全部」跨源搜索弹窗。
+
 **2.0.5 / 333** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.5) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.5/Ciallo-Reader-v2.0.5.apk) · [SHA-256](SHA256SUMS-v2.0.5.txt)
 
 全量评论源修复与聚合段评/章评/书评/划线全适配（热门排序、出处徽章与划线显示门槛），同时整合目录快速滚动条、深色模式跟随系统及多格式本地电子书导入增强。

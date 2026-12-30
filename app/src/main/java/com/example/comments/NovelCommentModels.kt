@@ -261,6 +261,7 @@ data class ChapterCommentUiBundle(
     val bindingSet: CommentBindingSet? = null,
     val sourceSummaries: Map<String, ChapterCommentSummary> = emptyMap(),
     val isAggregated: Boolean = false,
+    val isComic: Boolean = false,
 ) {
     val chapterCountPartial: Boolean get() = summary?.chapterCountPartial == true ||
         sourceSummaries.values.any { it.chapterCountPartial }

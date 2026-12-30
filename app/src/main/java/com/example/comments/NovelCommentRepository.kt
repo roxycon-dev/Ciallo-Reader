@@ -50,6 +50,12 @@ class NovelCommentRepository(
     fun providerDescriptors(isComic: Boolean = false): List<CommentProviderDescriptor> =
         if (isComic) providerDescriptors.sortedBy { it.id !in COMIC_AUTO_MATCH_PROVIDERS } else providerDescriptors
 
+    fun novelProviderDescriptors(): List<CommentProviderDescriptor> =
+        providerDescriptors.filter { it.id !in COMIC_AUTO_MATCH_PROVIDERS || it.id == "douban" }
+
+    fun comicProviderDescriptors(): List<CommentProviderDescriptor> =
+        providerDescriptors.filter { it.id in COMIC_AUTO_MATCH_PROVIDERS }
+
     fun isProviderEnabled(providerId: String): Boolean = providerEnabled(providerId)
     suspend fun isProviderLoggedIn(providerId: String): Boolean {
         if (providerId == "weread") weReadProvider?.let { return it.isWebLoggedIn() }
@@ -106,11 +112,13 @@ class NovelCommentRepository(
         } == true
 
     internal fun cachedGuestWeReadAlternative(bookTitle: String, author: String): CommentRemoteBook? {
-        val searchTitle = CommentMatcher.cleanSearchTitle(bookTitle).take(150)
+        val queries = CommentMatcher.searchQueries(bookTitle, author)
         val candidates = GUEST_WEREAD_ALTERNATIVES.flatMap { id ->
             val provider = providerMap[id]
             if (provider == null || !available(provider)) emptyList()
-            else searches.get(key("search", id, searchTitle), now(), cache.revision(id))?.getOrNull().orEmpty()
+            else queries.flatMap { query ->
+                searches.get(key("search", id, query.take(150)), now(), cache.revision(id))?.getOrNull().orEmpty()
+            }
         }
         return CommentMatcher.chooseBook(bookTitle, author, candidates)
     }
@@ -129,9 +137,10 @@ class NovelCommentRepository(
     private suspend fun resolve(
         localBookKey: String, bookTitle: String, author: String, nativeSourceId: String?, nativeBookId: String?,
         preferNative: Boolean = true, isComic: Boolean = false, forceRefresh: Boolean = false,
-        allowAutoMatch: Boolean = true,
+        allowAutoMatch: Boolean = true, localChapters: List<String> = emptyList(),
     ): Resolution? {
         if (!enabled()) return null
+        if (isComic) return resolveComic(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, forceRefresh)
         suspend fun resolveSaved(binding: CommentSourceBinding): Resolution? {
             val name = providerMap[binding.providerId]?.name
             val saved = if (name != null && name != binding.providerName) binding.copy(providerName = name) else binding
@@ -145,16 +154,16 @@ class NovelCommentRepository(
             }
             return Resolution(saved)
         }
-        val weReadLoggedIn = allowAutoMatch && !isComic && isProviderLoggedIn("weread")
+        val weReadLoggedIn = allowAutoMatch && isProviderLoggedIn("weread")
         if (allowAutoMatch) bindings.get(localBookKey)?.let { saved ->
             val current = if (!saved.manual && !saved.disabled && saved.providerId == "weread" &&
-                !weReadLoggedIn && autoMatch() && !isComic && bookTitle.isNotBlank() &&
+                !weReadLoggedIn && autoMatch() && bookTitle.isNotBlank() &&
                 bindings.getSet(localBookKey)?.sources?.size == 1
             ) upgradeGuestWeReadBinding(saved, bookTitle, author) else saved
             return current?.let { resolveSaved(it) }
         }
         if (preferNative && !nativeSourceId.isNullOrBlank() && !nativeBookId.isNullOrBlank()) {
-            val directProvider = if (isComic) null else when (nativeSourceId) {
+            val directProvider = when (nativeSourceId) {
                 "qidian", "ihuaben" -> providerMap[nativeSourceId]
                 "wenku8_library" -> providerMap["wenku8"]
                 else -> null
@@ -163,54 +172,107 @@ class NovelCommentRepository(
                 return Resolution(CommentSourceBinding(localBookKey, directProvider.id, directProvider.name,
                     nativeBookId, bookTitle, author), defaultNative = true)
             }
-            if (!isComic && !providerEnabled(nativeSourceId)) {
+            if (!providerEnabled(nativeSourceId)) {
                 val name = providerMap[nativeSourceId]?.name ?: nativeSource(nativeSourceId)?.name ?: nativeSourceId
                 return Resolution(CommentSourceBinding(localBookKey, nativeSourceId, name, nativeBookId, bookTitle, author))
             }
-            val source = if (!providerEnabled(nativeSourceId)) null else if (isComic) {
-                commentResult("评论来源") { findNative(nativeSourceId) }.getOrNull()
-            } else findNative(nativeSourceId)
+            val source = findNative(nativeSourceId)
             if (source != null) return Resolution(
                 CommentSourceBinding(localBookKey, source.id, source.name, nativeBookId, bookTitle, author), source,
                 defaultNative = true,
             )
         }
         if (!allowAutoMatch || !autoMatch() || bookTitle.isBlank()) return null
-        val active = autoMatchCandidates(bookTitle, forceRefresh) { providerId ->
-            (!isComic || providerId in COMIC_AUTO_MATCH_PROVIDERS) &&
-                (preferNative || providerId != nativeSourceId && !(nativeSourceId == "wenku8_library" && providerId == "wenku8"))
+        val active = autoMatchCandidates(bookTitle, author, forceRefresh, localChapters) { providerId ->
+            preferNative || providerId != nativeSourceId && !(nativeSourceId == "wenku8_library" && providerId == "wenku8")
         }
-        val priority: (String) -> Int = if (isComic) {
-            { COMIC_AUTO_MATCH_PROVIDERS.indexOf(it) }
-        } else {
-            { CommentMatcher.providerPriority(it, weReadLoggedIn) }
-        }
-        val book = CommentMatcher.chooseBook(bookTitle, author, active, priority) ?: run {
-            // The matcher already considered every exact title for a local book without an author.
-            if (CommentMatcher.normalizeAuthor(author).isEmpty()) return null
-            val title = CommentMatcher.normalizeBookTitle(bookTitle)
-            active.filter { title.isNotEmpty() && CommentMatcher.normalizeAuthor(it.author).isEmpty() &&
-                CommentMatcher.normalizeBookTitle(it.title) == title }
-                .minByOrNull { priority(it.providerId) }
-        } ?: return null
+        val book = selectCandidate(bookTitle, author, active) { CommentMatcher.providerPriority(it, weReadLoggedIn) }
+            ?: return null
         if (!enabled() || !autoMatch()) return null
         val binding = CommentSourceBinding(localBookKey, book.providerId, book.providerName, book.bookId, book.title,
             book.author, updatedAtMs = now())
-        // Reconsider the native comic source on the next load and respect any explicit match made during the search.
-        if (isComic) return resolveSaved(bindings.get(localBookKey) ?: binding)
         return resolveSaved(bindings.saveIfAbsent(binding))
     }
 
+    // Previous versions could save a whole discovery set for a comic. Only explicit choices
+    // override the native source. An empty manual provider is an explicit unbind.
+    private suspend fun comicOverride(key: String): CommentSourceBinding? =
+        bindings.get(key)?.takeIf { it.manual || it.disabled }
+
+    private suspend fun resolveComic(
+        key: String, title: String, author: String, nativeId: String?, nativeBook: String?, forceRefresh: Boolean,
+    ): Resolution? {
+        suspend fun manual(binding: CommentSourceBinding): Resolution? {
+            if (!binding.disabled && binding.providerId.isBlank()) return null
+            val source = if (!binding.disabled && binding.providerId == nativeId && binding.remoteBookId == nativeBook &&
+                binding.chapterOffset == 0 && providerEnabled(binding.providerId)) findNative(binding.providerId) else null
+            return Resolution(binding, source)
+        }
+        comicOverride(key)?.let { return manual(it) }
+        if (!nativeId.isNullOrBlank() && !nativeBook.isNullOrBlank() && providerEnabled(nativeId)) {
+            val source = commentResult("评论来源") { findNative(nativeId) }.getOrNull()
+            if (source != null) return Resolution(
+                CommentSourceBinding(key, source.id, source.name, nativeBook, title, author), source, defaultNative = true,
+            )
+        }
+        if (!autoMatch() || title.isBlank()) return null
+        val candidates = autoMatchCandidates(title, author, forceRefresh) { it in COMIC_AUTO_MATCH_PROVIDERS }
+        if (!enabled() || !autoMatch()) return null
+        comicOverride(key)?.let { return manual(it) }
+        val book = selectCandidate(title, author, candidates) { COMIC_AUTO_MATCH_PROVIDERS.indexOf(it) } ?: return null
+        // Keep automatic comic matches transient so native support can be reconsidered on each load.
+        return Resolution(CommentSourceBinding(key, book.providerId, book.providerName, book.bookId, book.title,
+            book.author, updatedAtMs = now(), scope = commentSourceScope(book.providerId)))
+    }
+
+    private fun selectCandidate(
+        title: String, author: String, candidates: List<CommentMatcher.BookMatch>, priority: (String) -> Int,
+    ): CommentRemoteBook? {
+        CommentMatcher.chooseRanked(title, author, candidates, priority)?.let { return it }
+        if (CommentMatcher.extractBookMetadata(title, author).author.isBlank()) return null
+        // Some review services never publish authors. Only accept unpenalized exact titles here.
+        return candidates.filter { it.score >= .89 && it.authorScore == null &&
+            CommentMatcher.MatchSignal.TITLE_EXACT in it.signals }.minByOrNull { priority(it.book.providerId) }?.book
+    }
+
+    private suspend fun providerMatches(
+        provider: NovelCommentProvider, local: CommentMatcher.BookMetadata, queries: List<String>,
+        localChapters: List<String>, forceRefresh: Boolean, discovery: Boolean,
+    ): List<CommentMatcher.BookMatch> {
+        val found = linkedMapOf<String, CommentRemoteBook>()
+        var ranked = emptyList<CommentMatcher.BookMatch>()
+        for (query in queries) {
+            val books = searchRemoteBooks(provider.id, query, forceRefresh).getOrNull().orEmpty()
+            for (book in books) found.putIfAbsent(book.bookId, book)
+            ranked = CommentMatcher.rankBooks(local, found.values.toList(), discovery).take(5)
+            if (ranked.any { it.score >= .72 }) break
+        }
+        if (localChapters.isEmpty() || provider.id in reviewOnlyCommentProviders) return ranked
+        return ranked.mapIndexed { index, match ->
+            if (index >= 2 || match.score < .62) return@mapIndexed match
+            val chapters = catalogue(provider, match.book.bookId, forceRefresh).getOrNull() ?: return@mapIndexed match
+            if (provider.id == "weread" && chapters.size <= 1) return@mapIndexed match
+            CommentMatcher.run { match.withCatalogue(localChapters, chapters) }
+        }.sortedByDescending { it.score }
+    }
+
     private suspend fun autoMatchCandidates(
-        bookTitle: String, forceRefresh: Boolean = false, include: (String) -> Boolean,
-    ): List<CommentRemoteBook> = coroutineScope {
-        val searchTitle = CommentMatcher.cleanSearchTitle(bookTitle)
+        bookTitle: String, author: String, forceRefresh: Boolean = false, localChapters: List<String> = emptyList(),
+        include: (String) -> Boolean,
+    ): List<CommentMatcher.BookMatch> = coroutineScope {
+        val local = CommentMatcher.extractBookMetadata(bookTitle, author)
+        val queries = CommentMatcher.searchQueries(bookTitle, author)
+        val semaphore = Semaphore(4)
         providerMap.values.filter { it.supportsAutoMatch && available(it) && include(it.id) }
             .map { provider ->
-                async {
-                    withTimeoutOrNull(6_000L) { searchRemoteBooks(provider.id, searchTitle, forceRefresh).getOrNull() }.orEmpty()
+                async(anchorDispatcher) {
+                    semaphore.withPermit {
+                        withTimeoutOrNull(6_000L) {
+                            providerMatches(provider, local, queries, localChapters, forceRefresh, discovery = false)
+                        }.orEmpty()
+                    }
                 }
-            }.awaitAll().flatten().filter { providerEnabled(it.providerId) }
+            }.awaitAll().flatten().filter { providerEnabled(it.book.providerId) }.sortedByDescending { it.score }
     }
 
     internal suspend fun discoverAll(
@@ -218,6 +280,13 @@ class NovelCommentRepository(
         native: CommentSourceBinding? = null, localChapters: List<String> = emptyList(), forceRefresh: Boolean = false,
         expectedSet: CommentBindingSet? = null,
     ): CommentBindingSet = supervisorScope {
+        // Compatibility for callers of the old discovery API. Never create an aggregate for a comic.
+        if (isComic) {
+            val single = comicOverride(localBookKey) ?: native
+                ?: resolve(localBookKey, bookTitle, author, null, null, isComic = true, forceRefresh = forceRefresh)?.binding
+            return@supervisorScope single?.let(::singleSet)
+                ?: CommentBindingSet(localBookKey = localBookKey, mode = CommentBindingMode.SINGLE)
+        }
         val persisted = expectedSet ?: bindings.getSet(localBookKey)
         val initial = persisted ?: CommentBindingSet(localBookKey = localBookKey)
         if (initial.sources.any { it.providerId.isBlank() } || !enabled() || !aggregateEnabled() || !autoMatch() ||
@@ -226,46 +295,29 @@ class NovelCommentRepository(
         if (!forceRefresh && initial.discoveredAt != 0L && fresh in 0..DISCOVERY_TTL) return@supervisorScope initial
 
         val semaphore = Semaphore(4)
-        val keyword = CommentMatcher.cleanSearchTitle(bookTitle)
-        val authorless = CommentMatcher.normalizeAuthor(author).isEmpty()
+        val local = CommentMatcher.extractBookMetadata(bookTitle, author)
+        val queries = CommentMatcher.searchQueries(bookTitle, author)
+        val authorless = local.author.isBlank()
         suspend fun find(id: String): CommentMatcher.BookMatch? {
             val provider = providerMap[id]?.takeIf { it.supportsAutoMatch && available(it) } ?: return null
             if (id == native?.providerId || id in initial.excludedProviderIds ||
                 initial.sources.any { it.providerId == id && (it.manual || it.disabled) }) return null
             return semaphore.withPermit {
                 withTimeoutOrNull(4_000L) {
-                    val candidates = searchRemoteBooks(id, keyword, forceRefresh).getOrNull().orEmpty()
-                        .distinctBy { it.bookId }
-                        .sortedByDescending { CommentMatcher.discoveryScore(bookTitle, author, it) }.take(3)
-                    if (authorless && candidates
-                            .filter { CommentMatcher.normalizeBookTitle(it.title) == CommentMatcher.normalizeBookTitle(bookTitle) }
-                            .map { CommentMatcher.normalizeAuthor(it.author) }.distinct().size > 1) return@withTimeoutOrNull null
-                    candidates.map { book ->
-                        val base = CommentMatcher.discoveryScore(bookTitle, author, book)
-                        val remote = if (base >= .70 && id !in reviewOnlyCommentProviders && localChapters.isNotEmpty()) {
-                            catalogue(provider, book.bookId, forceRefresh = false).getOrNull().orEmpty()
-                        } else emptyList()
-                        val score = if (id in reviewOnlyCommentProviders || id == "weread" && remote.size <= 1) base
-                            else CommentMatcher.discoveryScore(bookTitle, author, book, localChapters, remote)
-                        CommentMatcher.BookMatch(book, score)
-                    }.maxByOrNull { it.score }?.takeIf { it.score >= .70 }
+                    val candidates = providerMatches(provider, local, queries, localChapters, forceRefresh, discovery = true)
+                    if (authorless && candidates.filter {
+                            CommentMatcher.MatchSignal.TITLE_EXACT in it.signals && it.score >= .85
+                        }.map { CommentMatcher.normalizeAuthor(it.book.author) }.distinct().size > 1) return@withTimeoutOrNull null
+                    candidates.firstOrNull { it.score >= .70 }
                 }
             }
         }
-        val ids = if (isComic) listOf("tencentcomic", "bangumi", "douban") else NOVEL_DISCOVERY_PROVIDERS
-        val searches = ids.associateWith { id -> async(anchorDispatcher) { find(id) } }
-        val fallback = if (isComic) async<List<CommentMatcher.BookMatch>> {
-            if ((searches.getValue("bangumi").await()?.score ?: 0.0) >= .85 ||
-                initial.sources.any { it.providerId == "bangumi" && !it.disabled }) emptyList()
-            else listOf("anilist", "kitsu").map { id -> async(anchorDispatcher) { find(id) } }.awaitAll().filterNotNull()
-        } else null
-        val alternatives = fallback?.await().orEmpty()
-        val candidates = searches.values.awaitAll().filterNotNull()
-        discoverySuggestions.put(localBookKey, (candidates + alternatives).filter { it.score < .85 }.map { it.book },
+        val candidates = NOVEL_DISCOVERY_PROVIDERS.map { id -> async(anchorDispatcher) { find(id) } }
+            .awaitAll().filterNotNull()
+        discoverySuggestions.put(localBookKey, candidates.filter { it.score < .85 }.map { it.book },
             now() + 30 * 60_000L, 0)
         val confirmed = candidates.filter { it.score >= .85 }
-        val confirmedAlternatives = alternatives.filter { it.score >= .85 }
-        val loggedIn = !isComic && isProviderLoggedIn("weread")
+        val loggedIn = isProviderLoggedIn("weread")
         bindings.changeSet(localBookKey) { current ->
             // A clear or a newer discovery may have completed while the searches were running.
             if (current == null && persisted != null || current != null && current.sources.any { it.providerId.isBlank() } ||
@@ -277,7 +329,7 @@ class NovelCommentRepository(
             val savedSources = set.sources
             val consensusAuthor = if (authorless) {
                 val authorEvidence = (savedSources + listOfNotNull(native)).map { it.providerId to it.remoteAuthor } +
-                    (confirmed + confirmedAlternatives).map { it.book.providerId to it.book.author }
+                    confirmed.map { it.book.providerId to it.book.author }
                 val providerCountsByAuthor = authorEvidence.mapNotNull { (providerId, remoteAuthor) ->
                     CommentMatcher.normalizeAuthor(remoteAuthor).takeIf { it.isNotEmpty() }?.let { it to providerId }
                 }.groupBy({ it.first }, { it.second }).mapValues { (_, providers) -> providers.toSet().size }
@@ -290,8 +342,7 @@ class NovelCommentRepository(
                 val remoteAuthor = CommentMatcher.normalizeAuthor(match.book.author)
                 return remoteAuthor.isEmpty() || remoteAuthor == consensusAuthor
             }
-            val found = (confirmed.filter(::agreesWithConsensus) +
-                confirmedAlternatives.filter(::agreesWithConsensus).take(1)).map { (book, score) ->
+            val found = confirmed.filter(::agreesWithConsensus).map { (book, score) ->
                 CommentSourceBinding(localBookKey, book.providerId, book.providerName, book.bookId, book.title, book.author,
                     updatedAtMs = now(), confidence = score.toFloat(), scope = commentSourceScope(book.providerId))
             }
@@ -306,7 +357,7 @@ class NovelCommentRepository(
                     selected.any { it.providerId == source.providerId }) continue
                 val scope = if (source.providerId in reviewOnlyCommentProviders) SourceScope.BOOK_REVIEW else source.scope
                 if (scope == SourceScope.CHAPTER && chapters >= 3 ||
-                    scope == SourceScope.BOOK_REVIEW && reviews >= if (isComic) 2 else 1) continue
+                    scope == SourceScope.BOOK_REVIEW && reviews >= 1) continue
                 selected += source.copy(scope = scope)
                 if (scope == SourceScope.CHAPTER) chapters++ else reviews++
             }
@@ -335,8 +386,8 @@ class NovelCommentRepository(
         if (guestWeReadChecks.get(saved.localBookKey, now(), revision) == true || isProviderLoggedIn("weread")) {
             return@withLock saved
         }
-        val candidates = autoMatchCandidates(bookTitle) { it in GUEST_WEREAD_ALTERNATIVES }
-        val match = CommentMatcher.chooseBook(bookTitle, author, candidates)
+        val candidates = autoMatchCandidates(bookTitle, author) { it in GUEST_WEREAD_ALTERNATIVES }
+        val match = CommentMatcher.chooseRanked(bookTitle, author, candidates, CommentMatcher::providerPriority)
         guestWeReadChecks.put(saved.localBookKey, true, now() + 30 * 60_000L, revision)
         if (match == null || !enabled() || !autoMatch() || !providerEnabled(match.providerId) || isProviderLoggedIn("weread")) {
             return@withLock bindings.get(saved.localBookKey)
@@ -400,6 +451,50 @@ class NovelCommentRepository(
             books
         }
 
+    suspend fun searchAllNovelProviders(
+        query: String, bookTitle: String, author: String, forceRefresh: Boolean = false,
+    ): SourceResult<List<CommentMatcher.BookMatch>> = supervisorScope {
+        val semaphore = Semaphore(4)
+        val results = NOVEL_DISCOVERY_PROVIDERS.mapNotNull { providerMap[it] }
+            .filter { it.supportsAutoMatch && available(it) }
+            .map { provider ->
+                async {
+                    semaphore.withPermit {
+                        withTimeoutOrNull(6_000L) { searchRemoteBooks(provider.id, query, forceRefresh) }
+                            ?: SourceResult.Error(SourceException.NetworkError("评论源搜索超时"))
+                    }
+                }
+            }.awaitAll()
+        val successes = results.mapNotNull { it.getOrNull() }
+        if (successes.isEmpty()) return@supervisorScope results.filterIsInstance<SourceResult.Error>().firstOrNull()
+            ?: SourceResult.Error(SourceException.ParseError("没有可用的小说评论源"))
+        val books = successes.flatten().distinctBy { it.providerId to it.bookId }
+        withContext(anchorDispatcher) {
+            SourceResult.Success(CommentMatcher.rankBooks(bookTitle.ifBlank { query }, author, books))
+        }
+    }
+
+    suspend fun hasNativeCommentSupport(sourceId: String?): Boolean =
+        !sourceId.isNullOrBlank() && commentResult("评论来源") { findNative(sourceId) != null }.getOrNull() == true
+
+    private fun singleSet(binding: CommentSourceBinding) = CommentBindingSet(
+        localBookKey = binding.localBookKey, mode = CommentBindingMode.SINGLE,
+        activeProviderId = binding.providerId, sources = listOf(binding),
+    )
+
+    suspend fun bindSingleSource(binding: CommentSourceBinding): CommentSourceBinding {
+        val manual = binding.copy(manual = true, scope = commentSourceScope(binding.providerId), updatedAtMs = now())
+        bindings.saveSet(singleSet(manual))
+        discoverySuggestions.remove(binding.localBookKey)
+        autoBindingUpgrades.remove(binding.localBookKey)
+        return manual
+    }
+
+    suspend fun resetComicToNativeSource(localBookKey: String) {
+        bindings.clear(localBookKey)
+        discoverySuggestions.remove(localBookKey)
+    }
+
     suspend fun quickSwitchProvider(
         localBookKey: String, bookTitle: String, author: String, providerId: String,
         isComic: Boolean = false,
@@ -415,8 +510,8 @@ class NovelCommentRepository(
             }?.book ?: return@commentResult null
         requireProviderEnabled(providerId)
         if (!enabled()) return@commentResult null
-        bindings.saveMatch(CommentSourceBinding(localBookKey, providerId, match.providerName, match.bookId,
-            match.title, match.author))
+        val binding = CommentSourceBinding(localBookKey, providerId, match.providerName, match.bookId, match.title, match.author)
+        if (isComic) bindSingleSource(binding) else bindings.saveMatch(binding)
     }
 
     private suspend fun <T> recent(
@@ -453,8 +548,8 @@ class NovelCommentRepository(
     suspend fun setBindingMode(localBookKey: String, mode: CommentBindingMode, providerId: String? = null) =
         bindings.setMode(localBookKey, mode, providerId)
     suspend fun addBindingSource(binding: CommentSourceBinding, isComic: Boolean = false): CommentBindingSet? =
-        bindings.upsertSource(binding.copy(manual = true, scope = commentSourceScope(binding.providerId)),
-            maxReviews = if (isComic) 2 else 1)
+        if (isComic) singleSet(bindSingleSource(binding))
+        else bindings.upsertSource(binding.copy(manual = true, scope = commentSourceScope(binding.providerId)), maxReviews = 1)
     suspend fun ensureBindingSet(value: CommentBindingSet): CommentBindingSet? =
         bindings.changeSet(value.localBookKey) { it ?: value }
     suspend fun removeBindingSource(localBookKey: String, providerId: String) = bindings.removeSource(localBookKey, providerId)
@@ -479,13 +574,13 @@ class NovelCommentRepository(
         localChapters: List<String> = emptyList(),
         onUpdate: (suspend (ChapterCommentUiBundle) -> Unit)? = null,
     ): ChapterCommentUiBundle {
-        if (enabled() && aggregateEnabled()) {
+        if (!isComic && enabled() && aggregateEnabled()) {
             return loadAggregateChapter(ChapterRequest(localBookKey, bookTitle, author, chapterIndex, chapterTitle,
-                paragraphs, nativeSourceId, nativeBookId, nativeChapterId, forceRefresh, isComic, localChapters), onUpdate)
+                paragraphs, nativeSourceId, nativeBookId, nativeChapterId, forceRefresh, localChapters), onUpdate)
         }
         val revisions = providerRevisions.value
         val first = loadInitialChapter(localBookKey, bookTitle, author, chapterIndex, chapterTitle, paragraphs,
-            nativeSourceId, nativeBookId, nativeChapterId, forceRefresh, isComic)
+            nativeSourceId, nativeBookId, nativeChapterId, forceRefresh, isComic, localChapters)
         onUpdate?.invoke(first)
         val summary = first.summary ?: return first
         val provider = providerMap[summary.providerId] ?: return first
@@ -515,7 +610,7 @@ class NovelCommentRepository(
     private data class ChapterRequest(
         val key: String, val title: String, val author: String, val index: Int, val chapterTitle: String,
         val paragraphs: List<String>, val nativeId: String?, val nativeBook: String?, val nativeChapter: String?,
-        val force: Boolean, val comic: Boolean, val localChapters: List<String>,
+        val force: Boolean, val localChapters: List<String>,
     )
 
     private sealed interface ChapterEvent {
@@ -614,7 +709,7 @@ class NovelCommentRepository(
                             } else null
                             loadResolvedChapter(Resolution(source, nativeSource), request.index, request.chapterTitle,
                                 request.paragraphs, request.nativeId, request.nativeBook, request.nativeChapter,
-                                request.force, request.comic, strictChapter = true)
+                                request.force, false, strictChapter = true)
                         }
                     }
                     val partial = fetch?.getOrNull() ?: ChapterCommentUiBundle(binding = source)
@@ -670,7 +765,7 @@ class NovelCommentRepository(
         if (discovering) launch {
             val updated = commentResult("评论来源") {
                 val direct = native ?: withTimeoutOrNull(2_500L) { nativeResolution(request) }
-                discoverAll(request.key, request.title, request.author, request.comic, direct?.binding,
+                discoverAll(request.key, request.title, request.author, false, direct?.binding,
                     request.localChapters, expectedSet = saved)
             }.getOrNull()
             events.send(ChapterEvent.Discovered(updated))
@@ -720,17 +815,18 @@ class NovelCommentRepository(
     private suspend fun nativeResolution(request: ChapterRequest): Resolution? =
         commentResult("评论来源") {
             resolve(request.key, request.title, request.author, request.nativeId, request.nativeBook,
-                isComic = request.comic, allowAutoMatch = false)
+                isComic = false, allowAutoMatch = false)
         }.getOrNull()?.takeIf { it.defaultNative }
 
     private suspend fun loadInitialChapter(
         localBookKey: String, bookTitle: String, author: String, chapterIndex: Int, chapterTitle: String,
         paragraphs: List<String>, nativeSourceId: String?, nativeBookId: String?, nativeChapterId: String?,
-        forceRefresh: Boolean, isComic: Boolean,
+        forceRefresh: Boolean, isComic: Boolean, localChapters: List<String>,
     ): ChapterCommentUiBundle = withContext(Dispatchers.IO) {
         if (!enabled()) return@withContext ChapterCommentUiBundle()
         val resolution = when (val result = commentResult("评论来源") {
-            resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, isComic = isComic, forceRefresh = forceRefresh)
+            resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId, isComic = isComic,
+                forceRefresh = forceRefresh, localChapters = localChapters)
         }) {
             is SourceResult.Success -> result.data ?: return@withContext ChapterCommentUiBundle()
             is SourceResult.Error -> return@withContext ChapterCommentUiBundle(notice = result.exception.message)
@@ -739,14 +835,15 @@ class NovelCommentRepository(
             loadResolvedChapter(resolved, chapterIndex, chapterTitle, paragraphs, nativeSourceId, nativeBookId,
                 nativeChapterId, forceRefresh, isComic)
         val bundle = load(resolution)
+        if (isComic) return@withContext bundle.copy(isComic = true)
         val summary = bundle.summary
         val noComments = summary == null || (summary.chapterCommentCount == 0 && summary.paragraphSummaries.isEmpty() &&
             summary.highlights.isEmpty() && summary.bookReviewCount == 0)
-        if (resolution.defaultNative && (isComic || nativeSourceId in NATIVE_FALLBACK_SOURCES) &&
+        if (resolution.defaultNative && nativeSourceId in NATIVE_FALLBACK_SOURCES &&
             providerEnabled(resolution.binding.providerId) && autoMatch() && noComments) {
             val fallback = commentResult("评论来源") {
                 resolve(localBookKey, bookTitle, author, nativeSourceId, nativeBookId,
-                    preferNative = false, isComic = isComic, forceRefresh = forceRefresh)
+                    preferNative = false, forceRefresh = forceRefresh, localChapters = localChapters)
             }.getOrNull()
             if (fallback != null) return@withContext load(fallback)
         }
@@ -814,7 +911,7 @@ class NovelCommentRepository(
         val nativeAnchorId = nativeAnchorId(binding.providerId, nativeChapterId)
             ?: binding.remoteBookId.takeIf { native?.id == "pixiv_novel" }
             ?: "".takeIf { isComic && native != null }
-        val directProvider = sameEdition && binding.chapterOffset == 0 &&
+        val directProvider = !isComic && sameEdition && binding.chapterOffset == 0 &&
             binding.providerId in setOf("qidian", "ihuaben") && providerMap[binding.providerId]?.let(::available) == true
         val direct = (native != null || directProvider) && nativeAnchorId != null
         val result = commentResult("章节评论") {
@@ -1215,7 +1312,7 @@ class NovelCommentRepository(
         if (!enabled() || bundle.binding?.disabled == true) return null
         bundle.summary?.let { requireProviderEnabled(it.providerId) }
         val binding = bundle.binding ?: return bundle.summary
-        val current = bindings.get(binding.localBookKey)
+        val current = if (bundle.isComic) comicOverride(binding.localBookKey) else bindings.get(binding.localBookKey)
         if (current != null && (current.disabled || current.providerId != binding.providerId ||
                 current.remoteBookId != binding.remoteBookId || current.chapterOffset != binding.chapterOffset)) return null
         return bundle.summary

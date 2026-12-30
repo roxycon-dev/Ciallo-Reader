@@ -223,7 +223,7 @@ object JsSourceProxy {
         return builder.ensureDirectRouteLast().build()
     }
 
-    private fun executeTracked(call: okhttp3.Call, parent: okhttp3.Call): okhttp3.Response {
+    internal fun executeTracked(call: okhttp3.Call, parent: okhttp3.Call): okhttp3.Response {
         if (parent.isCanceled()) throw IOException("Canceled")
         val watch = cancellationWatcher.scheduleWithFixedDelay({
             if (parent.isCanceled()) call.cancel()

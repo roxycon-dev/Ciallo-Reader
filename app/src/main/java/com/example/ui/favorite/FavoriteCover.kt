@@ -64,13 +64,18 @@ internal suspend fun favoriteCoverRequest(
     context: Context, data: String, source: BookSource?, attempt: Int, sourceId: String = source?.id.orEmpty(),
 ): ImageRequest {
     val remote = data.startsWith("https://") || data.startsWith("http://")
+    val resolved = if (remote && source is ComicSource && (source.id !in setOf("ixdzs8", "wenku8_library"))) {
+        source.resolveCoverRequest(data)
+    } else null
+    val finalData = resolved?.url?.takeIf { it.isNotBlank() } ?: data
     val headers = if (remote) when (source?.id ?: sourceId) {
         "ixdzs8" -> mapOf("Referer" to "https://ixdzs8.com/")
         "wenku8_library" -> mapOf("Referer" to "https://wenku8.ywy.moe/")
-        else -> (source as? ComicSource)?.getCoverHeaders(data).orEmpty()
+        else -> resolved?.headers?.takeIf { it.isNotEmpty() }
+            ?: (source as? ComicSource)?.getCoverHeaders(finalData).orEmpty()
     } else emptyMap()
-    val cacheKey = "fav|$sourceId|$data"
-    return ImageRequest.Builder(context.applicationContext).data(data).apply {
+    val cacheKey = "fav|$sourceId|$finalData"
+    return ImageRequest.Builder(context.applicationContext).data(finalData).apply {
         memoryCacheKey(cacheKey)
         diskCacheKey(cacheKey)
         headers.forEach { (name, value) -> addHeader(name, value) }

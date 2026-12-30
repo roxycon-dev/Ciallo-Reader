@@ -57,7 +57,7 @@ class CommentAutoMatcherDiscoveryTest {
         assertEquals(prior, called)
     }
 
-    @Test fun comicsUseNativeAndTwoReviewSourcesWithFallbackForMissingBangumi() = runTest {
+    @Test fun legacyComicDiscoveryReturnsOnlyTheNativeBindingWithoutSavingAnAggregate() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = CommentBindingStore(directory.root.resolve("bindings"), dispatcher)
         val repo = NovelCommentRepository(store, CommentCacheStore(directory.root.resolve("cache"), dispatcher = dispatcher),
@@ -66,7 +66,79 @@ class CommentAutoMatcherDiscoveryTest {
         val native = testBinding("tencentcomic").copy(remoteBookId = "native")
         val set = repo.discoverAll("book", "Book", "Author", isComic = true, native = native)
         assertEquals(listOf(native), set.chapterScoped())
-        assertEquals(listOf("douban", "anilist"), set.reviewScoped().map { it.providerId })
+        assertEquals(CommentBindingMode.SINGLE, set.mode)
+        assertEquals(listOf(native), set.sources)
+        assertNull(store.getSet("book"))
+    }
+
+    @Test fun parallelNovelSearchDeduplicatesRanksAndSurvivesTimeoutsAndErrors() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var running = 0
+        var peak = 0
+        val called = mutableListOf<String>()
+        val ids = listOf("qidian", "zongheng", "jjwxc", "ihuaben", "weread", "wenku8", "douban", "bangumi")
+        val providers = ids.map { id ->
+            TestAggregateProvider(id, search = { query ->
+                called += id
+                peak = maxOf(++running, peak)
+                try {
+                    delay(if (id == "qidian") 7000L else 100L)
+                    val book = CommentRemoteBook(id, id, "same", if (id == "weread") query else "无关", "刘慈欣")
+                    if (id == "jjwxc") SourceResult.Error(SourceException.NetworkError("offline"))
+                    else SourceResult.Success(listOf(book, book))
+                } finally { running-- }
+            })
+        }
+        fun repo(sources: List<NovelCommentProvider>) = NovelCommentRepository(
+            CommentBindingStore(directory.root.resolve("bindings"), dispatcher),
+            CommentCacheStore(directory.root.resolve("cache"), dispatcher = dispatcher), sources,
+            providerEnabled = { it != "douban" }, networkDispatcher = dispatcher, anchorDispatcher = dispatcher)
+        val result = repo(providers).searchAllNovelProviders("三体", "", "刘慈欣").commentValue()
+        assertEquals(4, peak)
+        assertEquals(6000L, testScheduler.currentTime)
+        assertEquals(ids.take(6).toSet(), called.toSet())
+        assertEquals(4, result.size)
+        assertEquals("weread", result.first().book.providerId)
+        assertEquals(1.0, result.first().score, 0.0)
+        assertTrue(repo(providers.take(1)).searchAllNovelProviders("三体", "", "") is SourceResult.Error)
+        assertTrue(repo(listOf(TestAggregateProvider("qidian"))).searchAllNovelProviders("三体", "", "")
+            .commentValue().isEmpty())
+    }
+
+    @Test fun bothDiscoveryAndStandaloneRetryCoreAndVerifyOnlyTwoCatalogues() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val local = (1..12).map { "第${it}章 雨夜$it" }
+        val queries = mutableListOf<String>()
+        val fetched = mutableListOf<String>()
+        val provider = object : NovelCommentProvider by TestAggregateProvider("qidian") {
+            override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> {
+                queries += keyword
+                val books = if (keyword == "长夜") (1..6).map {
+                    CommentRemoteBook(id, name, it.toString(), keyword, "阿青")
+                } else listOf(CommentRemoteBook(id, name, "x", "无关", "阿青"))
+                return SourceResult.Success(books)
+            }
+            override suspend fun getChapters(bookId: String): SourceResult<List<CommentRemoteChapter>> {
+                fetched += bookId
+                return SourceResult.Success(local.mapIndexed { i, chapter ->
+                    CommentRemoteChapter(i.toString(), if (bookId == "2") chapter else "第${i + 1}章 花火$i", i)
+                })
+            }
+        }
+        for (aggregate in listOf(true, false)) {
+            queries.clear()
+            fetched.clear()
+            val repo = NovelCommentRepository(CommentBindingStore(directory.root.resolve("bindings$aggregate"), dispatcher),
+                CommentCacheStore(directory.root.resolve("cache$aggregate"), dispatcher = dispatcher),
+                listOf(provider), autoMatch = { true }, aggregateEnabled = { aggregate },
+                networkDispatcher = dispatcher, anchorDispatcher = dispatcher)
+            val result = if (aggregate) repo.discoverAll("book", "長夜：归途", "阿青", localChapters = local).primaryBinding()
+                else repo.loadChapterSummary("book", "長夜：归途", "阿青", 0, local.first(), emptyList(),
+                    localChapters = local).binding
+            assertEquals(listOf("长夜：归途", "長夜：归途", "长夜"), queries)
+            assertEquals(listOf("1", "2"), fetched)
+            assertEquals("2", result?.remoteBookId)
+        }
     }
 
     @Test fun authorlessDiscoveryRejectsARivalAuthorWhenThreeProvidersAgree() = runTest {

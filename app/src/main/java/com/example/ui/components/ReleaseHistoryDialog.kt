@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.6", "12-31", "修复 JM / E-Hentai / PicACG 漫画封面不显示（补齐 PicACG 301 图床与 JM 动态 CDN 路由、新增严格校验的 ehgt.org 无 SNI 缩略图直连）；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎（繁简多查询、副标题/作者/续作识别、容错目录指纹、跨源搜索与置信度徽章）。"),
     ReleaseSummary("2.0.5", "12-31", "全量评论源修复与聚合段评/章评/书评/划线全适配（热门排序、出处徽章、划线人数显示门槛）；新增目录快速滚动条、深色模式跟随系统及 DOC/RTF/ODT/UMD/PDB/ZIP 等本地多格式电子书导入。"),
     ReleaseSummary("2.0.4", "12-30", "修复 2.0.3 正式版点开小说立即闪退的问题（拆分阅读页评论弹层与提示副作用，规避 R8 字节码寄存器溢出导致的 VerifyError）。"),
     ReleaseSummary("2.0.3", "12-30", "小说与漫画支持多源段评、章评和书评聚合，可切换或筛选来源。跨源段评按原文与段序校准，评论与划线独立计数。微信读书保留三行引用卡和想法登录入口，游客可直接看其他来源的段评及微信读书、豆瓣书评。"),

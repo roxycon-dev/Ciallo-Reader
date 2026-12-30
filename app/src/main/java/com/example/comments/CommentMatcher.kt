@@ -15,7 +15,8 @@ data class AnchoringResult(
 )
 
 object CommentMatcher {
-    private val edition = Regex("(?:精校版|校对版|修订版|完整版|全本|全集|完本|典藏版|电子书|txt|套装)$")
+    private val edition = Regex("(?:精校版?|校对版|校對版|修订版|修訂版|完整版|全本|全集|完本|典藏版|电子书|電子書|txt|套装|套裝|" +
+        "精排版?|精修版?|[无無][删刪][减減]版?|[无無][错錯]版|[实實][体體]版|出版版|珍藏版|插[图圖]版|合集|大[结結]局|番外全)$", RegexOption.IGNORE_CASE)
     private val statusSuffix = Regex("(?:[\\s\\-·•/]+)?(?:连载中|連載中|已完结|已完結|完结|完結|更新中|全彩|无修|無修)+$")
     private val openingBrackets = mapOf(')' to '(', ']' to '[', '】' to '【', '）' to '（', '］' to '［')
     private val bracketTitlePrefixes = setOf('[', '［', '【')
@@ -29,7 +30,26 @@ object CommentMatcher {
         "未知作者", "未知", "佚名", "无名", "不详", "暂无", "unknown", "anonymous", "none", "null", "na",
     )
 
-    data class BookMatch(val book: CommentRemoteBook, val score: Double)
+    enum class MatchSignal {
+        TITLE_EXACT, TITLE_CORE_EXACT, TITLE_FUZZY,
+        AUTHOR_EXACT, AUTHOR_FUZZY, AUTHOR_UNKNOWN, AUTHOR_CONFLICT,
+        TOC_VERIFIED, TOC_CONFLICT,
+        SEQUEL_MISMATCH, FANFIC_PENALTY, EDITION_PENALTY,
+    }
+
+    data class BookMatch(
+        val book: CommentRemoteBook,
+        val score: Double,
+        val titleScore: Double = score,
+        val authorScore: Double? = null,
+        val tocScore: Double? = null,
+        val signals: Set<MatchSignal> = emptySet(),
+    )
+
+    data class BookMetadata(
+        val cleanTitle: String, val simplifiedTitle: String, val coreTitle: String, val subtitle: String?,
+        val author: String, val sequelToken: String?, val isBracketed: Boolean, val markers: Set<String>,
+    )
 
     private fun canonical(text: String): String =
         convertReaderChinese(Normalizer.normalize(text, Normalizer.Form.NFKC), 1).lowercase(Locale.ROOT).trim()
@@ -38,8 +58,110 @@ object CommentMatcher {
 
     private fun clean(text: String): String = titleCharacters(canonical(text))
 
-    internal fun normalizeAuthor(author: String): String = clean(author).removeSuffix("著")
-        .takeUnless { it in placeholderAuthors }.orEmpty()
+    private val nationality = Regex("""(?:[\[(【〔](?:中|日|美|英|法|德|俄|韩|意|加|澳|西|苏|印度|日本|美国|英国|法国|德国|韩国|中国)[\])】〕]|^[中日美英法德俄韩意加澳西苏]·)""")
+    private val rolePrefix = Regex("""^(?:(?:作者|原著|编著|主编|译者|绘者)\s*:|(?:著|译|绘|文|图)\s*:)\s*""")
+    private val roleSuffix = Regex("""(?:编著|主编|原著|作品|著|译|绘|文|图)$""")
+    private val authorSeparator = Regex("""[/、,&;()]+""")
+
+    private fun authorTokens(author: String): List<String> {
+        val text = canonical(author).replace("n/a", "").replace(nationality, "")
+        return text.split(authorSeparator).mapNotNull { part ->
+            val name = rolePrefix.replace(part.trim(), "").trim()
+            val bare = roleSuffix.replace(name, "")
+            // A final 文 or 图 can also be part of a name (余华文, 刘图).
+            val token = titleCharacters(if (name.endsWith('文') || name.endsWith('图')) {
+                if (bare.lastOrNull()?.isWhitespace() == true) bare else name
+            } else bare)
+            token.takeUnless { it.isEmpty() || it in placeholderAuthors }
+        }.distinct()
+    }
+
+    internal fun normalizeAuthor(author: String): String = authorTokens(author).firstOrNull().orEmpty()
+
+    fun authorSimilarity(localAuthor: String, remoteAuthor: String): Double? {
+        val local = authorTokens(localAuthor)
+        val remote = authorTokens(remoteAuthor)
+        if (local.isEmpty() || remote.isEmpty()) return null
+        return local.maxOf { a ->
+            remote.maxOf { b ->
+                when {
+                    a == b -> 1.0
+                    minOf(a.length, b.length) >= 2 && (a in b || b in a) -> .90
+                    else -> jaroWinkler(a, b)
+                }
+            }
+        }
+    }
+
+    private val extension = Regex("""\.(?:txt|epub|mobi|azw3|pdf|fb2|umd|cbz|cbr)$""", RegexOption.IGNORE_CASE)
+    private val leadingTag = Regex("""^[【\[［(（]([^】\]］)）]+)[】\]］)）]\s*""")
+    private val formatTag = Regex("""(?:玄幻|奇幻|都市|仙侠|武侠|科幻|历史|言情|轻小说|网游|悬疑|穿越|漫画|小说|全.+?册|\d+\s*[-~至]\s*\d+\s*[章回话]?|(?:已?完结|连载中|全本|完本|精校版?|校对版?|精排版?|精修版?|无删减版?|无错版|实体版|出版版|珍藏版|插图版|合集|大结局|番外全|全彩|无修|同名.*原著)+)""")
+    private val explicitAuthor = Regex("""(?:[\s_–—-]*[（(【\[]?\s*(?:作者\s*[:：]|原著\s*[:：])\s*|\s+by\s+)(.+?)[）)】\]]?$""", RegexOption.IGNORE_CASE)
+    private val signedAuthor = Regex("""(?:\s+[-–—]?\s*|_|[（(【\[])([^（）()【】\[\]_]{1,32}?)\s*著[）)】\]]?$""")
+    private val possibleAuthor = Regex("""(_| +\- +)([\p{IsHan}a-zA-Z·]{2,10})$""")
+    private val nonAuthor = Regex("""^[零〇一二三四五六七八九十百千]+$|第|章|卷|篇|册|集|版|传$|续$|之|序$|番外|副标|终局|时代|纪元|风云|归来|崛起|世界|原著|精校|完结|全集|结局|导读|解读|漫画|同人|chapter|part|vol""")
+    private val separator = Regex("""[:：]|——?| +\- +|[·丨|]""")
+    private val sequel = Regex("""(?:第($numberPattern)[部卷册季集]|($numberPattern)|(?<![a-z])(viii|vii|iii|vi|iv|ix|ii|i|v|x)|(续集?|前传|外传|后传|仙界篇|下部|下册))$""")
+    private val derivativeMarkers = setOf("同人", "导读", "解读", "精讲", "漫画版", "有声", "剧本", "设定集", "画集", "攻略")
+
+    private fun sequelToken(title: String): String? {
+        val normalized = canonical(title)
+        val match = sequel.find(normalized) ?: return null
+        if (titleCharacters(normalized.take(match.range.first)).isEmpty()) return null
+        val (_, numbered, digits, roman, suffix) = match.groupValues
+        if (suffix.isNotEmpty()) return suffix
+        if (roman.isNotEmpty()) return (listOf("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x")
+            .indexOf(roman) + 1).toString()
+        return parseNumber(numbered.ifEmpty { digits })?.toString()
+    }
+
+    private fun splitAuthor(title: String, supplied: String): Pair<String, String> {
+        val known = supplied.takeIf { normalizeAuthor(it).isNotEmpty() }
+        fun split(match: MatchResult): Pair<String, String>? {
+            val prefix = title.take(match.range.first).trimEnd()
+            if (prefix.isEmpty()) return null
+            val name = match.groupValues.last().trim().removeSuffix("著").trim()
+            return prefix to (known ?: name)
+        }
+        explicitAuthor.find(title)?.let { split(it)?.let { parts -> return parts } }
+        signedAuthor.find(title)?.let {
+            if (!it.groupValues.last().endsWith("原")) split(it)?.let { parts -> return parts }
+        }
+        possibleAuthor.find(title)?.let {
+            val name = canonical(it.groupValues.last())
+            val looksLikeName = it.groupValues[1] == "_" || name.length <= 3 && name.first() in
+                "赵钱孙李周吴郑王冯陈张杨刘林徐黄许唐宋叶胡韩金曹高郭何朱罗马沈江萧苏顾杜鲁余"
+            if ((looksLikeName || known != null && normalizeAuthor(known) == name) &&
+                !formatTag.matches(name) && !nonAuthor.containsMatchIn(name)) {
+                split(it)?.let { parts -> return parts }
+            }
+        }
+        return title to known.orEmpty()
+    }
+
+    fun extractBookMetadata(rawTitle: String, rawAuthor: String = ""): BookMetadata {
+        val fileTitle = extension.replace(rawTitle.trim(), "").trim()
+        val (title, author) = splitAuthor(fileTitle, rawAuthor)
+        val cleaned = stripDecorations(title)
+        val simplified = convertReaderChinese(cleaned, 1)
+        val split = separator.find(simplified)?.takeIf { match ->
+            val prefix = simplified.take(match.range.first)
+            match.range.last < simplified.lastIndex &&
+                (prefix.count { it in '\u3400'..'\u9fff' } >= 2 ||
+                    prefix.count { it.code < 128 && it.isLetterOrDigit() } >= 4)
+        }
+        val core = split?.let { simplified.take(it.range.first).trim() } ?: simplified
+        val subtitle = split?.let { simplified.substring(it.range.last + 1).trim() }
+        val original = canonical(title)
+        return BookMetadata(cleaned, simplified, core, subtitle, author,
+            sequelToken(core) ?: subtitle?.let { sequelToken(simplified) },
+            cleaned.firstOrNull() in bracketTitlePrefixes, derivativeMarkers.filterTo(mutableSetOf()) { it in original })
+    }
+
+    fun searchQueries(title: String, author: String = ""): List<String> {
+        val metadata = extractBookMetadata(title, author)
+        return listOf(metadata.simplifiedTitle, metadata.cleanTitle, metadata.coreTitle).filter { it.isNotBlank() }.distinct()
+    }
 
     private fun stripTrailingBrackets(title: String): String {
         var result = title
@@ -65,22 +187,20 @@ object CommentMatcher {
         return result
     }
 
-    fun normalizeBookTitle(title: String): String {
-        var result = titleCharacters(cleanSearchTitle(canonical(title)))
-        while (true) {
-            val stripped = statusSuffix.replace(edition.replace(result, ""), "")
-            if (stripped.isEmpty() || stripped == result) return result
-            result = stripped
-        }
-    }
+    fun normalizeBookTitle(title: String): String = clean(cleanSearchTitle(title))
 
-    fun cleanSearchTitle(title: String): String {
-        val original = title.trim()
+    fun cleanSearchTitle(title: String): String = extractBookMetadata(title).cleanTitle
+
+    private fun stripDecorations(original: String): String {
         var result = original
         while (true) {
-            val stripped = statusSuffix.replace(stripTrailingBrackets(result), "").trimEnd()
-            if (stripped.isEmpty()) return original
-            if (stripped == result) return result
+            val tag = leadingTag.find(result)?.takeIf { formatTag.matches(canonical(it.groupValues[1])) }
+            val untagged = tag?.let { result.drop(it.value.length) } ?: result
+            val unwrapped = if (untagged.startsWith('《') && untagged.endsWith('》')) {
+                untagged.drop(1).dropLast(1).trim()
+            } else untagged
+            val stripped = edition.replace(statusSuffix.replace(stripTrailingBrackets(unwrapped), "").trimEnd(), "").trimEnd()
+            if (stripped.isEmpty() || stripped == result) return result
             result = stripped
         }
     }
@@ -91,45 +211,178 @@ object CommentMatcher {
             ?: candidates.maxByOrNull { similarity(title, normalizeBookTitle(it)) }
     }
 
+    private fun jaroWinkler(first: String, second: String): Double {
+        if (first == second) return 1.0
+        val a = first.take(256)
+        val b = second.take(256)
+        val window = (max(a.length, b.length) / 2 - 1).coerceAtLeast(0)
+        val used = BooleanArray(b.length)
+        val matched = StringBuilder()
+        for (i in a.indices) {
+            for (j in maxOf(0, i - window)..minOf(b.lastIndex, i + window)) {
+                if (!used[j] && a[i] == b[j]) {
+                    matched.append(a[i])
+                    used[j] = true
+                    break
+                }
+            }
+        }
+        val count = matched.length.toDouble()
+        if (count == 0.0) return 0.0
+        var index = 0
+        val transpositions = b.indices.count { used[it] && b[it] != matched[index++] } / 2.0
+        val jaro = (count / a.length + count / b.length + (count - transpositions) / count) / 3
+        if (jaro < .7) return jaro
+        val prefix = a.take(4).commonPrefixWith(b).length
+        return jaro + .1 * prefix * (1 - jaro)
+    }
+
+    private fun fuzzyTitle(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val left = a.windowed(2).toSet()
+        val right = b.windowed(2).toSet()
+        val dice = 2.0 * left.count { it in right } / max(1, left.size + right.size)
+        val shorter = minOf(a.length, b.length)
+        val ratio = shorter.toDouble() / max(a.length, b.length)
+        val blend = .40 * jaroWinkler(a, b) + .30 * dice + .30 * similarity(a, b)
+        return if (shorter >= 3 && ratio >= .45 && (a in b || b in a)) .75 * blend + .25 * ratio else blend
+    }
+
+    private val frontMatter = Regex("""^(?:封面|版权|内容简介|简介|目录|序言|序章|序$|楔子|引子|作品相关|上架感言|作者的话|请假条|卷首语|人物设定)""")
+
+    private fun bodyChapter(text: String): ChapterTitle? {
+        val chapter = chapterTitle(text)
+        return chapter.takeUnless {
+            it.kind == "prologue" || it.number == null && it.name.isEmpty() || frontMatter.containsMatchIn(it.name)
+        }
+    }
+
+    fun tocSimilarity(localTitles: List<String>, remoteChapters: List<CommentRemoteChapter>): Double? {
+        val local = localTitles.mapNotNull(::bodyChapter)
+        if (local.isEmpty()) return null
+        val remote = remoteChapters.mapNotNull { bodyChapter(it.title) }
+        if (remote.isEmpty()) return 0.0
+        val samples = local.take(5).toMutableList()
+        val rest = local.size - 5
+        if (rest > 0) for (i in 1..minOf(3, rest)) samples += local[4 + i * rest / minOf(3, rest)]
+
+        // Chapter numbers alone are weak evidence when both editions provide actual names.
+        val used = mutableSetOf<Int>()
+        for (chapter in samples) {
+            var best = -1
+            var strength = .79
+            for ((index, other) in remote.withIndex()) {
+                if (index in used) continue
+                val sameNumber = chapter.number != null && chapter.number == other.number
+                val score = when {
+                    chapter.name.isEmpty() || other.name.isEmpty() -> if (sameNumber) .8 else 0.0
+                    chapter.name == other.name -> if (sameNumber) 1.0 else .99
+                    minOf(chapter.name.length, other.name.length) < 3 -> 0.0
+                    else -> .5 * similarity(chapter.name, other.name) + .5 * jaroWinkler(chapter.name, other.name)
+                }
+                if (score > strength) {
+                    best = index
+                    strength = score
+                    if (score >= .99) break
+                }
+            }
+            if (best >= 0) used += best
+        }
+        val ratio = used.size.toDouble() / samples.size
+        return when {
+            used.size >= 3 -> .90 + .10 * ratio
+            used.isEmpty() && local.size >= 10 && remote.size >= 10 -> 0.0
+            else -> ratio
+        }
+    }
+
+    private fun matchBook(
+        local: BookMetadata, book: CommentRemoteBook, discovery: Boolean,
+    ): BookMatch {
+        val remote = extractBookMetadata(book.title, book.author)
+        val a = clean(local.simplifiedTitle)
+        val b = clean(remote.simplifiedTitle)
+        val signals = mutableSetOf<MatchSignal>()
+        val sequelMismatch = local.sequelToken != remote.sequelToken
+        val titleScore = when {
+            a.isNotEmpty() && a == b -> {
+                signals += MatchSignal.TITLE_EXACT
+                1.0
+            }
+            !sequelMismatch && (local.subtitle != null || remote.subtitle != null) &&
+                clean(local.coreTitle) == clean(remote.coreTitle) -> {
+                signals += MatchSignal.TITLE_CORE_EXACT
+                .94
+            }
+            else -> {
+                signals += MatchSignal.TITLE_FUZZY
+                fuzzyTitle(a, b)
+            }
+        }
+        val authorScore = authorSimilarity(local.author, remote.author)
+        signals += when {
+            authorScore == null -> MatchSignal.AUTHOR_UNKNOWN
+            authorScore == 1.0 -> MatchSignal.AUTHOR_EXACT
+            authorScore >= .75 -> MatchSignal.AUTHOR_FUZZY
+            else -> MatchSignal.AUTHOR_CONFLICT
+        }
+        val weight = when {
+            normalizeAuthor(local.author).isEmpty() -> 1.0
+            authorScore == null -> .89
+            discovery && authorScore < .75 -> .65
+            else -> .78 + .22 * authorScore
+        }
+        var score = titleScore * weight
+        if (sequelMismatch) {
+            signals += MatchSignal.SEQUEL_MISMATCH
+            score *= .55
+        }
+        val added = remote.markers - local.markers
+        val derivative = "同人" in added || a.isNotEmpty() && b.startsWith("从$a") && "开始" in b
+        if (derivative || remote.isBracketed && !local.isBracketed) {
+            signals += MatchSignal.FANFIC_PENALTY
+            score *= if (derivative) .65 else .70
+        }
+        if (added.any { it != "同人" }) {
+            signals += MatchSignal.EDITION_PENALTY
+            score *= .60
+        }
+        return BookMatch(book, score, titleScore, authorScore, signals = signals)
+    }
+
+    internal fun BookMatch.withCatalogue(
+        localTitles: List<String>, remoteChapters: List<CommentRemoteChapter>,
+    ): BookMatch {
+        val toc = tocSimilarity(localTitles, remoteChapters) ?: return this
+        val verified = toc >= .9 && localTitles.count { bodyChapter(it) != null } >= 3
+        val conflict = toc == 0.0 && localTitles.count { bodyChapter(it) != null } >= 10 &&
+            remoteChapters.count { bodyChapter(it.title) != null } >= 10
+        val adjusted = when {
+            conflict -> score * .60
+            verified -> score + (1 - score) * .65 * toc
+            else -> score * (.85 + .15 * toc)
+        }
+        val guarded = signals.any { it == MatchSignal.SEQUEL_MISMATCH || it == MatchSignal.FANFIC_PENALTY ||
+            it == MatchSignal.EDITION_PENALTY || it == MatchSignal.AUTHOR_CONFLICT }
+        return copy(score = if (guarded) minOf(score, adjusted) else adjusted, tocScore = toc,
+            signals = when {
+                verified -> signals + MatchSignal.TOC_VERIFIED
+                conflict -> signals + MatchSignal.TOC_CONFLICT
+                else -> signals
+            })
+    }
+
     internal fun discoveryScore(
         title: String, author: String, book: CommentRemoteBook,
         localTitles: List<String> = emptyList(), remoteChapters: List<CommentRemoteChapter> = emptyList(),
-    ): Double {
-        val titleScore = similarity(normalizeBookTitle(title), normalizeBookTitle(book.title))
-        val localAuthor = normalizeAuthor(author)
-        val remoteAuthor = normalizeAuthor(book.author)
-        val authorScore = if (localAuthor.isEmpty() || localAuthor == remoteAuthor) 1.0 else 0.0
-        val tocScore = if (localTitles.isEmpty()) 1.0 else if (remoteChapters.isEmpty()) 0.0 else {
-            val ordered = remoteChapters.sortedBy { it.order }
-            val countMatches = kotlin.math.abs(localTitles.size - ordered.size) * 10 <= localTitles.size
-            val titles = localTitles.take(5).zip(ordered.take(5)).map { (local, remote) ->
-                val a = chapterTitle(local)
-                val b = chapterTitle(remote.title)
-                if (a.key == b.key) 1.0 else similarity(a.name, b.name)
-            }
-            (if (countMatches) .5 else 0.0) + .5 * (titles.average().takeIf { it.isFinite() } ?: 0.0)
-        }
-        val score = .5 * titleScore + .35 * authorScore + .15 * tocScore
-        return if (title.trim().firstOrNull() !in bracketTitlePrefixes &&
-            book.title.trim().firstOrNull() in bracketTitlePrefixes) {
-            score * .70
-        } else score
-    }
+    ): Double = matchBook(extractBookMetadata(title, author), book, discovery = true)
+        .withCatalogue(localTitles, remoteChapters).score
 
-    fun rankBooks(title: String, author: String, books: List<CommentRemoteBook>): List<BookMatch> {
-        val normalizedTitle = normalizeBookTitle(title)
-        val normalizedAuthor = normalizeAuthor(author)
-        return books.map { book ->
-            val titleScore = similarity(normalizedTitle, normalizeBookTitle(book.title))
-            val remoteAuthor = normalizeAuthor(book.author)
-            val score = when {
-                normalizedAuthor.isEmpty() -> titleScore
-                remoteAuthor.isEmpty() -> titleScore * 0.89
-                else -> titleScore * (0.78 + 0.22 * similarity(normalizedAuthor, remoteAuthor))
-            }
-            BookMatch(book, score)
-        }.sortedByDescending { it.score }
-    }
+    fun rankBooks(title: String, author: String, books: List<CommentRemoteBook>): List<BookMatch> =
+        rankBooks(extractBookMetadata(title, author), books, discovery = false)
+
+    internal fun rankBooks(local: BookMetadata, books: List<CommentRemoteBook>, discovery: Boolean): List<BookMatch> =
+        books.map { matchBook(local, it, discovery) }.sortedByDescending { it.score }
 
     fun chooseBook(title: String, author: String, books: List<CommentRemoteBook>): CommentRemoteBook? =
         chooseBook(title, author, books, ::providerPriority)
@@ -138,14 +391,19 @@ object CommentMatcher {
         title: String, author: String, books: List<CommentRemoteBook>, priority: (String) -> Int,
     ): CommentRemoteBook? {
         val distinct = books.distinctBy { it.providerId to it.bookId }
-        val ranked = rankBooks(title, author, distinct)
+        return chooseRanked(title, author, rankBooks(title, author, distinct), priority)
+    }
+
+    internal fun chooseRanked(
+        title: String, author: String, ranked: List<BookMatch>, priority: (String) -> Int,
+    ): CommentRemoteBook? {
         val best = ranked.firstOrNull() ?: return null
         if (best.score < 0.93) return null
-        val authorless = normalizeAuthor(author).isEmpty()
+        val authorless = normalizeAuthor(extractBookMetadata(title, author).author).isEmpty()
         if (authorless) {
             val normalizedTitle = normalizeBookTitle(title)
             if (normalizedTitle.isEmpty()) return null
-            val exact = ranked.filter { normalizeBookTitle(it.book.title) == normalizedTitle }
+            val exact = ranked.filter { it.score >= .93 && MatchSignal.TITLE_EXACT in it.signals }
             val preferred = exact.minByOrNull { priority(it.book.providerId) }
             if (preferred != null) {
                 val sameProvider = exact.filter { it.book.providerId == preferred.book.providerId }

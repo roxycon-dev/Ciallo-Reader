@@ -4,13 +4,17 @@ import android.content.Context
 import coil.ImageLoader
 import com.example.data.readImportBytes
 import com.example.source.ensureDirectRouteLast
+import com.example.source.js.EhentaiThumbnailTls
 import com.example.source.js.JsCookieJar
+import com.example.source.network.DirectCronetTransport
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 
@@ -19,6 +23,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
  * 与直连增强通道（DirectRouteInterceptor 位于自定义拦截器之后）。
  */
 object GenericCoverLoader {
+    private const val JM_COVER_HOST = "cdn-msp.jmapinodeudzn.net"
     private const val MAX_COVER_BYTES = 12 * 1024 * 1024
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -46,6 +51,20 @@ object GenericCoverLoader {
         cachedClient ?: buildClient(context.applicationContext).also { cachedClient = it }
     }
 
+    internal fun coverRequestBuilder(request: Request): Request.Builder = request.newBuilder().apply {
+        for (name in request.headers.names()) {
+            if (DirectCronetTransport.isHopByHopOrRestrictedHeader(name)) removeHeader(name)
+        }
+    }
+
+    internal fun jmFallbackUrl(url: HttpUrl): HttpUrl? {
+        val host = url.host.removeSuffix(".")
+        if (!host.startsWith("cdn-msp") || host == JM_COVER_HOST) return null
+        if (!url.encodedPath.startsWith("/media/albums/") || url.encodedPath == "/media/albums/") return null
+        return HttpUrl.Builder().scheme("https").host(JM_COVER_HOST)
+            .encodedPath(url.encodedPath).encodedQuery(url.encodedQuery).build()
+    }
+
     private fun buildClient(context: Context): OkHttpClient {
         val clientBuilder = com.example.source.SharedHttpTransport.builder()
             .dispatcher(coverDispatcher)
@@ -56,7 +75,7 @@ object GenericCoverLoader {
             .addInterceptor { chain ->
                 val req = chain.request()
                 val cookie = JsCookieJar.cookieHeader(context, req.url.toString())
-                val builder = req.newBuilder()
+                val builder = coverRequestBuilder(req)
                 if (cookie.isNotBlank() && req.header("Cookie") == null) {
                     builder.header("Cookie", cookie)
                 }
@@ -68,14 +87,16 @@ object GenericCoverLoader {
                 if (existingAccept.isNullOrBlank() || existingAccept.contains("image/avif", ignoreCase = true)) {
                     builder.header("Accept", DEFAULT_ACCEPT)
                 }
-                val finalReq = builder.build()
+                var finalReq = builder.build()
+                val fallback = if (req.method == "GET") jmFallbackUrl(req.url) else null
                 var response: Response? = null
                 var lastError: IOException? = null
                 for (attempt in 1..2) {
                     if (chain.call().isCanceled()) throw IOException("cover request canceled")
                     try {
                         val candidate = chain.proceed(finalReq)
-                        if (candidate.code !in RETRYABLE_STATUS_CODES || attempt == 2) {
+                        val retry = if (fallback != null) !candidate.isSuccessful else candidate.code in RETRYABLE_STATUS_CODES
+                        if (!retry || attempt == 2) {
                             response = candidate
                             break
                         }
@@ -84,7 +105,13 @@ object GenericCoverLoader {
                         if (chain.call().isCanceled()) throw e
                         lastError = e
                     }
-                    if (attempt < 2) {
+                    if (attempt == 1 && fallback != null) {
+                        finalReq = finalReq.newBuilder().url(fallback)
+                            .removeHeader("Cookie")
+                            .removeHeader("Authorization")
+                            .removeHeader("Proxy-Authorization")
+                            .build()
+                    } else if (attempt < 2) {
                         repeat(3) {
                             if (chain.call().isCanceled()) throw IOException("cover request canceled")
                             Thread.sleep(100)
@@ -176,6 +203,7 @@ object GenericCoverLoader {
                     .body(processed.toResponseBody(mediaType))
                     .build()
             }
+            .apply { EhentaiThumbnailTls.install(this) }
             .ensureDirectRouteLast()
         return com.example.source.js.JsSourceProxy.failoverClient(context, clientBuilder.build())
     }

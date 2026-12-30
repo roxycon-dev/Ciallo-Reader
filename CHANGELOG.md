@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## 2.0.6 · 2026-12-31（334）
+
+- **修复 JM、E-Hentai 与 PicACG 漫画封面不显示**：
+  - **PicACG**：补齐封面 301 跳转目标 `img.picacomic.com` 与 `*.picacomic.com` 的直连 QUIC 路由（Android 内置 + 书源仓库 `direct-routes.json` rev 6），并修复 `js_picacg`（1.0.7）缩略图与头像 URL 拼接规范。
+  - **JM（禁漫天堂）**：扩展动态图片分流 CDN 路由（`jmapinodeudzn.net`、`jmapiproxy1~4.cc`、`jmdanjonproxy.xyz`、`jm18c-*.club`），为失效的 `/media/albums/...` 动态分流封面增加单次规范主机回退，并在 `js_jm`（1.4.1）移除图片请求逐跳头。
+  - **E-Hentai**：新增 `ehgt.org` / `www.ehgt.org` DNS 兜底与严格证书校验的无 SNI 缩略图直连通道（`EhentaiThumbnailTls`，保持系统 CA 与 HostnameVerifier 严校验），收藏页改用 `resolveCoverRequest` 保留域名改写；`js_ehentai`（1.2.3）补齐 Extended 模式 `data-src` 懒加载回退、详情页 `s.exhentai.org -> ehgt.org` 归一化并修复缺失评分样式时的死循环。
+  - **通用封面加载**：`GenericCoverLoader` 与 `JsComicSource` 统一剔除逐跳/受限请求头，详情页预解析封面地址与请求头。
+- **漫画评论重构为独立单源面板（不再聚合书源）**：新增独立 `ComicCommentsSheet`，彻底移除漫画评论的聚合模式、多源圆点与段落/划线概念；支持原书源与单个社区源（Bangumi / 豆瓣 / 腾讯动漫 / AniList / Kitsu）快速切换、内联单源搜索绑定、自适应双标签（仅同时存在本话评论与全部漫评时显示）、HTML 评论清洗与楼中楼回复展开。评论设置页分离「小说评论源」（含聚合开关）与「漫画评论源」（独立 2×2 开关，无聚合）。
+- **全面升级小说评论书籍匹配引擎**：重构 `CommentMatcher` 为混合匹配框架（繁简转换多查询 `searchQueries`、文件名扩展与内嵌作者提取、副标题核心标题切分、多作者与国籍标签归一化、Jaro-Winkler + CJK 二元组 Dice + Levenshtein 混合打分、续作/同人/导读改编惩罚、偏移容错目录指纹验证 `tocSimilarity`）；匹配弹窗升级为默认「全部」跨源并行搜索、一键「智能匹配」、快捷搜索词 chips 与置信度/信号徽章（精准匹配 / 书名一致 / 作者一致 / 目录验证 / 警告提示）。
+
 ## 2.0.5 · 2026-12-31（333）
 
 - **多源聚合评论全场景适配与排序出处优化**：完善聚合段评、聚合章评、聚合书评与聚合划线；聚合章评跳过不支持章评的源消除误报错；聚合书评纳入纵横并实时汇总多源总数；聚合划线汇集全部来源并按热门排序；统一热门加权排序（点赞/回复/精华/作者/评分）与品牌色出处徽章，优化抽屉手柄、筛选条与引用卡交互动效。

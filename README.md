@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[2.0.6 更新说明（334）](docs/release-2.0.6-2026-12-31.md)：修复 JM、E-Hentai 与 PicACG 漫画封面不显示；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎与跨源搜索弹窗。
+
 [2.0.2 更新说明（329）](docs/release-2.0.2-2026-12-30.md)：全新小说与漫画评论体验。支持纯绘制热力划线、五级段尾气泡、划线定位与分项预览。完善阅文登录、评论锚定、来源容灾与实网探针。
 
 [2.0.1 更新说明（328）](docs/release-2.0.1-2026-12-30.md)：修复关闭 VPN 后所有小说源与漫画源连接失败的问题（动态代理/DNS/认证策略、VPN 与网络切换自动清理连接池并重建 Cronet、阻止残留系统代理泄漏、失效系统代理自动直连回退与 QUIC 解锁、AliDNS `/resolve` 端点修正及 DoH 失败回退系统 DNS）。

@@ -10,6 +10,7 @@ import com.example.i18n.tr
 import android.content.Context
 import android.util.Log
 import com.example.source.*
+import com.example.source.network.DirectCronetTransport
 import com.example.source.sync.ManagedBundleMedia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -209,7 +210,7 @@ class JsComicSource(
             } else call
             val result = callJsWithRetry(detailCall)
             if (result?.optBoolean("ok") != true) SourceResult.Error(sourceFailure(result?.optString("error") ?: tr("轻量元数据暂时不可用")))
-            else SourceResult.Success(sourceBook(result.optJSONObject("data") ?: JSONObject(), bookId, result.optBoolean("_cialloProtectMedia")))
+            else SourceResult.Success(detailBook(result.optJSONObject("data") ?: JSONObject(), bookId, result.optBoolean("_cialloProtectMedia")))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { SourceResult.Error(SourceException.Unknown(tr("轻量元数据加载失败"), e)) }
     }
@@ -409,7 +410,9 @@ class JsComicSource(
         val merged = LinkedHashMap<String, String>()
         data?.optJSONObject("headers")?.let { hdr ->
             hdr.keys().forEach { k ->
-                if (!hdr.isNull(k)) merged[k] = hdr.optString(k)
+                if (!hdr.isNull(k) && !DirectCronetTransport.isHopByHopOrRestrictedHeader(k)) {
+                    merged[k] = hdr.optString(k)
+                }
             }
         }
         data?.optString("referer")?.trim()?.ifBlank { null }?.let {
@@ -858,10 +861,11 @@ class JsComicSource(
                 if (chapters.length() != list.size) throw SourceException.ParseError(tr("源站目录包含缺失或异常的章节，请更新书源或稍后重试"))
                 rememberShareUrl(bookId, data)
                 syncMxsDetailRules()
+                val detail = detailBook(data, bookId, obj.optBoolean("_cialloProtectMedia"))
                 synchronized(chapterCacheMonitor) {
                     if (detailEpoch == chapterCacheEpoch) {
                         if (sourceKind == JsSourceKind.COMIC) subIdCache[bookId] = comicSubId(data)
-                        detailCache[bookId] = android.os.SystemClock.elapsedRealtime() to sourceBook(data, bookId, obj.optBoolean("_cialloProtectMedia"))
+                        detailCache[bookId] = android.os.SystemClock.elapsedRealtime() to detail
                         while (detailCache.size > 8) detailCache.remove(detailCache.keys.first())
                     }
                 }
@@ -1669,8 +1673,12 @@ class JsComicSource(
     private fun sanitizeJsFileName(raw: String): String =
         raw.replace(Regex("[\\\\/:*?\"<>|\\r\\n]+"), "_").trim().take(80)
 
-    private fun sourceBook(data: JSONObject, bookId: String, managed: Boolean = false): SearchBook =
-        buildSearchBook(data, bookId, managed = managed)
+    private suspend fun detailBook(data: JSONObject, bookId: String, managed: Boolean): SearchBook {
+        val book = buildSearchBook(data, bookId, managed = managed)
+        val cover = book.cover?.takeIf { it.isNotBlank() } ?: return book
+        val resolved = resolveCoverRequest(cover)
+        return if (resolved.url == cover) book else book.copy(cover = resolved.url)
+    }
 
     private fun mediaHeaders(url: String, headers: Map<String, String>): Map<String, String> {
         if (!isUserImported && MyComicBrowserReader.sessionIsBrowserOnly(sourceKey))

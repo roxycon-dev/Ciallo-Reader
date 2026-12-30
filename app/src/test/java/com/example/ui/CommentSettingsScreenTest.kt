@@ -62,7 +62,8 @@ class CommentSettingsScreenTest {
         compose.onNodeWithText("小说评论").performClick()
         assertEquals(1, opened)
         compose.onNodeWithContentDescription("小说评论").assertIsOn().performClick()
-        compose.onNodeWithText("评论源").assertDoesNotExist()
+        compose.onNodeWithText("小说评论源").assertDoesNotExist()
+        compose.onNodeWithText("漫画评论源").assertDoesNotExist()
         compose.onNodeWithText("账号").assertDoesNotExist()
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithText("关").assertIsDisplayed()
@@ -74,15 +75,15 @@ class CommentSettingsScreenTest {
         val repository = repository()
         show { CommentSettingsScreen(prefs, repository, onBack = {}) }
 
-        val grid = repository.providerDescriptors.map { source ->
+        val novelGrid = repository.novelProviderDescriptors().map { source ->
             compose.onNode(hasText(source.name) and hasClickAction()).assertIsOn().fetchSemanticsNode().boundsInRoot
         }.chunked(2)
-        assertEquals(6, grid.size)
-        for ((left, right) in grid) {
+        assertEquals(4, novelGrid.size)
+        for ((left, right) in novelGrid) {
             assertEquals(left.top, right.top, 0.5f)
             assertTrue(left.right < right.left)
         }
-        assertTrue(grid.zipWithNext().all { (first, second) -> first.first().bottom < second.first().top })
+        assertTrue(novelGrid.zipWithNext().all { (first, second) -> first.first().bottom < second.first().top })
 
         val list = compose.onNode(hasScrollAction())
         for ((label, tag) in listOf("下划线" to "Underline", "段尾气泡" to "Pill", "热力边条" to "Rail")) {

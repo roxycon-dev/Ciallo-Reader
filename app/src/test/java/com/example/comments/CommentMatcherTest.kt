@@ -4,6 +4,87 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommentMatcherTest {
+    @Test fun metadataSeparatesFileTagsAuthorAndScriptAwareQueries() {
+        val raw = "【玄幻】[精校]《詭秘之主：小丑》 作者：愛潛水的烏賊.EPUB"
+        val meta = CommentMatcher.extractBookMetadata(raw, "未知作者")
+        assertEquals("詭秘之主：小丑", meta.cleanTitle)
+        assertEquals("诡秘之主", meta.coreTitle)
+        assertEquals("小丑", meta.subtitle)
+        assertFalse(meta.isBracketed)
+        assertEquals("愛潛水的烏賊", meta.author)
+        assertEquals(listOf("诡秘之主：小丑", "詭秘之主：小丑", "诡秘之主"), CommentMatcher.searchQueries(raw))
+        val book = CommentRemoteBook("qidian", "起点", "1", "诡秘之主：小丑", "爱潜水的乌贼")
+        val match = CommentMatcher.rankBooks(raw, "未知", listOf(book)).single()
+        assertEquals(setOf(CommentMatcher.MatchSignal.TITLE_EXACT, CommentMatcher.MatchSignal.AUTHOR_EXACT), match.signals)
+        assertEquals(1.0, match.score, 0.0)
+    }
+
+    @Test fun embeddedNamesDoNotConsumeVolumeOrSubtitleText() {
+        for (suffix in listOf(" 作者：刘慈欣", "_刘慈欣", " - 刘慈欣 著", "（刘慈欣著）", " by 刘慈欣", " - 刘慈欣")) {
+            val meta = CommentMatcher.extractBookMetadata("三体$suffix.AZW3", "佚名")
+            assertEquals(suffix, "刘慈欣", meta.author)
+            assertEquals(suffix, "三体", meta.cleanTitle)
+        }
+        for (ext in listOf("txt", "EPUB", "mobi", "pdf", "FB2", "umd", "cbz", "cbr")) {
+            assertEquals("三体", CommentMatcher.cleanSearchTitle("【完结】《三体》无删减（1-1648章）.$ext"))
+        }
+        for (title in listOf("三体 - 黑暗森林", "三体_第二部", "三体_精校版", "三体 - 死神永生")) {
+            assertEquals(title, "", CommentMatcher.extractBookMetadata(title).author)
+        }
+    }
+
+    @Test fun authorTokensHandleAliasesRolesAndNationalities() {
+        assertEquals(1.0, CommentMatcher.authorSimilarity("作者：劉慈欣（大刘）", "〔法〕雨果、刘慈欣 著")!!, 0.0)
+        assertEquals(1.0, CommentMatcher.authorSimilarity("大刘", "刘慈欣（大劉）")!!, 0.0)
+        assertEquals(1.0, CommentMatcher.authorSimilarity("日·东野圭吾", "[日] 東野圭吾 / 张三译")!!, 0.0)
+        assertEquals(1.0, CommentMatcher.authorSimilarity("【英】J·K 罗琳", "(美)J K 罗琳 编著")!!, 0.0)
+        assertEquals(.90, CommentMatcher.authorSimilarity("刘慈欣", "刘慈欣甲")!!, 0.0)
+        assertNull(CommentMatcher.authorSimilarity("不詳", "甲"))
+        assertNull(CommentMatcher.authorSimilarity("乙", "N/A"))
+    }
+
+    @Test fun coreMatchesAreConservativeAboutSeriesAndDerivatives() {
+        fun match(local: String, title: String) = CommentMatcher.rankBooks(local, "",
+            listOf(CommentRemoteBook("p", "P", "1", title))).single()
+        val core = match("三体：黑暗森林", "三体")
+        assertEquals(.94, core.titleScore, 0.0)
+        assertTrue(CommentMatcher.MatchSignal.TITLE_CORE_EXACT in core.signals)
+        for (suffix in listOf("2", "二", " II", "Ⅲ", "第二部", "第2部", "续", "续集", "前传", "外传", "后传", "之仙界篇")) {
+            val other = match("凡人修仙传", "凡人修仙传$suffix")
+            assertTrue(suffix, CommentMatcher.MatchSignal.SEQUEL_MISMATCH in other.signals)
+            assertTrue(other.score <= .55)
+        }
+        for (title in listOf("1984", "零")) assertNull(CommentMatcher.extractBookMetadata(title).sequelToken)
+        for (title in listOf("[诡秘之主]", "从诡秘之主开始冒险", "诡秘之主（同人）")) {
+            val other = match("诡秘之主", title)
+            assertTrue(title, CommentMatcher.MatchSignal.FANFIC_PENALTY in other.signals)
+            assertTrue(other.score <= .70)
+        }
+        for (marker in listOf("导读", "解读", "漫画版", "有声", "设定集", "剧本", "攻略")) {
+            val other = match("诡秘之主", "诡秘之主（$marker）")
+            assertTrue(marker, CommentMatcher.MatchSignal.EDITION_PENALTY in other.signals)
+            assertEquals(.60, other.score, .0001)
+        }
+    }
+
+    @Test fun catalogueSamplingIgnoresFrontMatterAndConflictingNumberedNames() {
+        fun remote(names: List<String>) = names.mapIndexed { i, name -> CommentRemoteChapter(i.toString(), name, i) }
+        val intro = listOf("封面", "版权信息", "目录", "序", "楔子", "引子", "作者的话", "作品相关")
+        val local = intro + (1..20).map { "第${it}章 夜雨$it" }
+        val shifted = remote(listOf("序章", "简介") + (1..20).map { "第${it + 2}章 夜雨$it" })
+        val conflict = remote((1..20).map { "第${it}章 晨光$it" })
+        assertNull(CommentMatcher.tocSimilarity(intro, emptyList()))
+        assertEquals(0.0, CommentMatcher.tocSimilarity(local, emptyList())!!, 0.0)
+        assertTrue(CommentMatcher.tocSimilarity(local, shifted)!! >= .90)
+        assertEquals(0.0, CommentMatcher.tocSimilarity(local, conflict)!!, 0.0)
+        val base = CommentMatcher.BookMatch(CommentRemoteBook("p", "P", "1", "三体"), .95)
+        val verified = CommentMatcher.run { base.withCatalogue(local, shifted) }
+        val rejected = CommentMatcher.run { base.withCatalogue(local, conflict) }
+        assertTrue(CommentMatcher.MatchSignal.TOC_VERIFIED in verified.signals)
+        assertTrue(CommentMatcher.MatchSignal.TOC_CONFLICT in rejected.signals)
+        assertTrue(verified.score > base.score && rejected.score < .70)
+    }
+
     @Test fun discoveryPenalizesABracketedRemoteTitleWhenTheLocalTitleIsUnbracketed() {
         for (title in listOf("[全职高手]", "［全职高手］", "【全职高手】")) {
             val fanfic = CommentRemoteBook("jjwxc", "晋江", "1", "  $title ", "阿青")

@@ -156,20 +156,17 @@ internal fun ComicReaderCommentHost(
     if (activeRepository == null || load == null) return
 
     var loginProvider by remember(state) { mutableStateOf<String?>(null) }
-    when (val target = state.sheet?.target) {
-        is CommentSheetTarget.MatchSource ->
-            CommentSourceMatchSheet(activeRepository, book, load, onChanged = { showComments ->
-                state.bindingChanged()
-                if (showComments) state.open(chapter.index, CommentSheetTarget.Chapter())
-            }, onClose = state::close, initialProviderId = target.initialProviderId, isComic = true)
-        is CommentSheetTarget.Chapter ->
-            ReaderCommentsSheet(activeRepository, book, target, load,
-                onRefresh = { state.reload(chapter.index, force = true) },
-                onBindingChanged = state::bindingChanged,
-                onMatch = { state.open(chapter.index, CommentSheetTarget.MatchSource(it)) }, onClose = state::close,
-                    chapterKey = chapter.index,
-                onLoginProvider = { loginProvider = it }, isComic = true)
-        else -> Unit
+    if (state.sheet != null) {
+        ComicCommentsSheet(
+            repository = activeRepository,
+            book = book,
+            chapter = chapter,
+            load = load,
+            onRefresh = { state.reload(chapter.index, force = true) },
+            onBindingChanged = state::bindingChanged,
+            onClose = state::close,
+            onLoginProvider = { loginProvider = it },
+        )
     }
     loginProvider?.let { providerId ->
         CommentWebLoginDialog(providerId, activeRepository, onOutcome = { ok, _ ->

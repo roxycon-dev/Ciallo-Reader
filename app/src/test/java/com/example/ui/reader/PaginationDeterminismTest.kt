@@ -86,7 +86,7 @@ class PaginationDeterminismTest {
                     else null)
         }
         val before = compose.runOnIdle { height.also { shown.value = true } }
-        val chip = compose.onNode(hasText("12") and hasClickAction()).assertIsDisplayed()
+        val chip = compose.onNode(hasText("章评 12") and hasClickAction()).assertIsDisplayed()
         val bounds = chip.getUnclippedBoundsInRoot()
         assertTrue(bounds.bottom - bounds.top >= 44.dp)
         chip.performTouchInput { click() }

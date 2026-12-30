@@ -473,6 +473,7 @@ internal fun buildComicImageLoader(context: android.content.Context): ImageLoade
                 .build()
         }
         .addInterceptor(com.example.source.PufeiImageCacheRetry)
+        .apply { com.example.source.js.EhentaiThumbnailTls.install(this) }
         .ensureDirectRouteLast()
         .build()
     synchronized(ComicLoaderLock) {

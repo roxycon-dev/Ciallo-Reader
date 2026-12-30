@@ -75,14 +75,16 @@ class CommentSourceMatchSheetTest {
         compose.setContent {
             MyApplicationTheme {
                 CompositionLocalProvider(LocalWenkuDecorativeMotion provides false) {
-                    CommentSourceMatchSheet(repository, book, load, onChanged = { changes += it }, onClose = {})
+                    CommentSourceMatchSheet(repository, book, load, onChanged = { changes += it }, onClose = {}, initialProviderId = first.id)
                 }
             }
         }
 
+        compose.onNodeWithText("全部").assertIsDisplayed()
         compose.onNodeWithText(first.name).assertIsSelected()
         waitForResult(first.resultTitle(book.title))
-        compose.onNodeWithText("1").assertIsDisplayed()
+        compose.onNodeWithText("精准匹配").assertIsDisplayed()
+        compose.onNodeWithText("书名一致").assertIsDisplayed()
         assertEquals(listOf(book.title), first.queries.toList())
 
         val field = compose.onNode(hasSetTextAction())
@@ -107,7 +109,7 @@ class CommentSourceMatchSheetTest {
         field.assertIsNotFocused()
         val title = second.resultTitle("大奉打更人")
         waitForResult(title)
-        assertEquals(listOf(book.title, "诡秘之主", "大奉打更人"), second.queries.toList())
+        assertTrue(second.queries.containsAll(listOf(book.title, "诡秘之主", "大奉打更人")))
         compose.onNodeWithText(title).performTouchInput { click() }
         compose.waitUntil(5_000) { changes.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf(true), changes) }
@@ -115,6 +117,29 @@ class CommentSourceMatchSheetTest {
         assertEquals(second.id, binding?.providerId)
         assertEquals("大奉打更人", binding?.remoteBookId)
         assertEquals(title, binding?.remoteBookTitle)
+    }
+
+    @Test fun allProvidersSearchShowsRankedBadgesAndQuickQueries() {
+        val bindings = CommentBindingStore(directory.root.resolve("all-bindings.json"))
+        val first = SearchProvider("weread", "微信读书")
+        val second = SearchProvider("jjwxc", "晋江文学城")
+        val repository = NovelCommentRepository(bindings, CommentCacheStore(directory.root.resolve("all-cache.json")),
+            listOf(first, second))
+        val book = ReaderCommentBook("local-all", "繁花：上海往事", "金宇澄", null, null)
+        val load = ReaderCommentLoad(loading = false)
+
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuDecorativeMotion provides false) {
+                    CommentSourceMatchSheet(repository, book, load, onChanged = {}, onClose = {})
+                }
+            }
+        }
+
+        compose.onNodeWithText("全部").assertIsDisplayed()
+        compose.onNodeWithTag("comment-quick-queries").assertIsDisplayed()
+        waitForResult(first.resultTitle(book.title))
+        waitForResult(second.resultTitle(book.title))
     }
 
     @Test fun preselectsAndSearchesRequestedProviderEvenWhenAlreadyBound() {

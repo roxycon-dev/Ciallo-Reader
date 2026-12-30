@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.6 release notes (334)](docs/release-2.0.6-2026-12-31.md) · Fixes missing JM, E-Hentai, and PicACG comic covers (redirect/CDN routes and strictly verified no-SNI thumbnail TLS for `ehgt.org`); rebuilds manga comments as a standalone single-source sheet without aggregation; upgrades novel comment book matching with Simplified/Traditional multi-queries, hybrid fuzzy scoring, sequel/fanfic guards, offset-tolerant TOC fingerprinting, all-source search, and confidence badges.
+
 [2.0.2 release notes (329)](docs/release-2.0.2-2026-12-30.md) · Draw-only heat underlines, five-step paragraph pill placement, tap-to-open comments in both reader modes, quote navigation, and expanded novel and manga comment coverage. Includes official Qidian sign-in, provider failover, and live health probes.
 
 [2.0.1 release notes (328)](docs/release-2.0.1-2026-12-30.md) · Fixes all novel and manga sources failing to connect after turning off a VPN (dynamic proxy/DNS/authenticator policy, automatic connection pool eviction & Cronet rebuild on VPN/network changes, stale JVM `ProxySelector` guard on Android 23+, dead system-proxy cooldown with direct & QUIC fallback, AliDNS `/resolve` endpoint fix with DoH fallback to system DNS, and `JsSourceProxy` / `JsMessageHandler` `Proxy.NO_PROXY` & Cronet fallback fixes).

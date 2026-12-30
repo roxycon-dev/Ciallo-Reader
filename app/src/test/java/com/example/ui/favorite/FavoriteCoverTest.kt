@@ -129,4 +129,18 @@ class FavoriteCoverTest {
             assertEquals(referer, request.headers["Referer"])
         }
     }
+
+    @Test fun comicFavoritesUseRewrittenCoverUrlAndHeadersFromResolveCoverRequest() = runBlocking {
+        val source = object : ComicSource, BookSource by MockBookSource(context) {
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<com.example.source.ComicChapter>())
+            override suspend fun getChapterImages(chapterId: String) = SourceResult.Success(emptyList<String>())
+            override suspend fun resolveCoverRequest(url: String) = com.example.source.CoverRequest(
+                url = "https://ehgt.org/w/02/12345.webp",
+                headers = mapOf("Referer" to "https://e-hentai.org/"),
+            )
+        }
+        val request = favoriteCoverRequest(context, "https://s.exhentai.org/w/02/12345.webp", source, 0)
+        assertEquals("https://ehgt.org/w/02/12345.webp", request.data)
+        assertEquals("https://e-hentai.org/", request.headers["Referer"])
+    }
 }

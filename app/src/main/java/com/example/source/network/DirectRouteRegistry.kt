@@ -368,6 +368,8 @@ internal object DirectRouteRegistry {
                     "storage1.picacomic.com",
                     "storage-b.picacomic.com",
                     "s3.picacomic.com",
+                    "img.picacomic.com",
+                    "*.picacomic.com",
                 ),
             ),
             cfQuicRoute(
@@ -382,6 +384,15 @@ internal object DirectRouteRegistry {
                 id = "ehentai_api",
                 hosts = listOf("api.e-hentai.org"),
                 edgeIps = listOf("212.7.200.104", "212.7.202.51", "37.48.81.204"),
+                quicHints = emptyList(),
+                mode = DirectRouteMode.FALLBACK,
+                quicEnabled = false,
+                verifyCertificates = true,
+            ),
+            DirectRouteEntry(
+                id = "ehgt",
+                hosts = listOf("ehgt.org", "www.ehgt.org"),
+                edgeIps = listOf("185.132.132.76", "185.132.132.79", "62.112.8.152"),
                 quicHints = emptyList(),
                 mode = DirectRouteMode.FALLBACK,
                 quicEnabled = false,
@@ -481,7 +492,15 @@ internal object DirectRouteRegistry {
             ),
             cfQuicRoute(
                 "jm",
-                listOf("cdn-msp.jmapinodeudzn.net"),
+                listOf(
+                    "cdn-msp.jmapinodeudzn.net", "*.jmapinodeudzn.net",
+                    "cdn-msp2.jmapiproxy1.cc", "*.jmapiproxy1.cc",
+                    "cdn-msp.jmapiproxy2.cc", "*.jmapiproxy2.cc",
+                    "cdn-msp.jmapiproxy3.cc", "cdn-msp3.jmapiproxy3.cc", "*.jmapiproxy3.cc",
+                    "*.jmapiproxy4.cc", "*.jmapiproxy.cc",
+                    "cdn-msp12.jmdanjonproxy.xyz", "*.jmdanjonproxy.xyz",
+                    "*.jm18c-twie.club", "*.jm18c-tsh.club",
+                ),
             ),
             cfQuicRoute(
                 "mxs",

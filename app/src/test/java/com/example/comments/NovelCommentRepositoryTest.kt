@@ -112,7 +112,7 @@ class NovelCommentRepositoryTest {
         assertEquals(0, bangumi.searches)
     }
 
-    @Test fun comicNativeEmptyAndFailureFallBackThenNativeCanRecover() = runBlocking {
+    @Test fun supportedComicNativeStaysSelectedAcrossEmptyAndFailedResponses() = runBlocking {
         autoMatch = true
         val comic = TestNative("pixiv").apply {
             summary = { book, chapter -> SourceResult.Success(ChapterCommentSummary(id, name, book, chapter)) }
@@ -124,9 +124,10 @@ class NovelCommentRepositoryTest {
             "comic", "测试书", "", 0, "第一章 雨", emptyList(), comic.id, "artwork", "episode",
             forceRefresh = force, isComic = true,
         )
-        assertEquals("bangumi", load().summary?.providerId)
+        assertEquals(comic.id, load().summary?.providerId)
         comic.summary = { _, _ -> SourceResult.Error(SourceException.NetworkError("fixture unavailable")) }
-        assertEquals("bangumi", load(force = true).summary?.providerId)
+        assertEquals(comic.id, load(force = true).binding?.providerId)
+        assertEquals(0, bangumi.searches)
         comic.summary = { book, chapter ->
             SourceResult.Success(ChapterCommentSummary(comic.id, comic.name, book, chapter, chapterCommentCount = 2))
         }
@@ -135,6 +136,55 @@ class NovelCommentRepositoryTest {
         assertEquals("episode", recovered.summary?.remoteChapterId)
         assertEquals(2, recovered.chapterCommentCount)
         assertEquals(0, qidian.searches)
+    }
+
+    @Test fun comicBindingIgnoresLegacyDiscoveryAndRoutesOnlyTheSelectedSource() = runBlocking {
+        val store = CommentBindingStore(directory.root.resolve("bindings"))
+        val bangumi = TestProvider("bangumi")
+        val other = TestProvider("douban")
+        val repo = NovelCommentRepository(store, CommentCacheStore(directory.root.resolve("cache")),
+            listOf(bangumi, other, TestProvider("qidian")), { native.takeIf { source -> source.id == it } },
+            autoMatch = { true }, aggregateEnabled = { true })
+        assertTrue(repo.hasNativeCommentSupport(native.id))
+        assertFalse(repo.hasNativeCommentSupport(null))
+        assertFalse(repo.hasNativeCommentSupport(" "))
+        assertFalse(repo.hasNativeCommentSupport("unsupported"))
+        assertEquals(listOf("douban", "qidian"), repo.novelProviderDescriptors().map { it.id })
+        assertEquals(listOf("bangumi", "douban"), repo.comicProviderDescriptors().map { it.id })
+        val saved = binding().copy(providerId = "bangumi")
+        val legacy = CommentBindingSet(localBookKey = "local", activeProviderId = "bangumi",
+            sources = listOf(saved, saved.copy(providerId = "douban")), excludedProviderIds = setOf("kitsu"),
+            discoveredAt = 123)
+        store.saveSet(legacy)
+        val updates = mutableListOf<ChapterCommentUiBundle>()
+        suspend fun load(id: String? = native.id) = repo.loadChapterSummary(
+            "local", "测试书", "作者", 0, "第一章 雨", emptyList(), id, "native-book", "episode",
+            isComic = true, onUpdate = { updates.add(it) })
+        val direct = load()
+        assertTrue(direct.isNativeSource)
+        assertEquals("native comment", repo.loadChapterComments(direct).commentValue().items.single().content)
+        assertEquals(0, bangumi.searches)
+        store.saveSet(legacy.copy(sources = legacy.sources.map { it.copy(manual = true) }))
+        assertEquals("bangumi", load().summary?.providerId)
+        assertEquals(0, other.summaries)
+        val selected = repo.bindSingleSource(saved.copy(providerId = "douban"))
+        assertTrue(selected.manual)
+        assertEquals(CommentBindingSet(localBookKey = "local", mode = CommentBindingMode.SINGLE,
+            activeProviderId = "douban", sources = listOf(selected)), repo.getBindingSet("local"))
+        val manual = load()
+        assertEquals("douban", manual.summary?.providerId)
+        assertEquals("书评", repo.loadBookReviews(manual).commentValue().items.single().content)
+        assertEquals("回复", repo.loadCommentReplies(manual, "1", paragraphAnchorId = "anchor")
+            .commentValue().items.single().content)
+        repo.setBindingDisabled("local", true)
+        assertTrue(load().binding?.disabled == true)
+        repo.resetComicToNativeSource("local")
+        assertNull(repo.getBindingSet("local"))
+        assertTrue(load().isNativeSource)
+        assertEquals("bangumi", load("unsupported").summary?.providerId)
+        assertEquals("bangumi", load(null).summary?.providerId)
+        assertNull(repo.getBindingSet("local"))
+        assertTrue(updates.all { !it.isAggregated && it.bindingSet == null && it.sourceSummaries.isEmpty() })
     }
 
     @Test fun comicAutoMatchAndQuickSwitchSearchAniListWithTheCleanedTitle() = runBlocking {

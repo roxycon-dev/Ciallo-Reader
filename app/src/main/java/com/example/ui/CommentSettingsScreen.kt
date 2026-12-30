@@ -168,6 +168,10 @@ internal fun CommentSettingsContent(
     val scope = rememberCoroutineScope()
     val motion = rememberWenkuAccessibility().decorativeMotion
     val providers = repository.providerDescriptors
+    val novelProviders = repository.novelProviderDescriptors()
+    val comicOnlyProviders = repository.comicProviderDescriptors().filterNot { comic ->
+        novelProviders.any { it.id == comic.id }
+    }
     val hero: @Composable () -> Unit = {
         GlassCard(Modifier.fillMaxWidth().wenkuPagePart(1), shape = PaperCrystal.Panel) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -187,7 +191,7 @@ internal fun CommentSettingsContent(
     }
     val sources: @Composable () -> Unit = {
         CommentSettingsPart(availability.enabled, 2, motion) {
-            CommentSettingsLabel(tr("评论源"))
+            CommentSettingsLabel(tr("小说评论源"))
             GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Panel) {
                 Column(Modifier.padding(horizontal = 14.dp)) {
                     CommentSwitch(tr("聚合多评论源"), aggregate) {
@@ -196,7 +200,7 @@ internal fun CommentSettingsContent(
                     }
                 }
             }
-            for (pair in providers.chunked(2)) {
+            for (pair in novelProviders.chunked(2)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (source in pair) {
                         CommentSourceTile(source, source.id !in availability.disabled, motion, Modifier.weight(1f)) { checked ->
@@ -205,6 +209,21 @@ internal fun CommentSettingsContent(
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            if (comicOnlyProviders.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                CommentSettingsLabel(tr("漫画评论源"))
+                for (pair in comicOnlyProviders.chunked(2)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (source in pair) {
+                            CommentSourceTile(source, source.id !in availability.disabled, motion, Modifier.weight(1f)) { checked ->
+                                prefs.setCommentProviderEnabled(source.id, checked)
+                                scope.launch { withContext(NonCancellable) { repository.onProviderToggled(source.id) } }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }

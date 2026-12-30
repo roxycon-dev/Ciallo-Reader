@@ -263,6 +263,8 @@ class DirectRouteTest {
             "picaapi.picacomic.com" to "picacg",
             "manhuabika.com" to "picacg",
             "s3.picacomic.com" to "picacg",
+            "img.picacomic.com" to "picacg",
+            "storage-next.picacomic.com" to "picacg",
             "e-hentai.org" to "ehentai",
             "exhentai.org" to "ehentai",
             "nhentai.net" to "nhentai",
@@ -290,6 +292,11 @@ class DirectRouteTest {
             "m.hipmh.com" to "xipi",
             "www.bilimanga.net" to "bilimanga",
             "cdn-msp.jmapinodeudzn.net" to "jm",
+            "cdn-msp2.jmapiproxy1.cc" to "jm",
+            "cdn-msp.jmapiproxy2.cc" to "jm",
+            "cdn-msp.jmapiproxy3.cc" to "jm",
+            "cdn-msp3.jmapiproxy3.cc" to "jm",
+            "cdn-msp12.jmdanjonproxy.xyz" to "jm",
             "i2.nhentai.net" to "nhentai",
             "t7.nhentai.net" to "nhentai",
         )
@@ -307,14 +314,42 @@ class DirectRouteTest {
         assertEquals(DirectRouteMode.FALLBACK, ehApi.mode)
         assertFalse(ehApi.quicEnabled)
 
-        // Broken, non-CF, or cross-zone-403 hosts must stay excluded.
-        assertNull(DirectRouteRegistry.match("ehgt.org"))
+        assertTrue("img.picacomic.com" in DirectRouteRegistry.match("img.picacomic.com")!!.quicHints)
+        for (domain in listOf(
+            "jmapinodeudzn.net", "jmapiproxy1.cc", "jmapiproxy2.cc", "jmapiproxy3.cc",
+            "jmapiproxy4.cc", "jmapiproxy.cc", "jmdanjonproxy.xyz", "jm18c-twie.club", "jm18c-tsh.club",
+        )) {
+            assertEquals("jm", DirectRouteRegistry.match("cdn-msp99.$domain")?.id)
+        }
+        for (route in DirectRouteRegistry.BUILT_IN.routes.filter { it.id in setOf("jm", "picacg") }) {
+            assertEquals(route.hosts.filterNot { it.startsWith("*.") }, route.quicHints)
+        }
+
+        // Broken or cross-zone-403 hosts must stay excluded.
         assertNull(DirectRouteRegistry.match("h-comic.com"))
         assertNull(DirectRouteRegistry.match("api.h-comic.com"))
         assertNull(DirectRouteRegistry.match("sd.mangafunb.fun"))
         assertNull(DirectRouteRegistry.match("i1.nhentai.net"))
         assertNull(DirectRouteRegistry.match("t1.nhentai.net"))
         assertNull(DirectRouteRegistry.match("p3p.18rouman.vip"))
+    }
+
+    @Test
+    fun ehgtUsesVerifiedDnsFallbackOnly() {
+        val ips = listOf("185.132.132.76", "185.132.132.79", "62.112.8.152")
+        val dns = SourceDns.dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = throw UnknownHostException(hostname)
+        })
+        for (host in listOf("ehgt.org", "www.ehgt.org")) {
+            val route = requireNotNull(DirectRouteRegistry.match(host))
+            assertEquals("ehgt", route.id)
+            assertEquals(DirectRouteMode.FALLBACK, route.mode)
+            assertFalse(route.quicEnabled)
+            assertTrue(route.quicHints.isEmpty())
+            assertTrue(route.verifyCertificates)
+            assertEquals(ips, dns.lookup(host).map { it.hostAddress })
+        }
+        assertNull(DirectRouteRegistry.match("other.ehgt.org"))
     }
 
     @Test
