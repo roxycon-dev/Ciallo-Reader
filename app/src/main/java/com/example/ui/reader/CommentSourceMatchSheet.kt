@@ -28,11 +28,13 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -41,6 +43,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,6 +154,7 @@ internal fun CommentSourceMatchSheet(
     var search by remember(book, repository, initialProviderId) { mutableStateOf<CommentSearch?>(null) }
     var busy by remember { mutableStateOf(false) }
     var editError by remember { mutableStateOf(false) }
+    var feedbackMessage by remember(book) { mutableStateOf<String?>(null) }
     val revision = if (isAllSelected) revisions else revisions[providerId]
     val canSearch = isAllSelected || providerId.isNotBlank()
     LaunchedEffect(canSearch, bound, initialProviderId, isAllSelected) {
@@ -252,6 +257,9 @@ internal fun CommentSourceMatchSheet(
                 suggestions = repository.cachedDiscoverySuggestions(book.localBookKey)
                 set = discovered
                 binding = discovered.primaryBinding()
+                feedbackMessage = discovered.primaryBinding()?.let {
+                    tr("已绑定 %s · %s").format(tr(shortCommentProvider(it.providerId, it.providerName)), it.remoteBookTitle)
+                }
                 onChanged(false)
             } catch (e: CancellationException) {
                 throw e
@@ -292,26 +300,55 @@ internal fun CommentSourceMatchSheet(
             Modifier.heightIn(max = maxHeight).padding(horizontal = DesignTokens.SpaceLg),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(tr("切换评论源"), style = style.titleLarge, modifier = Modifier.weight(1f))
-                if (multiSource) {
-                    Row(
-                        Modifier.testTag("comment-smart-match")
-                            .clip(CircleShape)
-                            .background(colors.primary.copy(alpha = .10f))
-                            .combinedClickable(enabled = !smartMatching && !busy, onClick = ::runSmartMatch)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(14.dp))
-                        Text(tr("智能匹配"), style = style.labelMedium, color = colors.primary, maxLines = 1)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(tr("切换评论源"), style = style.titleLarge, modifier = Modifier.weight(1f))
+                    if (multiSource) {
+                        Row(
+                            Modifier.testTag("comment-smart-match")
+                                .clip(CircleShape)
+                                .background(colors.primary.copy(alpha = .10f))
+                                .combinedClickable(enabled = !smartMatching && !busy, onClick = ::runSmartMatch)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                            Text(tr("智能匹配"), style = style.labelMedium, color = colors.primary, maxLines = 1)
+                        }
                     }
+                    AppIconButton(Icons.Filled.Close, tr("关闭"), onClose)
                 }
-                AppIconButton(Icons.Filled.Close, tr("关闭"), onClose)
+                Text(
+                    tr(if (multiSource) "管理本书各平台评论绑定，点击下方书目即可绑定或替换" else "选择本书对应的平台书目以加载评论"),
+                    style = style.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            feedbackMessage?.let { message ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(PaperCrystal.Control)
+                        .background(colors.primary.copy(alpha = .10f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        message,
+                        style = style.labelMedium,
+                        color = colors.primary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    WenkuTextButton(tr("查看评论"), { onChanged(true) }, compact = true)
+                }
             }
             if (canSearch) {
                 val railItems = buildList {
@@ -387,43 +424,99 @@ internal fun CommentSourceMatchSheet(
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.SpaceSm),
             ) {
                 if (multiSource) {
+                    if (boundSources.isNotEmpty()) {
+                        item("bound-header") {
+                            Text(
+                                "${tr("已绑定评论源")} (${boundSources.size})",
+                                style = style.labelMedium,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
                     items(boundSources, key = { "bound:" + it.providerId }) { source ->
-                        var showRemove by remember(source.providerId) { mutableStateOf(false) }
+                        val shortName = tr(shortCommentProvider(source.providerId, source.providerName))
+                        val offsetLabel = if (source.chapterOffset == 0) "0" else "%+d".format(source.chapterOffset)
                         GlassCard(Modifier.fillMaxWidth(), shape = PaperCrystal.Card) {
                             Column(
-                                Modifier.fillMaxWidth().testTag("comment-bound-" + source.providerId).combinedClickable(
-                                    onClick = { showRemove = !showRemove }, onLongClick = { showRemove = true },
-                                ).padding(DesignTokens.SpaceMd),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                Modifier.fillMaxWidth()
+                                    .testTag("comment-bound-" + source.providerId)
+                                    .padding(horizontal = DesignTokens.SpaceMd, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     CommentBrandDot(source.providerId)
-                                    Box(Modifier.weight(1f)) {
-                                        CommentSwitch(
-                                            tr(shortCommentProvider(source.providerId, source.providerName)),
-                                            !source.disabled, enabled = !busy,
-                                        ) {
-                                            editSources { repository.setBindingSourceDisabled(book.localBookKey, source.providerId, !it) }
-                                        }
+                                    Text(
+                                        shortName,
+                                        style = style.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        source.remoteBookTitle,
+                                        style = style.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Switch(
+                                        checked = !source.disabled,
+                                        onCheckedChange = { checked ->
+                                            editSources { repository.setBindingSourceDisabled(book.localBookKey, source.providerId, !checked) }
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.scale(0.80f).semantics {
+                                            contentDescription = shortName
+                                        },
+                                    )
+                                    AppIconButton(
+                                        Icons.Filled.Close,
+                                        tr("移除"),
+                                        onClick = {
+                                            editSources { repository.removeBindingSource(book.localBookKey, source.providerId) }
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                        glyphSize = 16.dp,
+                                        enabled = !busy,
+                                    )
+                                }
+                                if (source.scope == SourceScope.CHAPTER) {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(PaperCrystal.Control)
+                                            .background(colors.onSurface.copy(alpha = .04f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(tr("章节偏移"), style = style.labelSmall, color = colors.onSurface)
+                                        Text(
+                                            tr("错位微调"),
+                                            style = style.labelSmall,
+                                            color = colors.onSurfaceVariant.copy(alpha = .75f),
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        WenkuTextButton("−1", {
+                                            editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, -1) }
+                                        }, compact = true, enabled = !busy && source.chapterOffset > Int.MIN_VALUE)
+                                        Text(
+                                            offsetLabel,
+                                            style = style.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.widthIn(min = 24.dp),
+                                        )
+                                        WenkuTextButton("+1", {
+                                            editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, 1) }
+                                        }, compact = true, enabled = !busy && source.chapterOffset < Int.MAX_VALUE)
                                     }
                                 }
-                                Text(source.remoteBookTitle, style = style.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (source.scope == SourceScope.CHAPTER) Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(tr("偏移"), style = style.labelSmall)
-                                    WenkuTextButton("−1", {
-                                        editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, -1) }
-                                    }, compact = true, enabled = !busy && source.chapterOffset > Int.MIN_VALUE)
-                                    Text("%+d".format(source.chapterOffset), style = style.labelMedium)
-                                    WenkuTextButton("+1", {
-                                        editSources { repository.updateBindingSourceOffset(book.localBookKey, source.providerId, 1) }
-                                    }, compact = true, enabled = !busy && source.chapterOffset < Int.MAX_VALUE)
-                                }
-                                if (showRemove) WenkuTextButton(tr("移除"), {
-                                    editSources { repository.removeBindingSource(book.localBookKey, source.providerId) }
-                                }, compact = true, enabled = !busy)
                             }
                         }
                     }
@@ -487,10 +580,22 @@ internal fun CommentSourceMatchSheet(
                             CommentSearchStatus.Empty -> CommentStatus()
                             CommentSearchStatus.Failed -> CommentStatus(Icons.Filled.CloudOff,
                                 action = "↻", onAction = submit)
-                            is CommentSearchStatus.Found -> Text(
-                                formatPillCount(displayed.count),
-                                Modifier.padding(top = 4.dp), style = style.labelLarge, color = colors.onSurfaceVariant,
-                            )
+                            is CommentSearchStatus.Found -> Row(
+                                Modifier.fillMaxWidth().padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    tr("搜索结果 · %d 本").format(displayed.count),
+                                    style = style.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    tr(if (multiSource) "点击绑定或替换" else "点击选择"),
+                                    style = style.labelSmall,
+                                    color = colors.onSurfaceVariant.copy(alpha = .75f),
+                                )
+                            }
                         }
                     }
                 }
@@ -533,9 +638,15 @@ internal fun CommentSourceMatchSheet(
                                 disabled = !multiSource && binding?.disabled == true,
                             )
                             if (multiSource) {
-                                if (!selected) editSources {
+                                if (selected) {
+                                    onChanged(true)
+                                } else editSources {
                                     val updated = repository.addBindingSource(candidate, isComic)
                                     check(updated?.sources?.any { it.providerId == remote.providerId && it.remoteBookId == remote.bookId } == true)
+                                    feedbackMessage = tr("已绑定 %s · %s").format(
+                                        tr(shortCommentProvider(remote.providerId, remote.providerName)),
+                                        remote.title,
+                                    )
                                 }
                             } else edit(showComments = true) { save(candidate) }
                         },
@@ -587,8 +698,8 @@ internal fun CommentSourceMatchSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    if (selected) CommentPill(if (multiSource) "✓" else tr("已绑定"), colors.primary)
-                                    else if (multiSource) CommentPill("+", colors.primary)
+                                    if (selected) CommentPill(tr(if (multiSource) "已绑定 · 查看评论" else "已绑定"), colors.primary)
+                                    else if (multiSource) CommentPill(tr(if (existing != null) "替换此版" else "添加绑定"), colors.primary)
                                     confidence?.let { (label, tint) -> CommentPill(label, tint) }
                                     for ((label, tint) in signalBadges) {
                                         CommentPill(label, tint)

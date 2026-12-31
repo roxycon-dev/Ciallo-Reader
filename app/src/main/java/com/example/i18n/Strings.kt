@@ -461,6 +461,23 @@ private fun commentEnglishDictionary(): Map<String, String> = mapOf(
     "暂无漫评" to "No comic comments yet",
     "切换漫评源" to "Switch comic source",
     "当前漫画暂不支持原站评论" to "This comic source has no native comments",
+    "管理本书各平台评论绑定，点击下方书目即可绑定或替换" to "Manage comment sources for this book. Tap a title below to link or replace.",
+    "选择本书对应的平台书目以加载评论" to "Choose the matching edition to load comments.",
+    "已绑定评论源" to "Linked sources",
+    "章节偏移" to "Chapter offset",
+    "错位微调" to "Adjust misalignment",
+    "搜索结果 · %d 本" to "Results · %d",
+    "点击绑定或替换" to "Tap to link or replace",
+    "点击选择" to "Tap to select",
+    "已绑定 · 查看评论" to "Linked · View comments",
+    "替换此版" to "Replace",
+    "添加绑定" to "Link",
+    "查看评论" to "View comments",
+    "已绑定 %s · %s" to "Linked %s · %s",
+    "本章热门划线" to "Highlights in this chapter",
+    "其他章节热门划线" to "Highlights in other chapters",
+    "仅当前章节支持定位原文" to "Only highlights in this chapter can jump to text",
+    "未找到匹配的漫画" to "No matching comics found",
 )
 
 // Keep these out of the large English mapping method (JVM bytecode size limit).

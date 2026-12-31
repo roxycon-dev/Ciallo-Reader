@@ -20,7 +20,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -41,7 +44,10 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
     private companion object {
         /** Illustrations inside chapter bodies are relative paths; resolve them here. */
         const val BASE_URL = "https://fanqienovel.com/"
-        const val COMMENT_URL = "https://api5-normal-sinfonlinec.fqnovel.com/novel/commentapi/"
+        const val COMMENT_BASE_URL = "https://api5-normal-sinfonlineb.fqnovel.com/reading/ugc/idea/"
+        const val COMMENT_UA = "com.dragon.read/72432 (Linux; U; Android 13; zh_CN; Pixel 6; " +
+            "Build/TQ3A.230901.001; Cronet/TTNetVersion:b4d74d15 2023-04-20 QuicVersion:0144d358 2023-03-24)"
+        const val CHAPTER_COMMENT_PARA_INDEX = 10000
         const val CONTENT_URL = "https://novel.snssdk.com/api/novel/book/reader/content/v1"
         const val CONTENT_UA = "com.ss.android.article.news/13400 (Linux; U; Android 10; zh_CN; tb8788p1_64_bsp; " +
             "Build/QQ3A.200805.001; Cronet/TTNetVersion:fc4cebd3 2024-12-10 QuicVersion:d9628e3d 2024-10-11)"
@@ -50,53 +56,117 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
 
     suspend fun commentSummary(bookId: String, chapterId: String) = commentResult("番茄小说评论") {
         val item = commentChapterId(chapterId)
-        val url = commentUrl("idea/list", id(bookId), item)
-        val data = commentData(Request.Builder().url(url).header("Accept", "application/json").build())
-        val chapterCount = data.intOrNull("chapter_comment_count")
+        val book = id(bookId)
+        val url = ugcCommentUrl("list/v/", book, item)
+        val data = commentData(
+            Request.Builder().url(url)
+                .header("User-Agent", COMMENT_UA)
+                .header("Accept", "application/json")
+                .build(),
+        )
+        val ideaData = data.optJSONObject("idea_data")
         val rows = data.optJSONArray("paragraph_summaries") ?: data.optJSONArray("para_list")
         val map = data.optJSONObject("data") ?: data.optJSONObject("paragraph_counts")
-        if (rows == null && map == null && chapterCount == null) {
+        val explicitChapterCount = data.intOrNull("chapter_comment_count")
+        if (ideaData == null && rows == null && map == null && explicitChapterCount == null) {
             throw SourceException.ParseError("番茄小说评论统计响应格式异常")
         }
-        val paragraphs = if (rows != null) rows.objects().mapNotNull { row ->
-            paragraphSummary(row.intOrNull("para_index"), row)
-        } else map?.keys()?.asSequence()?.mapNotNull { key ->
-            map.optJSONObject(key)?.let { paragraphSummary(key.toIntOrNull(), it) }
-        }?.toList().orEmpty()
-        ChapterCommentSummary("fanqie", "番茄小说", bookId, chapterId,
-            chapterCommentCount = chapterCount?.coerceAtLeast(0) ?: 0, paragraphSummaries = paragraphs.sortedBy { it.paragraphIndex },
-            notice = if (chapterCount == null) "番茄小说暂未返回章评统计" else null)
-    }
-
-    private fun paragraphSummary(index: Int?, row: JSONObject): ParagraphCommentSummary? {
-        val count = (row.intOrNull("comment_count") ?: row.count("count")).coerceAtLeast(0)
-        if (index == null || index < 0 || count == 0) return null
-        return ParagraphCommentSummary(index, row.stringOrNull("para_src_content") ?: row.stringOrNull("quote_text"),
-            count, row.stringOrNull("group_id"), row.stringOrNull("hot_preview"))
-    }
-
-    suspend fun paragraphComments(bookId: String, chapterId: String, index: Int, anchorId: String?, cursor: String?) =
-        commentResult("番茄小说段评") {
-            if (index < 0) throw SourceException.ParseError("番茄小说段落索引无效")
-            val item = commentChapterId(chapterId)
-            val group = anchorId?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: item
-            val book = id(bookId)
-            val body = JSONObject().put("chapter_id", item).put("group_id", group).put("comment_source", 2)
-                .put("comment_type", 1).put("group_type", 15).put("count", 20).put("sort", 1)
-                .put("cursor", cursor.orEmpty()).put("business_param", JSONObject().put("book_id", book)
-                    .put("item_version", "0").put("para_index", index))
-            val data = commentData(Request.Builder().url(commentUrl("comment/list", book, item, group))
-                .header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build())
-            val list = data.optJSONArray("data_list") ?: data.optJSONArray("comments")
-                ?: throw SourceException.ParseError("番茄小说未返回段评列表")
-            val items = list.objects().mapNotNull(::commentItem)
-            if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说段评条目格式异常")
-            val info = data.optJSONObject("common_list_info") ?: data
-            val next = info.stringOrNull("cursor")?.takeIf { info.flag("has_more") && it != cursor }
-            NovelCommentPage(items, next != null, next, info.intOrNull("total_count") ?: info.intOrNull("total"))
+        var chapterBucketCount: Int? = null
+        val paragraphs = when {
+            ideaData != null -> ideaData.keys().asSequence().mapNotNull { key ->
+                val idx = key.toIntOrNull() ?: return@mapNotNull null
+                val row = ideaData.optJSONObject(key) ?: return@mapNotNull null
+                if (idx == CHAPTER_COMMENT_PARA_INDEX) {
+                    chapterBucketCount = (row.intOrNull("idea_count") ?: row.intOrNull("comment_count") ?: row.count("count"))
+                        .coerceAtLeast(0)
+                    return@mapNotNull null
+                }
+                if (idx !in 0 until CHAPTER_COMMENT_PARA_INDEX) return@mapNotNull null
+                paragraphSummary(idx, row, anchorFallback = item)
+            }.toList()
+            rows != null -> rows.objects().mapNotNull { row ->
+                paragraphSummary(row.intOrNull("para_index"), row, anchorFallback = item)
+            }
+            else -> map?.keys()?.asSequence()?.mapNotNull { key ->
+                map.optJSONObject(key)?.let { paragraphSummary(key.toIntOrNull(), it, anchorFallback = item) }
+            }?.toList().orEmpty()
         }
+        val chapterCount = explicitChapterCount
+            ?: chapterBucketCount
+            ?: ideaData?.optJSONObject("-1")?.intOrNull("idea_count")
+            ?: 0
+        ChapterCommentSummary(
+            "fanqie", "番茄小说", bookId, chapterId,
+            chapterCommentCount = chapterCount.coerceAtLeast(0),
+            paragraphSummaries = paragraphs.sortedBy { it.paragraphIndex },
+            notice = if (ideaData == null && explicitChapterCount == null) "番茄小说暂未返回章评统计" else null,
+        )
+    }
 
-    private fun commentItem(row: JSONObject): NovelCommentItem? {
+    private fun paragraphSummary(index: Int?, row: JSONObject, anchorFallback: String? = null): ParagraphCommentSummary? {
+        val count = (row.intOrNull("idea_count") ?: row.intOrNull("comment_count") ?: row.count("count")).coerceAtLeast(0)
+        if (index == null || index < 0 || count == 0) return null
+        val anchor = row.stringOrNull("group_id") ?: anchorFallback
+        return ParagraphCommentSummary(
+            index,
+            row.stringOrNull("para_src_content") ?: row.stringOrNull("quote_text"),
+            count,
+            anchor,
+            row.stringOrNull("hot_preview"),
+        )
+    }
+
+    suspend fun paragraphComments(
+        bookId: String, chapterId: String, index: Int, anchorId: String?, cursor: String?,
+    ): SourceResult<NovelCommentPage> {
+        if (index < 0) return SourceResult.Error(SourceException.ParseError("番茄小说段落索引无效"))
+        return ideaCommentList(bookId, chapterId, index, cursor, label = "番茄小说段评")
+    }
+
+    suspend fun chapterComments(
+        bookId: String, chapterId: String, cursor: String?,
+    ): SourceResult<NovelCommentPage> =
+        ideaCommentList(bookId, chapterId, CHAPTER_COMMENT_PARA_INDEX, cursor, label = "番茄小说章评")
+
+    private suspend fun ideaCommentList(
+        bookId: String, chapterId: String, paraIndex: Int, cursor: String?, label: String,
+    ) = commentResult(label) {
+        val item = commentChapterId(chapterId)
+        val book = id(bookId)
+        val offset = if (cursor.isNullOrBlank()) 0 else {
+            cursor.toIntOrNull()?.takeIf { it >= 0 } ?: throw SourceException.ParseError("番茄小说评论分页游标无效")
+        }
+        val url = ugcCommentUrl(
+            "comment_list/v/",
+            book,
+            item,
+            mapOf(
+                "para_index" to paraIndex.toString(),
+                "count" to "20",
+                "offset" to offset.toString(),
+                "sort" to "0",
+            ),
+        )
+        val data = commentData(
+            Request.Builder().url(url)
+                .header("User-Agent", COMMENT_UA)
+                .header("Accept", "application/json")
+                .build(),
+        )
+        val list = data.optJSONArray("comments") ?: data.optJSONArray("data_list")
+            ?: throw SourceException.ParseError("番茄小说未返回段评列表")
+        val defaultQuote = data.stringOrNull("para_src_content")?.trim()?.takeIf { it.isNotEmpty() }
+        val items = list.objects().mapNotNull { commentItem(it, defaultQuote) }
+        if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说段评条目格式异常")
+        val info = data.optJSONObject("common_list_info") ?: data
+        val hasMore = data.flag("has_more") || info.flag("has_more")
+        val nextOffset = data.intOrNull("next_offset")?.takeIf { hasMore && it > offset }?.toString()
+        val next = nextOffset ?: info.stringOrNull("cursor")?.takeIf { hasMore && it.isNotEmpty() && it != cursor }
+        val total = data.intOrNull("count") ?: info.intOrNull("total_count") ?: info.intOrNull("total")
+        NovelCommentPage(items, next != null, next, total)
+    }
+
+    private fun commentItem(row: JSONObject, defaultQuote: String? = null): NovelCommentItem? {
         val comment = row.optJSONObject("comment") ?: row
         val common = comment.optJSONObject("common") ?: comment
         val user = common.optJSONObject("user_info")
@@ -105,10 +175,39 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         val id = comment.stringOrNull("comment_id") ?: comment.stringOrNull("id") ?: return null
         val content = common.optJSONObject("content")?.stringOrNull("text")
             ?: common.stringOrNull("text") ?: common.stringOrNull("content") ?: return null
-        return NovelCommentItem(id, author?.stringOrNull("user_name") ?: common.optString("user_name", ""),
-            author?.stringOrNull("user_avatar"), content, comment.optJSONObject("expand")?.stringOrNull("para_src_content"),
-            stats.count("digg_count"), stats.count("reply_count"), common.stringOrNull("create_time"),
-            comment.flag("is_hot"), user?.optJSONObject("user_tag")?.flag("is_author") == true, "fanqie")
+        val replyCount = stats.count("reply_count")
+        val hasReply = comment.flag("has_reply") || replyCount > 0
+        val createdAt = formatTimestamp(common.opt("create_timestamp"))
+            ?: common.stringOrNull("create_time")
+        val quoteText = comment.optJSONObject("expand")?.stringOrNull("para_src_content") ?: defaultQuote
+        val isAuthor = user?.flag("is_author") == true || user?.optJSONObject("user_tag")?.flag("is_author") == true
+        return NovelCommentItem(
+            id = id,
+            author = author?.stringOrNull("user_name") ?: common.optString("user_name", ""),
+            avatarUrl = author?.stringOrNull("user_avatar"),
+            content = content,
+            quoteText = quoteText,
+            likes = stats.count("digg_count"),
+            replyCount = replyCount,
+            createdAtText = createdAt,
+            isHot = comment.flag("is_hot"),
+            isAuthor = isAuthor,
+            providerId = "fanqie",
+            hasReplies = hasReply,
+        )
+    }
+
+    private fun formatTimestamp(raw: Any?): String? {
+        val seconds = when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
+            else -> null
+        } ?: return null
+        if (seconds <= 0L) return null
+        val millis = if (seconds < 10_000_000_000L) seconds * 1_000L else seconds
+        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).apply {
+            timeZone = TimeZone.getDefault()
+        }.format(Date(millis))
     }
 
     private fun commentChapterId(chapterId: String): String {
@@ -123,10 +222,22 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
             ?: throw SourceException.ParseError("番茄小说章节标识无效")
     }
 
-    private fun commentUrl(path: String, bookId: String, itemId: String, groupId: String = itemId): HttpUrl =
-        COMMENT_URL.toHttpUrl().newBuilder().addPathSegments("$path/$groupId/v1/")
-            .addQueryParameter("book_id", bookId).addQueryParameter("item_id", itemId)
-            .addQueryParameter("group_id", groupId).build()
+    private fun ugcCommentUrl(
+        endpoint: String, bookId: String, itemId: String, extra: Map<String, String> = emptyMap(),
+    ): HttpUrl = COMMENT_BASE_URL.toHttpUrl().newBuilder()
+        .addPathSegments(endpoint)
+        .addQueryParameter("aid", "1967")
+        .addQueryParameter("app_name", "novelapp")
+        .addQueryParameter("device_platform", "android")
+        .addQueryParameter("version_code", "72432")
+        .addQueryParameter("version_name", "7.2.4.32")
+        .addQueryParameter("book_id", bookId)
+        .addQueryParameter("item_id", itemId)
+        .addQueryParameter("item_version", "0")
+        .apply {
+            for ((k, v) in extra) addQueryParameter(k, v)
+        }
+        .build()
 
     private suspend fun commentData(request: Request): JSONObject {
         val json = commentHttp.json(request)

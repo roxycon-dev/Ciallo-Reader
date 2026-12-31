@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.7", "12-31", "修复番茄小说（公开聚合）评论接口（切换至无签名 UGC 接口并补齐段评与章评）；修复小说评论「本句」与「本段」重复；强化热门划线定位（WeRead 1000 条/子章节聚合/8 段跨段/脚注忽略/高阈值模糊与分区展示）；重构「切换评论源」弹窗（常显移除、偏移说明、结果确认与一键查看评论）；修复漫评重复源栏与繁体搜索回退（含 Bangumi）。"),
     ReleaseSummary("2.0.6", "12-31", "修复 JM / E-Hentai / PicACG 漫画封面不显示（补齐 PicACG 301 图床与 JM 动态 CDN 路由、新增严格校验的 ehgt.org 无 SNI 缩略图直连）；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎（繁简多查询、副标题/作者/续作识别、容错目录指纹、跨源搜索与置信度徽章）。"),
     ReleaseSummary("2.0.5", "12-31", "全量评论源修复与聚合段评/章评/书评/划线全适配（热门排序、出处徽章、划线人数显示门槛）；新增目录快速滚动条、深色模式跟随系统及 DOC/RTF/ODT/UMD/PDB/ZIP 等本地多格式电子书导入。"),
     ReleaseSummary("2.0.4", "12-30", "修复 2.0.3 正式版点开小说立即闪退的问题（拆分阅读页评论弹层与提示副作用，规避 R8 字节码寄存器溢出导致的 VerifyError）。"),

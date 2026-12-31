@@ -133,6 +133,48 @@ class ComicCommentsSheetTest {
         assertEquals(com.example.comments.CommentBindingMode.SINGLE, saved?.mode)
     }
 
+    @Test fun searchHidesDuplicateProviderRowUsesSimplifiedQueryAndComicEmptyLabel() {
+        val bindings = CommentBindingStore(directory.root.resolve("bindings-dup.json"))
+        val queries = mutableListOf<String>()
+        val bangumi = object : NovelCommentProvider {
+            override val id = "bangumi"
+            override val name = "Bangumi"
+            override val supportsAutoMatch = true
+            override suspend fun searchBooks(keyword: String): SourceResult<List<CommentRemoteBook>> {
+                queries += keyword
+                return SourceResult.Success(emptyList())
+            }
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(emptyList<CommentRemoteChapter>())
+        }
+        val douban = FakeComicProvider("douban", "豆瓣读书")
+        val repository = NovelCommentRepository(
+            bindings,
+            CommentCacheStore(directory.root.resolve("cache-dup.json")),
+            listOf(bangumi, douban),
+        )
+        val book = ReaderCommentBook("comic_3", "別當歐尼醬了！", "ねことうふ", null, null)
+        val chapter = ReaderCommentChapter(0, "第35话", "", "ep35")
+        val load = ReaderCommentLoad(false).apply {
+            comments = ReaderChapterComments(
+                ChapterCommentParagraphs(emptyList()),
+                ChapterCommentUiBundle(isComic = true),
+            )
+        }
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuDecorativeMotion provides false) {
+                    ComicCommentsSheet(repository, book, chapter, load, {}, {}, {})
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("搜索绑定").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("搜索绑定").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("未找到匹配的漫画").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, compose.onAllNodesWithText("Bgm").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("豆瓣").fetchSemanticsNodes().size)
+        assertEquals("别当欧尼酱了！", queries.firstOrNull())
+    }
+
     private class FakeComicProvider(
         override val id: String,
         override val name: String,

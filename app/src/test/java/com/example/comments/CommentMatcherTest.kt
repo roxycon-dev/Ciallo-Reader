@@ -449,6 +449,55 @@ class CommentMatcherTest {
         assertEquals(expected, result.values.take(6).map { it.spans.single().heat })
     }
 
+    @Test fun matchesSentenceQuoteRejectsWholeParagraphAndLowIouAndMatchesTruncatedLongSentence() {
+        val para = "清晨的雾气漫过石板路，远处的钟声缓缓敲响了七下，街角的面包店刚刚推开木门。"
+        val sentence = "远处的钟声缓缓敲响了七下"
+        // Whole-paragraph comment must NOT leak into a focused sentence
+        assertFalse(CommentMatcher.matchesSentenceQuote(para, sentence, paragraphText = para))
+        // Different range IoU in same chapter must be rejected
+        assertFalse(CommentMatcher.matchesSentenceQuote(
+            "街角的面包店刚刚推开木门", sentence, itemRange = "22-34", focusRange = "10-22", sameChapter = true,
+        ))
+        // High IoU range in same chapter matches
+        assertTrue(CommentMatcher.matchesSentenceQuote(
+            "远处的钟声缓缓敲响了七下。", sentence, itemRange = "10-23", focusRange = "10-22", sameChapter = true,
+        ))
+        // Truncated WeRead ~95-char quote prefix matches longer quote
+        val longFull = "她收起了眼里所有真真假假的风情不再说话表示成交她就这样留在了水暖村十三岁失学晚上和生母与继父睡在同一张炕上白天去镇里的饭馆端盘子洗碗直到冬天的第一场大雪落下来"
+        val longTruncated = longFull.take(90)
+        assertTrue(CommentMatcher.matchesSentenceQuote(longTruncated, longFull))
+        assertTrue(CommentMatcher.matchesSentenceQuote(longFull, longTruncated))
+    }
+
+    @Test fun anchorsFiveParagraphSpanFootnoteSymbolsAndStrictFuzzyExactQuoteOnly() {
+        val body = listOf(
+            "无关的前言内容。",
+            "她收起了眼里所有真真假假的风情，不再说话，表示成交。",
+            "采采就这样留在了水暖村。",
+            "十三岁。",
+            "失学。",
+            "晚上和生母与继父睡在一起。",
+            "结尾还有一句带着①脚注标记的句子，让人久久难以忘怀。",
+            "版本差异测试：在这密封的绿皮车厢里，人经过疲劳和饥渴的煎煮已经变成了一种没有尊严的液体。",
+        )
+        val fiveParaQuote = "她收起了眼里所有真真假假的风情，不再说话，表示成交。采采就这样留在了水暖村。十三岁。失学。晚上和生母与继父睡在一起。"
+        val footnoteQuote = "结尾还有一句带着脚注标记的句子，让人久久难以忘怀。"
+        val fuzzyExactOnly = "在这密封的绿皮车厢里，人经过疲劳与饥渴的煎煮已经变成了一种没有尊严的液体。"
+        val shortExactOnly = "无关内容"
+        val res = CommentMatcher.anchorParagraphsDetailed(
+            body,
+            chapter(
+                ParagraphCommentSummary(null, fiveParaQuote, 117, anchorId = "p5", exactQuoteOnly = true),
+                ParagraphCommentSummary(null, footnoteQuote, 50, anchorId = "fn", exactQuoteOnly = true),
+                ParagraphCommentSummary(null, fuzzyExactOnly, 896, anchorId = "fz", exactQuoteOnly = true),
+                ParagraphCommentSummary(null, shortExactOnly, 99, anchorId = "sh", exactQuoteOnly = true),
+            ),
+            isNativeSource = false,
+        )
+        assertEquals(setOf(1, 2, 3, 4, 5, 6, 7), res.anchored.keys)
+        assertEquals(listOf("sh"), res.unanchored.map { it.anchorId })
+    }
+
     private fun chapter(vararg paragraphs: ParagraphCommentSummary) =
         ChapterCommentSummary("p", "来源", "b", "c", paragraphSummaries = paragraphs.toList())
 }

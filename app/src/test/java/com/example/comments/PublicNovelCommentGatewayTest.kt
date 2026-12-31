@@ -29,34 +29,60 @@ class PublicNovelCommentGatewayTest {
         val requests = mutableListOf<Request>()
         val gateway = FanqieGateway(client { request ->
             requests += request
+            assertEquals("GET", request.method)
             assertEquals(book, request.url.queryParameter("book_id"))
             assertEquals(chapter, request.url.queryParameter("item_id"))
+            assertEquals("1967", request.url.queryParameter("aid"))
             assertNull(request.header("Authorization"))
-            if (request.method == "GET") {
-                """{"data":{"chapter_comment_count":8,"data":{"0":{"count":3,"group_id":"7405908406688547354"},"1":{"count":1}}}}"""
-            } else {
-                val buffer = Buffer()
-                request.body?.writeTo(buffer)
-                val body = JSONObject(buffer.readUtf8())
-                assertEquals("7405908406688547354", request.url.queryParameter("group_id"))
-                assertEquals("cursor-in", body.getString("cursor"))
-                assertEquals(0, body.getJSONObject("business_param").getInt("para_index"))
-                """{"data":{"data_list":[{"comment":{"comment_id":"9007199254740993","common":{"content":{"text":"段评"},
-                 "user_info":{"base_info":{"user_name":"读者"}}},"stat":{"digg_count":3}}}],
-                 "common_list_info":{"cursor":"cursor-out","has_more":1,"total_count":3}}}"""
+            assertTrue(request.header("User-Agent").orEmpty().startsWith("com.dragon.read/"))
+            when (request.url.encodedPath) {
+                "/reading/ugc/idea/list/v/" ->
+                    """{"code":0,"message":"SUCCESS","data":{"idea_data":{"-1":{"idea_count":5},"0":{"idea_count":3},"1":{"idea_count":1},"10000":{"idea_count":183}}}}"""
+                "/reading/ugc/idea/comment_list/v/" -> {
+                    when (request.url.queryParameter("para_index")) {
+                        "0" -> {
+                            assertEquals("20", request.url.queryParameter("offset"))
+                            """{"code":0,"message":"SUCCESS","data":{"comments":[{"comment_id":"9007199254740993","text":"段评正文",
+                             "user_info":{"user_name":"读者甲","user_avatar":"https://example.com/a.jpg","is_author":true},
+                             "digg_count":3,"reply_count":2,"has_reply":true,"create_timestamp":1700000000}],
+                             "count":45,"has_more":true,"next_offset":40,"para_src_content":"这是第一段小说正文。"}}"""
+                        }
+                        "10000" -> {
+                            assertEquals("0", request.url.queryParameter("offset"))
+                            """{"code":0,"message":"SUCCESS","data":{"comments":[{"comment_id":"9007199254740994","text":"章评正文",
+                             "user_info":{"user_name":"读者乙"},"digg_count":9,"reply_count":0,"has_reply":false,"create_timestamp":1700000100}],
+                             "count":183,"has_more":false,"next_offset":1}}"""
+                        }
+                        else -> error("unexpected para_index: ${request.url.queryParameter("para_index")}")
+                    }
+                }
+                else -> error("unexpected path: ${request.url.encodedPath}")
             }
         })
         val parts = gateway.parseHtmlBody("<article><header>第一章</header><p>这是第一段小说正文。</p><p> </p><p>这是第二段小说正文。</p></article>")
         val paragraphs = parts.filterIsInstance<NovelPart.Text>().map { it.value }
         val summary = gateway.commentSummary(book, "https://fanqienovel.com/reader/$chapter").commentValue()
-        assertEquals(8, summary.chapterCommentCount)
+        assertEquals(183, summary.chapterCommentCount)
+        assertNull(summary.notice)
         val first = CommentMatcher.anchorParagraphs(paragraphs, summary, true).getValue(0)
         assertEquals("这是第一段小说正文。", paragraphs[first.paragraphIndex])
-        val page = gateway.paragraphComments(book, chapter, 0, first.summaries.single().anchorId, "cursor-in").commentValue()
+        val page = gateway.paragraphComments(book, chapter, 0, first.summaries.single().anchorId, "20").commentValue()
         assertEquals("9007199254740993", page.items.single().id)
+        assertEquals("段评正文", page.items.single().content)
+        assertEquals("读者甲", page.items.single().author)
+        assertTrue(page.items.single().isAuthor)
+        assertTrue(page.items.single().hasReplies)
+        assertEquals("这是第一段小说正文。", page.items.single().quoteText)
+        assertNotNull(page.items.single().createdAtText)
         assertEquals(3, page.items.single().likes)
-        assertEquals("cursor-out", page.nextCursor)
-        assertEquals(2, requests.size)
+        assertEquals(2, page.items.single().replyCount)
+        assertEquals("40", page.nextCursor)
+        assertTrue(page.hasMore)
+        val chapPage = gateway.chapterComments(book, chapter, null).commentValue()
+        assertEquals("章评正文", chapPage.items.single().content)
+        assertEquals(183, chapPage.totalCount)
+        assertFalse(chapPage.hasMore)
+        assertEquals(3, requests.size)
     }
 
     @Test fun emptyFanqieBodyAndSf401AreExplicitFailures() = runBlocking {

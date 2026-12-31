@@ -859,15 +859,20 @@ class NovelCommentRepository(
     private suspend fun enrichBundleSummary(
         provider: NovelCommentProvider, bundle: ChapterCommentUiBundle, summary: ChapterCommentSummary,
     ): ChapterCommentSummary {
-        if (provider is WeReadCommentProvider && isProviderLoggedIn("weread") &&
-            (summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID ||
-                summary.chapterCountPartial && summary.quotedComments.isEmpty())) {
-            val uids = bundle.paragraphs.values.flatMap { it.summaries }.mapNotNull {
+        if (provider is WeReadCommentProvider && isProviderLoggedIn("weread")) {
+            val anchoredUids = bundle.paragraphs.values.flatMap { it.summaries }.mapNotNull {
                 it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
-            }.distinct().ifEmpty {
+            }.distinct()
+            val uids = anchoredUids.ifEmpty {
                 listOfNotNull(summary.remoteChapterId.toIntOrNull()?.takeIf { it > 0 })
             }
-            if (uids.isNotEmpty()) return provider.attachInferredChapterThoughts(summary, uids)
+            val coveredUids = summary.quotedComments.mapNotNull { it.chapterUid }.toSet()
+            val needsAttach = summary.remoteChapterId == WeReadCommentProvider.PUBLIC_CHAPTER_ID ||
+                (summary.chapterCountPartial && summary.quotedComments.isEmpty()) ||
+                anchoredUids.any { it !in coveredUids }
+            if (uids.isNotEmpty() && needsAttach) {
+                return provider.attachInferredChapterThoughts(summary, uids)
+            }
         }
         return provider.enrichSummary(summary)
     }
@@ -1227,7 +1232,7 @@ class NovelCommentRepository(
         }
         val uids = bundle.paragraphs.values.flatMap { it.summaries }.mapNotNull {
             it.chapterUid ?: WeReadCommentProvider.bookmarkChapterUid(it.anchorId)
-        }.distinct().take(5)
+        }.distinct().take(10)
         if (uids.isEmpty() || !isProviderLoggedIn("weread")) {
             return SourceResult.Success(NovelCommentPage(emptyList()))
         }

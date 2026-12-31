@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.7 release notes (335)](docs/release-2.0.7-2026-12-31.md) · Fixes Fanqie (public aggregator) comments using unsigned Dragon Read UGC endpoints (adds chapter comments); fixes identical sentence/paragraph comment tabs; improves WeRead/multi-paragraph highlight anchoring (1,000 bookmarks, descendant sub-chapters, footnote normalization, 8-paragraph spans, strict fuzzy fallback, and chapter partitioning); redesigns the source-match sheet; fixes duplicate comic comment source rails and Traditional Chinese search fallback.
+
 [2.0.6 release notes (334)](docs/release-2.0.6-2026-12-31.md) · Fixes missing JM, E-Hentai, and PicACG comic covers (redirect/CDN routes and strictly verified no-SNI thumbnail TLS for `ehgt.org`); rebuilds manga comments as a standalone single-source sheet without aggregation; upgrades novel comment book matching with Simplified/Traditional multi-queries, hybrid fuzzy scoring, sequel/fanfic guards, offset-tolerant TOC fingerprinting, all-source search, and confidence badges.
 
 [2.0.2 release notes (329)](docs/release-2.0.2-2026-12-30.md) · Draw-only heat underlines, five-step paragraph pill placement, tap-to-open comments in both reader modes, quote navigation, and expanded novel and manga comment coverage. Includes official Qidian sign-in, provider failover, and live health probes.

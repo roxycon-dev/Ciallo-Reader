@@ -570,9 +570,10 @@ object CommentMatcher {
             while (end != BreakIterator.DONE) {
                 val cluster = Normalizer.normalize(input.substring(start, end), Normalizer.Form.NFKC)
                     .lowercase(Locale.ROOT)
-                // Punctuation is optional across editions. This also folds all forms of ellipsis.
+                // Punctuation, footnote numerals, and decorative symbols are optional across editions.
                 cluster.codePoints().forEach { cp ->
-                    if (Character.getType(cp) !in punctuation && !Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                    if (Character.getType(cp) !in punctuation && !Character.isWhitespace(cp) &&
+                        !Character.isSpaceChar(cp) && !isIgnoredAnchorSymbol(cp)) {
                         appendCodePoint(cp)
                         repeat(Character.charCount(cp)) {
                             starts.add(inputStarts[start])
@@ -661,6 +662,58 @@ object CommentMatcher {
         return if (best >= required) 0.6f + 0.2f * best / shorter.length else 0f
     }
 
+    fun matchesSentenceQuote(
+        itemQuote: String?,
+        focusQuote: String?,
+        itemRange: String? = null,
+        focusRange: String? = null,
+        sameChapter: Boolean = false,
+        paragraphText: String? = null,
+    ): Boolean {
+        if (focusQuote.isNullOrBlank()) return false
+        val focusNorm = normalizeAnchorText(focusQuote)
+        if (focusNorm.isEmpty()) return false
+        val itemNorm = itemQuote?.let(::normalizeAnchorText).orEmpty()
+        val paraNorm = paragraphText?.let(::normalizeAnchorText).orEmpty()
+        if (paraNorm.length >= 16 && focusNorm.length < paraNorm.length * 0.82 &&
+            itemNorm.length >= paraNorm.length * 0.88 && itemNorm.length > focusNorm.length * 1.45) {
+            return false
+        }
+        if (sameChapter) {
+            val first = parseQuoteRange(itemRange)
+            val second = parseQuoteRange(focusRange)
+            if (first != null && second != null) {
+                val overlap = (minOf(first.last, second.last).toLong() - maxOf(first.first, second.first) + 1)
+                    .coerceAtLeast(0L)
+                val union = (maxOf(first.last, second.last).toLong() - minOf(first.first, second.first) + 1)
+                    .coerceAtLeast(1L)
+                val iou = overlap.toFloat() / union
+                if (overlap == 0L || iou < 0.35f) return false
+                if (iou >= 0.55f) return true
+            }
+        }
+        if (itemNorm.isEmpty()) return false
+        if (itemNorm == focusNorm) return true
+        if (minOf(itemNorm.length, focusNorm.length) >= 80 &&
+            (itemNorm.startsWith(focusNorm) || focusNorm.startsWith(itemNorm))) {
+            return true
+        }
+        val lengthRatio = minOf(itemNorm.length, focusNorm.length).toFloat() /
+            maxOf(itemNorm.length, focusNorm.length)
+        return lengthRatio >= 0.55f && quoteScore(itemQuote, focusQuote) >= QUOTE_MATCH_THRESHOLD
+    }
+
+    private const val MAX_MULTI_PARAGRAPH_SPAN = 8
+    private const val NGRAM_WIDTH = 4
+
+    private fun isIgnoredAnchorSymbol(cp: Int): Boolean =
+        cp in 0x2460..0x2487 || cp in 0x2776..0x2793 || cp in 0x3220..0x3229 || cp in IGNORED_DECORATIVE_SYMBOLS
+
+    private val IGNORED_DECORATIVE_SYMBOLS = setOf(
+        '~'.code, '～'.code, '※'.code, '•'.code, '●'.code, '○'.code, '■'.code, '□'.code,
+        '◆'.code, '◇'.code, '★'.code, '☆'.code, '†'.code, '‡'.code,
+    )
+
     private class IntArrayBuilder {
         private var values = IntArray(32)
         private var count = 0
@@ -742,6 +795,34 @@ object CommentMatcher {
                 }
             }.mapValues { it.value.distinct() }
         }
+        val ngramIndex by lazy {
+            buildMap<String, MutableList<Int>> {
+                for (index in body) {
+                    checkActive()
+                    val text = indexedAt(index).text
+                    val seen = HashSet<String>()
+                    if (text.length >= NGRAM_WIDTH) {
+                        for (pos in 0..text.length - NGRAM_WIDTH) {
+                            val gram = text.substring(pos, pos + NGRAM_WIDTH)
+                            if (seen.add(gram)) getOrPut(gram, ::mutableListOf).add(index)
+                        }
+                    }
+                    val next = nextParagraph[index] ?: continue
+                    val following = indexedAt(next).text
+                    if (text.isNotEmpty() && following.isNotEmpty()) {
+                        val tailStart = (text.length - (NGRAM_WIDTH - 1)).coerceAtLeast(0)
+                        val headEnd = minOf(NGRAM_WIDTH - 1, following.length)
+                        val bridge = text.substring(tailStart) + following.substring(0, headEnd)
+                        if (bridge.length >= NGRAM_WIDTH) {
+                            for (pos in 0..bridge.length - NGRAM_WIDTH) {
+                                val gram = bridge.substring(pos, pos + NGRAM_WIDTH)
+                                if (seen.add(gram)) getOrPut(gram, ::mutableListOf).add(index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         val sourceMax = summary.paragraphSummaries.mapNotNull { it.paragraphIndex }.maxOrNull()
         val ordinalAllowed = isNativeSource || sourceMax != null && sourceMax >= 0 && body.isNotEmpty() &&
             kotlin.math.abs(body.size - (sourceMax.toLong() + 1)).let { difference ->
@@ -778,14 +859,26 @@ object CommentMatcher {
                 val location = exactHash?.let(::listOf) ?: candidates
                 val truncated = normalized.length >= 12 && (truncation.containsMatchIn(quote.text) ||
                     entry.anchorConfidence == AnchorConfidence.PREFIX)
-                var hits = findQuote(normalized, location, nextParagraph, ::indexedAt, checkActive)
+                var hits = findQuote(normalized, location, nextParagraph, ::indexedAt,
+                    ngramIndex.takeIf { exactHash == null && location.size > 16 }, checkActive)
                 val confidence = when {
                     hits.isNotEmpty() && exactHash != null -> AnchorConfidence.EXACT_HASH
                     hits.isNotEmpty() && truncated -> AnchorConfidence.PREFIX
                     hits.isNotEmpty() -> AnchorConfidence.QUOTE
-                    entry.exactQuoteOnly || exactHash != null -> continue
+                    exactHash != null -> continue
+                    entry.exactQuoteOnly -> {
+                        if (normalized.length < 14) continue
+                        val shortlisted = shortlistByNgrams(normalized, body, ngramIndex, minShared = 3, minRatio = 0.35, limit = 5)
+                            .sortedWith(compareBy<Int> { distance(it) }.thenBy { it })
+                        if (shortlisted.isEmpty()) continue
+                        hits = findFuzzyQuoteIndexed(normalized, shortlisted, nextParagraph, ::indexedAt,
+                            minScore = 0.85, minMatchLen = 12, allowMultiParagraph = true, checkActive = checkActive)
+                        if (hits.isEmpty()) continue
+                        AnchorConfidence.FUZZY
+                    }
                     else -> {
-                        hits = findFuzzyQuote(normalized, nearby, ::indexedAt, checkActive)
+                        hits = findFuzzyQuoteIndexed(normalized, nearby, nextParagraph, ::indexedAt,
+                            minScore = 0.72, minMatchLen = 6, allowMultiParagraph = false, checkActive = checkActive)
                         AnchorConfidence.FUZZY
                     }
                 }
@@ -910,51 +1003,175 @@ object CommentMatcher {
         }.toMap()
     }
 
+    private fun shortlistByNgrams(
+        quote: String, body: List<Int>, ngramIndex: Map<String, List<Int>>,
+        minShared: Int, minRatio: Double, limit: Int,
+    ): List<Int> {
+        val needle = quote.take(256)
+        if (needle.length < NGRAM_WIDTH) return emptyList()
+        val grams = (0..needle.length - NGRAM_WIDTH).mapTo(HashSet()) { needle.substring(it, it + NGRAM_WIDTH) }
+        if (grams.isEmpty()) return emptyList()
+        val counts = HashMap<Int, Int>()
+        for (gram in grams) {
+            val hits = ngramIndex[gram] ?: continue
+            for (index in hits) counts[index] = (counts[index] ?: 0) + 1
+        }
+        val threshold = maxOf(minShared, kotlin.math.ceil(grams.size * minRatio).toInt())
+        val order = body.withIndex().associate { (pos, idx) -> idx to pos }
+        return counts.entries
+            .filter { it.value >= threshold }
+            .sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenBy { order[it.key] ?: Int.MAX_VALUE })
+            .take(limit)
+            .map { it.key }
+    }
+
     private fun findQuote(
         quote: String, candidates: List<Int>, nextParagraph: Map<Int, Int>,
-        paragraph: (Int) -> IndexedText, checkActive: () -> Unit,
+        paragraph: (Int) -> IndexedText,
+        ngramIndex: Map<String, List<Int>>? = null,
+        checkActive: () -> Unit,
     ): List<Hit> {
-        for (index in candidates) {
+        val filtered = if (ngramIndex != null && quote.length >= NGRAM_WIDTH && candidates.size > 16) {
+            val probes = linkedSetOf(
+                quote.substring(0, NGRAM_WIDTH),
+                quote.substring((quote.length - NGRAM_WIDTH) / 2, (quote.length - NGRAM_WIDTH) / 2 + NGRAM_WIDTH),
+                quote.substring(quote.length - NGRAM_WIDTH),
+            )
+            val shortlisted = HashSet<Int>()
+            for (gram in probes) {
+                ngramIndex[gram]?.let(shortlisted::addAll)
+            }
+            if (shortlisted.isEmpty()) emptyList() else candidates.filter { it in shortlisted }
+        } else candidates
+        for (index in filtered) {
+            checkActive()
             val text = paragraph(index).text
             val start = text.indexOf(quote)
             if (start >= 0) return listOf(Hit(index, start, start + quote.length))
             if (text.isEmpty() || quote.length < 2) continue
-            val next = nextParagraph[index] ?: continue
-            val following = paragraph(next).text
-            val longestSuffix = minOf(text.length, quote.lastIndex)
-            for (length in longestSuffix downTo 1) {
-                if (quote.length - length <= following.length &&
-                    quote.regionMatches(0, text, text.length - length, length) &&
-                    quote.regionMatches(length, following, 0, quote.length - length)) {
-                    return listOf(Hit(index, text.length - length, text.length), Hit(next, 0, quote.length - length))
+            val multiHits = matchMultiParagraphQuote(quote, index, text, nextParagraph, paragraph)
+            if (multiHits.isNotEmpty()) return multiHits
+        }
+        return emptyList()
+    }
+
+    private fun matchMultiParagraphQuote(
+        quote: String, startIndex: Int, startText: String,
+        nextParagraph: Map<Int, Int>, paragraph: (Int) -> IndexedText,
+    ): List<Hit> {
+        val longestSuffix = minOf(startText.length, quote.lastIndex)
+        for (prefixLen in longestSuffix downTo 1) {
+            if (!quote.regionMatches(0, startText, startText.length - prefixLen, prefixLen)) continue
+            val hits = mutableListOf(Hit(startIndex, startText.length - prefixLen, startText.length))
+            var remaining = prefixLen
+            var current = startIndex
+            var hops = 1
+            while (remaining < quote.length && hops < MAX_MULTI_PARAGRAPH_SPAN) {
+                val next = nextParagraph[current] ?: break
+                val nextText = paragraph(next).text
+                val needed = quote.length - remaining
+                if (nextText.isEmpty()) {
+                    current = next
+                    hops++
+                    continue
+                }
+                if (needed <= nextText.length) {
+                    if (quote.regionMatches(remaining, nextText, 0, needed)) {
+                        hits.add(Hit(next, 0, needed))
+                        return hits
+                    }
+                    break
+                } else {
+                    if (!quote.regionMatches(remaining, nextText, 0, nextText.length)) break
+                    hits.add(Hit(next, 0, nextText.length))
+                    remaining += nextText.length
+                    current = next
+                    hops++
                 }
             }
         }
         return emptyList()
     }
 
-    private fun findFuzzyQuote(
-        quote: String, candidates: List<Int>, paragraph: (Int) -> IndexedText, checkActive: () -> Unit,
+    private fun findFuzzyQuoteIndexed(
+        quote: String, candidates: List<Int>, nextParagraph: Map<Int, Int>,
+        paragraph: (Int) -> IndexedText,
+        minScore: Double, minMatchLen: Int, allowMultiParagraph: Boolean,
+        checkActive: () -> Unit,
     ): List<Hit> {
-        if (quote.length < 8) return emptyList()
+        if (quote.length < minMatchLen) return emptyList()
         val needle = quote.take(256)
-        return listOfNotNull(candidates.mapNotNull { index ->
+        var bestScore = 0.0
+        var bestHits: List<Hit> = emptyList()
+        for (index in candidates) {
             val text = paragraph(index).text
-            val editHit = fuzzyFind(needle, text, index, checkActive)
-            if (editHit != null) editHit
-            else {
+            val editHit = fuzzyFind(needle, text, index, minScore, minMatchLen, checkActive)
+            if (editHit != null && editHit.score > bestScore) {
+                bestScore = editHit.score
+                bestHits = listOf(editHit)
+            } else if (editHit == null && !allowMultiParagraph && text.length >= 8) {
                 val score = shingleSimilarity(needle, text, 8)
-                if (score < .5) null else {
+                if (score >= .5 && score > bestScore) {
                     val grams = needle.windowed(8).toSet()
                     val offsets = (0..text.length - 8).filter { text.substring(it, it + 8) in grams }
-                    Hit(index, offsets.first(), offsets.last() + 8, score)
+                    if (offsets.isNotEmpty()) {
+                        bestScore = score
+                        bestHits = listOf(Hit(index, offsets.first(), offsets.last() + 8, score))
+                    }
                 }
             }
-        }.maxByOrNull { it.score })
+            if (allowMultiParagraph && bestHits.isEmpty()) {
+                val joined = buildJoinedWindow(index, nextParagraph, paragraph, maxParagraphs = 3, maxLength = needle.length + 128)
+                if (joined.segments.size >= 2) {
+                    val hit = fuzzyFind(needle, joined.text, index, minScore, minMatchLen, checkActive)
+                    if (hit != null && hit.score > bestScore) {
+                        val mapped = joined.mapRange(hit.start, hit.end, hit.score)
+                        if (mapped.isNotEmpty()) {
+                            bestScore = hit.score
+                            bestHits = mapped
+                        }
+                    }
+                }
+            }
+        }
+        return bestHits
+    }
+
+    private data class JoinedSegment(val paragraph: Int, val startInJoined: Int, val endInJoined: Int)
+    private data class JoinedWindow(val text: String, val segments: List<JoinedSegment>) {
+        fun mapRange(start: Int, end: Int, score: Double): List<Hit> = segments.mapNotNull { seg ->
+            val s = maxOf(start, seg.startInJoined)
+            val e = minOf(end, seg.endInJoined)
+            if (e <= s) null else Hit(seg.paragraph, s - seg.startInJoined, e - seg.startInJoined, score)
+        }
+    }
+
+    private fun buildJoinedWindow(
+        startIndex: Int, nextParagraph: Map<Int, Int>, paragraph: (Int) -> IndexedText,
+        maxParagraphs: Int, maxLength: Int,
+    ): JoinedWindow {
+        val sb = StringBuilder()
+        val segments = mutableListOf<JoinedSegment>()
+        var current: Int? = startIndex
+        while (current != null && segments.size < maxParagraphs && sb.length < maxLength) {
+            val text = paragraph(current).text
+            if (text.isNotEmpty()) {
+                val start = sb.length
+                sb.append(text)
+                segments.add(JoinedSegment(current, start, sb.length))
+            }
+            current = nextParagraph[current]
+        }
+        return JoinedWindow(sb.toString(), segments)
     }
 
     /** Edit distance against any substring, retaining the original start for each window. */
-    private fun fuzzyFind(quote: String, text: String, index: Int, checkActive: () -> Unit): Hit? {
+    private fun fuzzyFind(
+        quote: String, text: String, index: Int,
+        minScore: Double = 0.72, minMatchLen: Int = 6,
+        checkActive: () -> Unit,
+    ): Hit? {
+        if (text.isEmpty() || quote.isEmpty()) return null
         val costs = IntArray(quote.length + 1) { it }
         val starts = IntArray(costs.size)
         var best: Hit? = null
@@ -981,7 +1198,7 @@ object CommentMatcher {
             val start = starts.last()
             val end = column + 1
             val score = 1.0 - costs.last().toDouble() / max(quote.length, end - start)
-            if (end - start >= 6 && score >= 0.72 && (best == null || score > best!!.score)) {
+            if (end - start >= minMatchLen && score >= minScore && (best == null || score > best!!.score)) {
                 best = Hit(index, start, end, score)
             }
         }

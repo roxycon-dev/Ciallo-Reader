@@ -79,4 +79,18 @@ class BangumiCommentProviderTest {
             assertEquals(listOf("290411", "13", "334492", "12", "14"), books.map { it.bookId })
         }
     }
+
+    @Test fun retriesTraditionalChineseQueryWithSimplifiedFallback() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = BangumiCommentProvider(OkHttpClient(), server.url("/"), server.url("/"), 0) { 100L }
+            server.enqueue(MockResponse().setBody("""{"list":[]}"""))
+            server.enqueue(MockResponse().setBody("""{"list":[{"id":456,"name":"お兄ちゃんはおしまい！","name_cn":"别当欧尼酱了！"}]}"""))
+            val books = provider.searchBooks("別當歐尼醬了！").commentValue()
+            assertEquals(listOf("456"), books.map { it.bookId })
+            val firstReq = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            val secondReq = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("別當歐尼醬了！", firstReq.requestUrl?.pathSegments?.last())
+            assertEquals("别当欧尼酱了！", secondReq.requestUrl?.pathSegments?.last())
+        }
+    }
 }

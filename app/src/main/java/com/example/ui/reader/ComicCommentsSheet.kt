@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Lock
@@ -185,10 +186,15 @@ internal fun ComicCommentsSheet(
     }
 
     // Inline single-source community search state
+    val quickQueries = remember(book.title, book.author) {
+        CommentMatcher.searchQueries(book.title, book.author)
+    }
     var searchProviderId by remember(comicProviders) {
         mutableStateOf(comicProviders.firstOrNull { it.id == activeProviderId }?.id ?: comicProviders.firstOrNull()?.id.orEmpty())
     }
-    var searchQuery by remember(book.title) { mutableStateOf(CommentMatcher.cleanSearchTitle(book.title).ifBlank { book.title }) }
+    var searchQuery by remember(book.title) {
+        mutableStateOf(quickQueries.firstOrNull() ?: CommentMatcher.cleanSearchTitle(book.title).ifBlank { book.title })
+    }
     var submittedQuery by remember(book.localBookKey) { mutableStateOf<String?>(null) }
     var searchBusy by remember { mutableStateOf(false) }
     var searchFailed by remember { mutableStateOf(false) }
@@ -199,9 +205,17 @@ internal fun ComicCommentsSheet(
         if (!showSearch || searchProviderId.isBlank() || q.isEmpty()) return@LaunchedEffect
         searchBusy = true
         searchFailed = false
-        when (val result = repository.searchRemoteBooks(searchProviderId, q)) {
+        val primary = repository.searchRemoteBooks(searchProviderId, q)
+        val resolved = if (primary is SourceResult.Success && primary.data.isEmpty()) {
+            val fallback = (CommentMatcher.searchQueries(q) +
+                q.trimEnd('！', '!', '？', '?', '。', '…', ' ', '\u3000'))
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && it != q }
+            if (fallback != null) repository.searchRemoteBooks(searchProviderId, fallback) else primary
+        } else primary
+        when (resolved) {
             is SourceResult.Success -> {
-                searchResults = CommentMatcher.rankBooks(book.title.ifBlank { q }, book.author, result.data)
+                searchResults = CommentMatcher.rankBooks(book.title.ifBlank { q }, book.author, resolved.data)
             }
             is SourceResult.Error -> {
                 searchResults = emptyList()
@@ -370,12 +384,16 @@ internal fun ComicCommentsSheet(
                     ComicSourcePill(
                         providerId = activeProviderId,
                         label = activeProviderName ?: tr("切换漫评源"),
-                        expanded = showSwitcher,
+                        expanded = showSwitcher || showSearch,
                         motion = motion,
                         onClick = {
                             haptic()
-                            showSwitcher = !showSwitcher
-                            if (!showSwitcher) showSearch = false
+                            if (showSearch) {
+                                showSearch = false
+                                showSwitcher = false
+                            } else {
+                                showSwitcher = !showSwitcher
+                            }
                         },
                     )
                 }
@@ -385,7 +403,7 @@ internal fun ComicCommentsSheet(
 
             // Inline single-source switcher panel (zero aggregation)
             AnimatedVisibility(
-                showSwitcher,
+                showSwitcher && !showSearch,
                 enter = if (motion) expandVertically(motionSpec.sheetSpring()) + fadeIn(motionSpec.standard()) else EnterTransition.None,
                 exit = if (motion) shrinkVertically(motionSpec.sheetSpring()) + fadeOut(motionSpec.standard()) else ExitTransition.None,
             ) {
@@ -463,7 +481,15 @@ internal fun ComicCommentsSheet(
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        AppIconButton(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            tr("返回"),
+                            onClick = { showSearch = false },
+                            modifier = Modifier.size(34.dp),
+                            glyphSize = 18.dp,
+                        )
                         for (provider in comicProviders) {
                             SourceChoice(
                                 label = tr(shortCommentProvider(provider.id, provider.name)),
@@ -492,6 +518,34 @@ internal fun ComicCommentsSheet(
                         )
                         WenkuTextButton(tr("搜索"), submitSearch, enabled = searchQuery.isNotBlank())
                     }
+                    if (quickQueries.size > 1) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (candidate in quickQueries) {
+                                val active = candidate == searchQuery.trim()
+                                Box(
+                                    Modifier.clip(CircleShape)
+                                        .background(if (active) colors.primary.copy(alpha = .14f) else colors.onSurface.copy(alpha = .06f))
+                                        .clickable {
+                                            haptic()
+                                            searchQuery = candidate
+                                            submittedQuery = candidate
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        candidate,
+                                        style = style.labelSmall,
+                                        color = if (active) colors.primary else colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -509,7 +563,7 @@ internal fun ComicCommentsSheet(
                             }
                         }
                         searchResults.isEmpty() && submittedQuery != null -> item("search-empty") {
-                            CommentStatus(label = tr("未找到匹配的书籍"))
+                            CommentStatus(label = tr("未找到匹配的漫画"))
                         }
                         else -> itemsIndexed(searchResults, key = { _, m -> "${m.book.providerId}:${m.book.bookId}" }) { _, match ->
                             val remote = match.book

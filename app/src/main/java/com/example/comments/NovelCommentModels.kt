@@ -88,6 +88,7 @@ data class NovelCommentItem(
     val chapterUid: Int? = null,
     val remoteBookId: String = "",
     val remoteChapterId: String = "",
+    val chapterTitle: String? = null,
 )
 
 internal val NovelCommentItem.isWeReadHighlight: Boolean

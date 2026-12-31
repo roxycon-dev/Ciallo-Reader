@@ -390,7 +390,7 @@ class WeReadCommentProviderTest {
             assertEquals("/api/store/search", search.requestUrl?.encodedPath)
             assertEquals("长夜", search.requestUrl?.queryParameter("keyword"))
             assertEquals("/book-detail?type=1&v=publicToken", detail.path)
-            assertEquals("/web/book/bestbookmarks?bookId=b123&maxIdx=0&count=100", bookmarks.path)
+            assertEquals("/web/book/bestbookmarks?bookId=b123&maxIdx=0&count=1000", bookmarks.path)
             for (request in listOf(search, bookmarks, detail)) {
                 assertEquals("GET", request.method)
                 assertNull(request.getHeader("Authorization"))
@@ -759,6 +759,52 @@ class WeReadCommentProviderTest {
             val result = runCatching { withTimeout(1_000) { provider.searchBooks("一本书") } }
             assertTrue(result.exceptionOrNull() is CancellationException)
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun fetchesUpTo1000BookmarksAndIncludesDescendantSubChapterHighlights() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = WeReadCommentProvider({ null }, OkHttpClient(), server.url("/gateway"),
+                server.url("/"), 0) { 10_000L }
+            val chaptersJson = """{"data":[{"updated":[
+                {"chapterUid":63,"chapterIdx":1,"level":1,"title":"东山宴"},
+                {"chapterUid":64,"chapterIdx":2,"level":2,"title":"一"},
+                {"chapterUid":65,"chapterIdx":3,"level":2,"title":"二"},
+                {"chapterUid":72,"chapterIdx":10,"level":1,"title":"无相"}
+            ]}]}"""
+            val items = JSONArray().apply {
+                put(JSONObject().put("bookmarkId", "b_64_1-20").put("chapterUid", 64).put("markText", "子章节一热门划线原文够长").put("totalCount", 300))
+                put(JSONObject().put("bookmarkId", "b_65_1-20").put("chapterUid", 65).put("markText", "子章节二热门划线原文够长").put("totalCount", 250))
+                for (i in 1..110) {
+                    put(JSONObject().put("bookmarkId", "b_72_${i * 10}-${i * 10 + 9}").put("chapterUid", 72)
+                        .put("markText", "远方章节划线文本第${i}条足够长").put("totalCount", 200 - i))
+                }
+            }
+            val bookmarksJson = JSONObject().put("bestBookMarks", JSONObject()
+                .put("chapters", JSONArray()
+                    .put(JSONObject().put("chapterUid", 63).put("chapterIdx", 1).put("title", "东山宴"))
+                    .put(JSONObject().put("chapterUid", 64).put("chapterIdx", 2).put("title", "一"))
+                    .put(JSONObject().put("chapterUid", 65).put("chapterIdx", 3).put("title", "二"))
+                    .put(JSONObject().put("chapterUid", 72).put("chapterIdx", 10).put("title", "无相")))
+                .put("items", items)).toString()
+            server.json(chaptersJson)
+            server.json(bookmarksJson)
+            val chapters = provider.getChapters("913320").commentValue()
+            assertTrue(chapters.any { it.chapterId == "63" })
+            val summary = provider.getChapterCommentSummary("913320", "63").commentValue()
+            val bmReq = server.takeRequest(3, TimeUnit.SECONDS) // chapters
+            assertEquals("/web/book/publicchapterInfos", bmReq?.requestUrl?.encodedPath)
+            val marksReq = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("1000", marksReq.requestUrl?.queryParameter("count"))
+            assertEquals(112, summary.highlights.size)
+            val child1Para = summary.paragraphSummaries.single { it.anchorId == "b_64_1-20" }
+            val child2Para = summary.paragraphSummaries.single { it.anchorId == "b_65_1-20" }
+            val farPara = summary.paragraphSummaries.single { it.anchorId == "b_72_10-19" }
+            assertFalse(child1Para.exactQuoteOnly)
+            assertFalse(child2Para.exactQuoteOnly)
+            assertTrue(farPara.exactQuoteOnly)
+            assertEquals("东山宴 · 一", summary.highlights.single { it.id == "b_64_1-20" }.chapterTitle)
+            assertEquals("无相", summary.highlights.single { it.id == "b_72_10-19" }.chapterTitle)
         }
     }
 

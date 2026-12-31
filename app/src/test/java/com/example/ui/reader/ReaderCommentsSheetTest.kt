@@ -773,6 +773,112 @@ class ReaderCommentsSheetTest {
             SourceResult.Success(NovelCommentPage(listOf(NovelCommentItem("review", "读者", content = review, providerId = id))))
     }
 
+    @Test fun identicalSentenceAndParagraphScopesShowOnlyOneChip() {
+        val provider = WeReadSheetProvider().apply { loggedIn = true }
+        val paragraph = provider.sentence
+        showParagraph(provider, paragraph, focusQuote = provider.sentence)
+        waitForResult("本句想法")
+        compose.onNodeWithText("本句 1").assertIsSelected()
+        compose.onNodeWithText("本段 1").assertDoesNotExist()
+    }
+
+    @Test fun wholeParagraphQuoteDoesNotLeakIntoFocusedSentenceScope() {
+        val para = "清晨的雾气漫过石板路，远处的钟声缓缓敲响了七下，街角的面包店刚刚推开木门。"
+        val sentence = "远处的钟声缓缓敲响了七下"
+        val provider = object : NovelCommentProvider {
+            override val id = "weread"
+            override val name = "微信读书"
+            override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(listOf(CommentRemoteChapter("12", "第一章", 0)))
+            override suspend fun getChapterCommentSummary(bookId: String, chapterId: String): SourceResult<ChapterCommentSummary> {
+                val thoughts = listOf(
+                    NovelCommentItem("s1", "甲", content = "精准句评", quoteText = sentence, likes = 8, providerId = id, chapterUid = 12),
+                    NovelCommentItem("p1", "乙", content = "整段评论", quoteText = para, likes = 5, providerId = id, chapterUid = 12),
+                )
+                return SourceResult.Success(ChapterCommentSummary(
+                    id, name, bookId, chapterId,
+                    paragraphSummaries = listOf(ParagraphCommentSummary(null, sentence, 2, "book_12_10-22",
+                        quotes = listOf(QuoteHeat(sentence, 2)), pillKind = PillKind.COMMENT, chapterUid = 12)),
+                    quotedComments = thoughts,
+                ))
+            }
+        }
+        val secrets = sheetSecrets()
+        val repo = NovelCommentRepository(CommentBindingStore(directory.root.resolve("leak-b.json")),
+            CommentCacheStore(directory.root.resolve("leak-c.json")), listOf(provider), secretStore = secrets)
+        val book = ReaderCommentBook("local", "测试书", "作者", null, null)
+        runBlocking {
+            secrets.saveCookies("weread", "wr_vid=7; wr_skey=session")
+            repo.saveBinding(CommentSourceBinding(book.localBookKey, provider.id, provider.name, "book", book.title))
+        }
+        val state = ReaderCommentState()
+        val target = CommentSheetTarget.Paragraph(0, para, focusQuoteText = sentence)
+        val chapter = ReaderCommentChapter(0, "第一章", para, null)
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    val revisions by repo.providerRevisions.collectAsStateWithLifecycle()
+                    val load = rememberReaderChapterComments(repo, book, chapter, state, revisions)
+                    ReaderCommentsSheet(repo, book, target, load, {}, state::bindingChanged, {}, {}, {})
+                }
+            }
+        }
+        waitForResult("精准句评")
+        compose.onNodeWithText("本句 1").assertIsSelected()
+        compose.onNodeWithText("本段 2").assertIsDisplayed()
+        compose.onNodeWithText("整段评论").assertDoesNotExist()
+        compose.onNodeWithText("本段 2").performClick().assertIsSelected()
+        waitForResult("整段评论")
+    }
+
+    @Test fun highlightsTabPartitionsInChapterAndOtherChaptersWithChapterTitlePill() {
+        val provider = object : NovelCommentProvider {
+            override val id = "weread"
+            override val name = "微信读书"
+            override suspend fun searchBooks(keyword: String) = SourceResult.Success(emptyList<CommentRemoteBook>())
+            override suspend fun getChapters(bookId: String) = SourceResult.Success(listOf(CommentRemoteChapter("12", "第一章", 0)))
+            override suspend fun getChapterCommentSummary(bookId: String, chapterId: String) = SourceResult.Success(
+                ChapterCommentSummary(
+                    id, name, bookId, chapterId,
+                    paragraphSummaries = listOf(
+                        ParagraphCommentSummary(null, "本章中出现的这句热门划线内容足够长", 500, "h1",
+                            pillKind = PillKind.HIGHLIGHT, chapterUid = 12),
+                        ParagraphCommentSummary(null, "另一章出现的这句热门划线无法定位原文", 900, "h2",
+                            exactQuoteOnly = true, pillKind = PillKind.HIGHLIGHT, chapterUid = 99),
+                    ),
+                    highlights = listOf(
+                        NovelCommentItem("h1", "", content = "本章中出现的这句热门划线内容足够长", quoteText = "本章中出现的这句热门划线内容足够长",
+                            likes = 500, isHot = true, providerId = id, chapterUid = 12, chapterTitle = "东山宴 · 一"),
+                        NovelCommentItem("h2", "", content = "另一章出现的这句热门划线无法定位原文", quoteText = "另一章出现的这句热门划线无法定位原文",
+                            likes = 900, isHot = true, providerId = id, chapterUid = 99, chapterTitle = "无相 · 三"),
+                    ),
+                ),
+            )
+        }
+        val repo = NovelCommentRepository(CommentBindingStore(directory.root.resolve("hl-b.json")),
+            CommentCacheStore(directory.root.resolve("hl-c.json")), listOf(provider), secretStore = sheetSecrets())
+        val book = ReaderCommentBook("local", "盐", "孙频", null, null)
+        runBlocking {
+            repo.saveBinding(CommentSourceBinding(book.localBookKey, provider.id, provider.name, "book", book.title))
+        }
+        val state = ReaderCommentState()
+        val chapter = ReaderCommentChapter(0, "第一章", "开头一段。本章中出现的这句热门划线内容足够长。", null)
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuReduceMotion provides true) {
+                    val revisions by repo.providerRevisions.collectAsStateWithLifecycle()
+                    val load = rememberReaderChapterComments(repo, book, chapter, state, revisions)
+                    ReaderCommentsSheet(repo, book, CommentSheetTarget.Chapter(ChapterCommentTab.Highlights),
+                        load, {}, state::bindingChanged, {}, {}, {}, onLocate = {})
+                }
+            }
+        }
+        waitForResult("本章热门划线 · 1")
+        compose.onNodeWithText("其他章节热门划线 · 1").assertIsDisplayed()
+        compose.onNodeWithText("无相 · 三").assertIsDisplayed()
+        compose.onNodeWithText("本章中出现的这句热门划线内容足够长").assertIsDisplayed()
+    }
+
     private fun waitForResult(title: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(title).assertIsDisplayed()

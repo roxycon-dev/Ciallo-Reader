@@ -194,6 +194,8 @@ class CommentSourceMatchSheetTest {
         fun stored() = runBlocking { bindings.getSet("local") }
         compose.waitUntil(5_000) { stored()?.sources?.size == 2 }
         val list = compose.onNodeWithTag("comment-match-list")
+        list.performScrollToNode(hasText("搜索结果 · 1 本"))
+        compose.onNodeWithText("搜索结果 · 1 本").assertIsDisplayed()
         list.performScrollToNode(hasTestTag("comment-bound-jjwxc"))
         compose.onNodeWithContentDescription("晋江").assertIsOn().performClick()
         compose.waitUntil(5_000) {
@@ -208,11 +210,45 @@ class CommentSourceMatchSheetTest {
         compose.onNode(offset).performClick()
         compose.waitUntil(5_000) { stored()?.sources?.first()?.chapterOffset == 1 }
         list.performScrollToNode(hasTestTag("comment-bound-jjwxc"))
-        compose.onNodeWithTag("comment-bound-jjwxc").performTouchInput { longClick() }
-        list.performScrollToNode(hasText("移除"))
-        compose.onNodeWithText("移除").performClick()
+        val removeJjwxc = hasContentDescription("移除") and hasAnyAncestor(hasTestTag("comment-bound-jjwxc"))
+        compose.onNode(removeJjwxc).assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { stored()?.excludedProviderIds == setOf("jjwxc") }
         assertEquals("qidian", stored()?.sources?.single()?.providerId)
+    }
+
+    @Test fun aggregateTappingBoundCardOpensCommentsAndNewBindShowsConfirmation() {
+        val bindings = CommentBindingStore(directory.root.resolve("agg-confirm-bindings"))
+        val first = SearchProvider("qidian", "起点")
+        val second = SearchProvider("jjwxc", "晋江文学城")
+        val repository = NovelCommentRepository(bindings, CommentCacheStore(directory.root.resolve("agg-confirm-cache")),
+            listOf(first, second), aggregateEnabled = { true })
+        val book = ReaderCommentBook("local", "剑来", "烽火戏诸侯", null, null)
+        val primary = CommentSourceBinding("local", "qidian", "起点", "123", "起点版", manual = true)
+        val set = CommentBindingSet(localBookKey = "local", activeProviderId = "qidian", sources = listOf(primary))
+        runBlocking { bindings.saveSet(set) }
+        val load = ReaderCommentLoad(false).apply {
+            comments = ReaderChapterComments(chapterCommentParagraphs("第一段"),
+                ChapterCommentUiBundle(binding = primary, bindingSet = set))
+        }
+        val changes = CopyOnWriteArrayList<Boolean>()
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalWenkuDecorativeMotion provides false) {
+                    CommentSourceMatchSheet(repository, book, load, onChanged = { changes += it }, onClose = {}, initialProviderId = second.id)
+                }
+            }
+        }
+        val title = second.resultTitle(book.title)
+        val list = compose.onNodeWithTag("comment-match-list")
+        waitForResult(title)
+        list.performScrollToNode(hasText("添加绑定"))
+        compose.onNodeWithText("添加绑定").assertIsDisplayed()
+        compose.onNodeWithText(title).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("查看评论").fetchSemanticsNodes().isNotEmpty() }
+        list.performScrollToNode(hasText("已绑定 · 查看评论"))
+        compose.onNodeWithText("已绑定 · 查看评论").assertIsDisplayed()
+        compose.onNodeWithText(title).performClick()
+        compose.waitUntil(5_000) { true in changes }
     }
 
     private fun waitForResult(title: String) {

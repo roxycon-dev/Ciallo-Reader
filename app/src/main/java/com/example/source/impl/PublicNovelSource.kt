@@ -98,7 +98,7 @@ class PublicNovelSource(
 
     override suspend fun getChapterComments(bookId: String, chapterId: String, cursor: String?) = when (site) {
         PublicNovelSite.SFACG -> sfComments.chapterComments(chapterId, cursor)
-        PublicNovelSite.FANQIE -> unsupportedComments("番茄小说暂未提供可公开访问的章评列表")
+        PublicNovelSite.FANQIE -> fanqie.chapterComments(bookId, chapterId, cursor)
         else -> unsupportedComments()
     }
 

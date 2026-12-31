@@ -39,26 +39,42 @@ class BangumiCommentProvider internal constructor(
         commentResult("Bangumi 搜索") {
             val query = keyword.trim().take(120)
             if (query.isEmpty()) return@commentResult emptyList()
-            val url = searchHost.newBuilder()
-                .addPathSegments("search/subject")
-                .addPathSegment(query)
-                .addQueryParameter("type", "1")
-                .addQueryParameter("responseGroup", "medium")
-                .addQueryParameter("max_results", "10")
-                .build()
-            val json = transport.json(request(url))
-            val titleQuery = CommentMatcher.normalizeBookTitle(query)
-            json.optJSONArray("list")?.objects().orEmpty().mapNotNull { item ->
-                val subjectId = item.stringOrNull("id")?.takeIf(::isNumericId) ?: return@mapNotNull null
-                val title = item.stringOrNull("name_cn") ?: item.stringOrNull("name") ?: return@mapNotNull null
-                val cover = item.optJSONObject("images")?.let { imgs ->
-                    imgs.stringOrNull("common") ?: imgs.stringOrNull("medium") ?: imgs.stringOrNull("large")
-                }
-                val book = CommentRemoteBook(id, name, subjectId, title, coverUrl = cover, intro = item.optString("summary", ""))
-                val exact = titleQuery.isNotEmpty() && CommentMatcher.normalizeBookTitle(title) == titleQuery
-                book to if (exact) collectionCount(item) else 0L
-            }.sortedByDescending { it.second }.map { it.first }.distinctBy { it.bookId }
+            val primary = fetchSearchBooks(query)
+            if (primary.isNotEmpty()) return@commentResult primary
+            val fallback = (CommentMatcher.searchQueries(query) +
+                query.trimEnd('！', '!', '？', '?', '。', '…', ' ', '\u3000'))
+                .map { it.trim().take(120) }
+                .firstOrNull { it.isNotEmpty() && it != query }
+                ?: return@commentResult emptyList()
+            val retried = fetchSearchBooks(fallback)
+            if (retried.isNotEmpty()) return@commentResult retried
+            val stripped = fallback.trimEnd('！', '!', '？', '?', '。', '…', ' ', '\u3000')
+            if (stripped.isNotEmpty() && stripped != fallback && stripped != query) {
+                fetchSearchBooks(stripped)
+            } else emptyList()
         }
+
+    private suspend fun fetchSearchBooks(query: String): List<CommentRemoteBook> {
+        val url = searchHost.newBuilder()
+            .addPathSegments("search/subject")
+            .addPathSegment(query)
+            .addQueryParameter("type", "1")
+            .addQueryParameter("responseGroup", "medium")
+            .addQueryParameter("max_results", "10")
+            .build()
+        val json = transport.json(request(url))
+        val titleQuery = CommentMatcher.normalizeBookTitle(query)
+        return json.optJSONArray("list")?.objects().orEmpty().mapNotNull { item ->
+            val subjectId = item.stringOrNull("id")?.takeIf(::isNumericId) ?: return@mapNotNull null
+            val title = item.stringOrNull("name_cn") ?: item.stringOrNull("name") ?: return@mapNotNull null
+            val cover = item.optJSONObject("images")?.let { imgs ->
+                imgs.stringOrNull("common") ?: imgs.stringOrNull("medium") ?: imgs.stringOrNull("large")
+            }
+            val book = CommentRemoteBook(id, name, subjectId, title, coverUrl = cover, intro = item.optString("summary", ""))
+            val exact = titleQuery.isNotEmpty() && CommentMatcher.normalizeBookTitle(title) == titleQuery
+            book to if (exact) collectionCount(item) else 0L
+        }.sortedByDescending { it.second }.map { it.first }.distinctBy { it.bookId }
+    }
 
     private fun collectionCount(item: JSONObject): Long {
         val collection = item.optJSONObject("collection") ?: return 0

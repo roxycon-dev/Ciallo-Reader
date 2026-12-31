@@ -64,6 +64,8 @@ class WeReadCommentProvider internal constructor(
     private var countsRevision = 0L
     private val publicChaptersLock = Mutex()
     private val publicChapterCache = LinkedHashMap<String, Pair<Long, List<CommentRemoteChapter>>>(16, 0.75f, true)
+    private val chapterMetaLock = Any()
+    private val chapterMetaCache = LinkedHashMap<String, List<WeReadChapterMeta>>(24, 0.75f, true)
     private val publicPageLock = Mutex()
     private val publicPages = LinkedHashMap<String, Pair<Long, JSONObject>>(16, 0.75f, true)
     private val thoughtLock = Mutex()
@@ -75,6 +77,10 @@ class WeReadCommentProvider internal constructor(
 
     private data class CachedThoughts(val revision: Long, val expiresAt: Long, val page: NovelCommentPage)
 
+    private data class WeReadChapterMeta(
+        val chapterId: String, val title: String, val order: Int, val level: Int,
+    )
+
     private data class PublicHighlight(
         val chapterId: String?, val paragraph: ParagraphCommentSummary, val item: NovelCommentItem,
     )
@@ -85,6 +91,7 @@ class WeReadCommentProvider internal constructor(
         val allHighlights: List<PublicHighlight>,
         val reviews: List<NovelCommentItem>,
         val totalReviews: Int,
+        val chapterMeta: List<WeReadChapterMeta> = emptyList(),
     )
 
     internal suspend fun isConfigured(): Boolean = !readKey().isNullOrBlank()
@@ -338,14 +345,22 @@ class WeReadCommentProvider internal constructor(
 
     private suspend fun webChapters(bookId: String, cookies: String): List<CommentRemoteChapter> {
         val url = webHost.newBuilder().addPathSegments("web/book/chapterInfos").build()
-        return parseChapterResponse(webJson(url, bookId, cookies, chapterRequest(bookId)))
+        return parseChapterResponse(webJson(url, bookId, cookies, chapterRequest(bookId)), bookId)
     }
 
     private fun chapterRequest(bookId: String) = JSONObject().put("bookIds", JSONArray(listOf(bookId)))
 
-    private fun parseChapterResponse(json: JSONObject): List<CommentRemoteChapter> {
+    private fun parseChapterResponse(json: JSONObject, bookId: String? = null): List<CommentRemoteChapter> {
         val updated = json.optJSONArray("data")?.optJSONObject(0)?.optJSONArray("updated") ?: json.optJSONArray("updated")
-        return parseChapters(updated?.objects().orEmpty())
+        val rows = updated?.objects().orEmpty()
+        if (bookId != null && rows.isNotEmpty()) {
+            val meta = parseChapterMeta(rows)
+            if (meta.isNotEmpty()) synchronized(chapterMetaLock) {
+                chapterMetaCache[rawBookId(bookId)] = meta
+                if (chapterMetaCache.size > 24) chapterMetaCache.remove(chapterMetaCache.keys.first())
+            }
+        }
+        return parseChapters(rows)
     }
 
     private suspend fun publicWebChapters(bookId: String): List<CommentRemoteChapter> = publicChaptersLock.withLock {
@@ -357,7 +372,7 @@ class WeReadCommentProvider internal constructor(
             publicChaptersTransport.json(webRequest(url).newBuilder()
                 .post(chapterRequest(bookId).toString().toRequestBody("application/json".toMediaType())).build())
         }
-        val chapters = parseChapterResponse(json)
+        val chapters = parseChapterResponse(json, bookId)
         if (chapters.isNotEmpty()) {
             if (cached == null) dataCache?.putProviderData(key, json, PUBLIC_CHAPTER_TTL_MS)
             publicChapterCache[bookId] = (clock() + (cached?.first ?: PUBLIC_CHAPTER_TTL_MS)) to chapters
@@ -374,7 +389,7 @@ class WeReadCommentProvider internal constructor(
             val url = bookmarksUrl(rawId).apply {
                 if (chapterUid != null) addQueryParameter("chapterUid", chapterUid.toString())
             }.build()
-            webJson(url, rawId, cookies).getJSONObject("bestBookMarks")
+            webJson(url, rawId, cookies, maxBytes = BOOKMARKS_MAX_BYTES).getJSONObject("bestBookMarks")
         }
         if (marks.isCredentialError()) marks.commentValue()
 
@@ -412,7 +427,7 @@ class WeReadCommentProvider internal constructor(
         summary: ChapterCommentSummary, chapterUids: List<Int>,
     ): ChapterCommentSummary {
         val cookies = activeCookies() ?: return summary
-        val targets = chapterUids.filter { it > 0 }.distinct().take(5)
+        val targets = chapterUids.filter { it > 0 }.distinct().take(10)
         if (targets.isEmpty()) return summary
         val covered = summary.quotedComments.mapNotNull { it.chapterUid }.toSet()
         if (targets.all { it in covered }) return summary
@@ -720,7 +735,7 @@ class WeReadCommentProvider internal constructor(
         bookId: String, marks: JSONObject?, detail: JSONObject?, fetchGuestIfEmpty: Boolean = true,
     ): PublicBookSnapshot {
         val rows = marks?.optJSONArray("items")?.objects().orEmpty()
-        val loggedIn = parsePublicSnapshot(marks, detail)
+        val loggedIn = parsePublicSnapshot(marks, detail, bookId)
         val public = if (rows.isEmpty() && fetchGuestIfEmpty && loggedIn.allHighlights.isEmpty()) {
             commentResult(name) { loadPublicBookSnapshot(bookId) }.getOrNull()
         } else {
@@ -733,15 +748,30 @@ class WeReadCommentProvider internal constructor(
             allHighlights = highlights,
             reviews = loggedIn.reviews.ifEmpty { public.reviews },
             totalReviews = maxOf(loggedIn.totalReviews, public.totalReviews),
+            chapterMeta = loggedIn.chapterMeta.ifEmpty { public.chapterMeta },
         )
     }
 
     private fun publicSummary(bookId: String, chapterId: String, snapshot: PublicBookSnapshot): ChapterCommentSummary {
-        val aligned = snapshot.highlightsByChapter[chapterId].orEmpty()
+        val metaList = snapshot.chapterMeta.sortedBy { it.order }
+        val descendantIds = LinkedHashSet<String>()
+        val selfIdx = metaList.indexOfFirst { it.chapterId == chapterId }
+        if (selfIdx >= 0) {
+            val selfLevel = metaList[selfIdx].level
+            for (i in selfIdx + 1 until metaList.size) {
+                if (metaList[i].level <= selfLevel) break
+                descendantIds.add(metaList[i].chapterId)
+            }
+        }
+        val alignedIds = buildSet {
+            add(chapterId)
+            addAll(descendantIds)
+        }
+        val aligned = alignedIds.flatMap { snapshot.highlightsByChapter[it].orEmpty() }.distinctBy { it.item.id }
         val chapterOrder = snapshot.chapters.associate { it.chapterId to it.order }
         val order = chapterOrder[chapterId]
         val nearby = if (order == null) emptyList() else snapshot.allHighlights.filter { highlight ->
-            highlight.chapterId != chapterId &&
+            highlight.chapterId !in alignedIds &&
                 chapterOrder[highlight.chapterId]?.let { kotlin.math.abs(it.toLong() - order) <= 3 } == true
         }
         val local = (aligned + nearby).distinctBy { it.item.id }
@@ -759,7 +789,8 @@ class WeReadCommentProvider internal constructor(
         val cached = publicMarks[raw]?.takeIf { clock() < it.first }
             ?: dataCache?.getProviderDataWithTtl(key)?.let { (remaining, marks) -> (clock() + remaining) to marks }
         val bookmarks = cached?.let { SourceResult.Success(it.second) } ?: commentResult("微信读书热门划线") {
-            transport.json(webRequest(bookmarksUrl(raw).build())).getJSONObject("bestBookMarks")
+            transport.json(webRequest(bookmarksUrl(raw).build()), maxBytes = BOOKMARKS_MAX_BYTES)
+                .getJSONObject("bestBookMarks")
         }
         val detail = publicDetail(bookId)
         if (bookmarks is SourceResult.Error && detail !is SourceResult.Success) throw bookmarks.exception
@@ -770,14 +801,14 @@ class WeReadCommentProvider internal constructor(
         }
         publicMarks[raw] = expiresAt to marks
         if (publicMarks.size > 24) publicMarks.remove(publicMarks.keys.first())
-        val snapshot = parsePublicSnapshot(marks, detail?.getOrNull())
+        val snapshot = parsePublicSnapshot(marks, detail?.getOrNull(), bookId)
         publicDetails[bookId] = expiresAt to snapshot
         if (publicDetails.size > 24) publicDetails.remove(publicDetails.keys.first())
         snapshot
     }
 
     private fun bookmarksUrl(bookId: String) = webHost.newBuilder().addPathSegments("web/book/bestbookmarks")
-        .addQueryParameter("bookId", bookId).addQueryParameter("maxIdx", "0").addQueryParameter("count", "100")
+        .addQueryParameter("bookId", bookId).addQueryParameter("maxIdx", "0").addQueryParameter("count", "1000")
 
     private suspend fun publicDetail(bookId: String): SourceResult<JSONObject>? =
         detailToken(bookId)?.let { token ->
@@ -803,11 +834,26 @@ class WeReadCommentProvider internal constructor(
             }
         }
 
-    private fun parsePublicSnapshot(bookmarks: JSONObject?, detail: JSONObject?): PublicBookSnapshot {
+    private fun parsePublicSnapshot(bookmarks: JSONObject?, detail: JSONObject?, bookId: String? = null): PublicBookSnapshot {
         val fallback = detail?.optJSONObject("bestBookMarks")
         val chapterRows = bookmarks?.optJSONArray("chapters")?.objects().orEmpty() +
             fallback?.optJSONArray("chapters")?.objects().orEmpty()
         val chapters = parseChapters(chapterRows)
+        val cachedMeta = bookId?.let { synchronized(chapterMetaLock) { chapterMetaCache[rawBookId(it)] } }.orEmpty()
+        val rawMeta = parseChapterMeta(chapterRows)
+        val hasExplicitLevels = chapterRows.any { it.has("level") }
+        val chapterMeta = when {
+            cachedMeta.isNotEmpty() && !hasExplicitLevels -> cachedMeta
+            rawMeta.isNotEmpty() -> {
+                val cachedById = cachedMeta.associateBy { it.chapterId }
+                rawMeta.map { m ->
+                    val cached = cachedById[m.chapterId]
+                    if (!hasExplicitLevels && cached != null) m.copy(level = cached.level, order = cached.order) else m
+                }.sortedBy { it.order }
+            }
+            else -> cachedMeta
+        }
+        val chapterLabels = buildChapterLabels(chapterMeta)
         fun parseHighlights(data: JSONObject?) = data?.optJSONArray("items")?.objects().orEmpty().mapNotNull { row ->
             val quote = row.stringOrNull("markText") ?: return@mapNotNull null
             val explicitId = row.stringOrNull("bookmarkId")
@@ -822,8 +868,9 @@ class WeReadCommentProvider internal constructor(
                 quotes = listOf(QuoteHeat(quote, count, avatars)), pillKind = PillKind.HIGHLIGHT,
                 quoteRange = range, chapterUid = uid),
                 NovelCommentItem(bookmarkId, "", content = quote, quoteText = quote, likes = count, isHot = true,
-                    providerId = id, highlightAvatars = avatars, quoteRange = range, chapterUid = uid))
-        }.distinctBy { it.item.id }.take(100)
+                    providerId = id, highlightAvatars = avatars, quoteRange = range, chapterUid = uid,
+                    chapterTitle = uid?.toString()?.let { chapterLabels[it] }))
+        }.distinctBy { it.item.id }.take(1000)
         val highlights = (parseHighlights(bookmarks) + parseHighlights(fallback)).distinctBy { it.item.id }.distinctBy {
             val range = it.paragraph.quoteRange
             if (it.chapterId != null && range != null) it.chapterId to range else null to it.item.id
@@ -840,7 +887,32 @@ class WeReadCommentProvider internal constructor(
             allHighlights = highlights,
             reviews = reviews,
             totalReviews = totalReviews,
+            chapterMeta = chapterMeta,
         )
+    }
+
+    private fun parseChapterMeta(rows: List<JSONObject>): List<WeReadChapterMeta> = rows.mapIndexedNotNull { idx, row ->
+        val uid = row.intOrNull("chapterUid")?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+        val title = row.stringOrNull("title") ?: return@mapIndexedNotNull null
+        WeReadChapterMeta(uid.toString(), title, row.optInt("chapterIdx", idx + 1), row.optInt("level", 1))
+    }.distinctBy { it.chapterId }.sortedBy { it.order }
+
+    private fun buildChapterLabels(meta: List<WeReadChapterMeta>): Map<String, String> {
+        val labels = HashMap<String, String>(meta.size)
+        var parentTitle: String? = null
+        for (item in meta) {
+            if (item.level <= 1) {
+                parentTitle = item.title.trim().takeIf { it.isNotEmpty() }
+                labels[item.chapterId] = item.title
+            } else {
+                val child = item.title.trim()
+                val parent = parentTitle
+                labels[item.chapterId] = if (parent != null && child.isNotEmpty() && !child.startsWith(parent)) {
+                    "$parent · $child"
+                } else child
+            }
+        }
+        return labels
     }
 
     private fun parseChapters(rows: List<JSONObject>): List<CommentRemoteChapter> = rows.mapIndexedNotNull { idx, row ->
@@ -953,6 +1025,7 @@ class WeReadCommentProvider internal constructor(
         private const val PUBLIC_REVIEW_TTL_MS = 24 * 60 * 60_000L
         private const val PUBLIC_CHAPTER_TTL_MS = 7 * PUBLIC_REVIEW_TTL_MS
         private const val THOUGHTS_MAX_BYTES = 4L * 1024 * 1024
+        private const val BOOKMARKS_MAX_BYTES = 4L * 1024 * 1024
         private val REVIEW_LIST_PATHS = setOf("/web/review/list", "/web/review/list/best")
         private val STALE_CODES = setOf(-2010, -2012)
         private val BOOK_SCOPES = setOf(0, 3, 10, 16, 17)

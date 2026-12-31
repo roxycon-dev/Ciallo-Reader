@@ -517,13 +517,26 @@ internal fun ReaderCommentsSheet(
                                 ?: resolved?.summaries.orEmpty().mapNotNull { it.chapterUid }.distinct().singleOrNull()
                                 ?: summary?.remoteChapterId?.toIntOrNull()
                             val sentence = if (quoteFilter == null) emptyList() else paragraphComments.filter { item ->
-                                CommentMatcher.quoteScore(item.quoteText, quoteFilter, item.quoteRange, focusAnchor?.quoteRange,
-                                    sameChapter = chapterUid != null && chapterUid == item.chapterUid) >=
-                                    CommentMatcher.QUOTE_MATCH_THRESHOLD
+                                CommentMatcher.matchesSentenceQuote(
+                                    itemQuote = item.quoteText,
+                                    focusQuote = quoteFilter,
+                                    itemRange = item.quoteRange,
+                                    focusRange = focusAnchor?.quoteRange,
+                                    sameChapter = chapterUid != null && chapterUid == item.chapterUid,
+                                    paragraphText = resolved?.localParagraphText ?: paragraph?.excerpt,
+                                )
                             }
+                            val sameAsParagraph = sentence.isNotEmpty() &&
+                                sentence.size == paragraphComments.size &&
+                                sentence.zip(paragraphComments).all { (a, b) -> a.providerId == b.providerId && a.id == b.id }
                             buildMap {
-                                if (sentence.isNotEmpty()) put(CommentScope.Sentence, sentence)
-                                if (paragraphComments.isNotEmpty()) put(CommentScope.Paragraph, paragraphComments)
+                                if (sameAsParagraph) {
+                                    if (quoteFilter != null) put(CommentScope.Sentence, sentence)
+                                    else put(CommentScope.Paragraph, paragraphComments)
+                                } else {
+                                    if (sentence.isNotEmpty()) put(CommentScope.Sentence, sentence)
+                                    if (paragraphComments.isNotEmpty()) put(CommentScope.Paragraph, paragraphComments)
+                                }
                             }
                         }
                     }
@@ -608,14 +621,72 @@ internal fun ReaderCommentsSheet(
                                 CommentStatus(Icons.Filled.CloudOff, "↻", onAction = onRefresh)
                             }
                         }
-                        if (staticHighlights) itemsIndexed(visibleGallery, key = { index, quote ->
-                            "quote:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
-                        }) { _, quote ->
-                            Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
-                                CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
-                                    locate = quote.paragraph?.let { index ->
-                                        onLocate?.let { action -> { action(index) } }
-                                    })
+                        if (staticHighlights) {
+                            val inChapter = visibleGallery.filter { it.paragraph != null }
+                            val otherChapter = visibleGallery.filter { it.paragraph == null }
+                            val showSections = inChapter.isNotEmpty() && otherChapter.isNotEmpty()
+                            if (showSections) {
+                                item("highlights-in-chapter-header") {
+                                    Text(
+                                        "${tr("本章热门划线")} · ${inChapter.size}",
+                                        style = style.labelMedium,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                                    )
+                                }
+                                itemsIndexed(inChapter, key = { index, quote ->
+                                    "quote:in:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
+                                }) { _, quote ->
+                                    Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
+                                        CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
+                                            locate = quote.paragraph?.let { index ->
+                                                onLocate?.let { action -> { action(index) } }
+                                            })
+                                    }
+                                }
+                                item("highlights-other-chapter-header") {
+                                    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        HorizontalDivider(thickness = .5.dp, color = colors.outlineVariant.copy(alpha = .5f))
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                "${tr("其他章节热门划线")} · ${otherChapter.size}",
+                                                style = style.labelMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                tr("仅当前章节支持定位原文"),
+                                                style = style.labelSmall,
+                                                color = colors.onSurfaceVariant.copy(alpha = .75f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                itemsIndexed(otherChapter, key = { index, quote ->
+                                    "quote:other:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
+                                }) { _, quote ->
+                                    Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
+                                        CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion)
+                                    }
+                                }
+                            } else {
+                                itemsIndexed(visibleGallery, key = { index, quote ->
+                                    "quote:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
+                                }) { _, quote ->
+                                    Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
+                                        CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
+                                            locate = quote.paragraph?.let { index ->
+                                                onLocate?.let { action -> { action(index) } }
+                                            })
+                                    }
+                                }
                             }
                         }
                         if (chapterSheet) itemsIndexed(remoteTargets.filter {
@@ -1218,6 +1289,7 @@ private data class GalleryQuote(
     val heat: CommentHeat = CommentHeat.HOT,
     val pillKind: PillKind = PillKind.HIGHLIGHT,
     val providerIds: List<String> = emptyList(),
+    val chapterTitle: String? = null,
 )
 
 private fun quoteMatches(candidate: String?, selected: String?): Boolean =
@@ -1229,12 +1301,17 @@ private fun commentGallery(
 ): List<GalleryQuote> {
     val byQuote = linkedMapOf<String, GalleryQuote>()
     fun merge(text: String, count: Int, avatars: List<String>, paragraph: Int?, heat: CommentHeat,
-        pillKind: PillKind, providers: Collection<String>) {
+        pillKind: PillKind, providers: Collection<String>, chapterTitle: String? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        val key = CommentMatcher.normalizeAnchorText(trimmed)
-        if (key.isEmpty()) return
-        val existing = byQuote[key]
+        val exactKey = CommentMatcher.normalizeAnchorText(trimmed)
+        if (exactKey.isEmpty()) return
+        val fuzzyKey = if (exactKey in byQuote) exactKey else {
+            byQuote.entries.firstOrNull { (_, q) ->
+                q.paragraph != null && CommentMatcher.quoteScore(trimmed, q.text) >= 0.85f
+            }?.key ?: exactKey
+        }
+        val existing = byQuote[fuzzyKey]
         val mergedProviders = (existing?.providerIds.orEmpty() + providers.filter { it.isNotBlank() })
             .distinct().sortedWith(compareBy(::aggregationPriority))
         val mergedKind = when {
@@ -1247,7 +1324,9 @@ private fun commentGallery(
         val mergedHeat = if (existing == null) heat else maxOf(existing.heat, heat)
         val mergedParagraph = existing?.paragraph ?: paragraph
         val mergedText = if (existing != null && existing.text.length >= trimmed.length) existing.text else trimmed
-        byQuote[key] = GalleryQuote(mergedText, mergedCount, mergedAvatars, mergedParagraph, mergedHeat, mergedKind, mergedProviders)
+        val mergedChapterTitle = existing?.chapterTitle?.takeIf { it.isNotBlank() } ?: chapterTitle?.takeIf { it.isNotBlank() }
+        byQuote[fuzzyKey] = GalleryQuote(mergedText, mergedCount, mergedAvatars, mergedParagraph,
+            mergedHeat, mergedKind, mergedProviders, mergedChapterTitle)
     }
     for ((index, resolved) in bundle?.paragraphs.orEmpty()) {
         for (span in resolved.spans) {
@@ -1259,12 +1338,14 @@ private fun commentGallery(
         for (item in summary.highlights) {
             val text = item.quoteText?.takeIf(String::isNotBlank) ?: item.content
             val provider = item.providerId.ifBlank { summary.providerId }
-            merge(text, item.likes, item.highlightAvatars, null, CommentHeat.HOT, PillKind.HIGHLIGHT, listOf(provider))
+            merge(text, item.likes, item.highlightAvatars, null, CommentHeat.HOT, PillKind.HIGHLIGHT,
+                listOf(provider), item.chapterTitle)
         }
     }
     return byQuote.values
         .filter { highlightMinCount <= 0 || it.pillKind != PillKind.HIGHLIGHT || it.count >= highlightMinCount }
-        .sortedWith(compareByDescending<GalleryQuote> { it.count }
+        .sortedWith(compareByDescending<GalleryQuote> { it.paragraph != null }
+            .thenByDescending { it.count }
             .thenByDescending { it.heat }
             .thenBy { it.paragraph ?: Int.MAX_VALUE })
 }
@@ -1357,6 +1438,9 @@ private fun CommentQuoteCard(
                         CommentSourceBadge(providerId, Modifier.testTag("comment-quote-source-" + providerId), compact = true)
                     }
                 }
+            }
+            if (quote.paragraph == null && !quote.chapterTitle.isNullOrBlank()) {
+                CommentPill(quote.chapterTitle, colors.onSurfaceVariant)
             }
             Spacer(Modifier.weight(1f))
             if (toggle) {
