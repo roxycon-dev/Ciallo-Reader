@@ -114,6 +114,38 @@ class DiscoverViewModelTest {
         assertEquals("完结", enriched.book.comicInfo?.status)
         assertNotNull(enriched.updatedAt)
     }
+    @Test fun metadataWaitsForTheVisiblePaneAndCannotSaturateThePageQueue() = runTest(dispatcher) {
+        val manager = SourceManager()
+        val ready = CompletableDeferred<Unit>()
+        var started = 0
+        repeat(9) { index ->
+            manager.registerSource(object : DiscoverUiTest.FixtureSource("source$index") {
+                override val supportsDiscoverMetadata = true
+                override suspend fun discover(query: DiscoverQuery) = page(id, "book")
+                override suspend fun getDiscoverMetadata(bookId: String): SourceResult<SearchBook> {
+                    started++
+                    ready.await()
+                    if (index == 0) throw java.io.IOException("missing author")
+                    return SourceResult.Success(SearchBook(bookId, id, "book", "补全作者"))
+                }
+            })
+        }
+        val model = model(manager)
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        assertEquals(9, model.state.value.entries.size)
+        assertFalse(model.state.value.loading)
+        assertEquals(4, started)
+        model.setMetadataActive(false)
+        ready.complete(Unit)
+        advanceTimeBy(30_000)
+        assertEquals(4, started)
+        model.setMetadataActive(true)
+        advanceUntilIdle()
+        assertEquals(9, started)
+        assertEquals(8, model.state.value.entries.count { it.book.author == "补全作者" })
+        assertTrue(model.state.value.errors.isEmpty())
+    }
+
     @Test fun switchingQueryCancelsMetadataWithoutPublishingAnOldBook() = runTest(dispatcher) {
         val wait = CompletableDeferred<Unit>(); val manager = SourceManager()
         manager.registerSource(object : DiscoverUiTest.FixtureSource("metadata") {

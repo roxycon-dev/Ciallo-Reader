@@ -1316,6 +1316,7 @@ private fun BgSwatchRow(selected: ComicBgType, onSelect: (ComicBgType) -> Unit) 
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
         val swatches = listOf(
+            Triple(ComicBgType.FOLLOW_APP, "跟随应用外观", MaterialTheme.colorScheme.surface),
             Triple(ComicBgType.BLACK, "纯黑", Color(0xFF0A0A0C)),
             Triple(ComicBgType.WHITE, "纯白", Color(0xFFFAFAF7)),
             Triple(ComicBgType.GRAY, "深灰", Color(0xFF2A2A2E)),
@@ -1363,7 +1364,7 @@ private fun BgSwatchRow(selected: ComicBgType, onSelect: (ComicBgType) -> Unit) 
                 }
                 Spacer(Modifier.height(DesignTokens.SpaceXs))
                 Text(
-                    label,
+                    tr(label),
                     color = if (active) PanelAccent else TextSecondary,
                     fontSize = DesignTokens.TypeCaptionSmall,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,

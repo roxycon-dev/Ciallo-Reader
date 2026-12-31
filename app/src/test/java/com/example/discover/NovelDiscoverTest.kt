@@ -7,6 +7,7 @@ import com.example.source.*
 import com.example.source.impl.HtmlNovelDiscovery
 import com.example.source.importer.SourceImporter
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
@@ -65,6 +66,161 @@ class NovelDiscoverTest {
         ready.complete(Unit); novels.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
         assertEquals(1, novel.requests); assertEquals("comic", comics.state.value.entries.single().book.sourceId)
     }
+    @Test fun mixedNovelBurstPublishesTheFirstBookThenCoalescesWithoutLosingResults() = runTest(dispatcher) {
+        val burst = CompletableDeferred<Unit>()
+        val slow = CompletableDeferred<Unit>()
+        val manager = SourceManager()
+        repeat(16) { index ->
+            manager.registerSource(object : Source("source$index", true) {
+                override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                    when (index) {
+                        0 -> return super.discover(query)
+                        15 -> slow.await()
+                        else -> burst.await()
+                    }
+                    return when (index) {
+                        1 -> SourceResult.Error(SourceException.NetworkError("offline"))
+                        2 -> throw CancellationException("adapter cancelled its own call")
+                        3 -> SourceResult.Success(DiscoverPage(supported = false, notice = "unsupported"))
+                        4 -> SourceResult.Success(DiscoverPage())
+                        else -> super.discover(query)
+                    }
+                }
+            })
+        }
+        val model = model(manager, DiscoverPartition.NOVEL)
+        val states = mutableListOf<DiscoverState>()
+        backgroundScope.launch(dispatcher) { model.state.collect { states += it } }
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        assertEquals("source0", model.state.value.entries.single().book.sourceId)
+        assertEquals(15, model.state.value.pendingSources.size)
+        val beforeBurst = states.size
+        burst.complete(Unit)
+        advanceTimeBy(100)
+        runCurrent()
+        val partial = model.state.value
+        assertEquals(1, states.size - beforeBurst)
+        assertEquals(setOf("source15"), partial.pendingSources)
+        assertTrue(partial.loading)
+        assertEquals(setOf("source1", "source2"), partial.errors.keys)
+        assertEquals(setOf("source3", "source4"), partial.notices.keys)
+        assertEquals(11, partial.entries.size)
+        slow.complete(Unit)
+        assertFalse(model.state.value.loading)
+        assertTrue(model.state.value.pendingSources.isEmpty())
+        assertEquals(12, model.state.value.entries.size)
+    }
+
+    @Test fun slowDirectoryAndPageShareOneDeadlineAndRetryDoesNotReloadHealthySources() = runTest(dispatcher) {
+        val fast = Source("fast", true)
+        val manager = SourceManager()
+        var attempts = 0
+        var cancelled = false
+        manager.registerSource(fast)
+        manager.registerSource(object : Source("slow", true) {
+            override suspend fun discoverCatalog(resolveDynamic: Boolean): SourceResult<DiscoverCatalog> {
+                delay(12_000)
+                return SourceResult.Success(DiscoverCatalog())
+            }
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                if (++attempts == 1) try {
+                    delay(12_000)
+                } finally {
+                    cancelled = !currentCoroutineContext().isActive
+                }
+                return super.discover(query)
+            }
+        })
+        val model = model(manager, DiscoverPartition.NOVEL)
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        val rows = model.state.value.entries
+        assertEquals("fast", rows.single().book.sourceId)
+        advanceTimeBy(20_001)
+        assertTrue(cancelled)
+        assertFalse(model.state.value.loading)
+        assertSame(rows, model.state.value.entries)
+        assertEquals(setOf("slow"), model.state.value.errors.keys)
+        model.retry()
+        assertEquals(1, fast.requests)
+        assertEquals(2, attempts)
+        assertTrue(model.state.value.errors.isEmpty())
+        assertEquals(setOf("fast", "slow"), model.state.value.entries.map { it.book.sourceId }.toSet())
+    }
+
+    @Test fun queuedSourcesGetTheirOwnBudgetAndSingleSourceKeepsItsLongerTimeout() = runTest(dispatcher) {
+        val manager = SourceManager()
+        repeat(21) { index ->
+            manager.registerSource(object : Source("n$index", true) {
+                override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                    delay(if (query.feedId == "native") 12_000L else 25_000L)
+                    return super.discover(query)
+                }
+            })
+        }
+        val model = model(manager, DiscoverPartition.NOVEL)
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        advanceTimeBy(20_100)
+        assertEquals(20, model.state.value.entries.size)
+        assertEquals(1, model.state.value.pendingSources.size)
+        advanceUntilIdle()
+        assertEquals(21, model.state.value.entries.size)
+        assertTrue(model.state.value.errors.isEmpty())
+        model.configure("n0", DiscoverDimension.UPDATES, "最新")
+        advanceUntilIdle()
+        assertEquals("n0", model.state.value.entries.single().book.sourceId)
+        assertFalse(model.state.value.loading)
+    }
+
+    @Test fun failedRefreshRetainsOldBooksUntilRetryReplacesTheFirstPage() = runTest(dispatcher) {
+        val manager = SourceManager()
+        val healthy = Source("healthy", true)
+        manager.registerSource(healthy)
+        val offsets = mutableListOf<Int>()
+        manager.registerSource(object : Source("changing", true) {
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                offsets += query.offset
+                if (offsets.size == 2) return SourceResult.Error(SourceException.NetworkError("offline"))
+                val book = SearchBook("version-${offsets.size}", id, "连载", "作者")
+                return SourceResult.Success(DiscoverPage(listOf(DiscoverEntry(book))))
+            }
+        })
+        val model = model(manager, DiscoverPartition.NOVEL)
+        fun visibleBook() = model.state.value.entries.single { it.book.sourceId == "changing" }.book.id
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        advanceUntilIdle()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals("version-1", visibleBook())
+        assertEquals(setOf("changing"), model.state.value.errors.keys)
+        model.retry()
+        advanceUntilIdle()
+        assertEquals("version-3", visibleBook())
+        assertEquals(listOf(0, 0, 0), offsets)
+        assertEquals(2, healthy.requests)
+        assertTrue(model.state.value.errors.isEmpty())
+    }
+
+    @Test fun cancelledBurstCannotPublishAfterChangingTheFeed() = runTest(dispatcher) {
+        val manager = SourceManager()
+        repeat(3) { index ->
+            manager.registerSource(object : Source("n$index", true) {
+                override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                    if (query.feedId == "native") return SourceResult.Error(SourceException.NetworkError("old"))
+                    return super.discover(query)
+                }
+            })
+        }
+        val model = model(manager, DiscoverPartition.NOVEL)
+        model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native")
+        assertTrue(model.state.value.loading)
+        model.configure("aggregate", DiscoverDimension.RANKING, "热门")
+        advanceUntilIdle()
+        assertEquals(3, model.state.value.entries.size)
+        assertTrue(model.state.value.errors.isEmpty())
+        assertFalse(model.state.value.loading)
+        assertTrue(model.state.value.pendingSources.isEmpty())
+    }
+
     @Test fun settingsBlocksAndCacheAreIndependentAndNovelMetadataSurvivesRestarts() {
         val comic = DiscoverStore(context); val novel = DiscoverStore(context, DiscoverPartition.NOVEL)
         comic.put("layout", "GRID"); novel.put("layout", "LIST"); novel.put("cache", true)

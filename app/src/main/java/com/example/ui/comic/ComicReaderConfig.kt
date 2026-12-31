@@ -68,7 +68,7 @@ data class ComicReaderConfig(
     val filterBW: Boolean = false,          // 黑白
 
     /* ── 阅读背景 ── */
-    val bgType: ComicBgType = ComicBgType.BLACK,
+    val bgType: ComicBgType = ComicBgType.FOLLOW_APP,
     val paperIntensity: Int = 35,           // 纸张纹理强度 0..100
 
     /* ── 场景 ── */
@@ -295,7 +295,7 @@ data class ComicReaderConfig(
                 filterSharpen = json.optInt("filterSharpen", 0).coerceIn(0, 100),
                 filterShadow = json.optInt("filterShadow", 0).coerceIn(-100, 100),
                 filterBW = json.optBoolean("filterBW", false),
-                bgType = safe("bgType", ComicBgType.BLACK, ComicBgType.entries.toTypedArray()),
+                bgType = safe("bgType", ComicBgType.FOLLOW_APP, ComicBgType.entries.toTypedArray()),
                 paperIntensity = json.optInt("paperIntensity", 35).coerceIn(0, 100),
                 scene = safe("scene", ComicScene.NONE, ComicScene.entries.toTypedArray()),
                 sceneSound = json.optBoolean("sceneSound", true),
@@ -414,12 +414,16 @@ enum class ComicEnhanceMode(private val raw: String, private val rawDesc: String
 
 /** 阅读背景 */
 enum class ComicBgType(private val raw: String) {
-    BLACK("纯黑"), WHITE("纯白"), GRAY("深灰"), PAPER("纸张纹理"), DYNAMIC("沉浸动态");
+    BLACK("纯黑"), WHITE("纯白"), GRAY("深灰"), PAPER("纸张纹理"), DYNAMIC("沉浸动态"),
+    FOLLOW_APP("跟随应用外观");
     /**
      * 显示文案在**读取时**翻译，不能在枚举构造器里翻译：
      * 枚举在类加载期就初始化，那时语言可能还是默认值，翻出来会被永久冻住。
      */
     val label: String get() = com.example.i18n.tr(raw)
+
+    internal fun resolve(dark: Boolean): ComicBgType =
+        if (this == FOLLOW_APP) (if (dark) BLACK else WHITE) else this
 }
 
 /** 场景（环境音 + 特效，两者独立开关） */

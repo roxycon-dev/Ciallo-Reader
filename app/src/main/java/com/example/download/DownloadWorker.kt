@@ -410,7 +410,7 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     latest = latest.copy(format = integrity.actualFormat ?: latest.format)
                     verifyGuestNovel(file, task.sourceId, latest.format, task.downloadUrl, packed)
                 }
-                val notice = if (packed && novel != null) {
+                var notice = if (packed && novel != null) {
                     NovelArchive.open(file, task.sourceId, novel.book.id).use { archive ->
                         when {
                             archive.missing > 0 -> "已保存 ${archive.ids.size} 章，缺 ${archive.missing} 章，可在目录补下"
@@ -420,21 +420,21 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     }
                 } else null
                 val repository = BookRepository(context, db.bookDao(), db)
-                val imported = if (novel != null) {
+                val parsed = if (novel != null) {
                     val baseline = novelStore.baseline(novel.book.sourceId, novel.book.id)?.novelInfo
                     val old = db.bookDao().getBookBySourceResource(novel.book.sourceId, novel.book.id)
                     if (novel.replace && old != null && baseline?.hasRevision == true &&
                         novel.book.novelInfo?.hasRevision == true && baseline.revision != novel.book.novelInfo.revision) {
-                        val oldFile = File(old.filePath.removePrefix("file://"))
-                        fun fingerprint(input: File): ByteArray {
+                        fun fingerprint(input: java.io.InputStream): ByteArray {
                             val digest = java.security.MessageDigest.getInstance("SHA-256")
-                            input.inputStream().buffered().use { stream ->
+                            input.buffered().use { stream ->
                                 val buffer = ByteArray(64 * 1024)
                                 while (true) { val count = stream.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
                             }
                             return digest.digest()
                         }
-                        require(!oldFile.isFile || !fingerprint(oldFile).contentEquals(fingerprint(file))) {
+                        val oldInput = runCatching { com.example.data.LibraryStorage.openInput(old.filePath) }.getOrNull()
+                        require(oldInput == null || !fingerprint(oldInput).contentEquals(fingerprint(file.inputStream()))) {
                             "源站整本下载包尚未更新，已保留本地版本；请稍后重试"
                         }
                     }
@@ -442,6 +442,12 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                 }
                 else repository.importBookFromUri(Uri.fromFile(file), "${task.title}.${latest.format}", task.sourceId,
                     DownloadManager.originalBookId(task.id, task.sourceId)).getOrThrow()
+                val storedBytes = file.length()
+                val imported = com.example.data.LibraryStorage.publish(context, parsed) {
+                    notice = tr("自定义目录暂不可写，已存入默认目录")
+                }
+                val savedPath = com.example.data.LibraryStorage.ownedDocument(imported.filePath)?.let { imported.filePath }
+                    ?: file.absolutePath
                 val currentCover = imported.coverUri?.takeUnless { it.startsWith("http") }
                     ?.let { File(it.removePrefix("file://")) }
                 // Once import commits, finish bookkeeping even if pause arrives at that boundary.
@@ -466,11 +472,12 @@ class DownloadWorker(private val context: Context, params: WorkerParameters) : C
                     }
                     db.withTransaction {
                         dao.insertOrUpdate(latest.copy(status = DownloadStatus.COMPLETED, errorMessage = notice,
-                            downloadedBytes = file.length(), totalBytes = file.length(), progress=1f))
+                            filePath = savedPath, downloadedBytes = storedBytes, totalBytes = storedBytes, progress=1f))
                     }
                     secrets.remove("download:$taskId")
                     GuestNovelCheckpoint.clear(temp)
-                    DownloadProgressBroadcaster.updateState(taskId, DownloadState.Success(file.absolutePath, notice))
+                    if (!file.exists()) resume.delete()
+                    DownloadProgressBroadcaster.updateState(taskId, DownloadState.Success(savedPath, notice))
                 }
                 Result.success()
             }

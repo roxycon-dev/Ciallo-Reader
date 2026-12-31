@@ -15,6 +15,7 @@ import com.example.comments.objects
 import com.example.comments.stringOrNull
 import com.example.data.readImportBytes
 import com.example.discover.*
+import com.example.i18n.tr
 import com.example.source.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -194,15 +195,20 @@ internal class PixivNovelSource(
         feeds = listOf(DiscoverFeed("day", "日榜"), DiscoverFeed("week", "周榜"), DiscoverFeed("month", "月榜")),
         declared = true))
 
-    override suspend fun discover(query: DiscoverQuery) = request {
-        val mode = query.feedId?.takeIf { it in setOf("day", "week", "month") } ?: "day"
-        val path = "/v1/novel/ranking"
-        val url = cursor(query.cursor, path, "mode", mode) ?: "$path?mode=$mode&filter=for_ios"
-        val page = api(url)
-        val next = cursor(page.pixivText("next_url"), path, "mode", mode)
-        DiscoverPage(novels(page).mapIndexed { index, work ->
-            DiscoverEntry(book(work), native = true, nativeOrder = query.offset + index)
-        }, hasMore = next != null, nextCursor = next, native = true)
+    override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+        if (!isLoggedIn()) return SourceResult.Success(
+            DiscoverPage(supported = false, notice = tr("该源需要登录：请在书源管理中登录"))
+        )
+        return request {
+            val mode = query.feedId?.takeIf { it in setOf("day", "week", "month") } ?: "day"
+            val path = "/v1/novel/ranking"
+            val url = cursor(query.cursor, path, "mode", mode) ?: "$path?mode=$mode&filter=for_ios"
+            val page = api(url)
+            val next = cursor(page.pixivText("next_url"), path, "mode", mode)
+            DiscoverPage(novels(page).mapIndexed { index, work ->
+                DiscoverEntry(book(work), native = true, nativeOrder = query.offset + index)
+            }, hasMore = next != null, nextCursor = next, native = true)
+        }
     }
 
     override suspend fun getChapterImages(chapterId: String) = SourceResult.Success(emptyList<String>())

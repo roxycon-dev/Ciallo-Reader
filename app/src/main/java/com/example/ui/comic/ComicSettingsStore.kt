@@ -82,7 +82,9 @@ class ComicSettingsStore(context: Context) {
         val preset = loadPresets().firstOrNull { it.id == defaultId }
         val saved = prefs.getString(KEY_GLOBAL_CONFIG, null)
             ?.let { runCatching { ComicReaderConfig.fromJson(JSONObject(it)) }.getOrNull() }
-        return saved ?: preset?.config ?: ComicReaderConfig()
+        return saved ?: preset?.config?.let {
+            if (prefs.contains(KEY_DEFAULT_PRESET)) it else it.copy(bgType = ComicBgType.FOLLOW_APP)
+        } ?: ComicReaderConfig()
     }
 
     fun saveGlobalConfig(config: ComicReaderConfig) {

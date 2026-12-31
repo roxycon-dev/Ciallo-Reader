@@ -9,9 +9,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.example.data.PreferencesManager
+import com.example.data.READER_THEME_FOLLOW_APP
 import com.example.ui.design.ReadingPalette
 import com.example.ui.theme.LocalAppDarkTheme
 import com.example.ui.theme.paperColorScheme
+
+internal fun resolveReaderPaper(theme: Int, dark: Boolean): Int =
+    if (theme == READER_THEME_FOLLOW_APP) (if (dark) 3 else 1) else theme
 
 internal fun isDarkReaderTheme(theme: Int, customBg: Color? = null): Boolean = when (theme) {
     3, 5, 7 -> true
@@ -46,12 +50,13 @@ internal fun readerPaperColors(
 internal fun ReaderPaperScope(
     theme: Int, prefs: PreferencesManager, content: @Composable () -> Unit,
 ) {
+    val paperTheme = resolveReaderPaper(theme, LocalAppDarkTheme.current)
     val customBg = remember(prefs.customBgColor) { prefs.customBgColor }
     val customInk = remember(prefs.customTextColor) { prefs.customTextColor }
-    val night = isDarkReaderTheme(theme, Color(customBg))
+    val night = isDarkReaderTheme(paperTheme, Color(customBg))
     val primary = remember(prefs) { prefs.colorPrimaryIndex }
     val secondary = remember(prefs) { prefs.colorSecondaryIndex }
-    val (paper, ink) = remember(theme, customBg, customInk) { readerPaperColors(theme, customBg, customInk) }
+    val (paper, ink) = remember(paperTheme, customBg, customInk) { readerPaperColors(paperTheme, customBg, customInk) }
     val scheme = remember(paper, ink, night, primary, secondary) {
         val base = paperColorScheme(night, primary, secondary)
         base.copy(

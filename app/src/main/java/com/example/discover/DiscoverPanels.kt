@@ -50,11 +50,20 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(sources, key = { it.id }) { source ->
                     val count = rows.count { work -> work.variants.any { it.book.sourceId == source.id } }
-                    val message = state.errors[source.id] ?: if (count > 0) com.example.i18n.filterCount(count)
-                        else state.notices[source.id] ?: if (state.loading) tr("加载中")
-                        else if (status != SerialStatus.ALL && state.entries.any { it.book.sourceId == source.id && serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN })
-                            com.example.i18n.tr("作品状态尚未提供或待补全") else tr("当前筛选无结果")
-                    val hasError = state.errors[source.id] != null
+                    val pending = source.id in state.pendingSources
+                    val error = state.errors[source.id]
+                    val notice = state.notices[source.id]
+                    val message = when {
+                        pending -> tr("加载中")
+                        error != null -> error
+                        count > 0 -> com.example.i18n.filterCount(count)
+                        notice != null -> notice
+                        status != SerialStatus.ALL && state.entries.any {
+                            it.book.sourceId == source.id && serialStatus(it.book.discoverStatus) == SerialStatus.UNKNOWN
+                        } -> tr("作品状态尚未提供或待补全")
+                        else -> tr("当前筛选无结果")
+                    }
+                    val hasError = !pending && error != null
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -85,7 +94,7 @@ internal fun DiscoverSourceStatusSheet(visible: Boolean, sources: List<BookSourc
                     }
                 }
             }
-            if (state.errors.isNotEmpty()) PullOutTextButton(onClick = onRetry,
+            if (state.errors.isNotEmpty()) PullOutTextButton(onClick = onRetry, enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) { Text(tr("重试失败书源")) }
         }
     }

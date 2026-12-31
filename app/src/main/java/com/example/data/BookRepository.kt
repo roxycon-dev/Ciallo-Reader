@@ -48,6 +48,7 @@ class BookRepository(
      * 每本书只尝试一次（含失败），标记存 SharedPreferences，避免每次打开都卡一次重解析。 */
 
     suspend fun migrateInlineImagesIfNeeded(book: Book): Book? = withContext(Dispatchers.IO) {
+        if (LibraryStorage.ownedDocument(book.filePath) != null) return@withContext null
         ContentMutationGate.mutex.lock()
         try {
         if (book.isComic) return@withContext null
@@ -333,7 +334,8 @@ class BookRepository(
     ): Result<Book> = withContext(Dispatchers.IO) {
         val db = database ?: AppDatabase.getDatabase(context)
         try {
-            importMutex.withLock {
+            var added = false
+            val result = importMutex.withLock {
                 // Re-check under the mutation lock in case two identical files raced in parallel workers.
                 val existing = index.find(prepared.comic, prepared.digest, prepared.size)
                 if (existing != null) {
@@ -366,11 +368,13 @@ class BookRepository(
                         }
                     }.also {
                         buffer.committed = true
-                        index.recordAdded(it)
+                        added = true
                     }
                 }
                 Result.success(ready)
             }
+            if (added) Result.success(LibraryStorage.publish(context, result.getOrThrow()).also { index.recordAdded(it) })
+            else result
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
@@ -414,7 +418,8 @@ class BookRepository(
                     else importBookUnchecked(uri, fileName, buffer.context, buffer).getOrThrow()
                 }
             }
-            importMutex.withLock {
+            var added = false
+            val result = importMutex.withLock {
                 val existing = when {
                     externalDigest != null -> index.find(comic, externalDigest, size)
                     sourceId != null && resourceId != null ->
@@ -455,7 +460,7 @@ class BookRepository(
                             }
                         }.also {
                             buffer.committed = true
-                            index.recordAdded(it)
+                            added = true
                         }
                     }
                     return@withLock Result.success(ready)
@@ -471,6 +476,8 @@ class BookRepository(
                 if (imported.isComic) privateCopy?.path?.let { File(it).delete() }
                 Result.success(imported)
             }
+            if (added) Result.success(LibraryStorage.publish(context, result.getOrThrow()).also { index.recordAdded(it) })
+            else result
         } catch (e: Exception) {
             // Cancellation may be delivered after SQLite committed. Never remove a committed book's source.
             privateCopy?.let { copy ->
@@ -790,7 +797,13 @@ class BookRepository(
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("download_${task.id}").result.get()
             com.example.download.DownloadWorker.withTaskLock(task.id) { }
         }
-        val path=resolveLocalBookUri(book.filePath)?.path?.let { File(it).canonicalPath }
+        val managedPath = LibraryStorage.ownedDocument(book.filePath)
+        val path = if (managedPath != null && book.isComic && book.comicChapterId != null &&
+            book.sourceId != null && book.comicId != null) {
+            val identity = com.example.source.SearchBook(book.comicId, book.sourceId, book.title, book.author)
+            com.example.library.ComicDownloadManager.directory(context,
+                com.example.library.ComicDownloadManager.taskId(identity, book.comicChapterId)).canonicalPath
+        } else localBookPath(book.filePath)?.let { File(it).canonicalPath }
         if(path!=null) com.example.library.ComicDownloadManager.removeForDirectoryLocked(context,path)
         ContentMutationGate.mutex.lock()
         try {
@@ -829,7 +842,7 @@ class BookRepository(
     private fun matchesBookDownload(book: Book, task: com.example.download.DownloadTaskEntity): Boolean =
         task.filePath.removePrefix("file://") == book.filePath.removePrefix("file://") ||
             // 漫画章节共用作品 ID，下载任务只能按各自的目录匹配。
-            (!book.isComic && book.sourceId == task.sourceId &&
+            (book.comicChapterId == null && task.format != "comic" && book.sourceId == task.sourceId &&
                 book.comicId == com.example.download.DownloadManager.originalBookId(task.id, task.sourceId))
 
     /**
@@ -860,7 +873,11 @@ class BookRepository(
                 }
             }
             for (book in books) {
-                addFile(File(book.filePath.removePrefix("file://")))
+                val document = LibraryStorage.ownedDocument(book.filePath)
+                if (document == null) addFile(File(book.filePath.removePrefix("file://")))
+                else if (countedPaths.add(book.filePath)) total += runCatching {
+                    LibraryStorage.bytes(context, document)
+                }.getOrDefault(0L)
                 book.coverUri?.let { addFile(File(it.removePrefix("file://"))) }
                 val safeTitle = com.example.download.DownloadManager.sanitizeFileName(book.title)
                 val matching = tasks.filter { matchesBookDownload(book, it) }
@@ -969,6 +986,10 @@ class BookRepository(
         }
         // 1) 书本体：TXT/EPUB 文件或漫画目录
         runCatching {
+            if (LibraryStorage.ownedDocument(book.filePath) != null) {
+                if (bookDao.getBookCountByFilePath(book.filePath) == 0) LibraryStorage.delete(context, book.filePath)
+                return@runCatching
+            }
             val f = ownedFile(book.filePath) ?: return@runCatching
             if (f.exists()) {
                 if (f.isDirectory) f.deleteRecursively() else f.delete()

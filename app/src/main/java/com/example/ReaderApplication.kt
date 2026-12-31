@@ -9,6 +9,7 @@ class ReaderApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         StartupDiagnostics.install(this)
+        com.example.data.LibraryStorage.initialize(this)
         GlobalNetworkPolicy.initialize(this, NetworkSettingsStore.get(this))
         com.example.source.network.DirectCronetTransport.init(this)
     }

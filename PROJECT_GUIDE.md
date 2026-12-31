@@ -2,7 +2,7 @@
 
 > 本文档的目标：让一个**对项目一无所知的 AI / 开发者**，不联网、不翻源码，只读本文档即可快速掌握整个项目的结构、每个文件的作用、以及每个模块用到的核心算法，从而能快速上手改代码、修 bug、加功能。
 >
- > **校准基准** 2026-12-29 · 2.0.0 / 327（基于 `8d6760c2` 的开发工作区）。评论与阅读接线见第 137–146 章，听书与外部文件导入见第 147 章，电子书音量键翻页见第 148 章，书源版本格式见第 133 章，漫画章节过渡页见第 136 章。
+> **校准基准** 2027-01-01 · 2.0.8.2 / 338。阅读器跟随外观与小说、漫画的存放位置见第 151 章，版本说明见 [2.0.8.2 更新说明](docs/release-2.0.8.2-2027-01-01.md)。评论与阅读接线见第 137–146 章。
 > `app/src/main` 含 **836 个 Kotlin 文件**、4 个 Java 文件。JVM 测试源集 **496 文件 / 2767 项定义**，设备测试源集 **170 文件 / 468 项定义**。定义数按 `@Test` 注解统计，与实际执行数分开。
 >
 > **覆盖度声明** 按文件名核对四个模块的 **1582 个 Kotlin / Java 文件**（1571 个不同文件名），包含调试与测试源码。4.44、4.46 与 4.47 节为小说评论，4.45 节补录既有源码。第 4 章保留 11 个标注已删除的历史文件名。
@@ -48,7 +48,7 @@ python tools/check_project_guide.py --check-lines
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **2.0.0 / 327**，小说/漫画评论见第 137–146 章，听书与导入见第 147 章，电子书音量键翻页见第 148 章 |
+| 当前版本 | **2.0.8.2 / 338**，阅读器跟随外观与自定义存放位置见第 151 章 |
 | applicationId | `com.aistudio.novelreader.kxmpzq` |
 | 最低系统 | Android 7.0（API 24）；compileSdk / targetSdk = 35 |
 | 技术栈 | Kotlin + Compose M3 + Room + WorkManager + OkHttp + Jsoup + Coil + QuickJS（quickjs-kt）+ **ONNX Runtime**（漫画 OCR / 画质增强 CPU 推理）+ **Cronet**（JS 源网络）+ Brotli + core-splashscreen + AndroidX ExifInterface 1.3.7（书封方向）；JVM 评论网关测试使用 MockWebServer |
@@ -1604,7 +1604,7 @@ python tools/check_project_guide.py --check-lines
 | `app/src/main/java/com/example/library` | `ReadingRecordMetadata.kt` | 52 | 阅读记录封面按当前数据解析，不污染线上来源。 |
 | `app/src/main/java/com/example/transfer` | `BookBodyFingerprint.kt` | 76 | 基于插图实际内容识别同一本书，不受迁移路径影响。 |
 | `app/src/main/java/com/example/library` | `ComicLocalImporter.kt` | 353 | 同分类、同源、同作品的新章节继承自定义图。 |
-| `app/src/main/java/com/example/transfer` | `PortableArchive.kt` | 392 | 正式备份/传输路径，跨设备重定位及受控资源复制。 |
+| `app/src/main/java/com/example/transfer` | `PortableArchive.kt` | 550 | 备份与传输的资源复制和路径重定位。自定义目录的漫画按书架页引用打包。 |
 | `app/src/main/java/com/example/data` | `BackupArchive.kt` | 271 | 旧表缺列和自定义资产白名单、旧档读取兼容。 |
 | `app/src/main/java/com/example/ui` | `OnlineComicReaderScreen.kt` | 501 | 传递在线作品与原站章节标识，接入漫画评论抽屉。 |
 | `app/src/main/java/com/example/ui/shelf` | `DownloadedComicShelf.kt` | 153 | 同一作品选择最近有效自定义图，与原书封面分列。 |
@@ -2282,7 +2282,17 @@ Phase 13A 跨源段号回退按去掉空段和重复章题后的正文段数计�
 | `app/src/test/java/com/example/ui/reader` | `ReaderTocFastScrollerTest.kt` | 114 | Fast Scroller 阈值/进度/抓握偏移数学单测及 912 章长列表拖拽跳章与气泡显隐 Robolectric 测试。 |
 
 
+### 4.50 阅读外观与小说漫画目录
+
+| 源码目录 | 文件 | 行数 | 职责 |
+| --- | --- | ---: | --- |
+| `app/src/main/java/com/example/data` | `LibraryStorage.kt` | 412 | 保存用户选择的目录权限，后台复制小说、漫画及原始归档，提交书架路径并清理原文件，按迁移日志恢复中断。 |
+| `app/src/main/java/com/example/data` | `ImportIndex.kt` | 93 | 按导入摘要查找重复书籍，同时识别应用内文件和已迁移文档。 |
+| `app/src/main/java/com/example/ui` | `LibraryStorageSheet.kt` | 272 | 使用已有玻璃面板展示目录、全选与迁移进度，并打开漫画文件位置。 |
+
 ## 5. 关键算法清单汇总
+
+- **书架文件迁移（第 151 章）**。在 IO 协程中分块复制，两路并发。按书事务提交路径及漫画页引用，失败或中断时按日志清理目标文件或已无引用的原文件。
 
 - **公开全书评论与默认标签（第 140 章）**。微信读书公开模式先用真实目录标题对齐，匹配不到时使用 `public`。单章评论源使用唯一的章节锚点。未指定标签时依次优先显示有数据的章评、热门划线、书评。评论源勾选通过按源缓存失效代触发阅读器重新加载。
 
@@ -7121,3 +7131,27 @@ Commit `8d6e3847b1a8fd53df9adbee0ded4f89701bdc4e`；Release 413307957：https://
   - `com.example.ui.SettingsBottomSpacingTest`（2/2）
   - `com.example.ui.TabletSettingsWorkspaceTest`（7/7）
 - `git diff --check` 无空白/冲突错误。
+
+## 151. 第 151 轮执行（2026-12-31，阅读外观与自定义存放位置）
+
+### 已落地
+
+- 小说纸张和漫画背景默认跟随应用外观。应用选择跟随系统后，打开的阅读器会随系统切换明暗。单独选过的纸张和漫画配置仍可使用。
+- 「设置 → 帮助与关于 → 小说与漫画存放位置」支持自定义目录、默认目录及选择已有内容迁移。漫画可按作品选择，并提供全选、进度和停止操作。
+- 书架的已下载漫画章节及「下载任务」中的已完成漫画，都在删除按钮前提供打开文件夹操作。应用默认目录可在应用内浏览，自定义目录可在兼容的文件管理器中打开。
+
+### 未做
+
+- 实体设备和第三方文档提供方未验收。
+
+### 踩到的坑
+
+- Android 默认下载路径在应用私有目录，自定义目录则由系统授权。漫画页、插图、原始归档、分享及备份需分别按本地文件和文档 URI 打开。
+- 漫画页面是独立的数据库引用。要先写完页面和原始归档，再一次提交书架路径及页面引用，否则迁移期间可能打开半套漫画。
+- 漫画阅读器的配置合并放在独立函数中，避免大量数据类复制生成的字节码触发 Android 运行时校验错误。
+
+### 验证
+
+- Android 调试 APK 构建通过。外观、EPUB 图片缓存、下载面板、数据包、漫画翻页和书架选择的 69 项测试通过。
+- Android 35 模拟器中验证全选、取消全选和选择性迁移。小说与 CBZ 原件的 SHA-256 与源文件一致，漫画 12 页齐全。模拟目标目录不可访问时，未写入成功的小说仍在默认目录，恢复目录后可重试迁移。
+- 已验证打开的小说和漫画随系统切换明暗、自定义目录 EPUB 渲染插图、迁移后打开漫画，以及书架章节和下载列表的文件夹入口。

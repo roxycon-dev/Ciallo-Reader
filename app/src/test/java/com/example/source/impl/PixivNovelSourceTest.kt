@@ -1,5 +1,9 @@
 package com.example.source.impl
 
+import com.example.discover.DiscoverDimension
+import com.example.discover.DiscoverQuery
+import com.example.source.SourceException
+import com.example.source.SourceResult
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -8,6 +12,28 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [33])
 class PixivNovelSourceTest {
+    @Test fun guestRequestsDoNotInvalidateTheSharedSession() = runBlocking {
+        assertFalse(PixivAuth.isLoggedIn())
+        val guest = PixivStateStore.snapshot()
+        repeat(3) {
+            val failure = runCatching { PixivAuth.validAccessToken() }.exceptionOrNull()
+            assertSame(SourceException.LoginRequired, failure)
+        }
+        assertEquals(guest, PixivStateStore.snapshot())
+    }
+
+    @Test fun guestDiscoveryExplainsSignInWithoutChangingAccounts() = runBlocking {
+        val source = PixivNovelSource()
+        assertFalse(source.isLoggedIn())
+        val guest = PixivStateStore.snapshot()
+        val page = source.discover(DiscoverQuery(DiscoverDimension.UPDATES, "最新", feedId = "native"))
+        assertEquals(guest, PixivStateStore.snapshot())
+        val skipped = (page as SourceResult.Success).data
+        assertFalse(skipped.supported)
+        assertTrue(skipped.entries.isEmpty())
+        assertEquals(com.example.i18n.tr("该源需要登录：请在书源管理中登录"), skipped.notice)
+    }
+
     @Test fun seriesAndImages() = runBlocking {
         val source = PixivNovelSource(api = { path ->
             when {

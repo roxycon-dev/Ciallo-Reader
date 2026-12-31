@@ -8,6 +8,7 @@ import androidx.room.withTransaction
 import com.example.data.AppDatabase
 import com.example.data.ArchiveBudget
 import com.example.data.IncomingArtwork
+import com.example.data.LibraryStorage
 import com.example.data.archiveArtwork
 import com.example.data.customCoverFile
 import com.example.data.isArtworkColumn
@@ -38,7 +39,8 @@ internal object PortableArchive {
         if (path.startsWith("epzip:")) {
             val spec = path.removePrefix("epzip:")
             val location = spec.substringBefore('!')
-            if (original != location || portable.isNullOrBlank() || '!' !in spec) return ""
+            if ((original != location && original?.let(LibraryStorage::ownedDocument) == null) ||
+                portable.isNullOrBlank() || '!' !in spec) return ""
             return "[IMG:epzip:$portable!${spec.substringAfter('!')}$dimensions]"
         }
         val image = File(path.removePrefix("file://"))
@@ -106,7 +108,11 @@ internal object PortableArchive {
                 count
             } else 0
         for(path in paths) {
-            if(path.startsWith("content://"))try {context.contentResolver.openAssetFileDescriptor(Uri.parse(path),"r")?.use { if(it.length>=0)bytes+=it.length else warnings.add(tr("部分外部资源体积将在打包时确认")) }?:warnings.add(tr("部分外部资源暂时无法读取"))}
+            val managed = LibraryStorage.ownedDocument(path)
+            if (managed != null) try {
+                bytes += LibraryStorage.bytes(context, managed)
+            } catch (_: Exception) { warnings.add(tr("部分外部资源暂时无法读取")) }
+            else if(path.startsWith("content://"))try {context.contentResolver.openAssetFileDescriptor(Uri.parse(path),"r")?.use { if(it.length>=0)bytes+=it.length else warnings.add(tr("部分外部资源体积将在打包时确认")) }?:warnings.add(tr("部分外部资源暂时无法读取"))}
             catch(_:Exception){warnings.add(tr("部分外部资源暂时无法读取"))}
             else if(!path.startsWith("http")) {
                 val file=File(path.removePrefix("file://"))
@@ -116,6 +122,7 @@ internal object PortableArchive {
         }
         TransferEstimate(books.size,favorites,bytes,warnings.distinct())
     }
+
     private val tableCategory = mapOf("books" to TransferCategory.BOOKS, "chapters" to TransferCategory.BOOKS,
         "categories" to TransferCategory.BOOKS, "favorites" to TransferCategory.FAVORITES, "favorite_categories" to TransferCategory.FAVORITES,
         "book_categories" to TransferCategory.BOOKS, "favorite_memberships" to TransferCategory.FAVORITES,
@@ -133,6 +140,8 @@ internal object PortableArchive {
         val db = AppDatabase.getDatabase(context); val sql = db.openHelper.writableDatabase
         val stage = File(context.cacheDir, "portable_${UUID.randomUUID()}").apply { mkdirs() }
         val warnings = mutableListOf<String>(); val resources = linkedMapOf<String, File>()
+        val documentPages = hashMapOf<String, String>()
+        val exportJob = currentCoroutineContext()
         val root = context.filesDir.canonicalPath
         val copyRoot = File(stage, "external").apply { mkdirs() }
         lateinit var originals: Map<Int, String?>
@@ -140,6 +149,45 @@ internal object PortableArchive {
         val counts = linkedMapOf<String, Int>()
         var containsProtected = false
         var containsProtectedFavorites = false
+        fun copyManaged(document: Uri, relative: String) {
+            val file = ArchiveBudget.destination(copyRoot, relative)
+            check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+            check(!file.exists())
+            val input = context.contentResolver.openInputStream(document) ?: error(tr("无法读取"))
+            input.use { src ->
+                file.outputStream().use { out ->
+                    ArchiveBudget(512L * 1024 * 1024, 512L * 1024 * 1024, 1).copyEntry(src, out) { exportJob.ensureActive() }
+                }
+            }
+            resources["files/$relative"] = file
+        }
+        fun managedPayload(path: String, document: Uri, bookId: Int): String {
+            val item = LibraryStorage.entry(context, document) ?: error(tr("无法读取"))
+            val key = sha256(path.toByteArray()).take(32)
+            if (!item.directory) {
+                val relative = "external/$key/${File(item.name).name}"
+                copyManaged(document, relative)
+                return "file://@FILES@/$relative"
+            }
+            val relative = "comics_managed_$key"
+            val children = LibraryStorage.children(context, document)
+            val files = children.filterNot { it.directory }.associateBy { it.uri.toString() }
+            sql.query("SELECT content FROM chapters WHERE bookId=? ORDER BY chapterOrder", arrayOf(bookId)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val page = cursor.getString(0)
+                    val child = files[page] ?: error(tr("部分漫画页面缺失，请重新下载后分享"))
+                    val entry = "$relative/${File(child.name).name}"
+                    if (page !in documentPages) copyManaged(child.uri, entry)
+                    documentPages[page] = "@FILES@/$entry"
+                }
+            }
+            children.singleOrNull { it.directory && it.name == "original" }?.let { directory ->
+                LibraryStorage.children(context, directory.uri).singleOrNull { !it.directory }?.let { original ->
+                    copyManaged(original.uri, "$relative/original/${File(original.name).name}")
+                }
+            }
+            return "@FILES@/$relative"
+        }
         fun resource(path: String): String {
             if(path.startsWith("http://") || path.startsWith("https://")) return path
             if(path.startsWith("content://")) {
@@ -179,7 +227,11 @@ internal object PortableArchive {
                         if (includeResources && path == null) warnings.add(tr("部分自定义书封缺失，将使用默认封面"))
                         return@forEach
                     }
-                    val converted = if(key in setOf("filePath", "coverUri", "localThumbPath", "coverPath") && includeResources) resource(value)
+                    val document = if (includeResources && key == "filePath" && row.has("contentType"))
+                        LibraryStorage.ownedDocument(value) else null
+                    val converted = if (document != null) managedPayload(value, document, row.getInt("id"))
+                        else if(key in setOf("filePath", "coverUri", "localThumbPath", "coverPath") && includeResources) resource(value)
+                        else if (key == "content" && includeResources && documentPages.containsKey(value)) documentPages.getValue(value)
                         else if(key == "content" && includeResources && row.has("bookId")) Regex("\\[IMG:([^]]+)]").replace(value) {
                             val bookId = row.getInt("bookId")
                             exportImage(context.filesDir, it.groupValues[1], bookId, originals[bookId],
@@ -373,9 +425,13 @@ internal object PortableArchive {
     }
 
     internal fun originalFileFingerprint(context:Context,book:JSONObject):String? {
+        val raw = book.optString("filePath")
+        val managed = LibraryStorage.ownedDocument(raw)
+        if (managed != null && book.optString("contentType") == "COMIC") return null
+        LibraryStorage.importDigest(raw)?.let { return "file:$it" }
         val path = book.optString("filePath").let { com.example.data.localBookPath(it) ?: it }
         return try {
-            if(path.startsWith("content://")) context.contentResolver.openInputStream(Uri.parse(path))?.use { input ->
+            if(path.startsWith("content://")) context.contentResolver.openInputStream(managed ?: Uri.parse(path))?.use { input ->
                 val digest=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(64*1024)
                 while(true){val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}
                 "file:"+digest.digest().hex()

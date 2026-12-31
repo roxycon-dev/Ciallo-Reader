@@ -47,7 +47,7 @@ internal fun rememberComicGlassBackdrop(
                     else androidx.compose.ui.geometry.Offset.Zero
                 withTransform({ translate(-offset.x, -offset.y) }) {
                     val background = when (config.bgType) {
-                        ComicBgType.BLACK -> Color.Black
+                        ComicBgType.FOLLOW_APP, ComicBgType.BLACK -> Color.Black
                         ComicBgType.WHITE -> Color(0xFFF7F7F5)
                         ComicBgType.GRAY -> Color(0xFF232326)
                         ComicBgType.PAPER -> Color(0xFFF3ECDF)

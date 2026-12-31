@@ -1,12 +1,17 @@
 package com.example.discover
 
 import android.content.Context
+import android.os.SystemClock
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.source.*
 import com.example.source.impl.*
+import com.example.source.sync.UnifiedSourceRepoRegistry
+import com.example.source.sync.UnifiedSourceRepoRuntime
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
@@ -20,6 +25,44 @@ import java.io.File
 /** Opt-in release audit. Never makes network calls during ordinary device test runs. */
 @RunWith(AndroidJUnit4::class)
 class NovelDiscoveryLiveDeviceTest {
+    /** Run on a guest test installation with a verified v6 repository already synced. */
+    @Test fun guestAggregateShowsResultsFromTheInstalledNovelSources() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveNovelAggregate") == "true")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        UnifiedSourceRepoRuntime.get(context).restoreCached()
+        val repo = requireNotNull(UnifiedSourceRepoRegistry.current())
+        val manager = SourceManager()
+        manager.installUnifiedRepoSources(repo.activeSources, repo.pausedIds, repo.removedIds)
+        val sources = manager.availableSources.value.filter(DiscoverPartition.NOVEL::accepts)
+        assumeTrue(sources.any { it.id == "pixiv_novel" } && !PixivAuth.isLoggedIn())
+        val guest = PixivStateStore.snapshot()
+        val model = DiscoverViewModel(manager, DiscoverStore(context, DiscoverPartition.NOVEL), DiscoverPartition.NOVEL)
+        try {
+            val start = SystemClock.elapsedRealtime()
+            withContext(Dispatchers.Main) {
+                model.configure("aggregate", DiscoverDimension.UPDATES, "最新", "native", force = true)
+            }
+            var firstRowsMs: Long? = null
+            val finished = withTimeout(35_000) {
+                model.state.first {
+                    if (it.entries.isNotEmpty() && firstRowsMs == null) firstRowsMs = SystemClock.elapsedRealtime() - start
+                    !it.loading
+                }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - start
+            val counts = finished.entries.groupingBy { it.book.sourceId }.eachCount()
+            android.util.Log.i("NovelDiscoverAudit", "rev=${repo.revision} sources=${sources.size} " +
+                "firstRowsMs=$firstRowsMs elapsedMs=$elapsed counts=$counts " +
+                "errors=${finished.errors.keys} notices=${finished.notices.keys}")
+            assertEquals(guest, PixivStateStore.snapshot())
+            assertTrue(finished.pendingSources.isEmpty())
+            assertTrue("pixiv_novel" in finished.notices)
+            assertTrue("No novel results. Errors: ${finished.errors.keys}", counts.isNotEmpty())
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
     @Test fun everyPublishedNovelSourceUsesRealDiscoverContracts() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveDiscovery") == "true")
         val context = ApplicationProvider.getApplicationContext<Context>()

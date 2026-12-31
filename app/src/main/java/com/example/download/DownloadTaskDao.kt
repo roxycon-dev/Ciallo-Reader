@@ -29,6 +29,9 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE status IN ('PENDING', 'DOWNLOADING')")
     suspend fun getUnfinishedTasksSync(): List<DownloadTaskEntity>
 
+    @Query("UPDATE download_tasks SET filePath = :target WHERE status = 'COMPLETED' AND filePath IN (:path, :fileUri)")
+    suspend fun relocateCompleted(path: String, fileUri: String, target: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdate(task: DownloadTaskEntity)
 

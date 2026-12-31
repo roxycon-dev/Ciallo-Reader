@@ -44,7 +44,10 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     if (ComicDownloadManager.task(applicationContext, key)?.status != ComicDownloadStatus.DOWNLOADING) return@withPermit
                     val dao=AppDatabase.getDatabase(applicationContext).bookDao()
                     val dir=ComicDownloadManager.directory(applicationContext,key)
-                    if(dao.getBookByFilePath(dir.absolutePath)==null) {
+                    val existing = dao.getBookByFilePath(dir.absolutePath)
+                        ?: dao.downloadedComicChapters(task.book.sourceId, task.book.id)
+                            .firstOrNull { it.comicChapterId == task.chapterId }
+                    val book = existing ?: run {
                         val source=when (val resolution=ComicDownloadManager.source(applicationContext,task.book.sourceId)) {
                             is ComicDownloadSourceResolution.Available -> resolution.source
                             is ComicDownloadSourceResolution.PolicyHeld -> {
@@ -65,10 +68,14 @@ class ComicDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             pageCacheRevision=(source as? com.example.source.js.JsComicSource)?.downloadPageCacheRevision,
                             onProgress={ progress -> ComicDownloadManager.update(key,false) { it.copy(progress=progress) } }).getOrThrow()
                     }
+                    var notice: String? = null
                     withContext(NonCancellable) {
-                        ComicDownloadManager.update(key) { it.copy(status=ComicDownloadStatus.SUCCESS,progress=1f,error=null) }
+                        com.example.data.LibraryStorage.publish(applicationContext, book) {
+                            notice = tr("自定义目录暂不可写，已存入默认目录")
+                        }
+                        ComicDownloadManager.update(key) { it.copy(status=ComicDownloadStatus.SUCCESS,progress=1f,error=notice) }
                     }
-                    ComicDownloadManager.message("已下载到书架：${task.book.title} · ${task.chapter.title}")
+                    ComicDownloadManager.message(notice ?: "已下载到书架：${task.book.title} · ${task.chapter.title}")
                 }
                 Result.success()
             } catch(e:CancellationException) {

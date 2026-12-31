@@ -10,6 +10,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.SettingsTabScreen
+import com.example.ui.comic.ComicBgType
+import com.example.ui.comic.ComicReaderConfig
+import com.example.ui.reader.resolveReaderPaper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,6 +44,21 @@ class DarkThemeModeTest {
         assertFalse(resolveDarkTheme(PreferencesManager.DARK_MODE_LIGHT, true))
         assertTrue(resolveDarkTheme(PreferencesManager.DARK_MODE_DARK, false))
         assertTrue(resolveDarkTheme(PreferencesManager.DARK_MODE_DARK, true))
+    }
+
+    @Test
+    fun readerFollowsEffectiveAppearanceAndPreservesExplicitChoices() {
+        val prefs = PreferencesManager(context)
+        assertEquals(READER_THEME_FOLLOW_APP, prefs.readerTheme)
+        assertEquals(1, resolveReaderPaper(prefs.readerTheme, false))
+        assertEquals(3, resolveReaderPaper(prefs.readerTheme, true))
+        prefs.readerTheme = 9
+        assertEquals(9, resolveReaderPaper(prefs.readerTheme, true))
+
+        val comic = ComicReaderConfig.fromJson(ComicReaderConfig().toJson()).bgType
+        assertEquals(ComicBgType.WHITE, comic.resolve(false))
+        assertEquals(ComicBgType.BLACK, comic.resolve(true))
+        assertEquals(ComicBgType.PAPER, ComicBgType.PAPER.resolve(true))
     }
 
     @Test

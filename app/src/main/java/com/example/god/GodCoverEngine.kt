@@ -112,6 +112,7 @@ object GodCoverEngine {
     ): Bitmap? = withContext(Dispatchers.Default) {
         try {
             if (ref.remote) decodeRemote(context, ref, maxEdge, remoteLoader, onPreview)
+            else if (ref.source.startsWith("content://")) loadUri(context, Uri.parse(ref.source), maxEdge)
             else decodeLocal(ref.source, maxEdge)
         } catch (cancelled: CancellationException) {
             throw cancelled

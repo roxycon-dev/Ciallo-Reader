@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
@@ -568,6 +569,7 @@ fun HomeScreen(
         val chapters = remember(entry, byNumber) { entry.orderedChapters(byNumber) }
         data class ChapterDeletion(val id: Int, val access: CoverAccess?, val epoch: Long)
         var chapterDeletion by remember(entry.key) { mutableStateOf<ChapterDeletion?>(null) }
+        var folderChapterId by remember(entry.key) { mutableStateOf<Int?>(null) }
         var readingChapter by remember(entry.key) { mutableStateOf(false) }
         com.example.ui.wenku.WenkuSheetDialog(onDismissRequest = {
             if (!readingChapter && !reduceMotion && !entry.card.inaccessible(latestInaccessible))
@@ -614,17 +616,25 @@ fun HomeScreen(
                         ListItem(
                             headlineContent = { Text(title) },
                             supportingContent = if (subtitle.isNotEmpty()) ({ Text(subtitle) }) else null,
-                            trailingContent = if (!allowChapterDeletion) null else ({
-                                AppIconButton(
-                                    Icons.Filled.Delete,
-                                    str.removeDownloadedChapter(title),
-                                    onClick = {
-                                        if (latestAllowChapterDeletion)
-                                            chapterDeletion = ChapterDeletion(book.id, categoryModel?.categoryGrants(), ContentMutationGate.epoch)
-                                    },
-                                    wenkuSymbol = WenkuSymbol.Delete,
-                                )
-                            }),
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AppIconButton(
+                                        Icons.Filled.FolderOpen,
+                                        tr("打开文件夹位置"),
+                                        onClick = { if (!book.inaccessible(latestInaccessible)) folderChapterId = book.id },
+                                        wenkuSymbol = WenkuSymbol.FolderOpen,
+                                    )
+                                    if (allowChapterDeletion) AppIconButton(
+                                        Icons.Filled.Delete,
+                                        str.removeDownloadedChapter(title),
+                                        onClick = {
+                                            if (latestAllowChapterDeletion)
+                                                chapterDeletion = ChapterDeletion(book.id, categoryModel?.categoryGrants(), ContentMutationGate.epoch)
+                                        },
+                                        wenkuSymbol = WenkuSymbol.Delete,
+                                    )
+                                }
+                            },
                             modifier = Modifier.clickableRowFeedback(onClick = {
                                 readingChapter = true
                                 closePicker {
@@ -646,6 +656,9 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+        chapters.firstOrNull { it.id == folderChapterId && !it.inaccessible(latestInaccessible) }?.let { book ->
+            ComicFolderSheet(book) { folderChapterId = null }
         }
         val requestedChapter = chapterDeletion
         chapters.firstOrNull { allowChapterDeletion && it.id == requestedChapter?.id }?.let { chapter ->

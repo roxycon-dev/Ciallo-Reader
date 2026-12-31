@@ -155,6 +155,8 @@ fun SettingsTabScreen(
     if (showDiscoverSettings) com.example.discover.DiscoverSettings { showDiscoverSettings = false }
     var showReleaseHistory by remember { mutableStateOf(false) }
     if (showReleaseHistory) com.example.ui.components.ReleaseHistoryDialog { showReleaseHistory = false }
+    var showLibraryStorage by rememberSaveable { mutableStateOf(false) }
+    if (showLibraryStorage) LibraryStorageSheet { showLibraryStorage = false }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateChecking by remember { mutableStateOf(false) }
@@ -1138,6 +1140,13 @@ fun SettingsTabScreen(
                  if (!workspace || group == SettingsWorkspaceGroup.About) {
                 item(key = "help_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("05", "ABOUT", str.t("帮助与关于"))
+                }
+                item(key = "library_storage_location", span = { GridItemSpan(maxLineSpan) }) {
+                    SettingsGroup {
+                        SettingsNavigationCard(str.t("小说与漫画存放位置"), WenkuSymbol.Folder,
+                            modifier = Modifier.testTag("library_storage_location"),
+                            onClick = { showLibraryStorage = true })
+                    }
                 }
                 item(key = "settings-帮助手册", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {

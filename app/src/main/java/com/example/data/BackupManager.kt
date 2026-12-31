@@ -195,7 +195,7 @@ class BackupManager(
             preferences.optString("marginVertical").toIntOrNull()?.takeIf { it in 8..40 }?.let { prefs.marginVertical = it }
             preferences.optString("showRuby").toBooleanStrictOrNull()?.let { prefs.showRuby = it }
             preferences.optString("chineseConversion").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.chineseConversion = it }
-            preferences.optString("readerTheme").toIntOrNull()?.takeIf { it in 0..9 }?.let { prefs.readerTheme = it }
+            preferences.optString("readerTheme").toIntOrNull()?.takeIf { it in 0..READER_THEME_FOLLOW_APP }?.let { prefs.readerTheme = it }
             preferences.optString("paperTextureStrength").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.paperTextureStrength = it }
             preferences.optString("paperBleedThrough").toIntOrNull()?.takeIf { it in 0..2 }?.let { prefs.paperBleedThrough = it }
             preferences.optString("readerFollowSystemBrightness").toBooleanStrictOrNull()?.let { prefs.readerFollowSystemBrightness = it }

@@ -37,7 +37,10 @@ internal class ImportIndex(private val dao: BookDao, private val root: File) {
         if (generation != ContentMutationGate.epoch) throw CategoryDenied()
         for (row in dao.importCandidates(lastId)) {
             val path = localBookPath(row.filePath)
-            if (!path.isNullOrEmpty()) {
+            val managedDigest = LibraryStorage.importDigest(row.filePath)
+            if (managedDigest != null) {
+                known.getOrPut((row.contentType == "COMIC") to managedDigest) { mutableListOf() }.add(row)
+            } else if (!path.isNullOrEmpty()) {
                 val stored = File(path)
                 val isComic = row.contentType == "COMIC"
                 val hash = when {
@@ -65,7 +68,8 @@ internal class ImportIndex(private val dao: BookDao, private val root: File) {
         }
         for (candidate in known[key].orEmpty()) {
             val live = dao.getBookById(candidate.id)
-            if (live?.filePath == candidate.filePath && live.isComic == comic) return@withLock live
+            if (live != null && live.isComic == comic &&
+                (live.filePath == candidate.filePath || LibraryStorage.importDigest(live.filePath) == digest)) return@withLock live
         }
         null
     }

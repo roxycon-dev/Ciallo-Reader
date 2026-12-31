@@ -69,6 +69,9 @@ interface BookDao : BookWriter {
     suspend fun getBookByIdRows(id: Int): CategorizedBook?
     suspend fun getBookById(id: Int): Book? = getBookByIdRows(id)?.materialize()
 
+    @Query("UPDATE books SET filePath = :path WHERE id = :id")
+    suspend fun updateBookStorage(id: Int, path: String)
+
     @Insert
     suspend fun insertBookRow(book: Book): Long
 

@@ -184,10 +184,12 @@ object BookShareHelper {
     /** 定位分享目标：返回 (content URI, MIME)。 */
     private suspend fun resolveShareTarget(context: Context, book: Book): ShareTarget {
         val raw = book.filePath
+        val managed = com.example.data.LibraryStorage.ownedDocument(raw)
+        if (managed != null && book.isComic) return resolveComicArchive(context, book, managed = managed)
 
         // 1) SAF 导入的书：content://
         if (raw.startsWith("content://")) {
-            val uri = Uri.parse(raw)
+            val uri = managed ?: Uri.parse(raw)
             val mime = runCatching { context.contentResolver.getType(uri) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
@@ -226,9 +228,16 @@ object BookShareHelper {
     }
 
     /** 漫画：优先用下载任务里保留的原始归档；找不到则把解压页重新打成 CBZ。 */
-    private suspend fun resolveComicArchive(context: Context, book: Book, dir: File): ShareTarget {
-        val original = File(dir, "original").listFiles()?.singleOrNull { it.isFile }
+    private suspend fun resolveComicArchive(context: Context, book: Book, dir: File? = null, managed: Uri? = null): ShareTarget {
+        val original = dir?.let { File(it, "original").listFiles()?.singleOrNull(File::isFile) }
         if (original != null) return originalFileTarget(context, original, book)
+        val documents = managed?.let { com.example.data.LibraryStorage.children(context, it) }.orEmpty()
+        val originalFolder = documents.singleOrNull { it.directory && it.name == "original" }
+        originalFolder?.let { folder ->
+            val file = com.example.data.LibraryStorage.children(context, folder.uri).singleOrNull { !it.directory }
+            if (file != null) return copyContentUriToTemp(context, file.uri, book,
+                mimeForPath(file.name, book))
+        }
         // 3a) 下载的漫画：DownloadTask 记录里保留着原始 cbz/zip/pdf 文件
         val archive = findCompletedTaskFile(context, book)
         if (archive != null) {
@@ -241,20 +250,24 @@ object BookShareHelper {
         }.getOrDefault(emptyList())
             .map { ch ->
                 require(ch.content.isNotBlank()) { tr("部分漫画页面缺失，请重新下载后分享") }
-                localFile(ch.content)
+                ch.content
             }
         if (pages.isEmpty()) {
             throw IllegalStateException(tr("漫画页面文件缺失，无法分享"))
         }
-        require(pages.all { it.isFile && it.canRead() }) { tr("部分漫画页面缺失，请重新下载后分享") }
+        val documentsByPath = documents.filterNot { it.directory }.associateBy { it.uri.toString() }
 
         val out = File(context.cacheDir, "$SHARE_TEMP_DIR/${java.util.UUID.randomUUID()}_${sanitizeFileName(book.title)}.cbz")
         out.parentFile?.mkdirs()
         try { ZipOutputStream(FileOutputStream(out)).use { zip ->
             pages.forEachIndexed { index, page ->
                 currentCoroutineContext().ensureActive()
-                zip.putNextEntry(ZipEntry(String.format("%04d_%s", index, page.name)))
-                page.inputStream().use { copyOriginalBytes(it, zip) }
+                val name = if (managed == null) localFile(page).name else documentsByPath[page]?.name
+                require(!name.isNullOrBlank()) { tr("部分漫画页面缺失，请重新下载后分享") }
+                zip.putNextEntry(ZipEntry(String.format("%04d_%s", index, sanitizeFileName(name))))
+                val input = com.example.data.LibraryStorage.openInput(page)
+                    ?: error(tr("部分漫画页面缺失，请重新下载后分享"))
+                input.use { copyOriginalBytes(it, zip) }
                 zip.closeEntry()
             }
         } } catch (e: Exception) { out.delete(); throw e }

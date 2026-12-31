@@ -140,6 +140,7 @@ object NovelInlineImages {
         }
 
         fun readEpubImageBytes(spec: String): ByteArray? {
+            managedEntry(spec)?.let { (path, entry) -> return com.example.data.LibraryStorage.readZipEntry(path, entry) }
             val (file, entryName) = epubImageRef(spec) ?: return null
             return runCatching {
                 java.util.zip.ZipFile(file).use { zip ->
@@ -150,6 +151,16 @@ object NovelInlineImages {
         }
 
         fun decodeEpubImage(spec: String, targetWidth: Int): android.graphics.Bitmap? {
+            managedEntry(spec)?.let { (path, entry) ->
+                val bytes = com.example.data.LibraryStorage.readZipEntry(path, entry) ?: return null
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= targetWidth.coerceAtLeast(1)) sample *= 2
+                val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            }
             val (file, entryName) = epubImageRef(spec) ?: return null
             return runCatching {
                 java.util.zip.ZipFile(file).use { zip ->
@@ -163,6 +174,12 @@ object NovelInlineImages {
                     zip.getInputStream(entry).use { android.graphics.BitmapFactory.decodeStream(it, null, o2) }
                 }
             }.getOrNull()
+        }
+
+        private fun managedEntry(spec: String): Pair<String, String>? {
+            val path = spec.removePrefix("epzip:").substringBefore('!')
+            if (com.example.data.LibraryStorage.ownedDocument(path) == null) return null
+            return normalizeEpubEntryName(spec.substringAfter('!', ""))?.let { path to it }
         }
 
         /** 与 NovelInlineImage 同一套采样逻辑，保证缓存位图与正常加载一致。 */

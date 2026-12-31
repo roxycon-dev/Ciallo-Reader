@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.content.SharedPreferences
 
+const val READER_THEME_FOLLOW_APP = 10
+
 class PreferencesManager(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE)
@@ -98,7 +100,7 @@ class PreferencesManager(context: Context) {
         set(value) = prefs.edit().putBoolean("first_line_indent", value).apply()
 
     var readerTheme: Int
-        get() = prefs.getInt("reader_theme", 1) // 0: 纯白, 1: 棉白, 2: 宣纸, 3: 炭纸, 4: 松霜, 5: 纯黑, 6: 云烟, 7: 暮蓝, 8: 素白, 9: 自定义
+        get() = prefs.getInt("reader_theme", READER_THEME_FOLLOW_APP)
         set(value) = prefs.edit().putInt("reader_theme", value).apply()
 
     /** 纸张纹理质感：0=纯色无纹，1=轻柔纸纹，2=标准立体。 */

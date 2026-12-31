@@ -13,15 +13,19 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.source.*
+import com.example.source.impl.PixivNovelSource
+import com.example.source.impl.PixivStateStore
 import com.example.data.favorite.favoriteKey
 import com.example.ui.comic.ComicReaderTestActivity
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class DiscoverDeviceTest {
@@ -74,6 +78,150 @@ class DiscoverDeviceTest {
         File(folder, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
     }
+
+    private fun openNovels(manager: SourceManager, comic: ComicSource = FixtureSource(), onManage: () -> Unit = {}) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        DiscoverPartition.entries.forEach {
+            DiscoverStore(context, it).prefs.edit().clear().putBoolean("cache", false).apply()
+        }
+        runBlocking { manager.registerSource(comic) }
+        compose.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalReduceMotion provides true) {
+                    Surface(Modifier.fillMaxSize()) {
+                        DiscoverScreen(manager, emptyList(), emptySet(), { _, _ -> }, {}, {}, onManage)
+                    }
+                }
+            }
+        }
+        compose.onNode(hasAnyAncestor(hasTestTag("discover_partition")) and hasText("小说")).performClick()
+    }
+
+    private fun awaitLabel(label: String) = compose.waitUntil(15_000) {
+        compose.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun switchingToNovelsDefersComicDetailsAndKeepsTheCompletedFeed() {
+        val manager = SourceManager()
+        val pages = AtomicInteger()
+        val details = AtomicInteger()
+        val finishPage = CompletableDeferred<Unit>()
+        val comic = object : ComicSource by FixtureSource() {
+            override val supportsDiscoverMetadata = true
+            override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                pages.incrementAndGet()
+                finishPage.await()
+                val book = SearchBook("1", id, "漫画样本", "", comicId = "1")
+                return SourceResult.Success(DiscoverPage(listOf(DiscoverEntry(book))))
+            }
+            override suspend fun getDiscoverMetadata(bookId: String): SourceResult<SearchBook> {
+                details.incrementAndGet()
+                return SourceResult.Success(SearchBook(bookId, id, "漫画样本", "作者"))
+            }
+        }
+        runBlocking {
+            manager.registerSource(object : BookSource by FixtureSource() {
+                override val id = "novel"
+                override val capabilities = SourceCapabilities(supportOnlineText = true)
+                override suspend fun discover(query: DiscoverQuery) = SourceResult.Success(
+                    DiscoverPage(listOf(DiscoverEntry(SearchBook("1", id, "小说样本", "作者"))))
+                )
+            })
+        }
+        openNovels(manager, comic)
+        awaitLabel("小说样本")
+        compose.runOnIdle { finishPage.complete(Unit) }
+        compose.runOnIdle {
+            assertEquals(1, pages.get())
+            assertEquals(0, details.get())
+        }
+        compose.onNode(hasAnyAncestor(hasTestTag("discover_partition")) and hasText("漫画")).performClick()
+        awaitLabel("漫画样本")
+        assertEquals(1, pages.get())
+        assertEquals(1, details.get())
+    }
+
+    @Test fun onlyLoginSourceAndDisabledSourceBothLeadToManagement() {
+        val pixiv = PixivNovelSource(ApplicationProvider.getApplicationContext<Context>())
+        Assume.assumeFalse(runBlocking { pixiv.isLoggedIn() })
+        val manager = SourceManager()
+        runBlocking { manager.registerSource(pixiv) }
+        var managed = 0
+        openNovels(manager) { managed++ }
+        awaitLabel("该源需要登录：请在书源管理中登录")
+        compose.onNodeWithText("管理书源").performClick()
+        compose.runOnIdle { assertEquals(1, managed) }
+        runBlocking { manager.setSourceEnabled(pixiv.id, false) }
+        awaitLabel("请在书源管理中启用书源")
+        compose.onNodeWithText("管理书源").performClick()
+        compose.runOnIdle { assertEquals(2, managed) }
+        runBlocking { manager.setSourceEnabled(pixiv.id, true) }
+        awaitLabel("该源需要登录：请在书源管理中登录")
+    }
+
+    @Test fun guestPixivCannotRestartTheOtherFifteenNovelSources() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pixiv = PixivNovelSource(context)
+        Assume.assumeFalse(runBlocking { pixiv.isLoggedIn() })
+        val guest = PixivStateStore.snapshot()
+        val manager = SourceManager()
+        val pixivCalls = AtomicInteger()
+        val publicCalls = AtomicInteger()
+        val ready = CompletableDeferred<Unit>()
+        val lateFailure = CompletableDeferred<Unit>()
+        val retryCalls = AtomicInteger()
+        runBlocking {
+            manager.registerSource(object : BookSource by pixiv {
+                override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                    // Bound a regression so an infinite reconfiguration cannot hang the test runner.
+                    if (pixivCalls.incrementAndGet() > 3) return SourceResult.Error(SourceException.LoginRequired)
+                    return pixiv.discover(query)
+                }
+            })
+            repeat(15) { index ->
+                manager.registerSource(object : BookSource by FixtureSource() {
+                    override val id = "novel_$index"
+                    override val capabilities = SourceCapabilities(supportOnlineText = true)
+                    override suspend fun discover(query: DiscoverQuery): SourceResult<DiscoverPage> {
+                        publicCalls.incrementAndGet()
+                        ready.await()
+                        if (index == 14 && retryCalls.incrementAndGet() == 1) {
+                            lateFailure.await()
+                            return SourceResult.Error(SourceException.NetworkError("测试超时"))
+                        }
+                        val book = SearchBook("1", id, "测试小说 $index", "作者")
+                        return SourceResult.Success(DiscoverPage(listOf(DiscoverEntry(book))))
+                    }
+                })
+            }
+        }
+        openNovels(manager)
+        val rail = hasAnyAncestor(hasTestTag("discover_partition"))
+        awaitLabel("进度 1 / 16")
+        compose.onNodeWithText("连接中断，已保留上次内容").assertDoesNotExist()
+        compose.runOnIdle { ready.complete(Unit) }
+        awaitLabel("进度 15 / 16")
+        fun firstCardTop() = compose.onNodeWithText("测试小说 0", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val top = firstCardTop()
+        compose.runOnIdle { lateFailure.complete(Unit) }
+        awaitLabel("来源 14 / 16")
+        assertEquals(top, firstCardTop(), 1f)
+        compose.onNode(rail and hasText("漫画")).performClick()
+        compose.onNode(rail and hasText("小说")).performClick()
+        compose.onNodeWithText("测试小说 0", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals("public calls=${publicCalls.get()}, Pixiv calls=${pixivCalls.get()}", guest, PixivStateStore.snapshot())
+        assertEquals(1, pixivCalls.get())
+        assertEquals(15, publicCalls.get())
+        compose.onNodeWithText("来源 14 / 16").performClick()
+        compose.onNodeWithText("该源需要登录：请在书源管理中登录").assertIsDisplayed()
+        compose.onNodeWithText("重试失败书源").performClick()
+        awaitLabel("来源 15 / 16")
+        assertEquals(2, retryCalls.get())
+        assertEquals(16, publicCalls.get())
+        assertEquals(1, pixivCalls.get())
+    }
+
     @Test fun gridFollowAndLayoutSwitchWorkOnDevice() {
         mount()
         compose.onAllNodesWithContentDescription("加入我喜欢的", true).onFirst().performClick()

@@ -160,7 +160,8 @@ internal fun CommentSettingsContent(
     var underlines by remember(prefs) { mutableStateOf(prefs.showCommentUnderlines) }
     var highlightMinCount by remember(prefs) { mutableIntStateOf(prefs.commentHighlightMinCount) }
     var rail by remember(prefs) { mutableStateOf(prefs.showCommentHeatRail) }
-    val (previewPaper, previewInk) = readerPaperColors(prefs.readerTheme, prefs.customBgColor, prefs.customTextColor)
+    val paperTheme = com.example.ui.reader.resolveReaderPaper(prefs.readerTheme, com.example.ui.theme.LocalAppDarkTheme.current)
+    val (previewPaper, previewInk) = readerPaperColors(paperTheme, prefs.customBgColor, prefs.customTextColor)
     var badges by remember(prefs) { mutableStateOf(prefs.showParagraphCommentBadges) }
     var footer by remember(prefs) { mutableStateOf(prefs.showChapterCommentFooter) }
     var aggregate by remember(prefs) { mutableStateOf(prefs.commentAggregateEnabled) }

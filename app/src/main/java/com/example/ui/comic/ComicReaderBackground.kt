@@ -37,8 +37,8 @@ fun ComicReaderBackground(
     modifier: Modifier = Modifier,
 ) {
     val base = modifier.fillMaxSize()
-    when (bgType) {
-        ComicBgType.BLACK -> Box(base.background(Color.Black))
+    when (bgType.resolve(com.example.ui.theme.LocalAppDarkTheme.current)) {
+        ComicBgType.FOLLOW_APP, ComicBgType.BLACK -> Box(base.background(Color.Black))
         ComicBgType.WHITE -> Box(base.background(Color(0xFFF7F7F5)))
         ComicBgType.GRAY -> Box(base.background(Color(0xFF232326)))
         ComicBgType.PAPER -> {

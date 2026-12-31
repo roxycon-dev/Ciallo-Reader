@@ -56,8 +56,8 @@ class DownloadManager(private val context: Context) {
     private suspend fun bookExistsForTask(task: DownloadTaskEntity): Boolean =
         runCatching {
             db.bookDao().getAllBooksSync().any { it.filePath.removePrefix("file://") == task.filePath ||
-                    (com.example.source.WholeBookNovelSources.contains(task.sourceId) &&
-                        it.sourceId == task.sourceId && it.comicId == originalBookId(task.id, task.sourceId)) }
+                    (it.comicChapterId == null && it.sourceId == task.sourceId &&
+                        it.comicId == originalBookId(task.id, task.sourceId)) }
         }.getOrDefault(false)
 
     private fun restoreTasks() {
@@ -158,7 +158,8 @@ class DownloadManager(private val context: Context) {
             val finalFormat = request.format.trim().lowercase()
             require(finalFormat.matches(Regex("[a-z0-9]{1,10}"))) { tr("下载格式无效") }
             val finalFilePath = if (replaceNovel) File(downloadsDir, "${sanitizeFileName(id)}_${System.nanoTime()}.$finalFormat").absolutePath
-                else existing?.filePath ?: File(downloadsDir, "${sanitizeFileName(id)}.$finalFormat").absolutePath
+                else existing?.filePath?.takeUnless { it.startsWith("content://") }
+                    ?: File(downloadsDir, "${sanitizeFileName(id)}.$finalFormat").absolutePath
 
 
             val task = DownloadTaskEntity(

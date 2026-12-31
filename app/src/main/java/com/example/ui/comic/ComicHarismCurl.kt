@@ -1420,7 +1420,7 @@ internal fun applyCurlBackground(
     height: Int,
 ) {
     when (config.bgType) {
-        ComicBgType.BLACK -> { view.setBackgroundColor(0xFF000000.toInt()); view.setBackgroundBitmap(null) }
+        ComicBgType.FOLLOW_APP, ComicBgType.BLACK -> { view.setBackgroundColor(0xFF000000.toInt()); view.setBackgroundBitmap(null) }
         ComicBgType.WHITE -> { view.setBackgroundColor(0xFFF7F7F5.toInt()); view.setBackgroundBitmap(null) }
         ComicBgType.GRAY -> { view.setBackgroundColor(0xFF232326.toInt()); view.setBackgroundBitmap(null) }
         ComicBgType.DYNAMIC -> {

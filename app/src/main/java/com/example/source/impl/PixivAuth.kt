@@ -305,7 +305,9 @@ internal object PixivAuth {
         if (current.isNotBlank() && current != failedToken) return@withLock current
         val refresh = refreshToken
         if (refresh.isBlank()) {
-            logout()
+            // Only an expired access-only session needs invalidation. A guest read must
+            // not publish another logout: Discover observes this session to reload feeds.
+            if (current.isNotBlank()) logout()
             throw SourceException.LoginRequired
         }
         try {

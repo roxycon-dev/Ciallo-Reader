@@ -80,6 +80,17 @@ internal fun artworkSource(filesDir: File, book: Book, path: String): CoverSourc
     if (book.id <= 0 || path.isBlank()) return null
     return try {
         val root = filesDir.canonicalFile
+        val managed = com.example.data.LibraryStorage.ownedDocument(book.filePath)
+        if (managed != null && book.isComic) {
+            if (!com.example.data.LibraryStorage.containsPage(managed, path)) return null
+            return CoverSource.stream { com.example.data.LibraryStorage.openInput(path) }
+        }
+        if (managed != null && path.startsWith("epzip:")) {
+            val spec = com.example.ui.reader.illustrationPath(path, book.filePath)
+            return CoverSource.stream {
+                NovelInlineImages.NovelImageCache.readEpubImageBytes(spec)?.inputStream()
+            }
+        }
         if (path.startsWith("epzip:") && !book.isComic) {
             val (file, entry) = NovelInlineImages.NovelImageCache.epubImageRef(path) ?: return null
             val archive = file.canonicalFile

@@ -207,6 +207,48 @@ object ComicVolumeKeyBridge {
     }
 }
 
+@Composable
+private fun rememberViewportConfig(config: ComicReaderConfig, wideSpread: Boolean, tablet: Boolean): ComicReaderConfig {
+    val appDark = com.example.ui.theme.LocalAppDarkTheme.current
+    return remember(config, wideSpread, tablet, appDark) {
+        val viewport = config.forViewport(wideSpread, tablet)
+        val background = viewport.bgType.resolve(appDark)
+        if (viewport.bgType == background) viewport else viewport.copy(bgType = background)
+    }
+}
+
+private fun displayConfiguration(
+    requested: ComicReaderConfig,
+    current: ComicReaderConfig,
+    touchZones: List<com.example.ui.reader.TouchZone>?,
+    wideSpread: Boolean,
+    tablet: Boolean,
+    minimal: Boolean,
+): ComicReaderConfig {
+    val display = requested.forViewport(wideSpread, tablet).copy(
+        mode = current.mode, direction = current.direction, pageAnim = current.pageAnim,
+        webtoonSnap = current.webtoonSnap, touchZones = touchZones,
+        gestureSwipe = current.gestureSwipe, gestureEdgeSwipe = current.gestureEdgeSwipe,
+        gesturePinchClose = current.gesturePinchClose, webtoonLandscapeWidth = current.webtoonLandscapeWidth,
+        fit = current.fit, doubleFirstAlone = current.doubleFirstAlone, doubleGapDp = current.doubleGapDp,
+        chapterTransitionPage = current.chapterTransitionPage, bgType = current.bgType,
+    )
+    if (!minimal) return display
+    val background = when (display.bgType) {
+        ComicBgType.PAPER, ComicBgType.DYNAMIC -> ComicBgType.BLACK
+        else -> display.bgType
+    }
+    return display.copy(
+        pageAnim = ComicPageAnim.NONE, enhanceMode = ComicEnhanceMode.OFF, filterSharpen = 0,
+        filterBrightness = 0, filterContrast = 0, filterSaturation = 0, filterHue = 0,
+        filterGamma = 1f, filterShadow = 0, filterBW = false, translationEnabled = false,
+        sceneEffect = false, bgType = background,
+    )
+}
+
+private fun gestureConfiguration(config: ComicReaderConfig, zones: List<com.example.ui.reader.TouchZone>?) =
+    config.copy(touchZones = zones, touchZoneProfiles = emptyMap())
+
 /**
  * 统一漫画阅读引擎：本地 / 在线共用。
  * 沉浸式阅读 + 轻量控制栏 + 分层设置；五种阅读模式、方向、缩放手势、
@@ -271,7 +313,7 @@ fun ComicReaderCore(
         posture == WindowPosture.TABLET_LANDSCAPE || posture == WindowPosture.FOLDABLE_HINGE
     val wideSpread = posture == WindowPosture.TABLET_LANDSCAPE || LocalFoldPosture.current.isBook
     var userConfig by remember(bookKey) { mutableStateOf(effective.config) }
-    val config = remember(userConfig, wideSpread, tablet) { userConfig.forViewport(wideSpread, tablet) }
+    val config = rememberViewportConfig(userConfig, wideSpread, tablet)
     var bookState by remember(bookKey, pages.firstOrNull()?.id) {
         val saved = store.loadBookState(bookKey ?: "")
         mutableStateOf(if (saved.lastChapterSig != null && saved.lastChapterSig != pages.firstOrNull()?.id)
@@ -323,21 +365,8 @@ fun ComicReaderCore(
     // 设置面板里的小图预览（loadPreview 540px）实时，松手静止后阅读页才重算一次
     var requestedDisplayConfig by remember(bookKey) { mutableStateOf(userConfig) }
     val activeTouchZones = if (previewTouchActive) previewTouchZones else config.zonesForCurrentMode()
-    val gestureConfig = config.copy(touchZones = activeTouchZones, touchZoneProfiles = emptyMap())
-    val currentDisplayConfig = requestedDisplayConfig.forViewport(wideSpread, tablet).copy(
-        mode = config.mode, direction = config.direction, pageAnim = config.pageAnim,
-        webtoonSnap = config.webtoonSnap, touchZones = activeTouchZones,
-        gestureSwipe = config.gestureSwipe, gestureEdgeSwipe = config.gestureEdgeSwipe,
-        gesturePinchClose = config.gesturePinchClose, webtoonLandscapeWidth = config.webtoonLandscapeWidth,
-        fit = config.fit, doubleFirstAlone = config.doubleFirstAlone, doubleGapDp = config.doubleGapDp,
-        chapterTransitionPage = config.chapterTransitionPage,
-    )
-    val displayConfig = (if (minimal) currentDisplayConfig.copy(
-        pageAnim = ComicPageAnim.NONE, enhanceMode = ComicEnhanceMode.OFF, filterSharpen = 0,
-        filterBrightness = 0, filterContrast = 0, filterSaturation = 0, filterHue = 0,
-        filterGamma = 1f, filterShadow = 0, filterBW = false, translationEnabled = false,
-        sceneEffect = false, bgType = if (requestedDisplayConfig.bgType == ComicBgType.PAPER || requestedDisplayConfig.bgType == ComicBgType.DYNAMIC) ComicBgType.BLACK else requestedDisplayConfig.bgType,
-    ) else currentDisplayConfig)
+    val gestureConfig = gestureConfiguration(config, activeTouchZones)
+    val displayConfig = displayConfiguration(requestedDisplayConfig, config, activeTouchZones, wideSpread, tablet, minimal)
     LaunchedEffect(bookKey) {
         snapshotFlow { userConfig }
             .debounce(250)

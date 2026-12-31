@@ -1,6 +1,7 @@
 package com.example.ui.comic
 
 import com.example.i18n.tr
+import com.example.data.readImportBytes
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -327,7 +328,8 @@ class ComicPageLoader(
         exifCache.getOrPut(path) { runCatching { parseJpegExifOrientation(path) }.getOrDefault(1) }
 
     private fun parseJpegExifOrientation(path: String): Int {
-        java.io.DataInputStream(java.io.File(path).inputStream().buffered()).use { input ->
+        val source = com.example.data.LibraryStorage.openInput(path) ?: return 1
+        java.io.DataInputStream(source.buffered()).use { input ->
             if (input.readUnsignedShort() != 0xffd8) return 1
             while (input.read() == 0xff) {
                 var marker = input.read()
@@ -477,7 +479,7 @@ class ComicPageLoader(
                         if (ref is ComicPageRef.Local) {
                             runCatching {
                                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                withContext(Dispatchers.IO) { BitmapFactory.decodeFile(ref.path, opts) }
+                                withContext(Dispatchers.IO) { decodeLocalBitmap(ref.path, opts) }
                                 if (opts.outWidth > 0 && opts.outHeight > 0) {
                                     putSize(ref.id, exifSwappedSize(opts.outWidth, opts.outHeight, exifOrientationOf(ref.path)))
                                 }
@@ -746,12 +748,15 @@ class ComicPageLoader(
             return withContext(Dispatchers.IO) {
                 runCatching {
                     val decoder = decoderPool.get(ref.path) ?: run {
-                        val d = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val d = (if (ref.path.startsWith("content://")) {
+                            @Suppress("DEPRECATION")
+                            com.example.data.LibraryStorage.openInput(ref.path)?.use { BitmapRegionDecoder.newInstance(it, false) }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             BitmapRegionDecoder.newInstance(ref.path)
                         } else {
                             @Suppress("DEPRECATION")
                             BitmapRegionDecoder.newInstance(ref.path, false)
-                        } ?: return@withContext null
+                        }) ?: return@withContext null
                         decoderPool.put(ref.path, d)
                         d
                     }
@@ -832,7 +837,7 @@ class ComicPageLoader(
             if (ref !is ComicPageRef.Local || ref.id in sizeMap || ref.id in pending) continue
             try {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(ref.path, opts)
+                decodeLocalBitmap(ref.path, opts)
                 if (opts.outWidth <= 0 || opts.outHeight <= 0) continue
                 ensureActive()
                 pending[ref.id] = exifSwappedSize(opts.outWidth, opts.outHeight, exifOrientationOf(ref.path))
@@ -1096,17 +1101,35 @@ class ComicPageLoader(
         )
     }
 
+    private fun decodeLocalBitmap(path: String, options: BitmapFactory.Options): Bitmap? =
+        if (path.startsWith("content://")) {
+            runCatching { com.example.data.LibraryStorage.openInput(path)?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            } }.getOrNull()
+        } else BitmapFactory.decodeFile(path, options)
+
     private fun decodeLocal(path: String, maxEdge: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, opts)
+        decodeLocalBitmap(path, opts)
         if (opts.outWidth <= 0 || opts.outHeight <= 0) {
             if (Build.VERSION.SDK_INT >= 28) {
-                val file = java.io.File(path)
-                if (file.isFile && file.length() in 12L..(32L * 1024 * 1024)) {
-                    val bytes = runCatching { file.readBytes() }.getOrNull()
-                    if (bytes != null && com.example.library.ImageBytes.isAvif(bytes)) {
-                        return com.example.library.ImageBytes.decodeAvifBitmap(bytes, maxEdge, requireSoftware = true)
+                val bytes = runCatching {
+                    if (!path.startsWith("content://")) {
+                        val file = java.io.File(path)
+                        return@runCatching file.takeIf { it.isFile && it.length() in 12L..(32L * 1024 * 1024) }
+                            ?.readBytes()?.takeIf(com.example.library.ImageBytes::isAvif)
                     }
+                    com.example.data.LibraryStorage.openInput(path)?.buffered()?.use { input ->
+                        input.mark(32)
+                        val header = ByteArray(24)
+                        val size = input.read(header)
+                        input.reset()
+                        if (size > 0 && com.example.library.ImageBytes.isAvif(header))
+                            input.readImportBytes(32 * 1024 * 1024) else null
+                    }
+                }.getOrNull()
+                if (bytes != null) {
+                    return com.example.library.ImageBytes.decodeAvifBitmap(bytes, maxEdge, requireSoftware = true)
                 }
             }
             return null
@@ -1116,7 +1139,7 @@ class ComicPageLoader(
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+        val decoded = decodeLocalBitmap(path, decodeOpts) ?: return null
         // EXIF 方向归一化：解码器不应用 orientation，此处统一转正
         // （第 4 条现象三：带 90°/270° 标签的页偶发横向显示的根因）
         val o = exifOrientationOf(path)

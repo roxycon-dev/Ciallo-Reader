@@ -86,6 +86,8 @@ import androidx.compose.ui.platform.testTag
 import com.example.ui.reader.ReaderPaperScope
 import com.example.ui.reader.isDarkReaderTheme
 import com.example.ui.reader.readerPaperColors
+import com.example.ui.reader.resolveReaderPaper
+import com.example.data.READER_THEME_FOLLOW_APP
 import com.example.ui.reader.readerBodyStyle
 import com.example.ui.reader.ReaderFontManager
 import com.example.ui.reader.ReaderPresetStrip
@@ -599,7 +601,9 @@ fun ReaderScreen(
     }
 
     // 小说内嵌图片：当前全屏查看的图片路径
-    val illustrationArchive = book?.filePath?.takeIf { it.startsWith("file:") || it.startsWith('/') }
+    val illustrationArchive = book?.filePath?.takeIf {
+        it.startsWith("file:") || it.startsWith('/') || com.example.data.LibraryStorage.ownedDocument(it) != null
+    }
     var fullscreenNovelImage by remember(book?.id, onlineBookKey) { mutableStateOf<String?>(null) }
 
     // 全屏查看器（Dialog 自带独立窗口，覆盖在阅读器之上）
@@ -634,13 +638,15 @@ fun ReaderScreen(
     var firstLineIndent by remember { mutableStateOf(prefs.firstLineIndent) }
 
     var readerTheme by remember { mutableIntStateOf(prefs.readerTheme) }
+    val appPaper = resolveReaderPaper(READER_THEME_FOLLOW_APP, com.example.ui.theme.LocalAppDarkTheme.current)
+    val paperTheme = if (readerTheme == READER_THEME_FOLLOW_APP) appPaper else readerTheme
     var paperTextureStrength by remember { mutableIntStateOf(prefs.paperTextureStrength) }
     var paperBleedThrough by remember { mutableIntStateOf(prefs.paperBleedThrough) }
     var customBgColor by remember { mutableIntStateOf(prefs.customBgColor) }
     var customTextColor by remember { mutableIntStateOf(prefs.customTextColor) }
     var lastDayTheme by rememberSaveable { mutableIntStateOf(1) }
     var lastNightTheme by rememberSaveable { mutableIntStateOf(3) }
-    val readingAtNight = isDarkReaderTheme(readerTheme, Color(customBgColor))
+    val readingAtNight = isDarkReaderTheme(paperTheme, Color(customBgColor))
     LaunchedEffect(readerTheme, customBgColor) {
         if (readingAtNight) {
             if (readerTheme in listOf(3, 5, 7)) lastNightTheme = readerTheme
@@ -1094,11 +1100,11 @@ fun ReaderScreen(
 
 
 
-    val (bgColor, textColor) = remember(readerTheme, customBgColor, customTextColor) {
-        readerPaperColors(readerTheme, customBgColor, customTextColor)
+    val (bgColor, textColor) = remember(paperTheme, customBgColor, customTextColor) {
+        readerPaperColors(paperTheme, customBgColor, customTextColor)
     }
     val readerPaper = rememberNovelPaper(
-        readerTheme,
+        paperTheme,
         bgColor,
         if (isVertical) writingMode else null,
         paperTextureStrength,
@@ -1152,7 +1158,7 @@ fun ReaderScreen(
 
     val fold = LocalFoldPosture.current
     val horizontalPages = !isScrollMode && !isVertical
-    ReaderPaperScope(readerTheme, prefs) {
+    ReaderPaperScope(paperTheme, prefs) {
     val searchHighlightStyle = SpanStyle(
         // A search hit must not change glyph advances after the page was measured.
         background = MintPrimary.copy(alpha = 0.45f),
@@ -2794,7 +2800,7 @@ fun ReaderScreen(
                                                 }
                                             },
                                             tabletMeasure = tabletGrip, textLane = spread,
-                                            paperTheme = readerTheme,
+                                            paperTheme = paperTheme,
                                             paperTextureStrength = if (com.example.ui.components.LocalRenderQuality.current.minimal) 0 else paperTextureStrength,
                                             paperBleedThrough = if (com.example.ui.components.LocalRenderQuality.current.minimal) 0 else paperBleedThrough,
                                             typography = VerticalTypography(
@@ -4122,6 +4128,14 @@ fun ReaderScreen(
                     color = textColor.copy(alpha = 0.65f)
                 )
                 Spacer(modifier = Modifier.height(DesignTokens.SpaceTight))
+                com.example.ui.wenku.WenkuTextButton(
+                    tr("跟随应用外观"),
+                    onClick = { readerTheme = READER_THEME_FOLLOW_APP; prefs.readerTheme = readerTheme },
+                    selected = readerTheme == READER_THEME_FOLLOW_APP,
+                    modifier = Modifier.fillMaxWidth(),
+                    wenkuSymbol = com.example.ui.wenku.WenkuSymbol.Brightness,
+                )
+                Spacer(modifier = Modifier.height(DesignTokens.SpaceSm))
                 // 与阅读区 readerPaperColors 的真实纸张质感与配色一一对应
                 val themePreviews = listOf(
                     ReaderThemePreview(1, tr("棉白"), NovelWarmWhite, ReadingPalette.NovelWarmInk, PaperTextures.paperDrawableRes(1)),
