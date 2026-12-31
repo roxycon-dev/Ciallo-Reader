@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.8", "12-31", "修复书源同步被镜像缓存卡在旧版本（manifest 追加防缓存参数与 Pragma: no-cache、重排低 TTL 镜像优先级、同版本时有界并发探测后续镜像自动发现新 revision）；修复番茄小说（公开聚合）无章评章节返回 comments: null 导致的报错（同步更新 FanqieGateway 与热更新书源 fanqie 3.0.3 / 2026.12.31.03）。"),
     ReleaseSummary("2.0.7", "12-31", "修复番茄小说（公开聚合）评论接口（切换至无签名 UGC 接口并补齐段评与章评）；修复小说评论「本句」与「本段」重复；强化热门划线定位（WeRead 1000 条/子章节聚合/8 段跨段/脚注忽略/高阈值模糊与分区展示）；重构「切换评论源」弹窗（常显移除、偏移说明、结果确认与一键查看评论）；修复漫评重复源栏与繁体搜索回退（含 Bangumi）。"),
     ReleaseSummary("2.0.6", "12-31", "修复 JM / E-Hentai / PicACG 漫画封面不显示（补齐 PicACG 301 图床与 JM 动态 CDN 路由、新增严格校验的 ehgt.org 无 SNI 缩略图直连）；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎（繁简多查询、副标题/作者/续作识别、容错目录指纹、跨源搜索与置信度徽章）。"),
     ReleaseSummary("2.0.5", "12-31", "全量评论源修复与聚合段评/章评/书评/划线全适配（热门排序、出处徽章、划线人数显示门槛）；新增目录快速滚动条、深色模式跟随系统及 DOC/RTF/ODT/UMD/PDB/ZIP 等本地多格式电子书导入。"),

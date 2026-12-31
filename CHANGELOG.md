@@ -1,5 +1,13 @@
 ﻿# Changelog
 
+## 2.0.8 · 2026-12-31（336）
+
+- **修复书源同步被镜像缓存卡在旧版本（如 `2026.12.31.01`）**：
+  - `UnifiedSourceRepoFetcher` 请求 `manifest.json` 时追加时间戳防缓存参数（`?t=<epochSec>`）与 `Pragma: no-cache` 请求头，并按缓存 TTL 与实测新鲜度重排镜像优先级（将 12 小时缓存的 `jsd.onmicrosoft.cn` 与 `gcore.jsdelivr.net` 后移）。
+  - 当首选镜像返回的目录版本与本地已安装版本一致时，不再立即返回，而是并发探测后续最多 3 个镜像（3.5 秒有界预算）；只要任一镜像存在更新且校验通过的 `revision`，即自动升级并下载新脚本。
+- **修复番茄小说（公开聚合）无章评章节返回 `comments: null` 报错**：
+  - 番茄 Go 后端对无章评（`para_index=10000`）或空段落返回 `{"code":0,"data":{"comments":null,"count":0,"has_more":false}}`。同步修复 `FanqieGateway.kt` 与热更新书源 `fanqie 3.0.3`（`Ciallo-Reader-Sources` `2026.12.31.03` / `rev 32`），将显式 `comments: null` / `data_list: null` 视为正常空列表，避免触发「源站未返回番茄评论列表」。
+
 ## 2.0.7 · 2026-12-31（335）
 
 - **修复番茄小说（公开聚合）评论接口失效并补齐章评**：原 `FanqieGateway` 请求的旧接口返回空响应 / `Code: 110001`。现切换至实测可用的无签名 Dragon Read UGC 接口（`GET /reading/ugc/idea/list/v/` 与 `GET /reading/ugc/idea/comment_list/v/`），恢复段评统计、段评列表、分页游标、原文引用、时间戳与作者/回复标记，并补齐章评列表（`para_index=10000`）。

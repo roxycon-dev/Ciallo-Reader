@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 335
-    versionName = "2.0.7"
+    versionCode = 336
+    versionName = "2.0.8"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }

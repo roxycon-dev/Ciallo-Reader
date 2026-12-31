@@ -180,12 +180,13 @@ class UnifiedSourceRepoTest {
         val tertiary = UnifiedSourceRepoFetcher.MIRROR_BASES[2]
         val client = Call.Factory { req: Request ->
             val u = req.url.toString()
+            val pathUrl = u.substringBefore('?')
             calls += u
             val reply: Pair<Int, ByteArray> = when {
-                u.startsWith("$primary/") -> 503 to "unavailable".toByteArray()
-                u == "$secondary/manifest.json" -> 200 to manifest
-                u == "$secondary/sources/mn/script.js" -> 200 to "tampered".toByteArray()
-                u == "$tertiary/sources/mn/script.js" -> 200 to scriptBytes
+                pathUrl.startsWith("$primary/") -> 503 to "unavailable".toByteArray()
+                pathUrl == "$secondary/manifest.json" -> 200 to manifest
+                pathUrl == "$secondary/sources/mn/script.js" -> 200 to "tampered".toByteArray()
+                pathUrl == "$tertiary/sources/mn/script.js" -> 200 to scriptBytes
                 else -> 404 to ByteArray(0)
             }
             okhttp3.Call::class.java
@@ -228,11 +229,11 @@ class UnifiedSourceRepoTest {
             """{"id":"fn","name":"FN","kind":"novel","runtime":"js","status":"active","script":"sources/fn/script.js","sha256":"${sha256(script)}","size":${scriptBytes.size}}""",
         )
         val client = Call.Factory { req: Request ->
-            val u = req.url.toString()
+            val pathUrl = req.url.toString().substringBefore('?')
             val reply: Pair<Int, ByteArray> = when {
-                u == "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6/manifest.json" -> 200 to staleManifest
-                u == "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6/manifest.json" -> 200 to freshManifest
-                u.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
+                pathUrl == "https://roxycon-dev.github.io/Ciallo-Reader-Sources/v6/manifest.json" -> 200 to staleManifest
+                pathUrl == "https://fastly.jsdelivr.net/gh/roxycon-dev/Ciallo-Reader-Sources@main/v6/manifest.json" -> 200 to freshManifest
+                pathUrl.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
                 else -> 404 to ByteArray(0)
             }
             object : Call {
@@ -271,12 +272,13 @@ class UnifiedSourceRepoTest {
         val thirdMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[2]
         val client = Call.Factory { req: Request ->
             val u = req.url.toString()
-            calls += u
+            val pathUrl = u.substringBefore('?')
+            calls += pathUrl
             val reply: Pair<Int, ByteArray> = when {
-                u == "$firstMirror/manifest.json" -> 200 to staleManifest
-                u == "$secondMirror/manifest.json" -> 200 to staleManifest
-                u == "$thirdMirror/manifest.json" -> 200 to freshManifest
-                u.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
+                pathUrl == "$firstMirror/manifest.json" -> 200 to staleManifest
+                pathUrl == "$secondMirror/manifest.json" -> 200 to staleManifest
+                pathUrl == "$thirdMirror/manifest.json" -> 200 to freshManifest
+                pathUrl.endsWith("/sources/fn/script.js") -> 200 to scriptBytes
                 else -> 404 to ByteArray(0)
             }
             object : Call {
@@ -303,6 +305,68 @@ class UnifiedSourceRepoTest {
             UnifiedSourceRepoFetcher.MIRROR_BASES.take(2).map { "$it/manifest.json" },
             callsBeforeFreshManifest.filter { it.endsWith("/manifest.json") },
         )
+    }
+
+    @Test
+    fun fetcherAppendsCacheBusterToManifestAndFindsNewerMirrorWhenFirstReturnsInstalledRevision() {
+        val oldScript = "class OldNovel extends NovelSource {}\n"
+        val oldBytes = oldScript.toByteArray(Charsets.UTF_8)
+        val oldSha = sha256(oldScript)
+        val oldManifestBytes = manifestJson(
+            30,
+            """{"id":"n1","name":"N1","kind":"novel","runtime":"js","status":"active","script":"sources/n1/script.js","sha256":"$oldSha","size":${oldBytes.size}}""",
+        )
+        val oldManifest = UnifiedSourceRepoCodec.decode(oldManifestBytes)
+        val installed = VerifiedUnifiedRepo(
+            manifest = oldManifest,
+            scriptsBySha = mapOf(oldSha to oldScript),
+            manifestDigest = UnifiedSourceRepoCodec.sha256Hex(oldManifestBytes),
+        )
+
+        val newScript = "class NewNovel extends NovelSource { key = 'n1_v2'; }\n"
+        val newBytes = newScript.toByteArray(Charsets.UTF_8)
+        val newSha = sha256(newScript)
+        val newManifestBytes = manifestJson(
+            31,
+            """{"id":"n1","name":"N1","kind":"novel","runtime":"js","status":"active","script":"sources/n1/script.js","sha256":"$newSha","size":${newBytes.size}}""",
+        )
+
+        val requestedUrls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val firstMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[0]
+        val secondMirror = UnifiedSourceRepoFetcher.MIRROR_BASES[1]
+        val client = Call.Factory { req: Request ->
+            val u = req.url.toString()
+            requestedUrls += u
+            val pathUrl = u.substringBefore('?')
+            val reply: Pair<Int, ByteArray> = when {
+                pathUrl == "$firstMirror/manifest.json" -> 200 to oldManifestBytes
+                pathUrl == "$secondMirror/manifest.json" -> 200 to newManifestBytes
+                pathUrl == "$secondMirror/sources/n1/script.js" -> 200 to newBytes
+                else -> 404 to ByteArray(0)
+            }
+            object : Call {
+                override fun request(): Request = req
+                override fun execute(): Response = Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(reply.first)
+                    .message("fixture").body(reply.second.toResponseBody()).build()
+                override fun enqueue(responseCallback: okhttp3.Callback) = error("sync only")
+                override fun cancel() = Unit
+                override fun isExecuted() = true
+                override fun isCanceled() = false
+                override fun timeout() = okio.Timeout.NONE
+                override fun clone() = this
+            }
+        }
+
+        val fetched = UnifiedSourceRepoFetcher(client).fetch(installed = installed) { sha, _ ->
+            if (sha == oldSha) oldBytes else null
+        }
+        assertEquals(31, fetched.manifest.revision)
+        assertTrue(fetched.scriptsBySha.containsKey(newSha))
+        val manifestRequests = requestedUrls.filter { it.substringBefore('?').endsWith("/manifest.json") }
+        assertTrue(manifestRequests.isNotEmpty())
+        assertTrue("Expected ?t= cache-buster on manifest requests: $manifestRequests", manifestRequests.all { "?t=" in it })
+        assertTrue(manifestRequests.any { it.startsWith("$secondMirror/manifest.json?t=") })
     }
 
     @Test
@@ -487,11 +551,11 @@ class UnifiedSourceRepoTest {
             var activeRoutes = routes1
             val calls = mutableListOf<String>()
             val client = Call.Factory { req: Request ->
-                val u = req.url.toString()
-                calls += u
+                val pathUrl = req.url.toString().substringBefore('?')
+                calls += pathUrl
                 val reply = when {
-                    u.endsWith("/manifest.json") -> 200 to activeManifest
-                    u.endsWith("/direct-routes.json") -> 200 to activeRoutes
+                    pathUrl.endsWith("/manifest.json") -> 200 to activeManifest
+                    pathUrl.endsWith("/direct-routes.json") -> 200 to activeRoutes
                     else -> 404 to ByteArray(0)
                 }
                 object : Call {

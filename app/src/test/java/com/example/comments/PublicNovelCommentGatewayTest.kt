@@ -85,6 +85,25 @@ class PublicNovelCommentGatewayTest {
         assertEquals(3, requests.size)
     }
 
+    @Test fun fanqieTreatsNullCommentsArrayAsEmptyPage() = runBlocking {
+        val book = "7380211153592388632"
+        val chapter = "7380211177139208728"
+        val gateway = FanqieGateway(client {
+            """{"code":0,"message":"SUCCESS","data":{"comments":null,"count":0,"has_more":false,"next_offset":0,"para_src_content":""}}"""
+        })
+        val chapPage = gateway.chapterComments(book, chapter, null).commentValue()
+        assertTrue(chapPage.items.isEmpty())
+        assertFalse(chapPage.hasMore)
+        assertNull(chapPage.nextCursor)
+        assertEquals(0, chapPage.totalCount)
+
+        val paraPage = gateway.paragraphComments(book, chapter, 0, chapter, null).commentValue()
+        assertTrue(paraPage.items.isEmpty())
+        assertFalse(paraPage.hasMore)
+        assertNull(paraPage.nextCursor)
+        assertEquals(0, paraPage.totalCount)
+    }
+
     @Test fun emptyFanqieBodyAndSf401AreExplicitFailures() = runBlocking {
         val fanqie = FanqieGateway(client { "" })
         val error = fanqie.commentSummary("7405908406688547350", "7405908406688547353") as SourceResult.Error

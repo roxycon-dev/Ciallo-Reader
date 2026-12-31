@@ -153,8 +153,16 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
                 .header("Accept", "application/json")
                 .build(),
         )
-        val list = data.optJSONArray("comments") ?: data.optJSONArray("data_list")
-            ?: throw SourceException.ParseError("番茄小说未返回段评列表")
+        val rawList = when {
+            data.has("comments") -> data.opt("comments")
+            data.has("data_list") -> data.opt("data_list")
+            else -> null
+        }
+        val list = when (rawList) {
+            is JSONArray -> rawList
+            JSONObject.NULL -> JSONArray()
+            else -> throw SourceException.ParseError("番茄小说未返回段评列表")
+        }
         val defaultQuote = data.stringOrNull("para_src_content")?.trim()?.takeIf { it.isNotEmpty() }
         val items = list.objects().mapNotNull { commentItem(it, defaultQuote) }
         if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说段评条目格式异常")

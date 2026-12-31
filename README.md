@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[2.0.8 更新说明（336）](docs/release-2.0.8-2026-12-31.md)：修复书源同步被镜像缓存卡在旧版本（防缓存参数、低 TTL 镜像优先、同版本并发探测新版本）；修复番茄无章评章节返回 `comments: null` 报错（配套书源仓库 `2026.12.31.03` / `fanqie 3.0.3`）。
+
 [2.0.7 更新说明（335）](docs/release-2.0.7-2026-12-31.md)：修复番茄小说（公开聚合）评论接口并补齐章评；修复本句与本段评论重复；强化微信读书热门划线跨段/跨子章节定位与分区展示；重构「切换评论源」弹窗；修复漫评重复源栏与繁体搜索回退。
 
 [2.0.6 更新说明（334）](docs/release-2.0.6-2026-12-31.md)：修复 JM、E-Hentai 与 PicACG 漫画封面不显示；重构独立单源漫画评论面板（移除聚合）；全面升级小说评论书籍匹配引擎与跨源搜索弹窗。
