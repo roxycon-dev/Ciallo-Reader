@@ -106,9 +106,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Public shelves don't need a second full Room relation query per insertion.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val shelfPublication by lazy {
+        privacyModeEnabled.flatMapLatest { enabled -> if (enabled) publicationIndex else flowOf(null) }
+    }
+
     /** Never expose a previous session's keys or counts while re-subscribing to a locked board. */
     val favorites by lazy {
-        combine(favoriteRepository.favorites, privacyAccess, publicationIndex) { entries, access, index ->
+        combine(favoriteRepository.favorites, privacyAccess, shelfPublication) { entries, access, index ->
             when {
                 access.favoritesLocked -> emptyList()
                 !access.privacyEnabled -> entries
@@ -127,7 +133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val visibleBooks: StateFlow<List<Book>> by lazy {
-        combine(allBooks, allCategories, privacyAccess, publicationIndex) { rows, groups, access, index ->
+        combine(allBooks, allCategories, privacyAccess, shelfPublication) { rows, groups, access, index ->
             if (!access.privacyEnabled) rows else {
                 val policy = ShelfMembershipAccess(groups)
                 rows.filter { row -> policy.allows(row, access.unlockedCategoryIds) &&
@@ -581,6 +587,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _streakDays = MutableStateFlow(0)
     val streakDays: StateFlow<Int> = _streakDays.asStateFlow()
 
+    private val shelfImportMutex = Mutex()
+    private val _importProgress = MutableStateFlow<BookImportProgress?>(null)
+    private val stagingProgress = MutableStateFlow<BookImportProgress?>(null)
+    val importProgress = combine(_importProgress, stagingProgress) { active, staging -> active ?: staging }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    /** Imports and restores share one refresh signal, independent of any Activity. */
+    private val _restoreCompleted = MutableStateFlow(0)
+    val restoreCompleted: StateFlow<Int> = _restoreCompleted
+
+    /** 自动备份：写在用户选的公共目录，卸载重装后靠它把书源和下载的书找回来。 */
+    val autoBackup by lazy { com.example.data.AutoBackup(application, backupManager) }
+
+    private val _restoreOffer = MutableStateFlow<com.example.data.AutoBackupStore.Snapshot?>(null)
+    val restoreOffer: StateFlow<com.example.data.AutoBackupStore.Snapshot?> = _restoreOffer
+
+    private val _restoreBusy = MutableStateFlow(false)
+    val restoreBusy: StateFlow<Boolean> = _restoreBusy
+
     private fun launchStartupTask(stage: String, task: suspend () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             diagnosedStartupTask(getApplication(), stage, task)
@@ -598,6 +622,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         launchStartupTask("library-maintenance") {
             // 存量超大章节自动拆分（与本地导入书一致，修复旧下载书的打开卡顿/闪退）
+            delay(5_000)
+            importProgress.first { it == null }
             repository.splitOversizedChaptersInLibrary()
             repository.cleanupOrphanFiles()
         }
@@ -629,8 +655,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val allBooks: StateFlow<List<Book>> = combine(
-        repository.allBooks,
+        // Keep the last shelf behind the batch dialog. Re-subscription reads the
+        // committed rows even on cancellation. Privacy checks remain independently live.
+        _importProgress.map { (it?.total ?: 0) > 1 }.distinctUntilChanged()
+            .combine(restoreCompleted) { busy, _ -> busy }
+            .flatMapLatest { busy -> if (busy) emptyFlow() else repository.allBooks },
         pendingBookDeletions.hiddenBookIds,
     ) { books, hiddenIds ->
         if (hiddenIds.isEmpty()) books else books.filter { it.id !in hiddenIds }
@@ -707,19 +738,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _importStatusMessage = MutableStateFlow<String?>(null)
     val importStatusMessage: StateFlow<String?> = _importStatusMessage
-
-    /** 自动备份：写在用户选的公共目录，卸载重装后靠它把书源和下载的书找回来。 */
-    val autoBackup by lazy { com.example.data.AutoBackup(application, backupManager) }
-
-    private val _restoreOffer = MutableStateFlow<com.example.data.AutoBackupStore.Snapshot?>(null)
-    val restoreOffer: StateFlow<com.example.data.AutoBackupStore.Snapshot?> = _restoreOffer
-
-    private val _restoreBusy = MutableStateFlow(false)
-    val restoreBusy: StateFlow<Boolean> = _restoreBusy
-
-    /** 恢复完成后自增，界面据此重载书源列表。 */
-    private val _restoreCompleted = MutableStateFlow(0)
-    val restoreCompleted: StateFlow<Int> = _restoreCompleted
 
     private var cachedMetadataList = emptyList<Chapter>()
     private var chapterMapping: LogicalChapterBook? = null
@@ -972,8 +990,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         categoryUi.edit(selectedBooks = listOf(book), direct = delta)
     }
 
-    private val _importProgress = MutableStateFlow<BookImportProgress?>(null)
-    val importProgress: StateFlow<BookImportProgress?> = _importProgress
 
     internal class ImportResult(val report: BookImportReport, val retry: (() -> Unit)? = null)
     private val pendingReports = ArrayDeque<ImportResult>()
@@ -986,7 +1002,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearImportReport() { _importReport.value = pendingReports.removeFirstOrNull() }
 
-    private val shelfImportMutex = Mutex()
 
     internal sealed interface ExternalImportDestination {
         class Open(val book: Book, val existing: Boolean) : ExternalImportDestination
@@ -1005,15 +1020,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val uri: Uri, val name: String, val staged: Result<IncomingIntentRouter.Staged>,
     )
 
-    internal fun importExternal(request: IncomingIntentRouter.Request) {
+    internal fun importExternal(request: IncomingIntentRouter.Request) = importExternal(request, null)
+
+    private fun importExternal(request: IncomingIntentRouter.Request, retryGroups: Set<Int>?) {
         val app = getApplication<Application>()
         viewModelScope.launch {
+            if (request.batch) _externalImportDestinations.update { it + ExternalImportDestination.Shelf() }
             val staged = mutableListOf<IncomingIntentRouter.Staged>()
+            var staging = request.batch
             try {
                 // Take ownership of every temporary URI before waiting for another shelf import.
                 val files = withContext(Dispatchers.IO) {
                     val directory = java.io.File(app.cacheDir, "incoming-books")
-                    request.uris.map { uri ->
+                    val publish = importProgressPublisher { stagingProgress.value = it }
+                    request.uris.mapIndexed { index, uri ->
+                        if (request.batch) publish(BookImportProgress(index, request.uris.size, "准备导入"))
                         val name = IncomingIntentRouter.displayName(app.contentResolver, uri)
                         val result = try {
                             val file = IncomingIntentRouter.stage(app.contentResolver, directory, uri, request.mime, name)
@@ -1027,6 +1048,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         SharedFile(uri, name, result)
                     }
                 }
+                if (staging) stagingProgress.value = null
+                staging = false
                 val books = files.mapNotNull { shared ->
                     val backup = shared.staged.getOrNull()?.takeIf { it.backup } ?: return@mapNotNull shared
                     if (com.example.transfer.TransferManager.get(app).openShared(backup.file)) {
@@ -1036,42 +1059,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (books.isEmpty()) return@launch
                 shelfImportMutex.withLock {
-                    if (request.batch) _externalImportDestinations.update { it + ExternalImportDestination.Shelf() }
                     var opened: ExternalImportDestination.Open? = null
                     try {
                         repository.ensureDefaultCategory()
+                        val destination = if (request.batch) {
+                            retryGroups ?: categoryUi.first(CategoryBoard.SHELF) ?: return@withLock
+                        } else null
                         val failed = mutableListOf<Uri>()
-                        val report = importBookBatch(books, onProgress = {
-                            if (request.batch) _importProgress.value = it
-                        }, onFailure = { failed += it.uri }) { shared, reportName ->
-                            reportName(shared.name)
-                            val file = shared.staged.getOrThrow()
-                            var existing = false
-                            val book = try {
-                                repository.importBookFromUri(Uri.fromFile(file.file), file.name,
-                                    externalDigest = file.digest, onExisting = { existing = true },
-                                ).getOrThrow()
-                            } finally {
-                                withContext(Dispatchers.IO) { file.file.delete() }
-                            }
-                            if (!request.batch) opened = ExternalImportDestination.Open(book, existing)
+                        val index = repository.newImportIndex()
+                        val report = withContext(Dispatchers.IO) {
+                            importPreparedBatch(
+                                items = books,
+                                onProgress = importProgressPublisher {
+                                    if (request.batch) _importProgress.value = it
+                                },
+                                onFailure = { failed += it.uri },
+                                prepare = { shared, reportName ->
+                                    reportName(shared.name)
+                                    val file = shared.staged.getOrThrow()
+                                    repository.prepareImport(
+                                        uri = Uri.fromFile(file.file),
+                                        fileName = file.name,
+                                        index = index,
+                                        externalDigest = file.digest,
+                                        deleteStagedOnClose = true,
+                                    )
+                                },
+                                commit = { prepared ->
+                                    var existing = false
+                                    val book = repository.commitPrepared(
+                                        prepared = prepared,
+                                        index = index,
+                                        firstGroups = destination,
+                                        onExisting = { existing = true },
+                                    ).getOrThrow()
+                                    if (!request.batch) opened = ExternalImportDestination.Open(book, existing)
+                                },
+                            )
                         }
                         if (request.batch) {
+                            index.firstAdded?.let { categoryUi.revealImport(it) }
                             val retry = failed.takeIf { it.isNotEmpty() }?.let { request.copy(uris = it) }
-                            showImportReport(ImportResult(report, retry?.let { { importExternal(it) } }))
+                            showImportReport(ImportResult(report, retry?.let { { importExternal(it, destination) } }))
                         } else {
                             val destination = opened ?: ExternalImportDestination.Failure(report.message())
                             _externalImportDestinations.update { it + destination }
                         }
-                    } catch (failure: CategoryDenied) {
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: Exception) {
                         _externalImportDestinations.update {
-                            it + ExternalImportDestination.Failure(failure.message.orEmpty())
+                            it + ExternalImportDestination.Failure(failure.message ?: tr("导入失败"))
                         }
                     } finally {
                         _importProgress.value = null
                     }
                 }
             } finally {
+                if (staging) stagingProgress.value = null
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { staged.forEach { it.file.delete() } }
             }
         }
@@ -1091,15 +1136,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: return@launch
                     _importProgress.value = BookImportProgress(0, files.size, "准备导入")
                     val failed = mutableListOf<Uri>()
+                    val index = repository.newImportIndex()
                     val report = withContext(Dispatchers.IO) {
-                        importBookBatch(files, onProgress = { _importProgress.value = it },
-                            onFailure = { failed += it }) { uri, reportName ->
-                            val resolver = getApplication<Application>().contentResolver
-                            val name = IncomingIntentRouter.displayName(resolver, uri)
-                            reportName(name)
-                            repository.importBookFromUri(uri, name, firstGroups = destination).getOrThrow()
-                        }
+                        importPreparedBatch(
+                            items = files,
+                            onProgress = importProgressPublisher { _importProgress.value = it },
+                            onFailure = { failed += it },
+                            prepare = { uri, reportName ->
+                                val resolver = getApplication<Application>().contentResolver
+                                val name = IncomingIntentRouter.displayName(resolver, uri)
+                                reportName(name)
+                                repository.prepareImport(uri, name, index)
+                            },
+                            commit = { prepared ->
+                                repository.commitPrepared(prepared, index, firstGroups = destination).getOrThrow()
+                            },
+                        )
                     }
+                    index.firstAdded?.let { categoryUi.revealImport(it) }
                     when {
                         failed.isNotEmpty() -> showImportReport(ImportResult(report) {
                             enqueueBooks(failed, category, destination)
@@ -1107,8 +1161,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         files.size > 1 -> showImportReport(ImportResult(report))
                         else -> _importStatusMessage.value = report.message()
                     }
-                } catch (failure: CategoryDenied) {
-                    _importStatusMessage.value = failure.message
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    _importStatusMessage.value = failure.message ?: tr("导入失败")
                 } finally {
                     _importProgress.value = null
                 }
@@ -1120,14 +1176,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 启动阶段调用：能自动备份就备一份，书架为空且目录里有备份时提示恢复。 */
     suspend fun offerRestoreIfNeeded() {
-        runCatching { autoBackup.runIfDue() }
-        runCatching {
-            if (autoBackup.shouldOfferRestore()) {
-                val latest = autoBackup.latest() ?: return@runCatching
+        autoBackup.restoreCandidate()?.let { latest ->
+            if (_importProgress.value == null && database.bookDao().getBooksCount() == 0) {
                 autoBackup.markRestoreOffered()
                 _restoreOffer.value = latest
             }
+            return
         }
+        // Let the first shelf render and any immediate picker/share complete first.
+        delay(15_000)
+        importProgress.first { it == null }
+        autoBackup.runIfDue()
+    }
+
+    internal fun libraryRestored() {
+        _unlockedCategoryIds.value = emptySet()
+        _favoritesUnlocked.value = false
+        _favoritesProtected.value = prefs.favoritesProtected
+        categoryUi.prompt.value?.reply?.complete(null)
+        coverValidCache.clear()
+        _restoreCompleted.update { it + 1 }
     }
 
     fun dismissRestoreOffer() {
@@ -1138,12 +1206,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 用备份目录里最新的那份覆盖恢复。 */
     fun acceptRestore() {
         val snapshot = _restoreOffer.value ?: return
+        if (!_restoreBusy.compareAndSet(false, true)) return
         _restoreOffer.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            _restoreBusy.value = true
             try {
-                autoBackup.restore(snapshot.name)
-                _restoreCompleted.value += 1
+                shelfImportMutex.withLock {
+                    autoBackup.restore(snapshot.name)
+                    libraryRestored()
+                }
                 _importStatusMessage.value = "已从备份恢复"
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1156,17 +1226,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 用户自己挑备份文件（重装后目录授权已失效时走这里）。 */
     fun restoreFromUri(uri: android.net.Uri) {
+        if (!_restoreBusy.compareAndSet(false, true)) return
         _restoreOffer.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            _restoreBusy.value = true
             val temp = java.io.File(getApplication<android.app.Application>().filesDir, "picked_restore_${System.nanoTime()}.zip")
             try {
                 val copied = getApplication<android.app.Application>().contentResolver.openInputStream(uri)?.use { input ->
                     temp.outputStream().use { out -> input.copyTo(out) }
                 }
                 require(copied != null && temp.length() > 0L) { "无法读取所选备份文件" }
-                backupManager.importArchive(temp, com.example.transfer.ImportMode.REPLACE)
-                _restoreCompleted.value += 1
+                shelfImportMutex.withLock {
+                    backupManager.importArchive(temp, com.example.transfer.ImportMode.REPLACE)
+                    libraryRestored()
+                }
                 _importStatusMessage.value = "已从备份恢复"
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1509,6 +1581,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var searchJob: kotlinx.coroutines.Job? = null
+
+    /** Look beyond the three loaded chapters without replacing the reader's search results. */
+    internal suspend fun findLocalQuoteChapter(bookId: Int, quote: String): Int? {
+        val mapping = chapterMapping?.takeIf { lastLoadedBookId == bookId } ?: return null
+        return withContext(Dispatchers.IO) {
+            val checked = mutableSetOf<Int>()
+            for (term in com.example.comments.HighlightLocator.searchTerms(quote)) {
+                var after = -1
+                while (true) {
+                    ensureActive()
+                    val batch = database.bookDao().searchChaptersBatch(bookId, term, after)
+                    if (batch.isEmpty()) break
+                    for (part in batch) {
+                        val index = mapping.logicalIndexOf(part.chapterOrder)
+                        if (!checked.add(index)) continue
+                        val orders = mapping.logicalToPhysicalOrders[index].asList()
+                        val text = if (orders.size == 1) part.content else {
+                            val rows = repository.getChaptersByOrders(bookId, orders).associateBy { it.chapterOrder }
+                            if (!orders.all { it in rows }) continue
+                            mergeChapterParts(mapping.chapters[index], orders.map(rows::getValue)).content
+                        }
+                        if (com.example.comments.HighlightLocator.findQuoteOffset(text, quote) != null) {
+                            return@withContext index
+                        }
+                    }
+                    after = batch.last().chapterOrder
+                }
+            }
+            null
+        }
+    }
 
     fun searchFullText(query: String) {
         // 输入框逐字符触发：取消上一轮搜索 + 300ms 防抖，否则"插"的慢结果

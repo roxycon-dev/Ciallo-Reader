@@ -19,7 +19,7 @@
     <string name="reader_top">回到顶部</string>
     <string name="reading_stats">阅读统计</string>
     <string name="shelf_manage">管理</string>
-    <string name="shelf_all">仅显示前 %1$d 本，切至网格查看全部</string>
+    <string name="shelf_all">仅显示前 %1$d 本，切换网格查看全部</string>
     <plurals name="shelf_book_count">
         <item quantity="other">%1$d 本</item>
     </plurals>

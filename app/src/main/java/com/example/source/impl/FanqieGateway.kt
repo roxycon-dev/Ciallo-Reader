@@ -38,6 +38,7 @@ import org.jsoup.Jsoup
 /** Anonymous public catalogues; chapter text is fetched through Fanqie's signed Android reader channel. */
 internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpClient? = null) {
     private val managedHttp by lazy { ManagedNativeNovelTransport(setOf("novel.snssdk.com", "fanqienovel.com"), testClient) }
+    @Volatile private var lastReviewCount: Pair<String, Int>? = null
     private val commentHttp by lazy { CommentHttp(http, "番茄小说评论") }
     private fun rules() = ManagedSourceCatalogRegistry.currentNativeNovel("fanqie")
     private val notice = "搜索、目录与正文来自番茄公开接口。接口可能调整或限制部分内容，更新与覆盖以实际返回为准。"
@@ -45,6 +46,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         /** Illustrations inside chapter bodies are relative paths; resolve them here. */
         const val BASE_URL = "https://fanqienovel.com/"
         const val COMMENT_BASE_URL = "https://api5-normal-sinfonlineb.fqnovel.com/reading/ugc/idea/"
+        const val REVIEW_BASE_URL = "https://reading.snssdk.com/reading/ugc/novel_comment/"
         const val COMMENT_UA = "com.dragon.read/72432 (Linux; U; Android 13; zh_CN; Pixel 6; " +
             "Build/TQ3A.230901.001; Cronet/TTNetVersion:b4d74d15 2023-04-20 QuicVersion:0144d358 2023-03-24)"
         const val CHAPTER_COMMENT_PARA_INDEX = 10000
@@ -98,6 +100,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         ChapterCommentSummary(
             "fanqie", "番茄小说", bookId, chapterId,
             chapterCommentCount = chapterCount.coerceAtLeast(0),
+            bookReviewCount = data.intOrNull("comment_cnt") ?: lastReviewCount?.takeIf { it.first == book }?.second ?: 0,
             paragraphSummaries = paragraphs.sortedBy { it.paragraphIndex },
             notice = if (ideaData == null && explicitChapterCount == null) "番茄小说暂未返回章评统计" else null,
         )
@@ -120,32 +123,35 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         bookId: String, chapterId: String, index: Int, anchorId: String?, cursor: String?,
     ): SourceResult<NovelCommentPage> {
         if (index < 0) return SourceResult.Error(SourceException.ParseError("番茄小说段落索引无效"))
-        return ideaCommentList(bookId, chapterId, index, cursor, label = "番茄小说段评")
+        return commentList(bookId, chapterId, index, cursor, label = "番茄小说段评")
     }
 
     suspend fun chapterComments(
         bookId: String, chapterId: String, cursor: String?,
     ): SourceResult<NovelCommentPage> =
-        ideaCommentList(bookId, chapterId, CHAPTER_COMMENT_PARA_INDEX, cursor, label = "番茄小说章评")
+        commentList(bookId, chapterId, CHAPTER_COMMENT_PARA_INDEX, cursor, label = "番茄小说章评")
 
-    private suspend fun ideaCommentList(
-        bookId: String, chapterId: String, paraIndex: Int, cursor: String?, label: String,
+    suspend fun bookReviews(bookId: String, cursor: String?) =
+        commentList(bookId, null, null, cursor, "番茄小说书评").also { result ->
+            result.getOrNull()?.totalCount?.let { lastReviewCount = bookId to it }
+        }
+
+    private suspend fun commentList(
+        bookId: String, chapterId: String?, paraIndex: Int?, cursor: String?, label: String,
     ) = commentResult(label) {
-        val item = commentChapterId(chapterId)
+        val item = chapterId?.let(::commentChapterId)
         val book = id(bookId)
         val offset = if (cursor.isNullOrBlank()) 0 else {
             cursor.toIntOrNull()?.takeIf { it >= 0 } ?: throw SourceException.ParseError("番茄小说评论分页游标无效")
         }
         val url = ugcCommentUrl(
-            "comment_list/v/",
-            book,
-            item,
-            mapOf(
-                "para_index" to paraIndex.toString(),
-                "count" to "20",
-                "offset" to offset.toString(),
-                "sort" to "0",
-            ),
+            if (item == null) "book/v/" else "comment_list/v/", book, item,
+            buildMap {
+                if (paraIndex != null) put("para_index", paraIndex.toString())
+                put("count", "20")
+                put("offset", offset.toString())
+                put("sort", "0")
+            },
         )
         val data = commentData(
             Request.Builder().url(url)
@@ -154,6 +160,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
                 .build(),
         )
         val rawList = when {
+            data.has("comment") -> data.opt("comment")
             data.has("comments") -> data.opt("comments")
             data.has("data_list") -> data.opt("data_list")
             else -> null
@@ -161,16 +168,16 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         val list = when (rawList) {
             is JSONArray -> rawList
             JSONObject.NULL -> JSONArray()
-            else -> throw SourceException.ParseError("番茄小说未返回段评列表")
+            else -> throw SourceException.ParseError("番茄小说未返回评论列表")
         }
         val defaultQuote = data.stringOrNull("para_src_content")?.trim()?.takeIf { it.isNotEmpty() }
         val items = list.objects().mapNotNull { commentItem(it, defaultQuote) }
-        if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说段评条目格式异常")
+        if (list.length() > 0 && items.isEmpty()) throw SourceException.ParseError("番茄小说评论条目格式异常")
         val info = data.optJSONObject("common_list_info") ?: data
         val hasMore = data.flag("has_more") || info.flag("has_more")
         val nextOffset = data.intOrNull("next_offset")?.takeIf { hasMore && it > offset }?.toString()
         val next = nextOffset ?: info.stringOrNull("cursor")?.takeIf { hasMore && it.isNotEmpty() && it != cursor }
-        val total = data.intOrNull("count") ?: info.intOrNull("total_count") ?: info.intOrNull("total")
+        val total = data.intOrNull("comment_cnt") ?: data.intOrNull("count") ?: info.intOrNull("total_count") ?: info.intOrNull("total")
         NovelCommentPage(items, next != null, next, total)
     }
 
@@ -198,6 +205,7 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
             likes = stats.count("digg_count"),
             replyCount = replyCount,
             createdAtText = createdAt,
+            ratingOutOfTen = comment.intOrNull("score")?.takeIf { it in 1..10 },
             isHot = comment.flag("is_hot"),
             isAuthor = isAuthor,
             providerId = "fanqie",
@@ -231,8 +239,8 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
     }
 
     private fun ugcCommentUrl(
-        endpoint: String, bookId: String, itemId: String, extra: Map<String, String> = emptyMap(),
-    ): HttpUrl = COMMENT_BASE_URL.toHttpUrl().newBuilder()
+        endpoint: String, bookId: String, itemId: String?, extra: Map<String, String> = emptyMap(),
+    ): HttpUrl = (if (itemId == null) REVIEW_BASE_URL else COMMENT_BASE_URL).toHttpUrl().newBuilder()
         .addPathSegments(endpoint)
         .addQueryParameter("aid", "1967")
         .addQueryParameter("app_name", "novelapp")
@@ -240,9 +248,11 @@ internal class FanqieGateway(private val http: OkHttpClient, testClient: OkHttpC
         .addQueryParameter("version_code", "72432")
         .addQueryParameter("version_name", "7.2.4.32")
         .addQueryParameter("book_id", bookId)
-        .addQueryParameter("item_id", itemId)
-        .addQueryParameter("item_version", "0")
         .apply {
+            if (itemId != null) {
+                addQueryParameter("item_id", itemId)
+                addQueryParameter("item_version", "0")
+            }
             for ((k, v) in extra) addQueryParameter(k, v)
         }
         .build()

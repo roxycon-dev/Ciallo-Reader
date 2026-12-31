@@ -347,4 +347,74 @@ class LocalImportReliabilityTest {
         assertEquals(listOf("第１２章 归来", "제3화 제목"), last.map { it.title })
         assertEquals("한국어 본문", last.last().content)
     }
+
+    @Test fun batchReadsOnlyNewCandidatesAndKeepsEveryMembershipAfterReentry() = withLibrary { repo, dao ->
+        repo.ensureDefaultCategory()
+        val groups = setOf("A", "B").map { dao.insertCategory(CategoryEntity(name = it)).toInt() }.toSet()
+        val rowsRead = mutableListOf<Int>()
+        val traced = object : BookDao by dao {
+            override suspend fun importCandidates(after: Int): List<ImportCandidate> =
+                dao.importCandidates(after).also { rowsRead.add(it.size) }
+        }
+        val index = ImportIndex(traced, app.filesDir)
+        val items = (1..50).toList()
+        fun bytes(i: Int) = "第一章\n正文 ${i.toString().padStart(2, '0')}".toByteArray()
+        val report = importBookBatch(items, {}) { i, _ ->
+            repo.importSelection(document("batch$i", bytes(i)), "示例漫画-$i.txt", index,
+                firstGroups = groups).getOrThrow()
+        }
+        assertEquals(50, report.succeeded)
+        val same = repo.importSelection(document("again", bytes(5)), "renamed.txt", index,
+            firstGroups = emptySet()).getOrThrow()
+        assertEquals(groups, same.membershipIds)
+        assertEquals(50, rowsRead.sum())
+        repo.checkAndSeedDefaultBooks()
+        val all = dao.getAllBooksSync()
+        assertEquals(50, all.size)
+        assertTrue(all.all { it.membershipIds == groups && File(Uri.parse(it.filePath).path!!).isFile })
+        assertTrue(all.all { dao.getChaptersListForBook(it.id).isNotEmpty() })
+    }
+
+    @Test fun spilledDraftPreservesBodyAndRejectedPlacementLeavesNoFiles() = withLibrary { repo, dao ->
+        repo.ensureDefaultCategory()
+        val text = "正文内容".repeat(160_000)
+        val book = repo.importBookFromUri(document("spill", text.toByteArray()), "volume.txt").getOrThrow()
+        assertEquals(text, dao.getChaptersListForBook(book.id).joinToString("") { it.content })
+        val imports = File(app.filesDir, "imports")
+        val before = imports.listFiles()!!.toSet()
+        val bad = repo.importBookFromUri(document("denied", "正文内容".toByteArray()), "denied.txt",
+            firstGroups = setOf(9999))
+        assertTrue(bad.isFailure)
+        assertEquals(1, dao.getBooksCount())
+        assertEquals(before, imports.listFiles()!!.toSet())
+        assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("draft-") })
+    }
+
+    @Test fun parallelPreparedBatchDeduplicatesIdenticalFilesAndCleansTempDirs() = withLibrary { repo, dao ->
+        repo.ensureDefaultCategory()
+        val sameBytes = "第一章\n完全相同的正文内容".toByteArray()
+        val uniqueBytes = "第一章\n另一本不同的正文内容".toByteArray()
+        val index = repo.newImportIndex()
+        val items = listOf(
+            document("dup_a", sameBytes) to "相同A.txt",
+            document("dup_b", sameBytes) to "相同B.txt",
+            document("uniq_c", uniqueBytes) to "不同C.txt",
+        )
+        val report = importPreparedBatch(
+            items = items,
+            onProgress = {},
+            prepare = { (uri, name), reportName ->
+                reportName(name)
+                repo.prepareImport(uri, name, index)
+            },
+            commit = { prepared ->
+                repo.commitPrepared(prepared, index).getOrThrow()
+            },
+        )
+        assertEquals(3, report.succeeded)
+        assertEquals(0, report.failed)
+        assertEquals(2, dao.getBooksCount())
+        assertTrue(app.cacheDir.listFiles().orEmpty().none { it.name.startsWith("draft-") })
+        assertTrue(File(app.cacheDir, "incoming-books").listFiles().orEmpty().isEmpty())
+    }
 }

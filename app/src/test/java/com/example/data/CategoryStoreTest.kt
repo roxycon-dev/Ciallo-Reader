@@ -50,6 +50,20 @@ class CategoryStoreTest {
 
     private suspend fun read(book: Book) = checkNotNull(books.getBookById(book.id))
 
+    @Test fun revealNewImportPreservesPreferredAndAlreadyVisibleSecondaryTab() = runBlocking {
+        val first = store.create(shelf, "A")
+        val second = store.create(shelf, "B")
+        val coordinator = com.example.CategoryCoordinator(scope, db, { grant }) { fail(it) }
+        val row = add("selected")
+        store.editBooks(listOf(row), MembershipDelta(setOf(first.id, second.id)))
+        store.changePrefs(shelf) { it.copy(preferredId = second.id, showTabs = false) }
+        coordinator.revealImport(read(row)).join()
+        assertEquals(CategoryPreferences("SHELF", second.id, first.id, showTabs = false), store.prefs(shelf))
+        store.changePrefs(shelf) { it.copy(activeId = second.id) }
+        coordinator.revealImport(read(row)).join()
+        assertEquals(second.id, store.prefs(shelf).activeId)
+    }
+
     private suspend fun denied(block: suspend () -> Unit) {
         try { block(); fail("missing category or lock was silently ignored") }
         catch (_: CategoryDenied) {}

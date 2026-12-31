@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -240,11 +241,144 @@ class BookRepository(
 
     companion object {
         private val importMutex = ContentMutationGate.mutex
-        private val DIGEST = Regex("[a-f0-9]{64}")
     }
+
+    internal fun newImportIndex() = ImportIndex(bookDao, context.filesDir)
 
     suspend fun importBookFromUri(
         uri: Uri, fileName: String, sourceId: String? = null, resourceId: String? = null,
+        firstGroups: Set<Int>? = null,
+        externalDigest: String? = null,
+        onExisting: () -> Unit = {},
+    ): Result<Book> = importSelection(uri, fileName, newImportIndex(), sourceId, resourceId,
+        firstGroups, externalDigest, onExisting)
+
+    internal class PreparedImport(
+        val uri: Uri,
+        val fileName: String,
+        val digest: String,
+        val size: Long,
+        val comic: Boolean,
+        val existing: Book?,
+        val parsed: Book?,
+        val draft: ImportDraft?,
+        private val stagedFile: File?,
+    ) : java.io.Closeable {
+        override fun close() {
+            draft?.close()
+            stagedFile?.delete()
+        }
+    }
+
+    internal suspend fun prepareImport(
+        uri: Uri,
+        fileName: String,
+        index: ImportIndex,
+        externalDigest: String? = null,
+        deleteStagedOnClose: Boolean = false,
+    ): PreparedImport = withContext(Dispatchers.IO) {
+        var ownedStage: File? = null
+        var draft: ImportDraft? = null
+        try {
+            val effectiveUri: Uri
+            val effectiveName: String
+            val digest: String
+            if (uri.scheme == "content" && externalDigest == null) {
+                val staged = IncomingIntentRouter.stage(
+                    context.contentResolver,
+                    File(context.cacheDir, "incoming-books"),
+                    uri,
+                    null,
+                    fileName,
+                )
+                ownedStage = staged.file
+                require(!staged.backup) { "这是备份文件，请在设置中恢复备份" }
+                effectiveUri = Uri.fromFile(staged.file)
+                effectiveName = staged.name
+                digest = staged.digest
+            } else {
+                effectiveUri = uri
+                effectiveName = fileName
+                digest = requireNotNull(externalDigest)
+                if (deleteStagedOnClose) ownedStage = uri.path?.let(::File)
+            }
+            require(digest.matches(ImportIndex.DIGEST))
+            val comic = ComicParser.isComicFile(effectiveName) && !(effectiveName.endsWith(".zip", true) &&
+                recognizeBookMarkup(context, effectiveUri, effectiveName) == "chapters")
+            val size = File(requireNotNull(effectiveUri.path)).length()
+            val existing = index.find(comic, digest, size)
+            var parsed: Book? = null
+            if (existing == null) {
+                val buffer = ImportDraft(context)
+                draft = buffer
+                parsed = if (comic) ComicParser.importComic(
+                    buffer.context, effectiveUri, effectiveName, buffer,
+                    File(buffer.context.filesDir, "comic"), moveStaged = true,
+                ).getOrThrow()
+                else importBookUnchecked(effectiveUri, effectiveName, buffer.context, buffer).getOrThrow()
+            }
+            PreparedImport(effectiveUri, effectiveName, digest, size, comic, existing, parsed, draft, ownedStage)
+        } catch (e: Exception) {
+            draft?.close()
+            ownedStage?.delete()
+            throw e
+        }
+    }
+
+    internal suspend fun commitPrepared(
+        prepared: PreparedImport,
+        index: ImportIndex,
+        firstGroups: Set<Int>? = null,
+        onExisting: () -> Unit = {},
+    ): Result<Book> = withContext(Dispatchers.IO) {
+        val db = database ?: AppDatabase.getDatabase(context)
+        try {
+            importMutex.withLock {
+                // Re-check under the mutation lock in case two identical files raced in parallel workers.
+                val existing = index.find(prepared.comic, prepared.digest, prepared.size)
+                if (existing != null) {
+                    val ready = db.withTransaction {
+                        requireCurrent(existing)
+                        val format = prepared.fileName.substringAfterLast('.').lowercase()
+                        val result = if (format in setOf("doc", "rtf") && existing.totalChapters == 1 &&
+                            bookDao.getChaptersMetadataList(existing.id).singleOrNull()?.title == UNSUPPORTED_CHAPTER_TITLE) {
+                            importTextNovel(context, prepared.uri, prepared.fileName, bookDao, format, existing)
+                        } else existing
+                        if (result != existing) bookDao.updateBook(result)
+                        requireCurrent(result)
+                        result
+                    }
+                    DownloadPlacement.consumed(context, ready)
+                    onExisting()
+                    return@withLock Result.success(ready)
+                }
+                val buffer = requireNotNull(prepared.draft) { "原书已删除，请重试导入" }
+                val result = requireNotNull(prepared.parsed)
+                val destination = if (result.isComic) File(context.filesDir, "comics_import_${prepared.digest}")
+                    else File(context.filesDir, "imports/${prepared.digest}.${prepared.fileName.substringAfterLast('.').lowercase(java.util.Locale.ROOT)}")
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val ready = withContext(kotlinx.coroutines.NonCancellable) {
+                    db.withTransaction {
+                        val access = grants()
+                        val placed = DownloadPlacement.place(context, bookDao, result, access, firstGroups)
+                        buffer.publish(bookDao, placed, prepared.uri, destination).also {
+                            if (access != grants()) throw CategoryDenied()
+                        }
+                    }.also {
+                        buffer.committed = true
+                        index.recordAdded(it)
+                    }
+                }
+                Result.success(ready)
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    internal suspend fun importSelection(
+        uri: Uri, fileName: String, index: ImportIndex, sourceId: String? = null, resourceId: String? = null,
         firstGroups: Set<Int>? = null,
         externalDigest: String? = null,
         onExisting: () -> Unit = {},
@@ -253,14 +387,8 @@ class BookRepository(
         // transaction cleanup as shares. Only ever move our own staged copy.
         if (uri.scheme == "content" && externalDigest == null && sourceId == null && resourceId == null) {
             return@withContext try {
-                val staged = IncomingIntentRouter.stage(context.contentResolver,
-                    File(context.cacheDir, "incoming-books"), uri, null, fileName)
-                try {
-                    require(!staged.backup) { "这是备份文件，请在设置中恢复备份" }
-                    importBookFromUri(Uri.fromFile(staged.file), staged.name, firstGroups = firstGroups,
-                        externalDigest = staged.digest, onExisting = onExisting)
-                } finally {
-                    staged.file.delete()
+                prepareImport(uri, fileName, index).use { prepared ->
+                    commitPrepared(prepared, index, firstGroups, onExisting)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -268,75 +396,81 @@ class BookRepository(
                 Result.failure(e)
             }
         }
-        require(externalDigest == null || externalDigest.matches(DIGEST))
-        val stableComic = externalDigest?.takeIf {
-            ComicParser.isComicFile(fileName) && !(fileName.endsWith(".zip", true) &&
-                recognizeBookMarkup(context, uri, fileName) == "chapters")
-        }?.let {
-            File(context.filesDir, "comics_import_$it")
-        }
-        importMutex.lock()
+        val db = database ?: AppDatabase.getDatabase(context)
         var privateCopy: Uri? = null
-        var comicCover: String? = null
+        var draft: ImportDraft? = null
         try {
-            val db = database ?: AppDatabase.getDatabase(context)
-            val stableSource = externalDigest?.takeIf { stableComic == null }?.let {
-                File(File(context.filesDir, "imports"), "$it.${fileName.substringAfterLast('.').lowercase(java.util.Locale.ROOT)}")
-            }
-            val storedPath = stableComic?.absolutePath ?: stableSource?.let { Uri.fromFile(it).toString() }
-                ?: uri.toString()
-            // Check before copying content URIs; all DB writes succeed together or roll back.
-            val existing = if (sourceId != null && resourceId != null) {
-                bookDao.getBookBySourceResource(sourceId, resourceId) ?: bookDao.getBookByFilePath(uri.toString())
-            } else bookDao.getBookByFilePath(storedPath) ?: externalDigest?.let {
-                findEarlierImport(File(requireNotNull(uri.path)), it, stableComic != null)
-            }
-            if (existing != null) {
-                val linked = if (sourceId != null && resourceId != null) existing.copy(sourceId = sourceId, comicId = resourceId) else existing
-                val ready = db.withTransaction {
-                    requireCurrent(existing)
-                    // Earlier versions kept DOC/RTF originals with one unreadable placeholder.
-                    val format = fileName.substringAfterLast('.').lowercase()
-                    val result = if (format in setOf("doc", "rtf") && linked.totalChapters == 1 &&
-                        bookDao.getChaptersMetadataList(linked.id).singleOrNull()?.title == UNSUPPORTED_CHAPTER_TITLE) {
-                        importTextNovel(context, uri, fileName, bookDao, format, linked)
-                    } else linked
-                    if (result != existing) bookDao.updateBook(result)
-                    requireCurrent(result)
-                    result
+            val comic = ComicParser.isComicFile(fileName) && !(fileName.endsWith(".zip", true) &&
+                recognizeBookMarkup(context, uri, fileName) == "chapters")
+            val size = if (externalDigest != null) File(requireNotNull(uri.path)).length() else 0L
+            var parsed: Book? = null
+            if (externalDigest != null) {
+                require(externalDigest.matches(ImportIndex.DIGEST))
+                if (index.find(comic, externalDigest, size) == null) {
+                    val buffer = ImportDraft(context)
+                    draft = buffer
+                    parsed = if (comic) ComicParser.importComic(buffer.context, uri, fileName, buffer,
+                        File(buffer.context.filesDir, "comic"), moveStaged = true).getOrThrow()
+                    else importBookUnchecked(uri, fileName, buffer.context, buffer).getOrThrow()
                 }
-                DownloadPlacement.consumed(context, ready)
-                onExisting()
-                return@withContext Result.success(ready)
             }
-            privateCopy = when {
-                stableSource != null -> {
-                    val staged = File(requireNotNull(uri.path))
-                    check(stableSource.parentFile!!.isDirectory || stableSource.parentFile!!.mkdirs())
-                    // The staged file and imports directory live on the same private volume.
-                    if (stableSource.exists()) check(stableSource.delete()) { tr("无法保存分享文件") }
-                    check(staged.renameTo(stableSource)) { tr("无法保存分享文件") }
-                    Uri.fromFile(stableSource)
+            importMutex.withLock {
+                val existing = when {
+                    externalDigest != null -> index.find(comic, externalDigest, size)
+                    sourceId != null && resourceId != null ->
+                        bookDao.getBookBySourceResource(sourceId, resourceId) ?: bookDao.getBookByFilePath(uri.toString())
+                    else -> bookDao.getBookByFilePath(uri.toString())
                 }
-                uri.scheme == "content" -> copySourceIntoPrivateStorage(uri, fileName)
-                else -> null
+                if (existing != null) {
+                    val linked = if (sourceId != null && resourceId != null) existing.copy(sourceId = sourceId, comicId = resourceId) else existing
+                    val ready = db.withTransaction {
+                        requireCurrent(existing)
+                        // Earlier versions kept DOC/RTF originals with one unreadable placeholder.
+                        val format = fileName.substringAfterLast('.').lowercase()
+                        val result = if (format in setOf("doc", "rtf") && linked.totalChapters == 1 &&
+                            bookDao.getChaptersMetadataList(linked.id).singleOrNull()?.title == UNSUPPORTED_CHAPTER_TITLE) {
+                            importTextNovel(context, uri, fileName, bookDao, format, linked)
+                        } else linked
+                        if (result != existing) bookDao.updateBook(result)
+                        requireCurrent(result)
+                        result
+                    }
+                    DownloadPlacement.consumed(context, ready)
+                    onExisting()
+                    return@withLock Result.success(ready)
+                }
+                if (externalDigest != null) {
+                    val buffer = requireNotNull(draft) { "原书已删除，请重试导入" }
+                    val result = requireNotNull(parsed)
+                    val destination = if (result.isComic) File(context.filesDir, "comics_import_$externalDigest")
+                        else File(context.filesDir, "imports/$externalDigest.${fileName.substringAfterLast('.').lowercase(java.util.Locale.ROOT)}")
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    // Do not let prompt cancellation discard files after SQLite has committed.
+                    val ready = withContext(kotlinx.coroutines.NonCancellable) {
+                        db.withTransaction {
+                            val access = grants()
+                            val placed = DownloadPlacement.place(context, bookDao, result, access, firstGroups)
+                            buffer.publish(bookDao, placed, uri, destination).also {
+                                if (access != grants()) throw CategoryDenied()
+                            }
+                        }.also {
+                            buffer.committed = true
+                            index.recordAdded(it)
+                        }
+                    }
+                    return@withLock Result.success(ready)
+                }
+                if (uri.scheme == "content") privateCopy = copySourceIntoPrivateStorage(uri, fileName)
+                val imported = db.withTransaction {
+                    val book = importBookUnchecked(privateCopy ?: uri, fileName).getOrThrow()
+                    val linked = if (sourceId != null && resourceId != null)
+                        book.copy(sourceId = sourceId, comicId = resourceId) else book
+                    placeImported(linked, firstGroups)
+                }
+                DownloadPlacement.consumed(context, imported)
+                if (imported.isComic) privateCopy?.path?.let { File(it).delete() }
+                Result.success(imported)
             }
-            val effectiveUri = privateCopy ?: uri
-            val imported = db.withTransaction {
-                val parsed = if (stableComic != null) {
-                    // A terminated import can leave extracted files without a committed shelf row.
-                    if (stableComic.exists()) check(stableComic.deleteRecursively())
-                    ComicParser.importComic(context, effectiveUri, fileName, bookDao, stableComic, moveStaged = true).getOrThrow()
-                        .also { comicCover = it.coverUri }
-                } else importBookUnchecked(effectiveUri, fileName).getOrThrow()
-                val linked = if (sourceId != null && resourceId != null)
-                    parsed.copy(sourceId = sourceId, comicId = resourceId) else parsed
-                placeImported(linked, firstGroups)
-            }
-            DownloadPlacement.consumed(context, imported)
-            // Comics read their extracted pages, so the input copy has no remaining owner.
-            if (imported.isComic) privateCopy?.path?.let { File(it).delete() }
-            Result.success(imported)
         } catch (e: Exception) {
             // Cancellation may be delivered after SQLite committed. Never remove a committed book's source.
             privateCopy?.let { copy ->
@@ -346,62 +480,11 @@ class BookRepository(
                     }
                 }
             }
-            if (stableComic != null) {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    if (runCatching { bookDao.getBookCountByFilePath(stableComic.absolutePath) }.getOrNull() == 0) {
-                        stableComic.deleteRecursively()
-                        comicCover?.let { File(it).delete() }
-                    }
-                }
-            }
             if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
-        } finally { importMutex.unlock() }
-    }
-
-    /** Earlier shelf imports used provider URIs or random private paths. Compare the
-     * original bytes so a re-share can open those books without conflating equal titles. */
-    private suspend fun findEarlierImport(staged: File, digest: String, comic: Boolean): Book? {
-        val size = staged.length()
-        val job = kotlinx.coroutines.currentCoroutineContext()
-        for (filePath in bookDao.importCandidates(comic)) {
-            job.ensureActive()
-            val path = Uri.parse(filePath).let {
-                when (it.scheme) {
-                    "file" -> it.path
-                    null -> filePath
-                    else -> null
-                }
-            } ?: continue
-            val stored = File(path)
-            // Files already named by digest need no stat or full-file hash.
-            if (!comic && stored.nameWithoutExtension.matches(DIGEST) &&
-                stored.parentFile == File(context.filesDir, "imports")) {
-                if (stored.nameWithoutExtension == digest) return bookDao.getBookByFilePath(filePath)
-                continue
-            }
-            if (comic && stored.name.startsWith("comics_import_") &&
-                stored.name.removePrefix("comics_import_").matches(DIGEST)) continue
-            val source = if (comic) File(stored, "original").listFiles()?.singleOrNull { it.isFile } else stored
-            if (source == null || !source.isFile || source.length() != size) continue
-            val same = try {
-                val sha = java.security.MessageDigest.getInstance("SHA-256")
-                source.inputStream().use { input ->
-                    val block = ByteArray(64 * 1024)
-                    while (true) {
-                        job.ensureActive()
-                        val count = input.read(block)
-                        if (count < 0) break
-                        sha.update(block, 0, count)
-                    }
-                }
-                sha.digest().joinToString("") { "%02x".format(it) } == digest
-            } catch (_: java.io.IOException) {
-                false
-            }
-            if (same) return bookDao.getBookByFilePath(filePath)
+        } finally {
+            draft?.close()
         }
-        return null
     }
 
     private fun grants(): CoverAccess = categoryGrants?.invoke() ?: DownloadPlacement.access(context)
@@ -443,6 +526,7 @@ class BookRepository(
                 val access = grants()
                 if (old != null) requireCurrent(old)
                 if (old != null && (!replace || old.filePath == uri.toString())) return@withTransaction old
+                check(bookDao.getBookByFilePath(uri.toString()) == null) { tr("文件已在书架中") }
                 val parsed = importBookUnchecked(uri, "${snapshot.title}.${snapshot.format}").getOrThrow()
                 require(!parsed.isComic) { tr("下载内容不是文字小说") }
                 val linked = parsed.copy(sourceId = snapshot.sourceId, comicId = snapshot.id,
@@ -489,17 +573,12 @@ class BookRepository(
 
     private suspend fun importBookUnchecked(
         uri: Uri,
-        fileName: String
+        fileName: String,
+        context: Context = this.context,
+        bookDao: BookWriter = this.bookDao,
     ): Result<Book> = withContext(Dispatchers.IO) {
         try {
             android.util.Log.d("BookImport", "[BookRepository] Starting streaming import: $fileName, uri: $uri")
-            // 同一路径已入库：直接返回已有书籍，避免重复下载后书架出现重复书
-            bookDao.getBookByFilePath(uri.toString())?.let { existing ->
-                android.util.Log.d("BookImport", "[BookRepository] Same file already imported, skip duplicate: ${existing.title}")
-                // 重新选同一本老书时源文件此刻可读：顺手补内嵌图片迁移（幂等，失败无感）
-                runCatching { migrateInlineImagesIfNeeded(existing) }
-                return@withContext Result.success(existing)
-            }
             val effectiveUri = uri
             val recognized = recognizeBookMarkup(context, effectiveUri, fileName)
             if (recognized == "pdf") {
@@ -527,7 +606,7 @@ class BookRepository(
                 return@withContext ComicParser.importComic(context, effectiveUri, fileName, bookDao)
             }
             if (unsupportedBinaryExtensions.any { fileName.lowercase().endsWith(it) }) {
-                return@withContext importUnsupportedFormat(effectiveUri, fileName)
+                return@withContext importUnsupportedFormat(effectiveUri, fileName, bookDao)
             }
 
             Result.success(importTextNovel(context, effectiveUri, fileName, bookDao, recognized))
@@ -540,7 +619,7 @@ class BookRepository(
     }
 
     /** KFX/DJVU 等无阅读管线的格式：只登记书架，不按文本解析（避免大文件被读成超大垃圾章节导致打开卡顿）。 */
-    private suspend fun importUnsupportedFormat(uri: Uri, fileName: String): Result<Book> =
+    private suspend fun importUnsupportedFormat(uri: Uri, fileName: String, bookDao: BookWriter): Result<Book> =
         withContext(Dispatchers.IO) {
             try {
                 val cleanTitle = fileName.substringBeforeLast('.').ifBlank { fileName }
@@ -573,19 +652,23 @@ class BookRepository(
      * 与本地导入书一致，打开阅读器不再卡顿/闪退。
      */
     suspend fun splitOversizedChaptersInLibrary() = withContext(Dispatchers.IO) {
-        ContentMutationGate.mutex.lock()
         try {
-        try {
+            // length(content) reads every chapter. Do the scan outside the writer gate,
+            // and yield it between books so a large legacy library cannot monopolize it.
+            val generation = ContentMutationGate.epoch
             val books = bookDao.getBooksWithOversizedChapters(MAX_CHAPTER_LENGTH)
-            for (book in books) {
+            for (book in books) ContentMutationGate.mutex.withLock {
+                if (generation != ContentMutationGate.epoch) return@withContext
+                val live = bookDao.getBookById(book.id) ?: return@withLock
+                if (live.filePath != book.filePath || live.addedTime != book.addedTime) return@withLock
                 val chapters = bookDao.getChaptersListForBook(book.id)
                 if (chapters.isEmpty() || chapters.none { it.content.length > MAX_CHAPTER_LENGTH }) {
-                    continue
+                    return@withLock
                 }
 
                 val bookmarksBefore = bookDao.getBookmarksForBook(book.id).first()
                 val charOffsets = PreferencesManager(context).pageTurnMode != 4
-                if(!charOffsets && (book.scrollOffset>0 || bookmarksBefore.any { it.rawOffset == null && it.scrollOffset>0 })) continue
+                if(!charOffsets && (live.scrollOffset>0 || bookmarksBefore.any { it.rawOffset == null && it.scrollOffset>0 })) return@withLock
                 val starts = HashMap<Int, Int>()
                 val replacement = mutableListOf<Chapter>()
                 var order = 0
@@ -650,17 +733,10 @@ class BookRepository(
                 }
                 android.util.Log.i("BookImport", "Split oversized chapters for '${book.title}': ${chapters.size} -> ${replacement.size}")
             }
-            // ????????+??WAL ??????????????? checkpoint ?????
-            // ?????????????
-            runCatching {
-                AppDatabase.getDatabase(context).openHelper.writableDatabase
-                    .query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-            }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             android.util.Log.e("BookImport", "splitOversizedChaptersInLibrary failed", t)
         }
-        } finally { ContentMutationGate.mutex.unlock() }
     }
 
     suspend fun getChaptersMetadataList(bookId: Int): List<Chapter> = withContext(Dispatchers.IO) {
@@ -833,34 +909,35 @@ class BookRepository(
     }
 
     suspend fun cleanupOrphanFiles() = withContext(Dispatchers.IO) {
+        com.example.library.ComicDownloadManager.awaitInitialized(context)
         ContentMutationGate.mutex.lock()
         try {
-        val books=bookDao.getAllBooksSync()
-        val tasks=(database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync()
-        val cutoff=System.currentTimeMillis()-7L*24*60*60*1000
-        val root=context.filesDir.canonicalFile
-        fun path(raw:String):String = runCatching {
-            val uri=Uri.parse(raw)
-            File(if(uri.scheme=="file") uri.path ?: raw else raw).canonicalPath
-        }.getOrDefault(raw)
-        CustomCoverFiles.clean(context.filesDir, bookDao.referencedCustomCovers().toSet(), cutoff)
-        val owned=books.map { path(it.filePath) }.toSet()
-        val ownedCovers = books.mapNotNull { it.coverUri?.let(::path) }.toSet()
-        File(root, "download_covers").listFiles().orEmpty()
-            .filter { it.isFile && it.lastModified() < cutoff && it.canonicalPath !in ownedCovers }
-            .forEach { it.delete() }
-        com.example.library.ComicDownloadManager.awaitInitialized(context)
-        val comicDirs=com.example.library.ComicDownloadManager.tasks.value.keys.map {
-            com.example.library.ComicDownloadManager.directory(context,it).canonicalPath
-        }.toSet()
-        File(root,"imports").listFiles().orEmpty().filter { it.isFile && it.lastModified()<cutoff && it.canonicalPath !in owned }
-            .forEach { it.delete() }
-        root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("comics_") && it.lastModified()<cutoff && it.canonicalPath !in owned && it.canonicalPath !in comicDirs }
-            .forEach { if(it.canonicalFile.parentFile==root) it.deleteRecursively() }
-        val downloads=File(root,"downloads")
-        val taskBases=tasks.map { File(it.filePath).nameWithoutExtension }.toSet()
-        downloads.listFiles().orEmpty().filter { it.isFile && it.lastModified()<cutoff && (it.extension=="tmp" || it.extension=="resume") && it.nameWithoutExtension !in taskBases }
-            .forEach { it.delete() }
+            val books=bookDao.getAllBooksSync()
+            val tasks=(database ?: AppDatabase.getDatabase(context)).downloadTaskDao().getAllTasksSync()
+            val cutoff=System.currentTimeMillis()-7L*24*60*60*1000
+            val root=context.filesDir.canonicalFile
+            fun path(raw:String):String = runCatching {
+                File(localBookPath(raw) ?: raw).canonicalPath
+            }.getOrDefault(raw)
+            val undo = com.example.transfer.ImportJournal.undoPayloads(root)?.mapTo(hashSetOf(), ::path)
+                ?: return@withContext
+            CustomCoverFiles.clean(context.filesDir, bookDao.referencedCustomCovers().toSet(), cutoff)
+            val owned = books.mapTo(hashSetOf()) { path(it.filePath) } + undo
+            val ownedCovers = books.mapNotNullTo(hashSetOf()) { it.coverUri?.let(::path) } + undo
+            File(root, "download_covers").listFiles().orEmpty()
+                .filter { it.isFile && it.lastModified() < cutoff && it.canonicalPath !in ownedCovers }
+                .forEach { it.delete() }
+            val comicDirs=com.example.library.ComicDownloadManager.tasks.value.keys.map {
+                com.example.library.ComicDownloadManager.directory(context,it).canonicalPath
+            }.toSet()
+            File(root,"imports").listFiles().orEmpty().filter { it.isFile && it.lastModified()<cutoff && it.canonicalPath !in owned }
+                .forEach { it.delete() }
+            root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("comics_") && it.lastModified()<cutoff && it.canonicalPath !in owned && it.canonicalPath !in comicDirs }
+                .forEach { if(it.canonicalFile.parentFile==root) it.deleteRecursively() }
+            val downloads=File(root,"downloads")
+            val taskBases=tasks.map { File(it.filePath).nameWithoutExtension }.toSet()
+            downloads.listFiles().orEmpty().filter { it.isFile && it.lastModified()<cutoff && (it.extension=="tmp" || it.extension=="resume") && it.nameWithoutExtension !in taskBases }
+                .forEach { it.delete() }
         } finally { ContentMutationGate.mutex.unlock() }
     }
 
@@ -979,42 +1056,17 @@ class BookRepository(
         bookDao.setCategoryProtected(categoryId, isProtected) > 0
 
     suspend fun checkAndSeedDefaultBooks() = withContext(Dispatchers.IO) {
-        // 1. Remove legacy test / placeholder books
-        try {
-            val allBooks = bookDao.getAllBooksSync()
-            val oldTestPaths = setOf("sample_test_novel", "sample_comic", "sample_epub3.epub")
-            for (book in allBooks) {
-                if (book.filePath in oldTestPaths ||
-                    book.title.contains("5页测试小说") ||
-                    book.title.contains("示例漫画") ||
-                    book.title.contains("示例 EPUB")
-                ) {
+        // Sample titles are not identities. A real import can have exactly the same title.
+        ContentMutationGate.mutex.withLock {
+            (database ?: AppDatabase.getDatabase(context)).withTransaction {
+                for (book in bookDao.retiredSamples()) {
                     bookDao.deleteChaptersForBook(book.id)
                     bookDao.nullifyBookIdInReadingRecords(book.id)
                     bookDao.deleteBook(book)
                 }
             }
-            val comicDir = java.io.File(context.filesDir, "sample_comic")
-            if (comicDir.exists()) comicDir.deleteRecursively()
-            val epubFile = java.io.File(context.cacheDir, "sample_epub3.epub")
-            if (epubFile.exists()) epubFile.delete()
-        } catch (e: Exception) {
-            android.util.Log.e("BookRepository", "Error cleaning old test books", e)
-        }
-
-        // 2. Retire the built-in 《Ciallo Reader使用指南》.
-        //    It is no longer seeded, so new installs start with an empty shelf; installs that
-        //    already have it drop it on next launch with the same cleanup the legacy
-        //    placeholders above get, leaving no orphan chapters or reading records behind.
-        try {
-            val retiredGuide = bookDao.getBookByFilePath("ciallo_guide_novel")
-            if (retiredGuide != null) {
-                bookDao.deleteChaptersForBook(retiredGuide.id)
-                bookDao.nullifyBookIdInReadingRecords(retiredGuide.id)
-                bookDao.deleteBook(retiredGuide)
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("BookRepository", "Error removing the built-in guide", e)
+            File(context.filesDir, "sample_comic").deleteRecursively()
+            File(context.cacheDir, "sample_epub3.epub").delete()
         }
     }
 }

@@ -19,7 +19,7 @@ internal suspend fun importMarkupBook(
     context: Context,
     uri: Uri,
     fileName: String,
-    dao: BookDao,
+    dao: BookWriter,
     markdown: Boolean
 ): Result<Book> = try {
     val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readImportBytes(16 * 1024 * 1024) }

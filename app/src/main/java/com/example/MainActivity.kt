@@ -1,5 +1,8 @@
 package com.example
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -329,12 +332,7 @@ class MainActivity : ComponentActivity() {
                 colorSecondaryIndex = colorSecondaryIndex
             ) {
                     com.example.transfer.TransferHost(viewModel.backupManager,viewModel::enablePrivacyMode) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            libraryViewModel.sourceManager.reloadAfterTransfer()
-                            com.example.source.js.JsSourceRepo.loadCached(application,viewModel.prefs.showAdultSources).forEach {
-                                libraryViewModel.sourceManager.registerSource(it,defaultEnabled=true)
-                            }
-                        }
+                        viewModel.libraryRestored()
                     }
                 val appLanguage = com.example.i18n.AppLocale.language
                 val stringTable = remember(appLanguage) { com.example.i18n.StringTable(appLanguage) }
@@ -576,24 +574,12 @@ class MainActivity : ComponentActivity() {
                         onDispose { libraryViewModel.categoryHost.compareAndSet(handle, null) }
                     }
 
-                    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
-                    importProgress?.takeIf { incomingRoute == "home" && selectedTab == 2 }?.let { progress ->
-                        com.example.ui.components.PullOutAlertDialog(
-                            onDismissRequest = {}, dismissEnabled = false,
-                            title = { androidx.compose.material3.Text("正在导入书籍 ${progress.completed}/${progress.total}") },
-                            text = {
-                                androidx.compose.foundation.layout.Column {
-                                    androidx.compose.material3.LinearProgressIndicator(
-                                        progress = { progress.completed.toFloat() / progress.total.coerceAtLeast(1) }
-                                    )
-                                    androidx.compose.material3.Text(progress.fileName, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                }
-                            },
-                            confirmButton = {}
-                        )
-                    }
+                    if (incomingRoute == "home" && selectedTab == 2) ImportProgressDialog(viewModel)
                     val importReport by viewModel.importReport.collectAsStateWithLifecycle()
-                    importReport?.takeIf { importProgress == null && incomingRoute == "home" && selectedTab == 2 }?.let { result ->
+                    val importing by androidx.compose.runtime.remember(viewModel) {
+                        viewModel.importProgress.map { it != null }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(initialValue = false)
+                    importReport?.takeIf { !importing && incomingRoute == "home" && selectedTab == 2 }?.let { result ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = viewModel::clearImportReport,
                             title = { androidx.compose.material3.Text("导入结果") },
@@ -623,13 +609,26 @@ class MainActivity : ComponentActivity() {
                     }
                     LaunchedEffect(restoreCompleted) {
                         if (restoreCompleted > 0) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                libraryViewModel.sourceManager.reloadAfterTransfer()
-                                com.example.source.js.JsSourceRepo.loadCached(application, viewModel.prefs.showAdultSources)
-                                    .forEach { libraryViewModel.sourceManager.registerSource(it, defaultEnabled = true) }
+                            try {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    libraryViewModel.sourceManager.reloadAfterTransfer()
+                                    com.example.source.js.JsSourceRepo.loadCached(application, viewModel.prefs.showAdultSources)
+                                        .forEach { libraryViewModel.sourceManager.registerSource(it, defaultEnabled = true) }
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                android.util.Log.e("Restore", "Source reload failed", e)
+                                AppToast.makeText(this@MainActivity, tr("书源加载失败，请重新启动应用"), Toast.LENGTH_LONG).show()
                             }
                         }
                     }
+                    if (restoreBusy) com.example.ui.components.PullOutAlertDialog(
+                        onDismissRequest = {}, dismissEnabled = false,
+                        title = { androidx.compose.material3.Text("正在恢复…") },
+                        text = { androidx.compose.material3.LinearProgressIndicator() },
+                        confirmButton = {}
+                    )
                     restoreOffer?.let { snapshot ->
                         com.example.ui.components.PullOutAlertDialog(
                             onDismissRequest = { viewModel.dismissRestoreOffer() }, dismissEnabled = !restoreBusy,
@@ -1574,6 +1573,7 @@ class MainActivity : ComponentActivity() {
                                     readerLoadError = readerLoadError,
                                     onRetryLoad = viewModel::retrySelectedBook,
                                     onEnsureChapterLoaded = viewModel::ensureActiveChapter,
+                                    findLocalQuoteChapter = viewModel::findLocalQuoteChapter,
                                     onBack = closeReader,
                                     onUpdateProgress = { id, chapterIdx, offset, isFinished ->
                                         viewModel.updateProgress(id, chapterIdx, offset, isFinished)
@@ -2303,11 +2303,7 @@ class MainActivity : ComponentActivity() {
                             com.example.ui.WebDavSyncScreen(
                                 backupManager = viewModel.backupManager,
                                 onOpenServerConfig = { navController.openPaperPage("webdav_server") },
-                                onRestored = {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        libraryViewModel.sourceManager.reloadAfterTransfer()
-                                    }
-                                },
+                                onRestored = { viewModel.libraryRestored() },
                                 onBack = { navController.dismissPaperPage() },
                             )
                         }
@@ -2355,5 +2351,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 }
+    }
+}
+
+
+@androidx.compose.runtime.Composable
+private fun ImportProgressDialog(viewModel: MainViewModel) {
+    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    importProgress?.let { progress ->
+        com.example.ui.components.PullOutAlertDialog(
+            onDismissRequest = {}, dismissEnabled = false,
+            title = { androidx.compose.material3.Text("正在导入书籍 ${progress.completed}/${progress.total}") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress.completed.toFloat() / progress.total.coerceAtLeast(1) }
+                    )
+                    androidx.compose.material3.Text(progress.fileName, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            },
+            confirmButton = {}
+        )
     }
 }

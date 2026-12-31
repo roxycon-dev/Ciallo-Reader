@@ -64,15 +64,17 @@ internal object ArchiveRows {
             if(ch == 10) return text.toString()
             require(text.length < 512 * 1024) { tr("数据行过大") }; text.append(ch.toChar()) }
     }
-    fun forEach(file: File, table: String? = null, action: (String, JSONObject, JSONObject) -> Unit) {
+    fun forEach(file: File, table: String? = null, metadata: java.io.Writer? = null, action: (String, JSONObject, JSONObject) -> Unit) {
         file.bufferedReader().use { reader ->
             val header = JSONObject(boundedLine(reader) ?: error(com.example.i18n.tr("缺少数据头")))
             require(header.getInt("version") in 1..2 && header.getInt("schema") in 12..SCHEMA) { tr("不支持的数据版本，请升级应用") }
+            metadata?.appendLine(header.toString())
             var count = 0
             while(true) { val line = boundedLine(reader) ?: break
                 require(++count <= 1_000_000) { tr("数据条目过多") }
                 val envelope = JSONObject(line); val name = envelope.getString("table")
                 require(name in tables) { tr("包含未知数据表") }
+                if (name != "chapters") metadata?.appendLine(line)
                 if(table == null || name == table) {
                     val data = envelope.getJSONObject("row")
                     normalizeLegacy(header.getInt("schema"), name, data, count)
@@ -90,6 +92,7 @@ internal object ArchiveRows {
         }
     }
     fun restoreSnapshot(db: SupportSQLiteDatabase, source: File) {
+        require(source.length() > 0) { tr("回退快照为空") }
         journalTables.asReversed().forEach { db.execSQL("DELETE FROM `$it`") }
         // A pending journal or an undo snapshot can outlive an app update.
         // Previous journals had no header and used the v18 single-name projection.

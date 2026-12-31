@@ -184,8 +184,11 @@ internal class ShelfFold(initialArchive: Boolean) {
         val clock = Animatable(0f)
         reflow.begin { clock.value }
         val duration = (420 * abs(from - target)).roundToInt().coerceAtLeast(80)
-        clock.animateTo(1f, tween(duration, easing = LinearEasing))
-        reset()
+        try {
+            clock.animateTo(1f, tween(duration, easing = LinearEasing))
+        } finally {
+            reset()
+        }
     }
 
     fun destinationAlpha(): Float {

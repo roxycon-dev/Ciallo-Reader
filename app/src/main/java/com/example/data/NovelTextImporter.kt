@@ -39,7 +39,7 @@ internal fun File.novelCharset(): Charset {
 }
 
 /** One pass over the decoded text, including headings far beyond the first 20,000 lines. */
-private class TextChapters(private val dao: BookDao, private val bookId: Int) {
+private class TextChapters(private val dao: BookWriter, private val bookId: Int) {
     var count = 0
         private set
     private val pending = mutableListOf<Chapter>()
@@ -97,7 +97,7 @@ private class TextChapters(private val dao: BookDao, private val bookId: Int) {
 }
 
 internal suspend fun importTextNovel(
-    context: Context, uri: Uri, name: String, dao: BookDao, format: String?, existing: Book? = null,
+    context: Context, uri: Uri, name: String, dao: BookWriter, format: String?, existing: Book? = null,
 ): Book {
     val source = File(requireNotNull(uri.path))
     val initial = existing ?: Book(title = name.substringBeforeLast('.').ifBlank { name }, filePath = uri.toString())

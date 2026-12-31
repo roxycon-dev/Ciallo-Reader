@@ -24,7 +24,7 @@ object ComicParser {
         fileName.substringAfterLast('.').lowercase() in setOf("cbz", "zip", "pdf", "cbr", "cb7", "rar", "7z")
 
     suspend fun importComic(
-        context: Context, uri: Uri, fileName: String, bookDao: BookDao,
+        context: Context, uri: Uri, fileName: String, bookDao: BookWriter,
         comicDir: File = File(context.filesDir, "comics_${UUID.randomUUID()}"),
         moveStaged: Boolean = false,
     ): Result<Book> =

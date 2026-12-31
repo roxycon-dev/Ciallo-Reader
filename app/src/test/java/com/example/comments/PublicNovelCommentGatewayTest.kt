@@ -85,12 +85,56 @@ class PublicNovelCommentGatewayTest {
         assertEquals(3, requests.size)
     }
 
+    @Test fun fanqieBookReviewsUseBookOnlyAndServerOffset() = runBlocking {
+        val book = "7380211153592388632"
+        val chapter = "7380211177139208728"
+        val gateway = FanqieGateway(client { request ->
+            val url = request.url
+            if (url.encodedPath.endsWith("/idea/list/v/")) return@client """{"data":{"idea_data":{}}}"""
+            assertEquals("reading.snssdk.com", url.host)
+            assertEquals("/reading/ugc/novel_comment/book/v/", url.encodedPath)
+            assertEquals(book, url.queryParameter("book_id"))
+            assertEquals("20", url.queryParameter("count"))
+            assertNull(url.queryParameter("item_id"))
+            assertNull(url.queryParameter("para_index"))
+            assertNull(request.header("Authorization"))
+            when (url.queryParameter("offset")) {
+                "0" -> """{"code":0,"data":{"comment":[{"comment_id":"7410004521599910718","text":"精彩",
+                    "user_info":{"user_name":"甲","user_avatar":"https://example.org/a.jpg","is_author":true},
+                    "score":"8","digg_count":123,"reply_count":2,"is_hot":true,"create_timestamp":1725279974}],
+                    "comment_cnt":27144,"score_cnt":119745,"has_more":true,"next_offset":20}}"""
+                "20" -> """{"data":{"comment":null,"comment_cnt":27144,"has_more":false}}"""
+                else -> error("unexpected offset")
+            }
+        })
+        val page = gateway.bookReviews(book, null).commentValue()
+        assertEquals(27144, page.totalCount)
+        assertEquals("20", page.nextCursor)
+        assertTrue(page.hasMore)
+        val item = page.items.single()
+        assertEquals("7410004521599910718", item.id)
+        assertEquals("精彩", item.content)
+        assertEquals("甲", item.author)
+        assertEquals("https://example.org/a.jpg", item.avatarUrl)
+        assertEquals(8, item.ratingOutOfTen)
+        assertEquals(123, item.likes)
+        assertEquals(2, item.replyCount)
+        assertTrue(item.isAuthor && item.isHot && item.hasReplies)
+        assertNotNull(item.createdAtText)
+        val end = gateway.bookReviews(book, page.nextCursor).commentValue()
+        assertTrue(end.items.isEmpty())
+        assertFalse(end.hasMore)
+        assertEquals(27144, gateway.commentSummary(book, chapter).commentValue().bookReviewCount)
+        assertEquals(0, gateway.commentSummary("7143038691944959011", chapter).commentValue().bookReviewCount)
+    }
+
     @Test fun fanqieTreatsNullCommentsArrayAsEmptyPage() = runBlocking {
         val book = "7380211153592388632"
         val chapter = "7380211177139208728"
         val gateway = FanqieGateway(client {
             """{"code":0,"message":"SUCCESS","data":{"comments":null,"count":0,"has_more":false,"next_offset":0,"para_src_content":""}}"""
         })
+        assertTrue(gateway.bookReviews(book, null).commentValue().items.isEmpty())
         val chapPage = gateway.chapterComments(book, chapter, null).commentValue()
         assertTrue(chapPage.items.isEmpty())
         assertFalse(chapPage.hasMore)

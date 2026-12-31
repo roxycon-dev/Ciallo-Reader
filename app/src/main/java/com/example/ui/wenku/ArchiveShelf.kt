@@ -235,7 +235,7 @@ fun ArchiveShelf(
     }
     // Only clamp when the collection shrinks; never reset the active book on a
     // background DB emission (the shelf must keep the user's swiped position).
-    LaunchedEffect(shelfBooks, a11y.reduceMotion) {
+    LaunchedEffect(shelfBooks.size, a11y.reduceMotion) {
         motion.job?.cancel()
         logicalFocus.snapTo(wrapFocus(logicalFocus.value, shelfBooks.size))
     }

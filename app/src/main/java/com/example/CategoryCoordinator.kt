@@ -48,6 +48,20 @@ internal class CategoryCoordinator(
         action { changePrefs(board, change) }
     }
 
+    /** Only a successful new import can move the shelf. Duplicate selections retain
+     * the book's previous memberships and never redirect the user to an empty tab. */
+    fun revealImport(book: Book) = action {
+        val live = db.bookDao().getBookById(book.id) ?: return@action
+        if (live.filePath != book.filePath || live.addedTime != book.addedTime ||
+            !live.sameShelfMembership(book)) return@action
+        val destinations = live.membershipIds.ifEmpty { setOf(0) }
+        if (prefs(CategoryBoard.SHELF).activeId !in destinations) {
+            changePrefs(CategoryBoard.SHELF) { prefs ->
+                if (prefs.activeId in destinations) prefs else prefs.copy(activeId = destinations.min())
+            }
+        }
+    }
+
     private suspend fun ask(
         board: CategoryBoard, memberships: List<Set<Int>>, creating: Boolean = false,
     ): MembershipDelta? = dialogMutex.withLock {

@@ -45,7 +45,7 @@ val BaseSecondaryColors = listOf(
     Color(0xFF725C9D),
     Color(0xFF3A7364),
     Color(0xFFA6526A),
-    Color(0xFFAD6441),
+    Color(0xFFA35C3B),
 )
 internal val darkPrimaryColors = listOf(
     Color(0xFF8BB5E8), // 月岚 Moonlit Fjord

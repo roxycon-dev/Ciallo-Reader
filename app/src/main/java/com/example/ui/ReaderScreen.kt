@@ -55,6 +55,7 @@ import com.example.ui.reader.ReaderCommentOverlay
 import com.example.ui.reader.ReaderCommentState
 import com.example.ui.reader.ReaderCommentsSheet
 import com.example.ui.reader.rememberReaderChapterComments
+import com.example.comments.HighlightLocator
 import com.example.comments.NovelCommentRepository
 import com.example.ui.reader.ContinuousProgressEffect
 import com.example.ui.reader.ContinuousScrollState
@@ -396,6 +397,11 @@ private class SpreadEndHandoff {
     }
 }
 
+private data class QuoteJump(
+    val origin: Int, val text: String, val title: String?, val anchoredChapter: Int?,
+    val chapter: Int? = null, val range: IntRange? = null,
+)
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -467,6 +473,7 @@ fun ReaderScreen(
     nativeSourceId: String? = null,
     nativeBookId: String? = null,
     nativeChapterId: String? = null,
+    findLocalQuoteChapter: (suspend (bookId: Int, quote: String) -> Int?)? = null,
 
 ) {
 
@@ -557,6 +564,8 @@ fun ReaderScreen(
     val commentHaptic = rememberCommentHaptic(contextClick = true)
     val commentMotion = com.example.ui.wenku.rememberCommentMotion()
     var pendingCommentLocate by remember(commentBook) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var quoteJump by remember(readingIdentity) { mutableStateOf<QuoteJump?>(null) }
+    var quotePulse by remember(readingIdentity, currentChapterIndex) { mutableStateOf<IntRange?>(null) }
     var locatedComment by remember(commentBook) { mutableStateOf<CommentLocation?>(null) }
     var locateNonce by remember(commentBook) { mutableLongStateOf(0L) }
     val scrollBadgeKey = remember(commentBook) { Any() }
@@ -582,8 +591,8 @@ fun ReaderScreen(
     var showReturnChip by remember { mutableStateOf(false) }
 
     // 返回上次处气泡：出现后 5 秒无操作自动消失（用户反馈"跳页后一直不消失"）
-    LaunchedEffect(showReturnChip) {
-        if (showReturnChip) {
+    LaunchedEffect(showReturnChip, quoteJump != null, previousPosition) {
+        if (showReturnChip && quoteJump == null) {
             delay(5000)
             showReturnChip = false
         }
@@ -933,13 +942,75 @@ fun ReaderScreen(
         }
     }
 
+    fun quoteNotFound() {
+        quoteJump = null
+        commentNotices.post(tr("未在当前书籍中找到该划线位置"))
+    }
+
+    // Capture the request and chapter from the same composition as formattedContent. Switching
+    // chapters must never let an effect for the old layout consume the new chapter's request.
+    val pendingQuote = quoteJump
+    val restoredChapter = currentChapterIndex
+    LaunchedEffect(pendingQuote, restoredChapter) {
+        val request = pendingQuote ?: return@LaunchedEffect
+        if ((request.chapter ?: request.origin) != restoredChapter) {
+            quoteJump = null // Manual navigation superseded this request.
+            return@LaunchedEffect
+        }
+        if (request.chapter != null) return@LaunchedEffect
+        val target = request.anchoredChapter ?: withContext(Dispatchers.Default) {
+            HighlightLocator.matchChapterIndex(chapters.map { it.title }, request.title)
+                ?: chapters.indices.firstOrNull { index ->
+                    val text = chapters[index].content
+                    text.isNotEmpty() && HighlightLocator.findQuoteOffset(text, request.text) != null
+                }
+        } ?: book?.let {
+            try {
+                findLocalQuoteChapter?.invoke(it.id, request.text)
+            } catch (_: android.database.SQLException) {
+                null
+            }
+        }
+        if (target == null || target !in chapters.indices) {
+            quoteNotFound()
+            return@LaunchedEffect
+        }
+        quoteJump = request.copy(chapter = target)
+        if (target != currentChapterIndex) {
+            previousPosition = currentChapterIndex to positionOffset()
+            showReturnChip = true
+            pendingScrollAnchor = null
+            jumpToPosition(target, 0)
+        }
+    }
+
+    // Resolve once per formatted chapter, independently of progressive pagination.
+    LaunchedEffect(pendingQuote, restoredChapter, formattedContent, contentReady, readerLoadError) {
+        val request = pendingQuote ?: return@LaunchedEffect
+        if (request.chapter != restoredChapter || request.range != null) return@LaunchedEffect
+        if (readerLoadError != null) {
+            quoteJump = null // The reader offers retry and return on load failure.
+            return@LaunchedEffect
+        }
+        if (!contentReady) return@LaunchedEffect
+        val range = withContext(Dispatchers.Default) {
+            HighlightLocator.findQuoteRange(formattedContent, request.text)
+        }
+        if (range == null) quoteNotFound() else quoteJump = request.copy(range = range)
+    }
+    LaunchedEffect(quotePulse) {
+        if (quotePulse != null) {
+            delay(1600)
+            quotePulse = null
+        }
+    }
+
     // 翻页/模式切换：立即保存进度
 
-    val restoredChapter = currentChapterIndex
     val canSavePosition = positionRestored && contentReady && pendingScrollOffset == null && currentChapter != null &&
         (if (isScrollMode) pendingScrollAnchor == null else pendingCharTarget < 0) &&
         !readerLoading && readerLoadError == null && currentChapterIndex in loadedChapterIndices &&
-        pendingAnnotation == null && pendingBookmark == null && pendingSearchJump == null &&
+        pendingAnnotation == null && pendingBookmark == null && pendingSearchJump == null && quoteJump == null &&
         (isScrollMode || currentCharOffset != Int.MAX_VALUE)
     LaunchedEffect(canSavePosition, currentChapterIndex, isScrollMode, if (isScrollMode) 0 else boundCursor.forStorage()) {
         if (canSavePosition && book != null && restoredChapter == currentChapterIndex &&
@@ -1202,10 +1273,11 @@ fun ReaderScreen(
             )
 
             val coordinates = prepared?.coordinates ?: remember { ReaderTextCoordinates("", false) }
-            val chapterMarks = remember(currentChapter, highlights, coordinates, currentChapterIndex) {
+            val pulseMark = quotePulse?.let { ReaderMark(it.first, it.last + 1, false, goldOnPaper(bgColor)) }
+            val chapterMarks = remember(currentChapter, highlights, coordinates, currentChapterIndex, pulseMark) {
                 highlights.filter { it.chapterIndex == currentChapterIndex }.mapNotNull {
                     it.toReaderMark(currentChapter?.content.orEmpty(), coordinates)
-                }
+                } + listOfNotNull(pulseMark)
             }
             val openSelection: (ReaderTextSelection) -> Unit = {
                 isAutoScrolling = false
@@ -1240,8 +1312,10 @@ fun ReaderScreen(
                 paragraphSpacingDp = type.paragraph, marginVertical = marginVertical,
                 cjkLatinAutoSpace = type.autoSpace, chineseConversion = type.conversion,
             ) else null
-            val railMarks = if (continuous != null) rememberRailMarks(continuous, chapters, chapterLayouts, highlights)
-                else emptyMap()
+            val railMarks = if (continuous != null) {
+                val marks = rememberRailMarks(continuous, chapters, chapterLayouts, highlights)
+                if (pulseMark == null) marks else marks + (currentChapterIndex to chapterMarks)
+            } else emptyMap()
             val scrollingComments = if (continuous != null && commentBook != null && commentRepository != null) {
                 val rail = continuous.rail
                 val visible by remember(rail, scrollState) {
@@ -1638,12 +1712,31 @@ fun ReaderScreen(
                 }
             }
 
-            LaunchedEffect(pendingCommentLocate, slotReady, continuous?.current, pagesList, currentChapterIndex) {
+            LaunchedEffect(pendingQuote, restoredChapter, positionReady, positionRestored, pendingScrollOffset,
+                continuous?.current, pagesList) {
+                val request = pendingQuote ?: return@LaunchedEffect
+                val range = request.range ?: return@LaunchedEffect
+                if (request.chapter != restoredChapter || !positionReady || !positionRestored ||
+                    pendingScrollOffset != null) return@LaunchedEffect
+                if (horizontalPages && range.first >= pageAnchors.startOf(pagesList.size)) return@LaunchedEffect
+                movedByUser()
+                revealTextOffset(range.first, follow = false, force = true)
+                quotePulse = range
+                quoteJump = null
+            }
+
+            LaunchedEffect(pendingCommentLocate, slotReady, continuous?.current, pagesList, currentChapterIndex,
+                currentComments?.comments?.index) {
                 val (chapter, paragraph) = pendingCommentLocate ?: return@LaunchedEffect
-                if (!slotReady || chapter != currentChapterIndex) return@LaunchedEffect
+                if (chapter != currentChapterIndex) {
+                    pendingCommentLocate = null
+                    return@LaunchedEffect
+                }
+                if (!slotReady) return@LaunchedEffect
                 val offset = currentComments?.comments?.index?.paragraph(paragraph)?.offset ?: return@LaunchedEffect
                 if (!isScrollMode && !isVertical &&
                     offset >= pageAnchors.startOf(pagesList.size) && offset < formattedContent.length) return@LaunchedEffect
+                movedByUser()
                 revealTextOffset(offset, follow = false, force = true)
                 locatedComment = CommentLocation(chapter, paragraph, ++locateNonce)
                 pendingCommentLocate = null
@@ -3592,10 +3685,18 @@ fun ReaderScreen(
         sheetComments = sheetComments,
         commentLoginProvider = commentLoginProvider,
         onLoginProviderChange = { commentLoginProvider = it },
-        currentChapterIndex = currentChapterIndex,
-        isVertical = isVertical,
         highlightMinCount = commentHighlightMinCount,
-        onLocate = { chapter, paragraph -> pendingCommentLocate = chapter to paragraph },
+        onLocateQuote = { chapter, text, title, paragraph ->
+            isAutoScrolling = false
+            quotePulse = null
+            if (paragraph != null && chapter == currentChapterIndex && !isVertical) {
+                quoteJump = null
+                pendingCommentLocate = chapter to paragraph
+            } else {
+                pendingCommentLocate = null
+                quoteJump = QuoteJump(currentChapterIndex, text, title, chapter.takeIf { paragraph != null })
+            }
+        },
     )
 
     if (showTocSheet) {
@@ -4833,10 +4934,8 @@ private fun ReaderCommentModals(
     sheetComments: com.example.ui.reader.ReaderCommentLoad?,
     commentLoginProvider: String?,
     onLoginProviderChange: (String?) -> Unit,
-    currentChapterIndex: Int,
-    isVertical: Boolean,
     highlightMinCount: Int = 0,
-    onLocate: (Int, Int) -> Unit,
+    onLocateQuote: (Int, String, String?, Int?) -> Unit,
 ) {
     val commentSheet = commentState.sheet
     if (commentSheet != null && sheetComments != null && commentBook != null && commentRepository != null) {
@@ -4855,10 +4954,10 @@ private fun ReaderCommentModals(
                 onLoginProvider = onLoginProviderChange,
                 chapterKey = chapter,
                 highlightMinCount = highlightMinCount,
-                onLocate = if (chapter == currentChapterIndex && !isVertical) { paragraph ->
+                onLocateQuote = { text, title, paragraph ->
                     commentState.close()
-                    onLocate(chapter, paragraph)
-                } else null)
+                    onLocateQuote(chapter, text, title, paragraph)
+                })
         }
     }
     if (commentRepository != null) commentLoginProvider?.let { providerId ->

@@ -181,7 +181,7 @@ data class CommentBindingSet(
 
 internal val reviewOnlyCommentProviders = setOf("bangumi", "douban", "anilist", "kitsu")
 internal val reviewCapableCommentProviders = reviewOnlyCommentProviders +
-    setOf("weread", "qidian", "zongheng", "17k", "wenku8", "ihuaben")
+    setOf("weread", "qidian", "zongheng", "17k", "wenku8", "ihuaben", "fanqie", "js_fanqie")
 internal val chapterCommentUnsupportedProviders = reviewOnlyCommentProviders +
     setOf("ihuaben", "17k", "wenku8", "tencentcomic")
 

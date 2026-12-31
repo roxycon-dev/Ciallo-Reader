@@ -198,11 +198,27 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
     val autoStore=remember { com.example.data.AutoBackupStore(context) }
     val autoBackup=remember(backup) { com.example.data.AutoBackup(context,backup) }
     var autoEnabled by remember { mutableStateOf(autoStore.enabled) }
-    var autoFolder by remember { mutableStateOf(autoStore.treeLabel()) }
+    var autoFolder by remember { mutableStateOf<String?>(null) }
+    var autoFailure by remember { mutableStateOf(autoStore.lastResult) }
+    LaunchedEffect(autoStore) {
+        autoFolder = withContext(Dispatchers.IO) { autoStore.treeLabel() ?: autoStore.tree()?.lastPathSegment }
+    }
     var autoLast by remember { mutableStateOf(autoStore.lastSuccessAt) }
     val pickAutoFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if(uri!=null && autoBackup.attachFolder(uri)) { autoStore.enabled=true; autoEnabled=true; autoFolder=autoBackup.treeLabel() }
-        else if(uri!=null) localError=tr("无法写入所选目录，请换一个文件夹")
+        if (uri != null) scope.launch {
+            val label = withContext(Dispatchers.IO) {
+                if (autoBackup.attachFolder(uri)) autoBackup.treeLabel() ?: uri.lastPathSegment ?: tr("备份目录")
+                else null
+            }
+            if (label == null) localError = tr("无法写入所选目录，请换一个文件夹")
+            else {
+                autoStore.enabled = true
+                autoEnabled = true
+                autoFolder = label
+                autoLast = autoStore.lastSuccessAt
+                autoFailure = autoStore.lastResult
+            }
+        }
     }
     val open=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null)manager.openShared(uri) }
     val activeState=localProgress?.let { TransferSessionState(it.phase,progress=it,message=it.message) }?:state
@@ -417,6 +433,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                             val autoStatus = when {
                                 !autoEnabled -> null
                                 autoFolder==null -> tr("请选择备份目录")
+                                autoFailure != null -> autoFailure.orEmpty()
                                 autoLast>0L -> "${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(autoLast))} · $autoFolder"
                                 else -> autoFolder
                             }
@@ -432,6 +449,7 @@ fun TransferScreen(manager:TransferManager,backup:BackupManager,onEnablePrivacy:
                             try { localProgress=TransferProgress(TransferPhase.PREPARING)
                                 val outcome=autoBackup.backupNow()
                                 autoLast=autoStore.lastSuccessAt
+                                autoFailure=autoStore.lastResult
                                 if(outcome.ok)notices.post(outcome.message) else localError=outcome.message
                             }catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;localError=e.message}finally{localProgress=null}
                         }}) {Text(tr("立即备份"))}

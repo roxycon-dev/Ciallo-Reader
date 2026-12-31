@@ -28,10 +28,13 @@ class BackupManager(
 
     suspend fun exportArchive(target: File, selection: com.example.transfer.ExportSelection = com.example.transfer.ExportSelection(),
         progress: (com.example.transfer.TransferProgress) -> Unit = {}): File = withContext(Dispatchers.IO) {
-        ContentMutationGate.mutex.lock()
-        try { com.example.transfer.PortableArchive.export(context,target,selection,progress) }
-        finally { ContentMutationGate.mutex.unlock() }
+        com.example.transfer.PortableArchive.write(context, target, selection, legacy = false,
+            guarded = true, progress = progress)
     }
+
+    internal suspend fun exportAutomatic(target: File) =
+        com.example.transfer.PortableArchive.write(context, target, com.example.transfer.ExportSelection(),
+            legacy = false, guarded = true, automatic = true) {}
 
     suspend fun inspectArchive(archive: File): com.example.transfer.ArchivePreview = com.example.transfer.PortableArchive.inspect(context,archive)
 
@@ -40,26 +43,53 @@ class BackupManager(
 
     suspend fun importArchive(archive: File, mode: com.example.transfer.ImportMode = com.example.transfer.ImportMode.MERGE,
         progress: (com.example.transfer.TransferProgress) -> Unit = {}): com.example.transfer.ImportResult = withContext(Dispatchers.IO) {
-        val preview=inspectArchive(archive)
-        require(!preview.containsProtected || PrivacyManager(context).isEnabled()) { tr("请先在接收设备设置隐私 PIN") }
-        com.example.download.DownloadManager.withControlLock {
-            com.example.library.ComicDownloadManager.withControlLock {
-                if(mode == com.example.transfer.ImportMode.REPLACE) {
-                    val dao=AppDatabase.getDatabase(context).downloadTaskDao()
-                    val work=androidx.work.WorkManager.getInstance(context)
-                    for(task in dao.getAllTasksSync()) if(task.status in setOf(com.example.download.DownloadStatus.PENDING,com.example.download.DownloadStatus.DOWNLOADING)) {
-                        work.cancelUniqueWork("download_${task.id}").result.get()
-                        com.example.download.DownloadWorker.withTaskLock(task.id) {
-                            dao.getTaskById(task.id)?.let { fresh -> dao.updateProgressAndStatus(fresh.id,com.example.download.DownloadStatus.PAUSED,fresh.downloadedBytes,fresh.totalBytes,null) }
-                        }
-                    }
-                    com.example.library.ComicDownloadManager.pauseAllLocked(context)
-                    dao.getAllTasksSync().forEach { com.example.download.DownloadProgressBroadcaster.removeState(it.id) }
+        importChecked(archive, mode, false, progress)
+    }
+
+    internal suspend fun restoreEmptyShelf(archive: File) =
+        importChecked(archive, com.example.transfer.ImportMode.REPLACE, true) {}
+
+    private suspend fun importChecked(archive: File, mode: com.example.transfer.ImportMode,
+        emptyOnly: Boolean, progress: (com.example.transfer.TransferProgress) -> Unit): com.example.transfer.ImportResult {
+        // Verify and extract exactly once, before acquiring any writer or download lock.
+        progress(com.example.transfer.TransferProgress(com.example.transfer.TransferPhase.VERIFYING,
+            message = tr("检查数据完整性")))
+        val extracted = com.example.transfer.PortableArchive.extract(context, archive)
+        var handedOff = false
+        try {
+            val preview = extracted.preview
+            if (emptyOnly) {
+                require((preview.counts["books"] ?: 0) > 0 &&
+                    com.example.transfer.TransferCategory.BOOKS in preview.categories) { tr("备份中没有可恢复的书籍") }
+                require(AppDatabase.getDatabase(context).bookDao().getBooksCount() == 0) {
+                    tr("书架已有新书，已取消自动恢复")
                 }
-                ContentMutationGate.mutex.lock()
-                try { com.example.transfer.ArchiveImporter.import(context,archive,mode,progress).also { ContentMutationGate.invalidatePendingWrites() } }
-                finally { ContentMutationGate.mutex.unlock() }
             }
+            require(!preview.containsProtected || PrivacyManager(context).isEnabled()) { tr("请先在接收设备设置隐私 PIN") }
+            return com.example.download.DownloadManager.withControlLock {
+                com.example.library.ComicDownloadManager.withControlLock {
+                    if(mode == com.example.transfer.ImportMode.REPLACE) {
+                        val dao=AppDatabase.getDatabase(context).downloadTaskDao()
+                        val work=androidx.work.WorkManager.getInstance(context)
+                        for(task in dao.getAllTasksSync()) if(task.status in setOf(com.example.download.DownloadStatus.PENDING,com.example.download.DownloadStatus.DOWNLOADING)) {
+                            work.cancelUniqueWork("download_${task.id}").result.get()
+                            com.example.download.DownloadWorker.withTaskLock(task.id) {
+                                dao.getTaskById(task.id)?.let { fresh -> dao.updateProgressAndStatus(fresh.id,com.example.download.DownloadStatus.PAUSED,fresh.downloadedBytes,fresh.totalBytes,null) }
+                            }
+                        }
+                        com.example.library.ComicDownloadManager.pauseAllLocked(context)
+                        dao.getAllTasksSync().forEach { com.example.download.DownloadProgressBroadcaster.removeState(it.id) }
+                    }
+                    ContentMutationGate.mutex.lock()
+                    try {
+                        handedOff = true
+                        com.example.transfer.ArchiveImporter.importExtracted(context, extracted, mode, emptyOnly, progress)
+                            .also { ContentMutationGate.invalidatePendingWrites() }
+                    } finally { ContentMutationGate.mutex.unlock() }
+                }
+            }
+        } finally {
+            if (!handedOff) extracted.directory.deleteRecursively()
         }
     }
 

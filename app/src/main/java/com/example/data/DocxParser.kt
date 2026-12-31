@@ -30,7 +30,7 @@ object DocxParser {
         context: Context,
         uri: Uri,
         fileName: String,
-        bookDao: BookDao,
+        bookDao: BookWriter,
         targetBookId: Int? = null
     ): Result<Book> = withContext(Dispatchers.IO) {
         // Reserve the book's own media namespace before extracting word/media.

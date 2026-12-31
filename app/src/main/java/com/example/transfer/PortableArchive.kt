@@ -127,6 +127,7 @@ internal object PortableArchive {
         write(context, target, selection, legacy = false, progress = progress)
 
     suspend fun write(context: Context, target: File, selection: ExportSelection, legacy: Boolean,
+                      guarded: Boolean = false, automatic: Boolean = false,
                       progress: (TransferProgress) -> Unit): File = withContext(Dispatchers.IO) {
         require(selection.categories.isNotEmpty()) { tr("请至少选择一类数据") }
         val db = AppDatabase.getDatabase(context); val sql = db.openHelper.writableDatabase
@@ -153,7 +154,7 @@ internal object PortableArchive {
                 } catch(e: Exception) { if(e is kotlinx.coroutines.CancellationException) throw e
                     warnings.add("外部资源无法读取：${Uri.parse(path).lastPathSegment ?: "未命名资源"}"); "" }
             }
-            val raw = if (path.startsWith("file://")) Uri.parse(path).path ?: return "" else path
+            val raw = com.example.data.localBookPath(path) ?: return ""
             val file = File(raw)
             if(!file.isAbsolute) return path
             if(!file.exists()) { warnings.add("资源已缺失：${file.name}"); return "" }
@@ -190,13 +191,20 @@ internal object PortableArchive {
             }
             return row
         }
+        val gate = com.example.data.ContentMutationGate.mutex
+        var locked = false
         try {
+            if (guarded) {
+                gate.lock()
+                locked = true
+            }
             progress(TransferProgress(TransferPhase.PREPARING, message = tr("整理所选数据")))
             val rows = File(stage, "database.rows")
             val selectedKeys: Set<String> = db.withTransaction {
                 val favoritesProtected = context.getSharedPreferences("novel_reader_prefs", 0).getBoolean("favorites_protected", false)
                 val access = ArchiveAccess(sql, selection.protectedAuthorized, favoritesProtected)
                 val selectedBooks = access.books
+                if (automatic) require(selectedBooks.isNotEmpty()) { tr("没有可备份的公开书籍，已保留上一份备份") }
                 val bookIds = access.bookIds
                 val shelfIds = hashSetOf<Int>()
                 val favoriteIds = hashSetOf<Int>()
@@ -275,8 +283,12 @@ internal object PortableArchive {
                             portable(row, !parent)
                             if (table == "books") payloads[row.getInt("id")] = row.optString("filePath")
                             val envelope = JSONObject().put("table",table).put("row",row)
-                            if(table == "books") envelope.put("identity", fingerprints.getValue(row.getInt("id"))).put("parentOnly", parent)
-                                .put("bodyVersion",chapterVersion(sql,row.getInt("id")))
+                            if (table == "books") {
+                                envelope.put("identity", fingerprints.getValue(row.getInt("id"))).put("parentOnly", parent)
+                                // Only a parent-only merge needs a version check. A full package
+                                // already carries the chapters used for compatibility checks.
+                                if (parent) envelope.put("bodyVersion", chapterVersion(sql, row.getInt("id")))
+                            }
                             out.appendLine(envelope.toString()); counts[table] = (counts[table] ?: 0)+1
                         } }
                     }
@@ -295,6 +307,20 @@ internal object PortableArchive {
             val settingsFile = if (legacy) settings.optJSONObject("novel_reader_prefs") ?: JSONObject() else settings
             File(stage,"settings.json").writeText(settingsFile.toString())
             val entries = linkedMapOf("database.rows" to rows, "settings.json" to File(stage,"settings.json")).apply { putAll(resources) }
+            if (locked) {
+                // Pin immutable resources before releasing the gate. Concurrent deletion unlinks
+                // the live name, but cannot invalidate a snapshot while hashing or compressing.
+                val pinned = File(stage, "snapshot").apply { check(mkdirs()) }
+                resources.entries.forEachIndexed { i, (name, source) ->
+                    currentCoroutineContext().ensureActive()
+                    val pin = File(pinned, i.toString())
+                    runCatching { android.system.Os.link(source.path, pin.path) }
+                    if (!pin.isFile) source.copyTo(pin)
+                    entries[name] = pin
+                }
+                gate.unlock()
+                locked = false
+            }
             val manifestEntries = JSONArray(); var expanded = 0L
             for((name,file) in entries) {
                 currentCoroutineContext().ensureActive()
@@ -322,7 +348,10 @@ internal object PortableArchive {
                 }; zip.closeEntry() }
             }; check(temporary.renameTo(target)) { "数据包保存失败" } } finally { temporary.delete() }
             target
-        } finally { stage.deleteRecursively() }
+        } finally {
+            if (locked) gate.unlock()
+            stage.deleteRecursively()
+        }
     }
 
     internal fun bookFingerprint(context: Context, db: androidx.sqlite.db.SupportSQLiteDatabase, book: JSONObject): String {
@@ -344,13 +373,18 @@ internal object PortableArchive {
     }
 
     internal fun originalFileFingerprint(context:Context,book:JSONObject):String? {
-        val path=book.optString("filePath").removePrefix("file://")
+        val path = book.optString("filePath").let { com.example.data.localBookPath(it) ?: it }
         return try {
             if(path.startsWith("content://")) context.contentResolver.openInputStream(Uri.parse(path))?.use { input ->
                 val digest=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(64*1024)
                 while(true){val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}
                 "file:"+digest.digest().hex()
-            } else File(path).takeIf {it.isFile}?.let {"file:"+fileHash(it)}
+            } else File(path).takeIf { it.isFile }?.let { file ->
+                val digest = file.nameWithoutExtension.takeIf {
+                    file.parentFile == File(context.filesDir, "imports") && it.matches(com.example.data.ImportIndex.DIGEST)
+                }
+                "file:" + (digest ?: fileHash(file))
+            }
         } catch(_:Exception){null}
     }
 
@@ -365,9 +399,9 @@ internal object PortableArchive {
 
     internal data class Extracted(val directory: File, val preview: ArchivePreview, val settings: JSONObject, val schema: Int)
     suspend fun inspect(context: Context, archive: File): ArchivePreview = withContext(Dispatchers.IO) {
-        extract(context,archive).let { try { it.preview } finally { it.directory.deleteRecursively() } }
+        extract(context,archive, forImport = false).let { try { it.preview } finally { it.directory.deleteRecursively() } }
     }
-    internal suspend fun extract(context: Context, archive: File): Extracted {
+    internal suspend fun extract(context: Context, archive: File, forImport: Boolean = true): Extracted {
         require(archive.isFile && archive.length() in 1..MAX_ARCHIVE_BYTES) { tr("文件为空或超过容量限制") }
         val stage=File(context.filesDir,"received_${UUID.randomUUID()}").apply { mkdirs() }
         try {
@@ -418,30 +452,36 @@ internal object PortableArchive {
             val protectedFavorites=manifest?.optBoolean("protectedFavorites") ?: rawSettings.optJSONObject("favorites_protected")?.optBoolean("value",false) ?: false
             var protected=(manifest?.optBoolean("containsProtected") ?: false) || protectedFavorites
             val categoryRefs = ArchiveCategoryReferences()
-            ArchiveRows.forEach(rows) { table,row,_ ->
-                val schema=schemas.getValue(table)
-                require(com.example.data.compatibleReaderColumns(table, row.keys().asSequence().toSet(), schema.keys)) { tr("数据字段与当前版本不兼容") }
-                schema.forEach { (key,type) -> val value=row.opt(key) ?: JSONObject.NULL
-                    require(value!=JSONObject.NULL || !type.second) { tr("必填数据为空") }
-                    require(value==JSONObject.NULL || when(type.first) { "TEXT" -> value is String; "INTEGER" -> value is Int || value is Long; "REAL" -> value is Number && value.toDouble().isFinite(); else -> false })
-                    if (value is String && isArtworkColumn(key)) IncomingArtwork.checkedName(value)
-                    if(value is String && !ArchiveRows.literalColumn(key) && "@FILES@" in value) {
-                        // Literal portable paths are checked again after relocation.
-                        require(!value.contains("@FILES@/../") && !value.contains("@FILES@\\..\\")) { tr("资源路径越界") }
-                        if(key in setOf("filePath","coverUri","localThumbPath","coverPath")) {
-                            val relative=value.removePrefix("file://").removePrefix("@FILES@/")
-                            ArchiveBudget.destination(File(stage,"files"),relative)
+            // The importer must process parents before relations, independent of ZIP row
+            // order. Keep the large chapter bodies out of every subsequent metadata pass.
+            val metadata = if (forImport && schemaVersion >= ArchiveRows.MULTI_CATEGORY_SCHEMA)
+                File(stage, "metadata.rows").bufferedWriter() else null
+            metadata.use { writer ->
+                ArchiveRows.forEach(rows, metadata = writer) { table,row,_ ->
+                    val schema=schemas.getValue(table)
+                    require(com.example.data.compatibleReaderColumns(table, row.keys().asSequence().toSet(), schema.keys)) { tr("数据字段与当前版本不兼容") }
+                    schema.forEach { (key,type) -> val value=row.opt(key) ?: JSONObject.NULL
+                        require(value!=JSONObject.NULL || !type.second) { tr("必填数据为空") }
+                        require(value==JSONObject.NULL || when(type.first) { "TEXT" -> value is String; "INTEGER" -> value is Int || value is Long; "REAL" -> value is Number && value.toDouble().isFinite(); else -> false })
+                        if (value is String && isArtworkColumn(key)) IncomingArtwork.checkedName(value)
+                        if(value is String && !ArchiveRows.literalColumn(key) && "@FILES@" in value) {
+                            // Literal portable paths are checked again after relocation.
+                            require(!value.contains("@FILES@/../") && !value.contains("@FILES@\\..\\")) { tr("资源路径越界") }
+                            if(key in setOf("filePath","coverUri","localThumbPath","coverPath")) {
+                                val relative=value.removePrefix("file://").removePrefix("@FILES@/")
+                                ArchiveBudget.destination(File(stage,"files"),relative)
+                            }
                         }
                     }
+                    categoryRefs.accept(table, row)
+                    if(table=="books") require(bookIds.add(row.getInt("id"))) { tr("重复书籍标识") }
+                    if(table in setOf("chapters","bookmarks","highlights","book_categories") || table in setOf("reading_records","reading_sessions") && !row.isNull("bookId")) references.add(row.getInt("bookId"))
+                    if(table in setOf("reading_records","reading_sessions")) require(row.getLong("durationSeconds") in 0..172800) { tr("阅读时长超出合理范围") }
+                    if(table=="reading_sessions")require(row.getLong("endTimeMs")>=row.getLong("startTimeMs") && row.getInt("startHour") in 0..23)
+                    if(table=="chapters") require(row.getString("content").length<=256000)
+                    if(table=="categories" && row.getInt("isProtected")!=0) protected=true
+                    counts[table]=(counts[table]?:0)+1
                 }
-                categoryRefs.accept(table, row)
-                if(table=="books") require(bookIds.add(row.getInt("id"))) { tr("重复书籍标识") }
-                if(table in setOf("chapters","bookmarks","highlights","book_categories") || table in setOf("reading_records","reading_sessions") && !row.isNull("bookId")) references.add(row.getInt("bookId"))
-                if(table in setOf("reading_records","reading_sessions")) require(row.getLong("durationSeconds") in 0..172800) { tr("阅读时长超出合理范围") }
-                if(table=="reading_sessions")require(row.getLong("endTimeMs")>=row.getLong("startTimeMs") && row.getInt("startHour") in 0..23)
-                if(table=="chapters") require(row.getString("content").length<=256000)
-                if(table=="categories" && row.getInt("isProtected")!=0) protected=true
-                counts[table]=(counts[table]?:0)+1
             }
             categoryRefs.validate()
             require(references.all { it in bookIds }) { tr("数据包含缺失的关联书籍") }

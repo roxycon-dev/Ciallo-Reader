@@ -617,6 +617,98 @@ class PortableArchiveTest {
         assertTrue(db.openHelper.writableDatabase.isOpen)
     }
 
+    @Test fun committedBeforeMarkerRotationIsNeverReplayedAsAnUndo() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        book("before")
+        val stage = "received_${UUID.randomUUID()}"
+        ImportJournal.prepare(context, sql, stage, true, transactional = true)
+        val after = categorizedWork()
+        ImportJournal.recordCommit(sql, stage)
+        com.example.data.recoverImportJournalOnOpen(context, sql)
+        assertNotNull(db.bookDao().getBookById(after))
+        assertEquals(setOf("同名", "书架|@FILES@"), attachedNames(false))
+        assertEquals(41, db.bookDao().categoryPreferences("SHELF")!!.activeId)
+        assertTrue(ImportJournal.hasUndo(context))
+        assertFalse(File(context.filesDir, "transfer_journal/pending.json").exists())
+    }
+
+    @Test fun failedLegacyRecoveryCannotOverwriteLaterImportsOrBlockFutureTransfers() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        book("first")
+        ImportJournal.prepare(context, sql, "received_${UUID.randomUUID()}", false)
+        val settings = File(context.filesDir, "transfer_journal/settings.json")
+        val valid = settings.readText()
+        settings.writeText("{")
+        com.example.data.recoverImportJournalOnOpen(context, sql)
+        settings.writeText(valid)
+        book("second")
+        com.example.data.recoverImportJournalOnOpen(context, sql)
+        assertEquals(2, db.bookDao().getBooksCount())
+        ImportJournal.prepare(context, sql, "received_${UUID.randomUUID()}", false, transactional = true)
+        ImportJournal.recover(context, sql)
+        assertEquals(2, db.bookDao().getBooksCount())
+    }
+
+    @Test fun orphanSweepPreservesUndoPayloadAndRestoredMemberships() = runBlocking {
+        val dao = db.bookDao()
+        val repo = com.example.data.BookRepository(context, dao, db)
+        repo.ensureDefaultCategory()
+        val group = dao.insertCategory(com.example.data.CategoryEntity(name = "reading")).toInt()
+        val imports = File(context.filesDir, "imports").apply { mkdirs() }
+        val source = File(imports, "original.txt").apply { writeText("正文") }
+        val orphan = File(imports, "abandoned.txt").apply { writeText("abandoned") }
+        val old = System.currentTimeMillis() - 9L * 86400000
+        listOf(source, orphan).forEach { check(it.setLastModified(old)) }
+        dao.insertBookWithChapters(Book(title = "saved", filePath = android.net.Uri.fromFile(source).toString(),
+            category = "reading", totalChapters = 1), listOf(Chapter(bookId = 0, chapterOrder = 0, title = "1", content = "正文")))
+        dao.putCategoryPreferences(com.example.data.CategoryPreferences("SHELF", group, group))
+        val manager = com.example.data.BackupManager(context, com.example.data.PreferencesManager(context))
+        var packedOutsideLock = false
+        val archive = manager.exportArchive(file()) {
+            if (it.totalBytes > 0) packedOutsideLock = !com.example.data.ContentMutationGate.mutex.isLocked
+        }
+        assertTrue(packedOutsideLock)
+        ArchiveImporter.import(context, archive, ImportMode.REPLACE) {}
+        val restored = dao.getAllBooksSync().single()
+        assertEquals("reading", restored.categoryMemberships!!.single().name)
+        assertEquals(restored.categoryMemberships!!.single().id, dao.categoryPreferences("SHELF")!!.activeId)
+        assertEquals("正文", File(restored.filePath.removePrefix("file://")).readText())
+        repo.cleanupOrphanFiles()
+        assertFalse(orphan.exists())
+        assertTrue(source.isFile)
+        ImportJournal.activateUndo(context)
+        ImportJournal.recover(context, db.openHelper.writableDatabase)
+        assertEquals("正文", File(com.example.data.localBookPath(dao.getAllBooksSync().single().filePath)!!).readText())
+    }
+
+    @Test fun truncatedUndoNeverClearsCurrentShelfEvenAtAValidRowBoundary() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        book("before")
+        ImportJournal.prepare(context, sql, "received_${UUID.randomUUID()}", false)
+        val rows = File(context.filesDir, "transfer_journal/database.rows")
+        rows.writeText(rows.readLines().first() + "\n")
+        book("after")
+        com.example.data.recoverImportJournalOnOpen(context, sql)
+        assertEquals(2, db.bookDao().getBooksCount())
+    }
+
+    @Test fun automaticBackupNeverPublishesAnEmptyProtectedShelfOrReplacesNewBooks() = runBlocking {
+        val manager = com.example.data.BackupManager(context, com.example.data.PreferencesManager(context))
+        val target = file()
+        assertFails { manager.exportAutomatic(target) }
+        val sql = db.openHelper.writableDatabase
+        categorizedWork()
+        val saved = manager.exportAutomatic(target)
+        sql.execSQL("UPDATE categories SET isProtected=1 WHERE id=42")
+        assertFails { manager.exportAutomatic(file()) }
+        val later = book("later")
+        assertFails {
+            ArchiveImporter.importExtracted(context, PortableArchive.extract(context, saved),
+                ImportMode.REPLACE, emptyOnly = true) {}
+        }
+        assertNotNull(db.bookDao().getBookById(later))
+    }
+
     private suspend fun assertFails(action:suspend()->Unit) {
         var failed=false;try{action()}catch(_:Exception){failed=true};assertTrue("Expected validation failure",failed)
     }

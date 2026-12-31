@@ -3,6 +3,7 @@ package com.example.ui.reader
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -831,7 +832,8 @@ class ReaderCommentsSheetTest {
         waitForResult("整段评论")
     }
 
-    @Test fun highlightsTabPartitionsInChapterAndOtherChaptersWithChapterTitlePill() {
+    @Test fun highlightsTabLocatesBothCurrentAndOtherChaptersWithChapterTitlePill() {
+        val calls = mutableListOf<Triple<String, String?, Int?>>()
         val provider = object : NovelCommentProvider {
             override val id = "weread"
             override val name = "微信读书"
@@ -843,14 +845,14 @@ class ReaderCommentsSheetTest {
                     paragraphSummaries = listOf(
                         ParagraphCommentSummary(null, "本章中出现的这句热门划线内容足够长", 500, "h1",
                             pillKind = PillKind.HIGHLIGHT, chapterUid = 12),
-                        ParagraphCommentSummary(null, "另一章出现的这句热门划线无法定位原文", 900, "h2",
+                        ParagraphCommentSummary(null, "另一章出现的这句热门划线内容足够长", 900, "h2",
                             exactQuoteOnly = true, pillKind = PillKind.HIGHLIGHT, chapterUid = 99),
                     ),
                     highlights = listOf(
                         NovelCommentItem("h1", "", content = "本章中出现的这句热门划线内容足够长", quoteText = "本章中出现的这句热门划线内容足够长",
                             likes = 500, isHot = true, providerId = id, chapterUid = 12, chapterTitle = "东山宴 · 一"),
-                        NovelCommentItem("h2", "", content = "另一章出现的这句热门划线无法定位原文", quoteText = "另一章出现的这句热门划线无法定位原文",
-                            likes = 900, isHot = true, providerId = id, chapterUid = 99, chapterTitle = "无相 · 三"),
+                        NovelCommentItem("h2", "", content = "另一章出现的这句热门划线内容足够长", quoteText = "另一章出现的这句热门划线内容足够长",
+                            likes = 900, isHot = true, providerId = id, chapterUid = 99, chapterTitle = "第7章 白莲洞"),
                     ),
                 ),
             )
@@ -869,14 +871,26 @@ class ReaderCommentsSheetTest {
                     val revisions by repo.providerRevisions.collectAsStateWithLifecycle()
                     val load = rememberReaderChapterComments(repo, book, chapter, state, revisions)
                     ReaderCommentsSheet(repo, book, CommentSheetTarget.Chapter(ChapterCommentTab.Highlights),
-                        load, {}, state::bindingChanged, {}, {}, {}, onLocate = {})
+                        load, {}, state::bindingChanged, {}, {}, {}, onLocateQuote = { text, title, paragraph ->
+                            calls += Triple(text, title, paragraph)
+                        })
                 }
             }
         }
         waitForResult("本章热门划线 · 1")
         compose.onNodeWithText("其他章节热门划线 · 1").assertIsDisplayed()
-        compose.onNodeWithText("无相 · 三").assertIsDisplayed()
+        compose.onNodeWithText("第7章 白莲洞").assertIsDisplayed()
         compose.onNodeWithText("本章中出现的这句热门划线内容足够长").assertIsDisplayed()
+        compose.onNodeWithText("仅当前章节支持定位原文").assertDoesNotExist()
+        val buttons = compose.onAllNodesWithText("定位").assertCountEquals(2)
+        buttons[0].assertIsDisplayed().assertHasClickAction().performClick()
+        buttons[1].assertIsDisplayed().assertHasClickAction().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(
+                Triple("本章中出现的这句热门划线内容足够长", "东山宴 · 一", 0),
+                Triple("另一章出现的这句热门划线内容足够长", "第7章 白莲洞", null),
+            ), calls)
+        }
     }
 
     private fun waitForResult(title: String) {

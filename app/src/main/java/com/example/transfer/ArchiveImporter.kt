@@ -21,7 +21,11 @@ import java.io.File
 internal object ArchiveImporter {
     suspend fun import(context: Context, archive: File, mode: ImportMode, progress: (TransferProgress) -> Unit): ImportResult {
         progress(TransferProgress(TransferPhase.VERIFYING,message=tr("检查数据完整性")))
-        val extracted=PortableArchive.extract(context,archive)
+        return importExtracted(context, PortableArchive.extract(context, archive), mode, false, progress)
+    }
+
+    suspend fun importExtracted(context: Context, extracted: PortableArchive.Extracted, mode: ImportMode,
+        emptyOnly: Boolean, progress: (TransferProgress) -> Unit): ImportResult {
         val stage=extracted.directory; val preview=extracted.preview
         val db=AppDatabase.getDatabase(context); val sql=db.openHelper.writableDatabase
         val artwork = IncomingArtwork(context.filesDir, File(stage, "files"))
@@ -33,11 +37,12 @@ internal object ArchiveImporter {
             require(!preview.containsProtected || PrivacyManager(context).isEnabled()) { tr("请先在接收设备设置隐私 PIN，再导入受保护内容") }
             require(context.filesDir.usableSpace > preview.expandedBytes.coerceAtMost(64L*1024*1024)+16L*1024*1024) { tr("空间不足以创建恢复快照") }
             val rows=File(stage,"database.rows"); val files=File(stage,"files").absolutePath
-            val incomingIndex=IncomingChapterIndex(stage,rows,context);chapterIndex=incomingIndex
+            val metadata = File(stage, "metadata.rows").takeIf { it.isFile } ?: rows
+            val incomingIndex=IncomingChapterIndex(stage,rows,context,metadata);chapterIndex=incomingIndex
             val bookIds=linkedMapOf<Int,Int>(); val chapterIds=linkedMapOf<Int,Int>(); val bookIdentities=hashMapOf<Int,String>()
             var added=0; var merged=0; var skipped=0
             val warnings=preview.warnings.toMutableList()
-            val existingBooks=ArchiveRows.all(sql,"books").toMutableList()
+            val existingBooks = if (mode == ImportMode.MERGE) ArchiveRows.all(sql,"books").toMutableList() else mutableListOf()
             val existingFingerprints=existingBooks.groupBy { PortableArchive.bookFingerprint(context,sql,it) }.mapValues {it.value.toMutableList()}.toMutableMap()
             val localBodies=hashMapOf<Int,String?>()
             val localOriginals=hashMapOf<Int,String?>()
@@ -48,8 +53,11 @@ internal object ArchiveImporter {
             // No cancellation across the commit boundary: a cancellation is observed before it, or after a complete commit.
             withContext(NonCancellable) {
                 db.withTransaction {
+                    if (emptyOnly) require(!sql.query("SELECT 1 FROM books LIMIT 1").use { it.moveToFirst() }) {
+                        tr("书架已有新书，已取消自动恢复")
+                    }
                     // Journal the same snapshot the import mutates, including both membership tables.
-                    ImportJournal.prepare(context,sql,stage.name,mode==ImportMode.REPLACE)
+                    ImportJournal.prepare(context,sql,stage.name,mode==ImportMode.REPLACE,transactional = true)
                     prepared = true
                     val chosen = preview.categories
                     val shelfChosen = TransferCategory.BOOKS in chosen
@@ -141,7 +149,7 @@ internal object ArchiveImporter {
                     val localDaily=ArchiveRows.all(sql,"reading_records").groupBy(::dayKey).mapValues { it.value.sumOf { row -> row.getLong("durationSeconds") } }
                     val localSessions=ArchiveRows.all(sql,"reading_sessions").groupBy(::dayKey).mapValues { it.value.sumOf { row -> row.getLong("durationSeconds") } }
                     val order=listOf("categories","favorite_categories","books","chapters","favorites","comic_progress","comic_chapter_read","bookmarks","highlights","god_moments","reading_sessions")
-                    for(table in order) ArchiveRows.forEach(rows,table) { _,raw,envelope ->
+                    for(table in order.filter { it in preview.counts }) ArchiveRows.forEach(if (table == "chapters") rows else metadata, table) { _,raw,envelope ->
                         val row=relocated(raw); completed++
                         if(table in setOf("chapters","bookmarks","highlights","reading_sessions") && !row.isNull("bookId") && row.getInt("bookId") !in bookIds) {
                             skipped++;return@forEach
@@ -166,7 +174,7 @@ internal object ArchiveImporter {
                                         payload.exists() -> PortableArchive.bookFingerprint(context,sql,row)
                                         else -> incomingIndex.bodyIdentity(original,row.getString("contentType")) }
                                 }
-                                val originalFile=if(online(row))null else PortableArchive.originalFileFingerprint(context,row)
+                                val originalFile=if(mode == ImportMode.REPLACE || online(row))null else PortableArchive.originalFileFingerprint(context,row)
                                 val incomingBody by lazy {incomingIndex.contentIdentity(original,row.getString("contentType"))}
                                 val mapped=if(mode==ImportMode.MERGE) ArchiveRows.all(sql,"transfer_identities","stableId=? AND localKey LIKE 'books:%'",arrayOf(identity)).mapNotNull {
                                     it.optString("localKey").removePrefix("books:").toIntOrNull()?.let {id ->same("books","id=?",arrayOf(id))}
@@ -322,7 +330,7 @@ internal object ArchiveImporter {
                     }
                     // Parent IDs are now final. Never resolve an incoming link against a
                     // coincidentally equal receiver ID or a favourite missing from the package.
-                    if (preview.counts.keys.any { it in ArchiveRows.relationTables }) ArchiveRows.forEach(rows) { table, row, _ ->
+                    if (preview.counts.keys.any { it in ArchiveRows.relationTables }) ArchiveRows.forEach(metadata) { table, row, _ ->
                         if (table !in ArchiveRows.relationTables) return@forEach
                         completed++
                         when (table) {
@@ -352,7 +360,7 @@ internal object ArchiveImporter {
                     if ("category_work_order" in preview.counts) {
                         val scopes = ArchiveWorkOrders.exportScopes(sql, ArchiveAccess(sql, mode == ImportMode.REPLACE,
                             access?.favoritesLocked == true))
-                        ArchiveRows.forEach(rows, "category_work_order") { _, row, _ ->
+                        ArchiveRows.forEach(metadata, "category_work_order") { _, row, _ ->
                             val board = row.getString("board")
                             if ((board == "SHELF" && shelfChosen) ||
                                 (board == "FAVORITES" && favoritesChosen && access?.favoritesLocked != true)) {
@@ -362,7 +370,7 @@ internal object ArchiveImporter {
                         localRanks.apply()
                     }
                     val incomingDaily=linkedMapOf<List<String>,Long>();val incomingSessions=linkedMapOf<List<String>,Long>()
-                    for(table in listOf("reading_records","reading_sessions")) ArchiveRows.forEach(rows,table) { _,row,_ ->
+                    for(table in listOf("reading_records","reading_sessions").filter { it in preview.counts }) ArchiveRows.forEach(metadata,table) { _,row,_ ->
                         if (access?.hideUnlinkedRecord(row) == true) return@forEach
                         if(!row.isNull("bookId") && row.getInt("bookId") !in bookIds)return@forEach
                         if(!row.isNull("bookId"))row.put("bookId",bookIds.getValue(row.getInt("bookId")))
@@ -395,8 +403,14 @@ internal object ArchiveImporter {
                     PortableSettings.apply(context,settings,mode,bookIds)
                     if(preview.protectedFavorites) check(context.getSharedPreferences("novel_reader_prefs",0).edit().putBoolean("favorites_protected",true).commit())
                     ArchiveRows.insert(sql,"transfer_receipts",JSONObject().put("packageId",preview.packageId).put("importedAt",System.currentTimeMillis()),true)
+                    ImportJournal.recordCommit(sql, stage.name)
                 }
-                ImportJournal.finish(context); finished=true
+                finished = true
+                // Failure rotating the undo files must never delete committed payloads.
+                runCatching { ImportJournal.finish(context, sql) }.onFailure {
+                    android.util.Log.e("ArchiveImporter", "Undo snapshot rotation deferred", it)
+                    warnings.add(tr("已导入，回退快照整理失败"))
+                }
                 db.invalidationTracker.refreshVersionsAsync()
             }
             return ImportResult(added,merged,skipped,warnings.distinct())
@@ -404,6 +418,7 @@ internal object ArchiveImporter {
             if(prepared && !finished) withContext(NonCancellable) { ImportJournal.recover(context,sql); db.invalidationTracker.refreshVersionsAsync() }
             throw e
         } finally { artwork.finish(finished); chapterIndex?.close();if(!finished) stage.deleteRecursively() else {
+            File(stage,"metadata.rows").delete()
             File(stage,"database.rows").delete(); File(stage,"settings.json").delete(); File(stage,"manifest.json").delete()
         } }
     }

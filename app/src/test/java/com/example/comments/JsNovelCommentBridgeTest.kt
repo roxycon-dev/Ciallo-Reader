@@ -1,6 +1,10 @@
 package com.example.comments
 
+import com.example.source.js.JsComicSource
 import com.example.source.js.JsNovelCommentBridge
+import com.example.source.js.JsSourceKind
+import kotlinx.coroutines.runBlocking
+import org.robolectric.RuntimeEnvironment
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -16,7 +20,7 @@ class JsNovelCommentBridgeTest {
             {"providerId":"ignored","chapterCommentCount":23,"bookReviewCount":7,"fetchedAtMs":100,"notice":"提示",
              "paragraphSummaries":[{"paragraphIndex":0,"quoteText":null,"count":4,"anchorId":"0","hotPreview":"热评"},
                {"quoteText":"摘录","count":9},{"count":12}],
-             "highlights":[{"id":"hi","author":"读者","content":"正文","quoteText":"摘录","isHot":true}]}
+             "highlights":[{"id":"hi","author":"读者","content":"正文","quoteText":"摘录","isHot":true,"chapterTitle":"第7章 白莲洞"}]}
         """.trimIndent())
         val summary = JsNovelCommentBridge.summary(json, "js_test", "Test", "book", "compound")
         assertEquals("js_test", summary.providerId)
@@ -29,6 +33,8 @@ class JsNovelCommentBridgeTest {
             ParagraphCommentSummary(null, "摘录", 9)), summary.paragraphSummaries)
         assertEquals("js_test", summary.highlights.single().providerId)
         assertTrue(summary.highlights.single().isHot)
+        val cached = CommentJson.summary(CommentJson.summary(summary), "js_test", "Test", "book", "compound")
+        assertEquals("第7章 白莲洞", cached.highlights.single().chapterTitle)
     }
 
     @Test fun pageParsesRepliesAndRejectsMissingItems() {
@@ -50,6 +56,28 @@ class JsNovelCommentBridgeTest {
         assertEquals(10, page.totalCount)
         assertThrows(org.json.JSONException::class.java) { JsNovelCommentBridge.page(JSONObject(), "p") }
         assertFalse(JsNovelCommentBridge.page(JSONObject("""{"items":[],"hasMore":true}"""), "p").hasMore)
+    }
+
+    @Test fun bookReviewHookTakesOnlyBookAndCursor() = runBlocking {
+        val source = JsComicSource(RuntimeEnvironment.getApplication(), JsSourceKind.NOVEL, "fanqie") { call ->
+            if ("hasNovelComments:" in call) {
+                assertTrue(call.contains("src.novel?.loadBookReviews"))
+                """{"ok":true,"data":{"hasNovelComments":true}}"""
+            } else {
+                assertTrue(call.contains("src.novel?.loadBookReviews"))
+                assertTrue(call.contains("""fn.call(src, "book", "20")"""))
+                """{"ok":true,"data":{"items":[{"id":"7410004521599910718","author":"甲","content":"好看",
+                    "ratingOutOfTen":8,"hasReplies":true}],"totalCount":27144,"nextCursor":"40","hasMore":true}}"""
+            }
+        }
+        val page = source.getBookReviews("book", "20").commentValue()
+        val binding = CommentSourceBinding("local", source.id, source.name, "book", "书")
+        assertEquals(listOf(binding), listOf(binding).reviewScoped())
+        assertEquals(source.id, page.items.single().providerId)
+        assertEquals(8, page.items.single().ratingOutOfTen)
+        assertTrue(page.items.single().hasReplies)
+        assertEquals("40", page.nextCursor)
+        assertEquals(27144, page.totalCount)
     }
 
     @Test fun invocationQuotesIdsAndUsesNullForAbsentParameters() {

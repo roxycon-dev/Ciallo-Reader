@@ -4,7 +4,7 @@ import com.example.comments.CommentJson
 import org.json.JSONObject
 
 internal object JsNovelCommentBridge {
-    val hooks = listOf("loadCommentSummary", "loadParagraphComments", "loadChapterComments")
+    val hooks = listOf("loadCommentSummary", "loadParagraphComments", "loadChapterComments", "loadBookReviews")
     val probe = hooks.joinToString(prefix = "(", postfix = ")", separator = " || ") {
         "typeof src.novel?.$it === 'function'"
     }

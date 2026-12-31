@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.8.1 release notes (337)](docs/release-2.0.8.1-2026-12-31.md) · Fixes backup/restore, missing books on re-entry, and blank/frozen bookshelf states; accelerates multi-file batch import with a bounded-parallel prepare/parse pipeline, incremental dedup, chunked 100-chapter commits, deferred shelf refresh, and throttled progress; fixes Fanqie book reviews (`2026.12.31.04` / `fanqie 3.0.4`) and adds one-tap in-chapter & cross-chapter highlight locate buttons.
+
 [2.0.8 release notes (336)](docs/release-2.0.8-2026-12-31.md) · Fixes source catalog sync getting stuck on stale mirror caches (cache-busting manifest query, low-TTL mirror ordering, and bounded parallel peer probing when the first mirror matches the installed revision); fixes Fanqie chapters without chapter-end comments failing on `comments: null` (paired with source repo `2026.12.31.03` / `fanqie 3.0.3`).
 
 [2.0.7 release notes (335)](docs/release-2.0.7-2026-12-31.md) · Fixes Fanqie (public aggregator) comments using unsigned Dragon Read UGC endpoints (adds chapter comments); fixes identical sentence/paragraph comment tabs; improves WeRead/multi-paragraph highlight anchoring (1,000 bookmarks, descendant sub-chapters, footnote normalization, 8-paragraph spans, strict fuzzy fallback, and chapter partitioning); redesigns the source-match sheet; fixes duplicate comic comment source rails and Traditional Chinese search fallback.

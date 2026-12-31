@@ -13,6 +13,11 @@ internal object DownloadChapterOrder {
     fun byNumber(context: Context, source: String, id: String): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(key(source, id), false)
 
+    fun numberedWorks(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.filterValues { it == true }.keys
+
+    fun byNumber(numbered: Set<String>, source: String, id: String): Boolean = key(source, id) in numbered
+
     fun setByNumber(context: Context, source: String, id: String, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
             if (enabled) putBoolean(key(source, id), true) else remove(key(source, id))

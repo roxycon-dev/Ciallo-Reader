@@ -143,7 +143,13 @@ internal fun ReaderCommentsSheet(
     onLocate: ((Int) -> Unit)? = null,
     chapterKey: Int = 0,
     highlightMinCount: Int = 0,
+    onLocateQuote: ((quoteText: String, chapterTitle: String?, paragraphIndex: Int?) -> Unit)? = null,
 ) {
+    fun locateQuote(quote: GalleryQuote): (() -> Unit)? {
+        if (onLocateQuote != null) return { onLocateQuote(quote.text, quote.chapterTitle, quote.paragraph) }
+        val index = quote.paragraph ?: return null
+        return onLocate?.let { action -> { action(index) } }
+    }
     val paragraph = target as? CommentSheetTarget.Paragraph
     var quoteFilter by remember(chapterKey, target) { mutableStateOf(paragraph?.focusQuoteText) }
     val initialTab = (target as? CommentSheetTarget.Chapter)?.initialTab
@@ -271,7 +277,7 @@ internal fun ReaderCommentsSheet(
         val sourceIds = (span?.providerIds?.takeIf { it.isNotEmpty() } ?: resolved?.refs.orEmpty().map { it.providerId })
             .filter { it.isNotBlank() }.distinct().sortedWith(compareBy(::aggregationPriority))
         GalleryQuote(quoteFilter ?: paragraph?.excerpt.orEmpty(), count, avatars,
-            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT, kind, sourceIds)
+            paragraph?.paragraphIndex, span?.heat ?: galleryQuote?.heat ?: CommentHeat.HOT, kind, sourceIds, galleryQuote?.chapterTitle)
     }
     val providers = remember(repository, revisions, isComic) {
         repository.providerDescriptors(isComic).filter {
@@ -485,7 +491,7 @@ internal fun ReaderCommentsSheet(
                                         allCounts = mergedCounts
                                         if (bookFeed && mergedCounts.isNotEmpty()) {
                                             liveBookCount = maxOf(
-                                                liveBookCount,
+                                                liveBookCount, next.data.totalCount ?: 0,
                                                 mergedCounts.values.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                                             )
                                         }
@@ -578,8 +584,7 @@ internal fun ReaderCommentsSheet(
                                     showSources = aggregated && providerFilter == null, motion = motion,
                                     clear = quoteFilter?.let {
                                         { quoteFilter = null }
-                                    }, locate = if (quoteFilter == null)
-                                        onLocate?.let { locate -> { locate(paragraph.paragraphIndex) } } else null)
+                                    }, locate = locateQuote(focus))
                             }
                         }
                         if (showGuest) {
@@ -639,9 +644,7 @@ internal fun ReaderCommentsSheet(
                                 }) { _, quote ->
                                     Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
                                         CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
-                                            locate = quote.paragraph?.let { index ->
-                                                onLocate?.let { action -> { action(index) } }
-                                            })
+                                            locate = locateQuote(quote))
                                     }
                                 }
                                 item("highlights-other-chapter-header") {
@@ -659,7 +662,7 @@ internal fun ReaderCommentsSheet(
                                                 style = style.labelMedium,
                                                 color = colors.onSurfaceVariant,
                                             )
-                                            Text(
+                                            if (onLocateQuote == null) Text(
                                                 tr("仅当前章节支持定位原文"),
                                                 style = style.labelSmall,
                                                 color = colors.onSurfaceVariant.copy(alpha = .75f),
@@ -673,7 +676,8 @@ internal fun ReaderCommentsSheet(
                                     "quote:other:${CommentMatcher.normalizeAnchorText(quote.text)}:$index"
                                 }) { _, quote ->
                                     Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
-                                        CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion)
+                                        CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
+                                            locate = locateQuote(quote))
                                     }
                                 }
                             } else {
@@ -682,9 +686,7 @@ internal fun ReaderCommentsSheet(
                                 }) { _, quote ->
                                     Box((if (motion) Modifier.animateItem() else Modifier).padding(bottom = 8.dp)) {
                                         CommentQuoteCard(quote, showSources = aggregated && providerFilter == null, motion = motion,
-                                            locate = quote.paragraph?.let { index ->
-                                                onLocate?.let { action -> { action(index) } }
-                                            })
+                                            locate = locateQuote(quote))
                                     }
                                 }
                             }
@@ -1376,6 +1378,7 @@ private fun CommentDetentHandle(expanded: Boolean, onDetent: (Boolean) -> Unit) 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommentQuoteCard(
     quote: GalleryQuote, underline: Boolean = true, clear: (() -> Unit)? = null, locate: (() -> Unit)? = null,
@@ -1419,38 +1422,47 @@ private fun CommentQuoteCard(
             })
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            CommentAvatarStack(quote.avatars)
-            if (quote.count > 0) {
-                val glyph = if (quote.pillKind == PillKind.HIGHLIGHT) Icons.Filled.Edit else Icons.Rounded.ChatBubbleOutline
-                Icon(glyph, tr(if (quote.pillKind == PillKind.HIGHLIGHT) "划线" else "评论"),
-                    Modifier.size(13.dp), tint = ink.pillText)
-                val prefix = if (labelHighlight && quote.pillKind == PillKind.HIGHLIGHT) tr("划线") + " " else ""
-                Text(prefix + formatPillCount(quote.count), style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"),
-                    color = ink.pillText)
-            }
-            if (extraHighlights > 0) {
-                Icon(Icons.Filled.Edit, tr("划线"), Modifier.size(13.dp), tint = ink.pillText)
-                Text(formatPillCount(extraHighlights), style = MaterialTheme.typography.labelSmall, color = ink.pillText)
-            }
-            if (showSources && quote.providerIds.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (providerId in quote.providerIds.take(3)) {
-                        CommentSourceBadge(providerId, Modifier.testTag("comment-quote-source-" + providerId), compact = true)
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                CommentAvatarStack(quote.avatars)
+                if (quote.count > 0) {
+                    val glyph = if (quote.pillKind == PillKind.HIGHLIGHT) Icons.Filled.Edit else Icons.Rounded.ChatBubbleOutline
+                    Icon(glyph, tr(if (quote.pillKind == PillKind.HIGHLIGHT) "划线" else "评论"),
+                        Modifier.size(13.dp), tint = ink.pillText)
+                    val prefix = if (labelHighlight && quote.pillKind == PillKind.HIGHLIGHT) tr("划线") + " " else ""
+                    Text(prefix + formatPillCount(quote.count), style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                        color = ink.pillText)
+                }
+                if (extraHighlights > 0) {
+                    Icon(Icons.Filled.Edit, tr("划线"), Modifier.size(13.dp), tint = ink.pillText)
+                    Text(formatPillCount(extraHighlights), style = MaterialTheme.typography.labelSmall, color = ink.pillText)
+                }
+                if (showSources && quote.providerIds.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        for (providerId in quote.providerIds.take(3)) {
+                            CommentSourceBadge(providerId, Modifier.testTag("comment-quote-source-" + providerId), compact = true)
+                        }
                     }
                 }
+                if (quote.paragraph == null && !quote.chapterTitle.isNullOrBlank()) {
+                    CommentPill(quote.chapterTitle, colors.onSurfaceVariant)
+                }
             }
-            if (quote.paragraph == null && !quote.chapterTitle.isNullOrBlank()) {
-                CommentPill(quote.chapterTitle, colors.onSurfaceVariant)
-            }
-            Spacer(Modifier.weight(1f))
             if (toggle) {
                 Text(toggleLabel, style = MaterialTheme.typography.labelSmall, color = ink.pillText,
                     modifier = Modifier.testTag("comment-quote-toggle"))
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(14.dp)
                     .graphicsLayer { rotationZ = if (motion) chevronAngle else if (quoteExpanded) 180f else 0f }, tint = ink.pillText)
             }
-            if (locate != null) AppIconButton(Icons.Filled.MyLocation, tr("定位"), locate,
-                modifier = Modifier.size(28.dp), glyphSize = 16.dp)
+            if (locate != null) {
+                Row(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = locate)
+                    .heightIn(min = 44.dp).padding(vertical = 5.dp)
+                    .background(colors.secondaryContainer, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Filled.MyLocation, null, Modifier.size(16.dp), tint = colors.onSecondaryContainer)
+                    Text(tr("定位"), style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+                }
+            }
             if (clear != null) AppIconButton(Icons.Filled.Close, tr("清除划线筛选"), clear,
                 modifier = Modifier.size(28.dp), glyphSize = 16.dp)
         }

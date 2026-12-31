@@ -40,6 +40,7 @@ class AutoBackup(
 
     /** 开机/回前台时的自动备份入口：满足间隔且有目录才真正写盘。 */
     suspend fun runIfDue(): Outcome? {
+        if (!store.enabled) return null
         val due = AutoBackupStore.isDue(
             enabled = store.enabled,
             hasTree = store.tree() != null,
@@ -51,12 +52,10 @@ class AutoBackup(
 
     suspend fun backupNow(): Outcome = withContext(Dispatchers.IO) {
         if (store.tree() == null) return@withContext Outcome(false, "还没有选择备份目录")
-        val books = runCatching { AppDatabase.getDatabase(appContext).bookDao().getBooksCount() }.getOrDefault(0)
-        if (books <= 0) return@withContext Outcome(false, "书库是空的，暂不备份")
         val name = AutoBackupStore.fileName(System.currentTimeMillis())
         val temp = File(appContext.filesDir, "auto_backup_${System.nanoTime()}.zip")
         try {
-            backup.exportArchive(temp)
+            backup.exportAutomatic(temp)
             if (temp.length() <= 0L) return@withContext Outcome(false, "备份内容为空，已保留上一份")
             if (!store.write(name, temp)) {
                 store.lastResult = "写入备份目录失败"
@@ -65,7 +64,7 @@ class AutoBackup(
             store.lastSuccessAt = System.currentTimeMillis()
             store.lastResult = null
             store.prune()
-            Outcome(true, "已备份 $books 本书")
+            Outcome(true, "已备份公开书籍")
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             store.lastResult = e.message ?: "备份失败"
@@ -75,24 +74,24 @@ class AutoBackup(
         }
     }
 
-    /** 用指定备份覆盖恢复；调用方负责之后的书源重载与界面刷新。 */
+    /** 只恢复到仍为空的书架，避免提示弹出后覆盖新导入的书籍。 */
     suspend fun restore(name: String): com.example.transfer.ImportResult = withContext(Dispatchers.IO) {
         val temp = File(appContext.filesDir, "auto_restore_${System.nanoTime()}.zip")
         try {
             require(store.readInto(name, temp)) { "无法读取备份文件：$name" }
-            backup.importArchive(temp, com.example.transfer.ImportMode.REPLACE)
+            backup.restoreEmptyShelf(temp)
         } finally {
             runCatching { temp.delete() }
         }
     }
 
     /** 首启时判断要不要提示恢复：书架为空 + 目录里有备份。 */
-    suspend fun shouldOfferRestore(): Boolean {
-        if (store.restoreOffered) return false
-        if (store.tree() == null) return false
+    suspend fun restoreCandidate(): AutoBackupStore.Snapshot? {
+        if (store.restoreOffered) return null
+        if (store.tree() == null) return null
         val books = runCatching { AppDatabase.getDatabase(appContext).bookDao().getBooksCount() }.getOrDefault(1)
-        if (books > 0) return false
-        return store.snapshots().isNotEmpty()
+        if (books > 0) return null
+        return latest()
     }
 
     fun markRestoreOffered() {

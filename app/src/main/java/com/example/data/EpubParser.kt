@@ -37,7 +37,7 @@ object EpubParser {
         context: Context,
         uri: Uri,
         fileName: String,
-        bookDao: BookDao,
+        bookDao: BookWriter,
         targetBookId: Int? = null
     ): Result<Book> = withContext(Dispatchers.IO) {
         val tempDir = File(context.cacheDir, "epub_${java.util.UUID.randomUUID()}").canonicalFile

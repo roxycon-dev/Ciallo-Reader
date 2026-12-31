@@ -1,5 +1,9 @@
 # releases
 
+**2.0.8.1 / 337** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.8.1) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.8.1/Ciallo-Reader-v2.0.8.1.apk) · [SHA-256](SHA256SUMS-v2.0.8.1.txt) · [发布说明](../docs/release-2.0.8.1-2026-12-31.md)
+
+修复备份/恢复、导入后重进丢书与书架白屏卡死；新增有界并行批量导入流水线大幅提速并消除卡顿；修复番茄小说（公开聚合）书评接口（配套书源 `2026.12.31.04` / `fanqie 3.0.4`）；为「划线」页签本章与跨章热门划线统一新增醒目「定位」按钮。
+
 **2.0.8 / 336** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.8) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.8/Ciallo-Reader-v2.0.8.apk) · [SHA-256](SHA256SUMS-v2.0.8.txt) · [发布说明](../docs/release-2.0.8-2026-12-31.md)
 
 修复书源同步被镜像缓存卡在旧版本（`manifest.json` 防缓存参数、低 TTL 镜像优先、同版本并发探测后续镜像自动发现新 `revision`）；修复番茄小说无章评章节返回 `comments: null` 报错（配套书源仓库 `2026.12.31.03` / `fanqie 3.0.3`）。

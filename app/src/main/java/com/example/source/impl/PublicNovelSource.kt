@@ -103,6 +103,7 @@ class PublicNovelSource(
     }
 
     override suspend fun getBookReviews(bookId: String, cursor: String?) = when (site) {
+        PublicNovelSite.FANQIE -> fanqie.bookReviews(bookId, cursor)
         PublicNovelSite.SFACG -> sfComments.bookReviews(bookId, cursor)
         PublicNovelSite.IHUABEN -> ihuabenComments.getBookReviews(bookId, cursor)
         else -> unsupportedComments()

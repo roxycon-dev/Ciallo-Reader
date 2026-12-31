@@ -30,7 +30,7 @@ object Fb2Parser {
         context: Context,
         uri: Uri,
         fileName: String,
-        bookDao: BookDao,
+        bookDao: BookWriter,
         targetBookId: Int? = null
     ): Result<Book> = withContext(Dispatchers.IO) {
         try {

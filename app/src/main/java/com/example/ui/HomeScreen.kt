@@ -419,38 +419,44 @@ fun HomeScreen(
             (showEmptyDefault && it.name !in inaccessibleCategories) ||
             accessibleBooks.any { book -> book.inCategory(DEFAULT_CATEGORY) } }
     }
-    val activeShelf = if (coordinator != null)
-        shelfTabs.find { it.item().selectionId == shelfPrefsRow.activeId } ?: shelfTabs.firstOrNull()
-        else shelfTabs.find { it.name == shelfCategory } ?: shelfTabs.firstOrNull()
+    // A user can intentionally browse an empty group. On a fresh visit, use a
+    // populated unlocked tab when a previously saved selection cannot show a book.
+    val restoreRevision = categoryModel?.restoreCompleted?.collectAsStateWithLifecycle()?.value
+    var explicitShelf by remember(restoreRevision) { mutableStateOf<Int?>(null) }
+    val savedShelf = if (coordinator != null) shelfPrefsRow.activeId
+        else shelfTabs.find { it.name == shelfCategory }?.item()?.selectionId
+    val activeShelf = remember(shelfTabs, savedShelf, explicitShelf, accessibleBooks, inaccessibleCategories) {
+        resolveShelf(shelfTabs, savedShelf, explicitShelf, accessibleBooks, inaccessibleCategories)
+    }
     val selectedCategory = activeShelf?.name ?: DEFAULT_CATEGORY
     val selectedCategoryLocked = selectedCategory in inaccessibleCategories
     fun chooseShelf(group: CategoryEntity) {
         if (selectedCategory != group.name && shelfSelection.scope == ShelfSelectionScope.BOOK) shelfSelection.exitSelection()
         if (group.name in inaccessibleCategories) pinVerifyFor = group
         else {
+            explicitShelf = group.item().selectionId.takeIf { accessibleBooks.none { it.inCategory(group.name) } }
             showEmptyDefault = group.name == DEFAULT_CATEGORY
             coordinator?.save(CategoryBoard.SHELF) { it.copy(activeId = group.item().selectionId) }
             onShelfCategoryChange(group.name)
         }
     }
-    LaunchedEffect(selectedCategory, activeShelf?.id, shelfPrefsRow.activeId, accessibleBooks.isEmpty()) {
-        paneLifecycle.awaitPaneSelection()
-        if (activeShelf != null && !selectedCategoryLocked && accessibleBooks.isNotEmpty() &&
-            coordinator != null && activeShelf.item().selectionId != shelfPrefsRow.activeId &&
-            preferences.any { it.board == CategoryBoard.SHELF.name }) chooseShelf(activeShelf)
-    }
     SideEffect { shelfMotion.hideBooks = selectedCategoryLocked; shelfMotion.hideFavorites = favoritesLocked }
 
     val downloadedComics = remember(accessibleBooks) { downloadedComicShelfEntries(accessibleBooks).associateBy { it.card.id } }
     var orderRevision by remember { mutableIntStateOf(0) }
-    val (currentlyReading, heroCoverBook) = remember(accessibleBooks, downloadedComics, orderRevision) {
+    val chapterOrder = androidx.compose.runtime.produceState<Set<String>>(emptySet(), context, orderRevision) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.source.DownloadChapterOrder.numberedWorks(context)
+        }
+    }.value
+    val (currentlyReading, heroCoverBook) = remember(accessibleBooks, downloadedComics, chapterOrder) {
         val latest = accessibleBooks.maxByOrNull { it.lastReadTime } ?: Book(id = -1, title = "Empty", filePath = "")
         val series = downloadedComics.values.firstOrNull {
             it.card.memberNames == latest.memberNames && it.key.sourceId == latest.sourceId &&
                 it.key.comicId == latest.comicId && latest.isComic
         }
         val target = series?.readingTarget(com.example.source.DownloadChapterOrder.byNumber(
-            context, series.key.sourceId, series.key.comicId
+            chapterOrder, series.key.sourceId, series.key.comicId
         )) ?: latest
         // Keep navigation and progress on the real chapter even if a different chapter
         // contributed the work's newest custom cover after categories were merged.
@@ -472,7 +478,7 @@ fun HomeScreen(
             val id = key.toIntOrNull()
             val entry = downloadedComics[id]
             if (entry == null) listOfNotNull(byId[id]) else entry.orderedChapters(
-                com.example.source.DownloadChapterOrder.byNumber(context, entry.key.sourceId, entry.key.comicId)
+                com.example.source.DownloadChapterOrder.byNumber(chapterOrder, entry.key.sourceId, entry.key.comicId)
             )
         }.distinctBy { it.id }
     }
@@ -556,8 +562,8 @@ fun HomeScreen(
     val latestChapterEntry by rememberUpdatedState(chapterEntry)
     chapterEntry?.let { entry ->
         val fromSpine = chapterPicker?.second == true
-        var byNumber by remember(entry.key) {
-            mutableStateOf(com.example.source.DownloadChapterOrder.byNumber(context, entry.key.sourceId, entry.key.comicId))
+        var byNumber by remember(entry.key, chapterOrder) {
+            mutableStateOf(com.example.source.DownloadChapterOrder.byNumber(chapterOrder, entry.key.sourceId, entry.key.comicId))
         }
         val chapters = remember(entry, byNumber) { entry.orderedChapters(byNumber) }
         data class ChapterDeletion(val id: Int, val access: CoverAccess?, val epoch: Long)
@@ -687,12 +693,6 @@ fun HomeScreen(
         showEmptyFavoriteDefault = item.system
         legacyFavorite = item.name
         coordinator?.save(CategoryBoard.FAVORITES) { it.copy(activeId = item.selectionId) }
-    }
-    LaunchedEffect(activeFavorite?.id, favoritePrefsRow.activeId, favoriteItems.isEmpty()) {
-        paneLifecycle.awaitPaneSelection()
-        if (activeFavorite != null && coordinator != null && !favoritesLocked && favoriteItems.isNotEmpty() &&
-            activeFavorite.selectionId != favoritePrefsRow.activeId &&
-            preferences.any { it.board == CategoryBoard.FAVORITES.name }) chooseFavorite(activeFavorite)
     }
     val favoriteSort = com.example.ui.favorite.FavoriteSort.entries.firstOrNull { it.name == activeFavorite?.mode }
         ?: if (coordinator == null) fallbackFavoriteSort else com.example.ui.favorite.FavoriteSort.RECENT_FAVORITE
@@ -2647,6 +2647,7 @@ fun HomeScreen(
                 onAccepted = {
                     if (manager == null) {
                         showEmptyDefault = cat.name == DEFAULT_CATEGORY
+                        explicitShelf = cat.item().selectionId
                         coordinator?.save(CategoryBoard.SHELF) { it.copy(activeId = cat.item().selectionId) }
                         onShelfCategoryChange(cat.name)
                     }
@@ -3081,4 +3082,17 @@ private fun Modifier.revealActiveTab(selected: Boolean, scroll: ScrollState): Mo
         val start = coordinates.positionInParent().x.toInt().coerceAtLeast(0)
         bounds = start to start + coordinates.size.width
     }
+}
+
+/** Fallback is display-only. Room emits tabs, preferences and memberships separately,
+ * so persisting a transient fallback could overwrite the user's actual selection. */
+internal fun resolveShelf(
+    tabs: List<CategoryEntity>, savedId: Int?, explicitId: Int?, visible: List<Book>, locked: Set<String>,
+): CategoryEntity? {
+    val saved = tabs.firstOrNull { it.item().selectionId == savedId }
+    if (saved != null && saved.name !in locked &&
+        (explicitId == savedId || visible.any { it.inCategory(saved.name) })) return saved
+    val populated = visible.flatMapTo(hashSetOf()) { it.memberNames }
+    return tabs.firstOrNull { it.name !in locked && it.name in populated }
+        ?: saved ?: tabs.firstOrNull { it.name !in locked } ?: tabs.firstOrNull()
 }

@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 @Dao
-interface BookDao {
+interface BookDao : BookWriter {
     @Transaction
     @Query("SELECT * FROM books ORDER BY lastReadTime DESC")
     fun observeBookRows(): Flow<List<CategorizedBook>>
@@ -29,8 +29,11 @@ interface BookDao {
     suspend fun getBooksCount(): Int
 
     // Avoid materializing every shelf row and its category relations for each selection.
-    @Query("SELECT filePath FROM books WHERE (contentType = 'COMIC') = :comic")
-    suspend fun importCandidates(comic: Boolean): List<String>
+    @Query("SELECT id,filePath,contentType FROM books WHERE id > :after ORDER BY id")
+    suspend fun importCandidates(after: Int): List<ImportCandidate>
+
+    @Query("SELECT * FROM books WHERE filePath IN ('sample_test_novel','sample_comic','sample_epub3.epub','ciallo_guide_novel')")
+    suspend fun retiredSamples(): List<Book>
 
     @Query("SELECT COUNT(*) FROM books WHERE filePath = :filePath")
     suspend fun getBookCountByFilePath(filePath: String): Int
@@ -84,11 +87,14 @@ interface BookDao {
     suspend fun projectBookCategory(ids: List<Int>, name: String)
 
     @Transaction
-    suspend fun insertBook(book: Book): Long {
-        val id = insertBookRow(book)
+    override suspend fun insertBook(book: Book): Long {
         val groups = book.categoryMemberships ?: if (book.category == DEFAULT_CATEGORY) emptySet()
             else setOfNotNull(getCategoryByName(book.category))
-        if (groups.isNotEmpty()) setBookGroups(listOf(id.toInt()), groups)
+        require(groups.none { it.name == DEFAULT_CATEGORY || it.id <= 0 })
+        // A fresh row has no links to clear. Write the compatibility name only once.
+        val projected = groups.minByOrNull { it.id }?.name ?: book.category
+        val id = insertBookRow(if (projected == book.category) book else book.copy(category = projected))
+        if (groups.isNotEmpty()) linkBook(groups.map { BookCategoryLink(id.toInt(), it.id) })
         val key = book.copy(id = id.toInt()).orderKey()
         groups.map { it.id }.ifEmpty { listOf(0) }.forEach { appendShelfWorkRank(it, key) }
         return id
@@ -106,7 +112,7 @@ interface BookDao {
     }
 
     @Update
-    suspend fun updateBook(book: Book)
+    override suspend fun updateBook(book: Book)
 
     @Transaction
     suspend fun moveBookCategory(id: Int, path: String, added: Long, category: String): Int {
@@ -166,7 +172,7 @@ interface BookDao {
     suspend fun deleteShelfWorkRanks(key: String)
 
     @Transaction
-    suspend fun deleteBook(book: Book) {
+    override suspend fun deleteBook(book: Book) {
         if (deleteBookRow(book) == 0) return
         val key = book.orderKey()
         if (!key.startsWith("w:") ||
@@ -203,10 +209,10 @@ interface BookDao {
     suspend fun getChaptersByOrders(bookId: Int, chapterOrders: List<Int>): List<Chapter>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertChapters(chapters: List<Chapter>)
+    override suspend fun insertChapters(chapters: List<Chapter>)
 
     @Transaction
-    suspend fun insertBookWithChapters(book: Book, chapters: List<Chapter>): Book {
+    override suspend fun insertBookWithChapters(book: Book, chapters: List<Chapter>): Book {
         val id = insertBook(book).toInt()
         insertChapters(chapters.map { it.copy(bookId = id) })
         return book.copy(id = id)
@@ -230,7 +236,7 @@ interface BookDao {
     suspend fun deleteHighlightsForBook(bookId: Int)
 
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
-    suspend fun deleteChaptersForBook(bookId: Int)
+    override suspend fun deleteChaptersForBook(bookId: Int)
 
     @Query("SELECT * FROM bookmarks WHERE bookId = :bookId ORDER BY createdTime DESC")
     fun getBookmarksForBook(bookId: Int): Flow<List<Bookmark>>
@@ -889,6 +895,7 @@ internal fun recoverImportJournalOnOpen(context: android.content.Context, db: an
     try {
         com.example.transfer.ImportJournal.recover(context, db)
     } catch (e: Exception) {
-        android.util.Log.e("AppDatabase", "Import journal recovery failed; keeping journal for retry", e)
+        runCatching { com.example.transfer.ImportJournal.markFailed(context) }
+        android.util.Log.e("AppDatabase", "Import journal recovery failed; retaining diagnostic snapshot", e)
     }
 }

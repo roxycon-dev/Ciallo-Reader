@@ -99,7 +99,7 @@ internal object IncomingIntentRouter {
             file
         } else null
         val format = classify(name, runCatching { resolver.getType(uri) }.getOrNull(), intentMime)
-        check(directory.isDirectory || directory.mkdirs())
+        check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
         val file = File.createTempFile("incoming-", ".part", directory)
         var staged = false
         try {

@@ -111,6 +111,7 @@ internal object CommentJson {
             json.strings("highlightAvatars"),
             json.stringOrNull("quoteRange"), json.intOrNull("chapterUid"),
             json.optString("remoteBookId"), json.optString("remoteChapterId"),
+            json.stringOrNull("chapterTitle"),
         )
     }
 
@@ -129,6 +130,7 @@ internal object CommentJson {
         .put("hasReplies", value.hasReplies)
         .put("highlightAvatars", JSONArray(value.highlightAvatars))
         .put("quoteRange", value.quoteRange).put("chapterUid", value.chapterUid)
+        .put("chapterTitle", value.chapterTitle)
         .put("remoteBookId", value.remoteBookId).put("remoteChapterId", value.remoteChapterId)
 
     private fun reply(json: JSONObject): NovelCommentReply? {

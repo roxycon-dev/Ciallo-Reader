@@ -1192,7 +1192,9 @@ class JsComicSource(
     }
 
     override suspend fun getBookReviews(bookId: String, cursor: String?): SourceResult<NovelCommentPage> {
-        if (sourceKind != JsSourceKind.COMIC) return super<ComicSource>.getBookReviews(bookId, cursor)
+        if (sourceKind != JsSourceKind.COMIC) {
+            return novelCommentCall("loadBookReviews", bookId, null, cursor) { JsNovelCommentBridge.page(it, id) }
+        }
         if (!probeNovelComments()) return SourceResult.Success(NovelCommentPage(emptyList()))
         if (usesManwabaBookFallback) return manwabaCommentCall(bookId, null, cursor)
         if (usesWnacgCommentFallback) return commentCall {
@@ -1254,13 +1256,13 @@ class JsComicSource(
     private var commentRefusal: SourceException? = null
 
     private suspend fun <T> novelCommentCall(
-        method: String, bookId: String, chapterId: String, vararg args: Any?, parse: (JSONObject) -> T,
+        method: String, bookId: String, chapterId: String?, vararg args: Any?, parse: (JSONObject) -> T,
     ): SourceResult<T> {
         if (sourceKind != JsSourceKind.NOVEL || !probeNovelComments()) return unsupportedComments()
-        val pair = splitChapterId(chapterId)
+        val pair = chapterId?.let { splitChapterId(it) }
         if (pair != null && pair.first != bookId) return unsupportedComments("评论章节与书籍不匹配")
         return commentCall {
-            val call = JsNovelCommentBridge.invocation(method, listOf(bookId, pair?.second ?: chapterId) + args)
+            val call = JsNovelCommentBridge.invocation(method, listOfNotNull(bookId, pair?.second ?: chapterId) + args)
             executeCommentCall(call, parse)
         }
     }

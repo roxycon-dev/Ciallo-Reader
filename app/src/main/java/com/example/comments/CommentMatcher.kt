@@ -445,13 +445,13 @@ object CommentMatcher {
         else -> 12
     }
 
-    private data class ChapterTitle(val kind: String, val number: Int?, val name: String) {
+    internal data class ChapterTitle(val kind: String, val number: Int?, val name: String) {
         val key: List<Any?> get() = listOf(kind, number, name)
     }
 
     fun chapterNumber(title: String): Int? = chapterTitle(title).number
 
-    private fun chapterTitle(title: String): ChapterTitle {
+    internal fun chapterTitle(title: String): ChapterTitle {
         val text = outerChapterIndex.replaceFirst(canonical(title), "")
         prologue.find(text)?.let { return ChapterTitle("prologue", 0, clean(text.substring(it.value.length))) }
         extra.find(text)?.let { return ChapterTitle("extra", null, clean(text.substring(it.value.length))) }
@@ -533,11 +533,11 @@ object CommentMatcher {
         return positional
     }
 
-    private data class IndexedText(val text: String, val starts: IntArray, val ends: IntArray) {
+    internal data class IndexedText(val text: String, val starts: IntArray, val ends: IntArray) {
         fun originalRange(start: Int, end: Int): IntRange = starts[start]..ends[end - 1]
     }
 
-    private fun indexText(original: String, from: Int = 0): IndexedText {
+    internal fun indexText(original: String, from: Int = 0): IndexedText {
         val inputStarts = IntArray(original.length)
         val inputEnds = IntArray(original.length)
         val input = buildString {
@@ -1165,6 +1165,9 @@ object CommentMatcher {
         return JoinedWindow(sb.toString(), segments)
     }
 
+    internal fun fuzzyQuoteRange(quote: String, text: String): IntRange? =
+        fuzzyFind(quote, text, 0, minScore = .88, minMatchLen = 10) {}?.let { it.start until it.end }
+
     /** Edit distance against any substring, retaining the original start for each window. */
     private fun fuzzyFind(
         quote: String, text: String, index: Int,
@@ -1210,7 +1213,7 @@ object CommentMatcher {
         }
     }
 
-    private fun similarity(left: String, right: String): Double {
+    internal fun similarity(left: String, right: String): Double {
         if (left.isEmpty() || right.isEmpty()) return 0.0
         val a = left.take(256)
         val b = right.take(256)

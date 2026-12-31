@@ -1,8 +1,12 @@
 package com.example.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import java.io.Closeable
 
 data class BookImportProgress(val completed: Int, val total: Int, val fileName: String)
 
@@ -14,18 +18,84 @@ data class BookImportReport(val succeeded: Int, val failed: Int, val failures: L
     }
 }
 
-/** Serial processing bounds memory; each file owns its transaction and failures do not abort the batch. */
+internal val importWorkerLimit = minOf(3, Runtime.getRuntime().availableProcessors().coerceAtLeast(2))
+
+private class PendingImport<P> {
+    lateinit var job: Job
+    @Volatile var name: String? = null
+    @Volatile var result: Result<P>? = null
+}
+
+/** Called on IO. Bound the whole window, including drafts waiting for a slower predecessor.
+ * Workers write only their own slot. The consumer owns progress, retries and commits. */
+internal suspend fun <T, P : Closeable> importPreparedBatch(
+    items: List<T>,
+    onProgress: (BookImportProgress) -> Unit,
+    onFailure: (T) -> Unit = {},
+    prepare: suspend (T, (String) -> Unit) -> P,
+    commit: suspend (P) -> Unit,
+): BookImportReport {
+    val files = items.distinct()
+    if (files.size <= 1) return reportImports(files, onProgress, onFailure) { item, name ->
+        prepare(item, name).use { commit(it) }
+    }
+
+    val pending = ArrayDeque<PendingImport<P>>()
+    try {
+        return coroutineScope {
+            val remaining = files.iterator()
+            reportImports(files, onProgress, onFailure) { _, reportName ->
+                while (pending.size < importWorkerLimit && remaining.hasNext()) {
+                    val item = remaining.next()
+                    val slot = PendingImport<P>()
+                    pending.addLast(slot)
+                    slot.job = launch {
+                        slot.result = try {
+                            Result.success(prepare(item) { slot.name = it })
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            Result.failure(failure)
+                        }
+                    }
+                }
+                val slot = pending.first()
+                slot.job.join()
+                currentCoroutineContext().ensureActive()
+                pending.removeFirst()
+                val result = checkNotNull(slot.result)
+                result.getOrNull().use {
+                    slot.name?.let(reportName)
+                    currentCoroutineContext().ensureActive()
+                    commit(result.getOrThrow())
+                }
+            }
+        }
+    } finally {
+        // coroutineScope has cancelled and joined all workers, even if join was interrupted.
+        // Synchronous close also covers a worker finishing just as its parent was cancelled.
+        pending.forEach { it.result?.getOrNull()?.close() }
+    }
+}
+
+/** Each file owns its transaction and failures do not abort the batch. */
 internal suspend fun <T> importBookBatch(
     items: List<T>,
     onProgress: (BookImportProgress) -> Unit,
     onFailure: (T) -> Unit = {},
     importOne: suspend (T, (String) -> Unit) -> Unit
+): BookImportReport = reportImports(items.distinct(), onProgress, onFailure, importOne)
+
+private suspend fun <T> reportImports(
+    files: List<T>,
+    onProgress: (BookImportProgress) -> Unit,
+    onFailure: (T) -> Unit,
+    importOne: suspend (T, (String) -> Unit) -> Unit,
 ): BookImportReport {
     var succeeded = 0
     var failed = 0
     val failures = mutableListOf<String>()
-    items.distinct().let { files ->
-        files.forEachIndexed { index, item ->
+    files.forEachIndexed { index, item ->
             currentCoroutineContext().ensureActive()
             var name = "文件 ${index + 1}"
             onProgress(BookImportProgress(index, files.size, name))
@@ -51,7 +121,24 @@ internal suspend fun <T> importBookBatch(
                 }
             }
             onProgress(BookImportProgress(index + 1, files.size, name))
-        }
     }
     return BookImportReport(succeeded, failed, failures)
+}
+
+/** Conflate bursts without delaying the first indication or the final count. */
+internal fun importProgressPublisher(
+    clock: () -> Long = System::nanoTime,
+    publish: (BookImportProgress) -> Unit,
+): (BookImportProgress) -> Unit {
+    var last: Long? = null
+    var firstName = true
+    return { progress ->
+        val now = clock()
+        if (last == null || now - last!! >= 80_000_000L || progress.completed == progress.total ||
+            (firstName && progress.completed == 0)) {
+            if (last != null) firstName = false
+            last = now
+            publish(progress)
+        }
+    }
 }

@@ -47,7 +47,15 @@ class AutoBackupStore(context: Context) {
             uri,
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         )
-        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
+        check(hasPermission(uri))
+        prefs.edit().apply {
+            if (prefs.getString(KEY_TREE, null) != uri.toString()) {
+                remove(KEY_LAST_AT)
+                remove(KEY_LAST_RESULT)
+                remove(KEY_RESTORE_OFFERED)
+            }
+            putString(KEY_TREE, uri.toString())
+        }.apply()
         true
     }.getOrDefault(false)
 
@@ -71,23 +79,27 @@ class AutoBackupStore(context: Context) {
     fun snapshots(): List<Snapshot> {
         val uri = tree() ?: return emptyList()
         val children = childDocuments(uri)
-        return children
-            .filter { it.name.startsWith(FILE_PREFIX) && it.name.endsWith(FILE_SUFFIX) }
+        return children.filter { isSnapshot(it.name) }
             .map { Snapshot(it.name, it.modifiedAt) }
-            .sortedByDescending { it.modifiedAt }
+            .sortedWith(snapshotOrder)
     }
 
-    /** 写一份备份；同名文件先删，避免系统自动改名堆出 "-1"。 */
+    /** A provider can fail on close. Never delete a known-good copy before the new one exists. */
     fun write(name: String, source: File): Boolean = runCatching {
         val uri = tree() ?: return false
         val document = treeDocument(uri) ?: return false
-        deleteChild(uri, name)
-        val created = DocumentsContract.createDocument(appContext.contentResolver, document, MIME, name)
-            ?: return false
-        appContext.contentResolver.openOutputStream(created, "w")?.use { out ->
-            source.inputStream().use { input -> input.copyTo(out) }
-        } ?: return false
-        true
+        val resolver = appContext.contentResolver
+        val created = DocumentsContract.createDocument(resolver, document, MIME, name) ?: return false
+        var complete = false
+        try {
+            val written = resolver.openOutputStream(created, "w")?.use { out ->
+                source.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+            }
+            complete = written != null && written == source.length() && written > 0 && tree() == uri
+            complete
+        } finally {
+            if (!complete) runCatching { DocumentsContract.deleteDocument(resolver, created) }
+        }
     }.getOrDefault(false)
 
     fun readInto(name: String, target: File): Boolean = runCatching {
@@ -102,7 +114,11 @@ class AutoBackupStore(context: Context) {
     /** 只保留最近 [MAX_KEPT] 份；排在后面的旧备份删掉。 */
     fun prune() {
         val uri = tree() ?: return
-        snapshots().drop(MAX_KEPT).forEach { deleteChild(uri, it.name) }
+        childDocuments(uri).filter { isSnapshot(it.name) }
+            .sortedWith(compareByDescending<Child> { it.modifiedAt }.thenByDescending { it.name })
+            .drop(MAX_KEPT).forEach { child ->
+                runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, child.uri) }
+            }
     }
 
     fun delete(name: String) {
@@ -123,15 +139,15 @@ class AutoBackupStore(context: Context) {
         )
         return runCatching {
             appContext.contentResolver.query(childrenUri, columns, null, null, null)?.use { cursor ->
-                buildList {
+                buildList<Child> {
                     while (cursor.moveToNext()) {
                         val id = cursor.getString(0) ?: continue
                         val name = cursor.getString(1) ?: continue
                         add(Child(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, cursor.getLong(2)))
                     }
                 }
-            }.orEmpty()
-        }.getOrDefault(emptyList())
+            } ?: error("无法读取备份目录")
+        }.onFailure { lastResult = "无法读取备份目录，请重新选择目录" }.getOrDefault(emptyList())
     }
 
     private fun deleteChild(tree: Uri, name: String) {
@@ -145,11 +161,18 @@ class AutoBackupStore(context: Context) {
     }.getOrNull()
 
     private fun hasPermission(uri: Uri): Boolean =
-        appContext.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+        runCatching {
+            appContext.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
+            }
+        }.getOrDefault(false)
 
     companion object {
         const val FILE_PREFIX = "ciallo-auto-"
         const val FILE_SUFFIX = ".zip"
+        internal val snapshotOrder = compareByDescending<Snapshot> { it.modifiedAt }.thenByDescending { it.name }
+        private val snapshotName = Regex("""ciallo-auto-\d{8}-\d{6}(?: \(\d+\)|-\d+)?\.zip""")
+        internal fun isSnapshot(name: String) = snapshotName.matches(name)
         private const val MIME = "application/zip"
         private const val PREFS_NAME = "auto_backup"
         private const val KEY_ENABLED = "enabled"

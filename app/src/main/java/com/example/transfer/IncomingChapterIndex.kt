@@ -6,14 +6,14 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Disk-backed chapter fingerprints avoid rescanning a large archive once for every book. */
-internal class IncomingChapterIndex(directory:File,rows:File,context:android.content.Context):java.io.Closeable {
+internal class IncomingChapterIndex(directory:File,rows:File,context:android.content.Context,metadata:File = rows):java.io.Closeable {
     private val file=File(directory,"chapter_index.sqlite")
     private val database=SQLiteDatabase.openOrCreateDatabase(file,null)
     private val bodyDigests=hashMapOf<Int,MessageDigest>()
     private val bodyFingerprint=BookBodyFingerprint(context,File(directory,"files"))
     private val comicBooks=hashSetOf<Int>()
     init {
-        ArchiveRows.forEach(rows,"books") {_,row,_ ->if(row.getString("contentType")=="COMIC")comicBooks.add(row.getInt("id"))}
+        ArchiveRows.forEach(metadata,"books") {_,row,_ ->if(row.getString("contentType")=="COMIC")comicBooks.add(row.getInt("id"))}
         database.execSQL("CREATE TABLE incoming_chapters (bookId INTEGER NOT NULL, chapterOrder INTEGER NOT NULL, bodyHash TEXT NOT NULL, title TEXT NOT NULL, contentHash TEXT, hasContent INTEGER NOT NULL, PRIMARY KEY(bookId,chapterOrder))")
         database.beginTransaction()
         try {

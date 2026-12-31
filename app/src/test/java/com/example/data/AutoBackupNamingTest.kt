@@ -47,4 +47,12 @@ class AutoBackupNamingTest {
     fun `keeps a bounded number of copies`() {
         assertEquals(3, AutoBackupStore.MAX_KEPT)
     }
+
+    @Test fun tiedProviderTimesPreferLatestAndNeverPruneOtherZipFiles() {
+        val snapshots = listOf("ciallo-auto-20261101-090000.zip", "ciallo-auto-20261123-090000.zip")
+            .map { AutoBackupStore.Snapshot(it, 0) }
+        assertEquals(snapshots.last(), snapshots.sortedWith(AutoBackupStore.snapshotOrder).first())
+        assertTrue(snapshots.all { AutoBackupStore.isSnapshot(it.name) })
+        assertFalse(AutoBackupStore.isSnapshot("ciallo-auto-manually-saved.zip"))
+    }
 }
