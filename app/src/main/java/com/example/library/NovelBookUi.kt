@@ -67,6 +67,11 @@ import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import com.example.ui.BookFolderSheet
+import com.example.ui.OpenBookFolderButton
 import com.example.ui.components.AppToast
 import com.example.download.DownloadState
 import com.example.download.DownloadWorker
@@ -422,6 +427,11 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     var previewBook by remember { mutableStateOf<SearchBook?>(null) }
+    val folderKey = book.sourceId to book.id
+    val currentFolderKey by rememberUpdatedState(folderKey)
+    val folderScope = rememberCoroutineScope()
+    var folderBook by remember(folderKey) { mutableStateOf<com.example.data.Book?>(null) }
+    var locatingFolder by remember(folderKey) { mutableStateOf(false) }
     val flights = LocalCatalogFlights.current
     val motion = remember(flights, book.sourceId, book.id) {
         CatalogDialogMotion(flights?.request?.takeIf { !it.returning && it.matches(book.sourceId, book.id) }?.token)
@@ -524,6 +534,27 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
                         if (hasLocal && (catalogOnly || state !is DownloadState.Success)) {
                             WenkuTextButton(tr("阅读已下载版本"), read, Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Book)
                         }
+                        if (hasLocal) OpenBookFolderButton(
+                            onClick = {
+                                if (!locatingFolder) {
+                                    locatingFolder = true
+                                    folderScope.launch {
+                                        try {
+                                            val local = try { BookFolderAccess.resolveNovel(context, book) }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (_: Exception) { null }
+                                            if (folderKey == currentFolderKey) {
+                                                if (local != null) folderBook = local
+                                                else AppToast.makeText(context, tr("无法打开文件夹"), android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        } finally { locatingFolder = false }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("novel_detail_folder"),
+                            enabled = !locatingFolder,
+                            showLabel = true,
+                        )
                         }
                     }
                 }
@@ -562,6 +593,7 @@ fun NovelDetailSheet(book: SearchBook, sourceName: String, imageLoader: ImageLoa
             }
         }
     }
+    folderBook?.let { BookFolderSheet(it) { folderBook = null } }
     previewBook?.let { preview ->
         val request = remember(context, preview) { novelCoverRequest(context, preview) }
         ImageGalleryDialog(onDismiss = { previewBook = null }) { closeGallery ->

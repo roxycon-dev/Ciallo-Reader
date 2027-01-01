@@ -99,6 +99,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
@@ -376,6 +379,8 @@ fun HomeScreen(
         val local: Boolean, val grants: CoverAccess?, val epoch: Long,
     )
     var pendingRemoval by remember { mutableStateOf<PendingRemoval?>(null) }
+    var bookToRename by remember { mutableStateOf<Pair<Book, Long>?>(null) }
+    var bookToLocate by remember { mutableStateOf<Book?>(null) }
     // Archive management unfolds into the selection grid. Keep the source posture, not the grid
     // used to display the ensuing multi-selection controls.
     var coverSelectionFromSpine by remember { mutableStateOf(false) }
@@ -525,6 +530,8 @@ fun HomeScreen(
             com.example.ui.components.clearCoverFlights(host)
             showMoreSheet = false
             pendingRemoval = null
+            bookToRename = null
+            bookToLocate = null
             shelfSelection.exitSelection()
         }
         if (shelfSelection.phase == ShelfPhase.BROWSE) coverSelectionFromSpine = false
@@ -618,11 +625,9 @@ fun HomeScreen(
                             supportingContent = if (subtitle.isNotEmpty()) ({ Text(subtitle) }) else null,
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    AppIconButton(
-                                        Icons.Filled.FolderOpen,
-                                        tr("打开文件夹位置"),
+                                    OpenBookFolderButton(
                                         onClick = { if (!book.inaccessible(latestInaccessible)) folderChapterId = book.id },
-                                        wenkuSymbol = WenkuSymbol.FolderOpen,
+                                        modifier = Modifier.testTag("shelf_comic_folder"),
                                     )
                                     if (allowChapterDeletion) AppIconButton(
                                         Icons.Filled.Delete,
@@ -658,7 +663,7 @@ fun HomeScreen(
             }
         }
         chapters.firstOrNull { it.id == folderChapterId && !it.inaccessible(latestInaccessible) }?.let { book ->
-            ComicFolderSheet(book) { folderChapterId = null }
+            BookFolderSheet(book) { folderChapterId = null }
         }
         val requestedChapter = chapterDeletion
         chapters.firstOrNull { allowChapterDeletion && it.id == requestedChapter?.id }?.let { chapter ->
@@ -897,6 +902,22 @@ fun HomeScreen(
             onClick = { requestRemoval(board) },
         )
     }
+    val singleShelfBook = shelfSelection.selected.singleOrNull()?.toIntOrNull()?.let { selectedId ->
+        sortedBooks.firstOrNull { it.id == selectedId && selectedId !in downloadedComics }
+    }?.takeIf { shelfSelection.scope == ShelfSelectionScope.BOOK && shelfSelection.phase == ShelfPhase.SELECTING }
+    val renameSingleBook = singleShelfBook?.takeIf { categoryModel != null }
+    fun requestRename(book: Book) {
+        bookToRename = book to ContentMutationGate.epoch
+    }
+    fun stillOnShelf(book: Book): Boolean = accessibleBooks.any {
+        it.id == book.id && it.addedTime == book.addedTime && it.filePath == book.filePath
+    }
+    val staleRename = bookToRename?.first?.let { !stillOnShelf(it) } == true
+    val staleFolder = bookToLocate?.let { !stillOnShelf(it) } == true
+    LaunchedEffect(staleRename, staleFolder) {
+        if (staleRename) bookToRename = null
+        if (staleFolder) bookToLocate = null
+    }
     if (showMoreSheet && shelfSelection.phase == ShelfPhase.SELECTING) {
         val isFavorite = shelfSelection.scope == ShelfSelectionScope.FAV
         val sourceGroup = if (isFavorite) activeFavorite else activeShelf?.item()
@@ -915,8 +936,35 @@ fun HomeScreen(
             initialSpine = coverSelectionFromSpine,
             onOpenFavorite = onOpenFavorite,
             onMarkFinished = { booksForCards(it).forEach(onMarkFinished) },
+            canRename = { book -> book.id == renameSingleBook?.id },
+            onRename = ::requestRename,
             onDismiss = { showMoreSheet = false },
         )
+    }
+    bookToRename?.let { (book, epoch) ->
+        if (!staleRename) {
+            ShelfBookRenameSheet(
+                book = book,
+                onDismiss = { bookToRename = null },
+                onConfirm = { title ->
+                    bookToRename = null
+                    val model = categoryModel ?: return@ShelfBookRenameSheet
+                    refreshScope.launch {
+                        try {
+                            model.renameShelfBook(book, title, epoch)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            AppToast.makeText(context, tr("未能重命名"), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    bookToLocate?.takeUnless { staleFolder }?.let { book ->
+        BookFolderSheet(book) { bookToLocate = null }
     }
 
     // 两套分类共用新建窗口的 UI，保存回调各自独立。
@@ -2534,8 +2582,8 @@ fun HomeScreen(
                                          .then(if (wideShelf) Modifier.widthIn(max = if (landscapeShelf) 520.dp else 560.dp) else Modifier),
                                     visible = shelfSelection.phase == com.example.ui.shelf.ShelfPhase.SELECTING,
                                     // 操作栏上方那行提示小字已按用户要求整段删除（不传 hint）。
-                                    // 两板都保持四项，局部动作不会回退成全局删除。
-                                    actions = if (favScope) favActions else listOf(
+                                    // 批量操作保持原有四项；单本本地书籍另有文件夹入口。
+                                    actions = if (favScope) favActions else listOfNotNull(
                                         com.example.ui.shelf.ShelfAction(
                                             label = if (coordinator == null) str.t("移动") else str.t("分类"),
                                             icon = Icons.Filled.Category,
@@ -2555,6 +2603,16 @@ fun HomeScreen(
                                                 }
                                             } },
                                         ),
+                                        singleShelfBook?.let { localBook ->
+                                            com.example.ui.shelf.ShelfAction(
+                                                label = str.t("打开文件夹"),
+                                                icon = Icons.Filled.FolderOpen,
+                                                onClick = {
+                                                    bookToLocate = localBook
+                                                    shelfSelection.exitSelection()
+                                                },
+                                            )
+                                        },
                                         primaryRemoval(CategoryBoard.SHELF, selectedBooks.isNotEmpty()),
                                         com.example.ui.shelf.ShelfAction(
                                             label = str.t("更多"),
@@ -2592,6 +2650,12 @@ fun HomeScreen(
                                 allSelected = if (selectionVisible) allSelected else outgoingAllSelected,
                                 enabled = selectionVisible,
                                 onClose = { shelfSelection.exitSelection() },
+                                onRename = renameSingleBook?.let { book ->
+                                    {
+                                        requestRename(book)
+                                        shelfSelection.exitSelection()
+                                    }
+                                },
                                 onToggleAll = {
                                     if (allSelected) {
                                         shelfSelection.exitSelection()
@@ -2695,6 +2759,8 @@ private fun ShelfSelectionMoreSheet(
     initialSpine: Boolean,
     onOpenFavorite: (FavoriteItem) -> Unit,
     onMarkFinished: (Set<String>) -> Unit,
+    canRename: (Book) -> Boolean,
+    onRename: (Book) -> Unit,
     globalRemovalLabel: String?,
     onGlobalRemoval: () -> Unit,
     onDismiss: () -> Unit,
@@ -2713,7 +2779,9 @@ private fun ShelfSelectionMoreSheet(
     // including a category move, deletion or re-lock while it was closing.
     val latestTarget by rememberUpdatedState(target)
     val latestFavorite by rememberUpdatedState(favorite)
+    val latestRenameBook by rememberUpdatedState(book?.takeIf(canRename))
     val edit = tr("更换封面")
+    val rename = tr("重命名书籍")
     val open = tr("打开")
     val finish = tr("标记为已读完")
     val clear = tr("取消全选")
@@ -2721,6 +2789,7 @@ private fun ShelfSelectionMoreSheet(
     com.example.ui.shelf.MoreActionSheet(
         actions = buildList {
             if (target != null && editor.canOpen(target)) add(edit to WenkuSymbol.Image)
+            if (latestRenameBook != null) add(rename to WenkuSymbol.Edit)
             if (favorite != null) add(open to WenkuSymbol.Book)
             if (!favorites) add(finish to WenkuSymbol.Check)
             if (globalRemovalLabel != null && selection.selected.isNotEmpty())
@@ -2735,6 +2804,7 @@ private fun ShelfSelectionMoreSheet(
                     edit -> if (stillSingle) latestTarget?.let {
                         if (editor.canOpen(it)) editor.openFromShelf(it, initialSpine)
                     }
+                    rename -> if (stillSingle) latestRenameBook?.let(onRename)
                     open -> if (stillSingle) latestFavorite?.let(onOpenFavorite)
                     finish -> if (selection.scope == ShelfSelectionScope.BOOK) onMarkFinished(selection.selected)
                     globalRemovalLabel -> {
@@ -2844,6 +2914,42 @@ private fun TodayReadTimeText(todaySecondsFlow: kotlinx.coroutines.flow.StateFlo
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface
     )
+}
+
+@Composable
+private fun ShelfBookRenameSheet(book: Book, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember(book.id, book.title) {
+        mutableStateOf(TextFieldValue(book.title, selection = TextRange(0, book.title.length)))
+    }
+    val title = com.example.data.normalizedShelfTitle(name.text)?.takeUnless { it == book.title }
+    val focus = remember { FocusRequester() }
+    WenkuActionSheet(tr("重命名书籍"), onDismiss, fitKeyboard = true, wideMaxWidth = 420.dp) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(focus) {
+            withFrameNanos { }
+            focus.requestFocus()
+        }
+        val finish = paperDismiss { title?.let(onConfirm) }
+        fun submit() {
+            if (title != null) {
+                keyboard?.hide()
+                finish()
+            }
+        }
+        com.example.ui.components.PaperTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(tr("书名")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
+        )
+        WenkuTextButton(
+            tr("保存"), onClick = ::submit, enabled = title != null,
+            modifier = Modifier.fillMaxWidth(), selected = true, wenkuSymbol = WenkuSymbol.Check,
+        )
+    }
 }
 
 @Composable

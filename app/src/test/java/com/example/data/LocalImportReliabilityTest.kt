@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -52,6 +53,57 @@ class LocalImportReliabilityTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test fun shelfRenamePreservesFileChaptersBookmarksAndProgress() = withLibrary { repo, dao ->
+        val original = File(app.filesDir, "rename-test.txt").apply { writeText("Original chapter text") }
+        try {
+            val book = dao.insertBookWithChapters(
+                Book(title = "乱码.txt", filePath = Uri.fromFile(original).toString(), currentChapterIndex = 1,
+                    scrollOffset = 43, totalChapters = 2),
+                listOf(
+                    Chapter(bookId = 0, chapterOrder = 0, title = "Chapter 1", content = "Original text"),
+                    Chapter(bookId = 0, chapterOrder = 1, title = "Chapter 2", content = "Continued text"),
+                ),
+            )
+            dao.insertBookmark(Bookmark(bookId = book.id, chapterIndex = 1, scrollOffset = 43,
+                title = "Chapter 2", snippet = "Continued text"))
+            val before = checkNotNull(dao.getBookById(book.id))
+            val chapters = dao.getChaptersListForBook(book.id)
+            val bookmarks = dao.getBookmarksForBook(book.id).first()
+            val epoch = ContentMutationGate.epoch
+            repo.renameShelfBook(before, "  新书名  ", epoch)
+
+            val renamed = checkNotNull(dao.getBookById(book.id))
+            assertEquals(before.copy(title = "新书名"), renamed)
+            assertEquals(chapters, dao.getChaptersListForBook(book.id))
+            assertEquals(bookmarks, dao.getBookmarksForBook(book.id).first())
+            assertEquals("Original chapter text", original.readText())
+            assertTrue(runCatching { repo.renameShelfBook(before, "过期修改", epoch) }.exceptionOrNull() is CategoryDenied)
+            assertEquals(renamed, dao.getBookById(book.id))
+        } finally {
+            original.delete()
+        }
+    }
+
+    @Test fun shelfRenameRejectsInvalidHiddenStaleAndGroupedComicRequests() = withLibrary { repo, dao ->
+        val id = dao.insertBook(Book(title = "现有书名", filePath = "file:///library/book.txt")).toInt()
+        val book = checkNotNull(dao.getBookById(id))
+        val epoch = ContentMutationGate.epoch
+        for (name in listOf("  ", "书\u0000名", "书\n名", "书\u2028名")) {
+            assertTrue(runCatching { repo.renameShelfBook(book, name, epoch) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching { repo.renameShelfBook(book, "重置前", epoch + 1) }.exceptionOrNull() is CategoryDenied)
+        val groupedId = dao.insertBook(Book(
+            title = "漫画 · 第一话", filePath = "file:///library/comic", contentType = "COMIC",
+            sourceId = "fixture", comicId = "series", comicWorkTitle = "漫画",
+        )).toInt()
+        val groupedComic = checkNotNull(dao.getBookById(groupedId))
+        assertTrue(runCatching { repo.renameShelfBook(groupedComic, "不是整部漫画", epoch) }.exceptionOrNull() is CategoryDenied)
+        repo.categoryGrants = { CoverAccess(false, emptySet(), false, hiddenBookIds = setOf(id)) }
+        assertTrue(runCatching { repo.renameShelfBook(book, "隐藏书籍", epoch) }.exceptionOrNull() is CategoryDenied)
+        assertEquals(book, dao.getBookById(id))
+        assertEquals(groupedComic, dao.getBookById(groupedId))
     }
 
     @Test fun retriesStartAtZeroAndNeverReuseThePartialDigest() = runBlocking {

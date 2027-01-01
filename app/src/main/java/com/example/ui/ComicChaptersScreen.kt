@@ -107,6 +107,7 @@ import com.example.source.ComicChapter
 import com.example.source.SearchBook
 import com.example.source.isKnownComicAuthor
 import com.example.ui.components.AppIconButton
+import com.example.library.BookFolderAccess
 import com.example.library.DownloadGlyph
 import com.example.library.DownloadOrderSwitch
 import com.example.ui.components.paperDismiss
@@ -117,6 +118,7 @@ import com.example.ui.favorite.FavoriteHeartIcon
 import com.example.ui.favorite.SourceUnavailableBanner
 import com.example.ui.favorite.toVisual
 import com.example.ui.theme.MintPrimary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import com.example.ui.components.AppToast
@@ -221,6 +223,30 @@ fun ComicChaptersScreen(
     val newIds = remember(chapters, progress) { ComicReadingLogic.newChapterIds(chapters, progress) }
 
     val workKey = book?.let { "${it.sourceId}:${it.id}" }
+    val folderWork = book?.let { it.sourceId to it.id }
+    val folderScope = rememberCoroutineScope()
+    var folderBook by remember(folderWork) { mutableStateOf<com.example.data.Book?>(null) }
+    var locatingFolder by remember(folderWork) { mutableStateOf(false) }
+    val currentWork by rememberUpdatedState(folderWork)
+    val openChapterFolder: ((ComicChapter) -> Unit)? = if (book == null) null else { chapter ->
+        if (!locatingFolder) {
+            locatingFolder = true
+            folderScope.launch {
+                try {
+                    val chapterBook = try {
+                        if (textMode) BookFolderAccess.resolveNovel(context, book)
+                        else BookFolderAccess.resolve(context, book, chapter)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                    if (folderWork == currentWork) {
+                        if (chapterBook != null) folderBook = chapterBook
+                        else AppToast.makeText(context, tr(if (textMode) "无法打开文件夹" else "无法打开漫画文件夹"), Toast.LENGTH_SHORT).show()
+                    }
+                } finally { locatingFolder = false }
+            }
+        }
+    }
+    folderBook?.let { BookFolderSheet(it) { folderBook = null } }
     var sortDesc by rememberSaveable(workKey) { mutableStateOf(false) }
     var initialPositionHandled by rememberSaveable(workKey) { mutableStateOf(false) }
     val unit = if (textMode) "章" else "话"
@@ -839,6 +865,9 @@ fun ComicChaptersScreen(
                                 pageCount = pageCount,
                                 isNew = chapter.id in newIds,
                                 downloaded = chapter.id in downloadedChapterIds,
+                                onOpenFolder = openChapterFolder?.takeIf { chapter.id in downloadedChapterIds }?.let { open ->
+                                    { open(chapter) }
+                                },
                                 downloading = chapter.id in downloadingChapters,
                                 paused = chapter.id in pausedChapters,
                                 onPause = { onPauseDownload(chapter) },
@@ -943,6 +972,7 @@ private fun ChapterCardSpec(
     pageCount: Int,
     isNew: Boolean,
     downloaded: Boolean,
+    onOpenFolder: (() -> Unit)?,
     downloading: Boolean,
     paused: Boolean,
     onPause: () -> Unit,
@@ -1154,6 +1184,10 @@ private fun ChapterCardSpec(
             ) {
                 when {
                     selecting -> if (canSelect) CheckCircleSpec(checked = checked)
+                    downloaded && onOpenFolder != null -> OpenBookFolderButton(
+                        onOpenFolder,
+                        Modifier.testTag(if (textMode) "catalog_novel_folder" else "catalog_comic_folder"),
+                    )
                     external -> WenkuIcon(WenkuSymbol.Forward, size = 18.dp, tint = textMuted)
                     else -> {
                         val running = downloading && !paused && !downloaded

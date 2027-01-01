@@ -496,13 +496,30 @@ class BookRepository(
 
     private fun grants(): CoverAccess = categoryGrants?.invoke() ?: DownloadPlacement.access(context)
 
-    private suspend fun requireCurrent(expected: Book, allowPendingDeletion: Boolean = false) {
+    private suspend fun requireCurrent(expected: Book, allowPendingDeletion: Boolean = false): Book {
         val access = grants()
         val live = bookDao.getBookById(expected.id) ?: throw CategoryDenied()
         if (live.addedTime != expected.addedTime || live.filePath != expected.filePath ||
             !live.sameShelfMembership(expected) || (!allowPendingDeletion && live.id in access.hiddenBookIds) ||
             (access.privacyEnabled && !ShelfMembershipAccess(bookDao.coverCategories()).allows(live, access.unlockedCategoryIds)))
             throw CategoryDenied()
+        return live
+    }
+
+    internal suspend fun renameShelfBook(expected: Book, name: String, epoch: Long) = withContext(Dispatchers.IO) {
+        val title = requireNotNull(normalizedShelfTitle(name))
+        ContentMutationGate.mutex.withLock {
+            val db = database ?: AppDatabase.getDatabase(context)
+            db.withTransaction {
+                if (epoch != ContentMutationGate.epoch) throw CategoryDenied()
+                val access = grants()
+                val live = requireCurrent(expected)
+                if (live.title != expected.title ||
+                    (live.isComic && !live.sourceId.isNullOrBlank() && !live.comicId.isNullOrBlank())) throw CategoryDenied()
+                if (title != live.title) bookDao.updateBookTitle(live.id, title)
+                if (access != grants()) throw CategoryDenied()
+            }
+        }
     }
 
     /** Parser inserts are invisible outside the surrounding Room transaction. Never publish

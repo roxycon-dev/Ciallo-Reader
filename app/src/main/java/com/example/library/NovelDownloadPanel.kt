@@ -36,13 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.AppDatabase
 import com.example.data.Book
-import com.example.data.DownloadPlacement
-import com.example.data.ShelfMembershipAccess
 import com.example.download.*
 import com.example.source.BookSource
 import com.example.source.SearchBook
+import com.example.ui.OpenBookFolderButton
 import com.example.ui.components.AppIconButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.pullOutCombinedClickable
@@ -50,9 +48,8 @@ import com.example.ui.favorite.FavoriteCover
 import com.example.ui.feedback.LocalReduceMotion
 import com.example.ui.glasskit.GlassManagementPage
 import com.example.ui.wenku.*
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal fun downloadBytes(bytes: Long): String = when {
@@ -87,7 +84,7 @@ internal fun DownloadCenter(model: LibraryViewModel, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var folderBook by remember { mutableStateOf<Book?>(null) }
     var lookingUpFolder by remember { mutableStateOf(false) }
-    folderBook?.let { book -> com.example.ui.ComicFolderSheet(book) { folderBook = null } }
+    folderBook?.let { book -> com.example.ui.BookFolderSheet(book) { folderBook = null } }
     val localCovers = remember(comics.keys, covers, context) {
         covers + comics.keys.mapNotNull { id ->
             covers[ComicDownloadManager.directory(context, id).absolutePath]?.let { id to it }
@@ -119,24 +116,30 @@ internal fun DownloadCenter(model: LibraryViewModel, onDismiss: () -> Unit) {
                 onQueueAction = model::applyDownloadQueueAction,
                 onOpenComicFolder = { id ->
                     val task = comics[id]
-                    if (task != null && !lookingUpFolder) {
+                    if (task?.status == ComicDownloadStatus.SUCCESS && !lookingUpFolder) {
                         lookingUpFolder = true
                         scope.launch {
                             try {
-                                folderBook = withContext(Dispatchers.IO) {
-                                    val database = AppDatabase.getDatabase(context)
-                                    val dao = database.bookDao()
-                                    val local = dao.downloadedComicChapters(task.book.sourceId, task.book.id)
-                                        .firstOrNull { it.comicChapterId == task.chapterId }
-                                        ?: database.downloadTaskDao().getTaskById(id)?.filePath?.let { dao.getBookByFilePath(it) }
-                                        ?: dao.getBookByFilePath(ComicDownloadManager.directory(context, id).absolutePath)
-                                    val access = DownloadPlacement.access(context)
-                                    local?.takeIf { it.id !in access.hiddenBookIds &&
-                                        (!access.privacyEnabled || ShelfMembershipAccess(dao.coverCategories())
-                                            .allows(it, access.unlockedCategoryIds)) }
-                                }
+                                folderBook = try {
+                                    BookFolderAccess.resolve(context, task.book, task.chapter)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { null }
                                 if (folderBook == null) com.example.ui.components.AppToast.makeText(context,
                                     tr("无法打开漫画文件夹"), android.widget.Toast.LENGTH_SHORT).show()
+                            } finally { lookingUpFolder = false }
+                        }
+                    }
+                },
+                onOpenNovelFolder = { id ->
+                    if (!lookingUpFolder) {
+                        lookingUpFolder = true
+                        scope.launch {
+                            try {
+                                folderBook = try { BookFolderAccess.resolveNovel(context, id) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { null }
+                                if (folderBook == null) com.example.ui.components.AppToast.makeText(context,
+                                    tr("无法打开文件夹"), android.widget.Toast.LENGTH_SHORT).show()
                             } finally { lookingUpFolder = false }
                         }
                     }
@@ -184,6 +187,7 @@ internal fun NovelDownloadPanel(
     enabledComicSourceIds: Set<String> = emptySet(),
     onQueueAction: ((DownloadQueueAction) -> Unit)? = null,
     onOpenComicFolder: ((String) -> Unit)? = null,
+    onOpenNovelFolder: ((String) -> Unit)? = null,
 ) {
     val rows = remember(tasks, preparations, states, comics, localCovers) {
         val knownIds = tasks.mapTo(hashSetOf()) { DownloadManager.taskId(it.sourceId, DownloadManager.originalBookId(it.id, it.sourceId)) }
@@ -289,7 +293,10 @@ internal fun NovelDownloadPanel(
                 Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp))
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val columns = if (maxWidth >= 700.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f) 2 else 1
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val columns = if (maxWidth >= 700.dp && fontScale < 1.3f) 2 else 1
+            val showFolderLabel = (maxWidth - 32.dp - if (columns == 2) 12.dp else 0.dp) / columns >= 330.dp &&
+                fontScale <= 1.2f
             var barHeightPx by remember { mutableIntStateOf(0) }
             val selectionBarPush by animateIntAsState(
                 targetValue = if (selecting) barHeightPx else 0,
@@ -315,8 +322,9 @@ internal fun NovelDownloadPanel(
                         onPause = { if (row.isComic) onComicPause(row.id) else onPause(row.id) },
                         onResume = { if (row.isComic) onComicResume(row.id) else onResume(row.id) },
                         onRetry = { if (row.isComic) onComicResume(row.id) else onRetry(row.book) },
-                        onOpenFolder = onOpenComicFolder?.takeIf { row.isComic && row.state is DownloadState.Success }
-                            ?.let { open -> { open(row.id) } },
+                        onOpenFolder = (if (row.isComic) onOpenComicFolder else onOpenNovelFolder)
+                            ?.takeIf { row.state is DownloadState.Success }?.let { open -> { open(row.id) } },
+                        showFolderLabel = showFolderLabel,
                         onDelete = { deletion = listOf(row) },
                         modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
                     )
@@ -436,6 +444,7 @@ private fun DownloadTaskRow(
     onResume: () -> Unit,
     onRetry: () -> Unit,
     onOpenFolder: (() -> Unit)?,
+    showFolderLabel: Boolean,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -488,8 +497,9 @@ private fun DownloadTaskRow(
                 } else Row(verticalAlignment = Alignment.CenterVertically) {
                     TransferStatusAction(state, onPause, onResume, onRetry)
                     if (onOpenFolder != null) {
-                        AppIconButton(Icons.Default.FolderOpen, tr("打开文件夹位置"), onClick = onOpenFolder,
-                            wenkuSymbol = WenkuSymbol.FolderOpen)
+                        OpenBookFolderButton(onOpenFolder, Modifier.testTag(
+                            if (row.isComic) "download_comic_folder" else "download_novel_folder"),
+                            showLabel = showFolderLabel)
                     }
                     AppIconButton(Icons.Default.Delete, tr("删除记录"), onClick = onDelete,
                         wenkuSymbol = WenkuSymbol.Delete)

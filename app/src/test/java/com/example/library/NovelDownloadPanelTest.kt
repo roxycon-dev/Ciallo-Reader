@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.example.download.*
+import com.example.source.ComicChapter
 import com.example.source.SearchBook
 import org.junit.Assert.*
 import org.junit.Rule
@@ -82,6 +83,43 @@ class NovelDownloadPanelTest {
         compose.onNodeWithText("删除", useUnmergedTree = true).performClick()
         compose.onNodeWithText("暂无下载任务").assertIsDisplayed()
         assertEquals(listOf(first.id, second.id), deleted)
+    }
+
+    @Test fun completedComicFolderIsVisibleBeforeDeleteAndRoutesToItsTask() {
+        val comic = SearchBook("book", "fixture", "漫画", "", format = "comic")
+        val chapter = ComicChapter("chapter", "第一话")
+        val task = ComicDownloadTask(chapter.id, comic, chapter, ComicDownloadStatus.DOWNLOADING)
+        val current = androidx.compose.runtime.mutableStateOf(task)
+        var folderId: String? = null
+        compose.setContent { MaterialTheme {
+            NovelDownloadPanel(emptyList(), emptyMap(), emptyMap(), {}, {}, {}, {}, {},
+                comics = listOf(current.value), onOpenComicFolder = { folderId = it })
+        } }
+        compose.onNodeWithTag("download_comic_folder").assertDoesNotExist()
+        compose.runOnIdle { current.value = task.copy(status = ComicDownloadStatus.SUCCESS) }
+        val folder = compose.onNodeWithTag("download_comic_folder").assertIsDisplayed().assertHasClickAction()
+        val delete = compose.onNodeWithContentDescription("删除记录").assertIsDisplayed()
+        assertTrue(folder.fetchSemanticsNode().boundsInRoot.right <= delete.fetchSemanticsNode().boundsInRoot.left + 1f)
+        folder.performClick()
+        assertEquals(ComicDownloadManager.taskId(comic, chapter.id), folderId)
+    }
+
+    @Test fun completedNovelFolderIsVisibleBeforeDeleteAndRoutesToItsTask() {
+        val task = DownloadTaskEntity("novel:legacy", "fixture", "小说", "", null, "", "txt",
+            DownloadStatus.DOWNLOADING, filePath = "/book.txt")
+        val current = androidx.compose.runtime.mutableStateOf(task)
+        var folderId: String? = null
+        compose.setContent { MaterialTheme {
+            NovelDownloadPanel(listOf(current.value), emptyMap(), emptyMap(), {}, {}, {}, {}, {},
+                onOpenNovelFolder = { folderId = it })
+        } }
+        compose.onNodeWithTag("download_novel_folder").assertDoesNotExist()
+        compose.runOnIdle { current.value = task.copy(status = DownloadStatus.COMPLETED) }
+        val folder = compose.onNodeWithTag("download_novel_folder").assertIsDisplayed().assertHasClickAction()
+        val delete = compose.onNodeWithContentDescription("删除记录").assertIsDisplayed()
+        assertTrue(folder.fetchSemanticsNode().boundsInRoot.right <= delete.fetchSemanticsNode().boundsInRoot.left + 1f)
+        folder.performClick()
+        assertEquals(task.id, folderId)
     }
 
     @Test fun chapterProgressRestoresWithoutAnInMemoryBroadcaster() {

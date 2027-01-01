@@ -23,6 +23,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -59,6 +61,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -291,8 +294,10 @@ fun MultiSelectTopBar(
     onToggleAll: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    onRename: (() -> Unit)? = null,
 ) {
-    val animatedCount by animateIntAsState(targetValue = count, animationSpec = tween(if (LocalReduceMotion.current) 0 else 220), label = "count_roll")
+    val reduce = LocalReduceMotion.current
+    val animatedCount by animateIntAsState(targetValue = count, animationSpec = tween(if (reduce) 0 else 220), label = "count_roll")
     val shape = PaperCrystal.Pill
     val primary = MaterialTheme.colorScheme.primary
     Row(
@@ -346,6 +351,16 @@ fun MultiSelectTopBar(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
             )
             Spacer(modifier = Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = enabled && onRename != null,
+                enter = if (reduce) EnterTransition.None else expandHorizontally() + fadeIn(),
+                exit = if (reduce) ExitTransition.None else shrinkHorizontally() + fadeOut(),
+            ) {
+                AppIconButton(
+                    Icons.Filled.Edit, tr("重命名书籍"), onClick = { onRename?.invoke() },
+                    enabled = enabled && onRename != null, wenkuSymbol = WenkuSymbol.Edit,
+                )
+            }
             WenkuTextButton(
                 if (allSelected) tr("取消全选") else tr("全选"),
                 onClick = onToggleAll, selected = allSelected, compact = true, enabled = enabled,

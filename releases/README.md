@@ -1,5 +1,9 @@
 # releases
 
+**2.0.8.3 / 339** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.8.3) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.8.3/Ciallo-Reader-v2.0.8.3.apk) · [SHA-256](SHA256SUMS-v2.0.8.3.txt) · [更新说明](../docs/release-2.0.8.3-2027-01-01.md)
+
+优化存储位置和迁移界面，小说与漫画打开文件夹，支持书架重命名。
+
 **2.0.8.2 / 338** · [GitHub Release](https://github.com/roxycon-dev/Ciallo-Reader/releases/tag/v2.0.8.2) · [下载 APK](https://github.com/roxycon-dev/Ciallo-Reader/releases/download/v2.0.8.2/Ciallo-Reader-v2.0.8.2.apk) · [SHA-256](SHA256SUMS-v2.0.8.2.txt) · [发布说明](../docs/release-2.0.8.2-2027-01-01.md)
 
 支持阅读器跟随系统深浅色、自定义小说与漫画目录、批量迁移及打开漫画文件夹，并改进发现页聚合加载。

@@ -1024,7 +1024,7 @@ fun SettingsTabScreen(
                  }
                  if (!workspace || group == SettingsWorkspaceGroup.Network) {
                 item(key = "network_heading", span = { GridItemSpan(maxLineSpan) }) {
-                    WenkuSectionHeader("04", "NETWORK", str.t("网络与数据"))
+                    WenkuSectionHeader("04", "NETWORK", str.t("网络与存储"))
                 }
                 onSourceCatalogAutoSyncChange?.let { setAutoSync ->
                     item(key = "official_source_catalog_auto_sync") {
@@ -1080,6 +1080,14 @@ fun SettingsTabScreen(
                             onClick = open
                         )
                     }
+                }
+                item(key = "library_storage_location") {
+                    SettingsNavigationCard(
+                        title = str.t("小说与漫画存放位置"),
+                        symbol = WenkuSymbol.FolderOpen,
+                        modifier = Modifier.testTag("library_storage_location"),
+                        onClick = { showLibraryStorage = true },
+                    )
                 }
                 onOpenCacheManager?.let { open ->
                     item(key = "settings-存储管理") {
@@ -1140,13 +1148,6 @@ fun SettingsTabScreen(
                  if (!workspace || group == SettingsWorkspaceGroup.About) {
                 item(key = "help_heading", span = { GridItemSpan(maxLineSpan) }) {
                     WenkuSectionHeader("05", "ABOUT", str.t("帮助与关于"))
-                }
-                item(key = "library_storage_location", span = { GridItemSpan(maxLineSpan) }) {
-                    SettingsGroup {
-                        SettingsNavigationCard(str.t("小说与漫画存放位置"), WenkuSymbol.Folder,
-                            modifier = Modifier.testTag("library_storage_location"),
-                            onClick = { showLibraryStorage = true })
-                    }
                 }
                 item(key = "settings-帮助手册", span = { GridItemSpan(if (twoCards && !workspace) 1 else maxLineSpan) }) {
                     SettingsGroup {

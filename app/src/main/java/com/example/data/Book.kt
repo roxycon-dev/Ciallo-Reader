@@ -10,6 +10,10 @@ const val UNSUPPORTED_CHAPTER_TITLE = "暂不支持阅读"
 /** 章节最大长度：超过则入库时拆分为多个小章节，保证打开阅读器不卡顿/不闪退。 */
 const val MAX_CHAPTER_LENGTH = 30_000
 
+/** A shelf title is display metadata, not a file or chapter name. */
+internal fun normalizedShelfTitle(title: String): String? =
+    title.trim().takeIf { it.isNotEmpty() && it.none { ch -> ch.isISOControl() || ch == '\u2028' || ch == '\u2029' } }
+
 enum class ContentType {
     NOVEL,
     COMIC

@@ -80,7 +80,8 @@ object BookShareHelper {
     suspend fun shareBook(context: Context, book: Book): String? = shareBooks(context, listOf(book))
 
     suspend fun shareBooks(
-        context: Context, books: List<Book>, stillAllowed: (() -> Boolean)? = null,
+        context: Context, books: List<Book>, databaseTextOnly: Boolean = false,
+        stillAllowed: (() -> Boolean)? = null,
     ): String? = withContext(Dispatchers.IO) {
         suspend fun validSnapshot(): Boolean {
             val privacy = PrivacyManager(context).isEnabled()
@@ -107,7 +108,7 @@ object BookShareHelper {
         try {
             if (!withContext(Dispatchers.Main.immediate) { stillAllowed?.invoke() != false } || !validSnapshot())
                 return@withContext tr("已锁定")
-            val intent = prepareShareIntent(context, books)
+            val intent = prepareShareIntent(context, books, databaseTextOnly)
             if (!validSnapshot()) return@withContext tr("已锁定")
             withContext(Dispatchers.Main) {
                 check(stillAllowed?.invoke() != false) { tr("已锁定") }
@@ -130,14 +131,21 @@ object BookShareHelper {
         }
     }
 
-    internal suspend fun prepareShareIntent(context: Context, books: List<Book>): Intent = withContext(Dispatchers.IO) {
+    internal suspend fun prepareShareIntent(
+        context: Context, books: List<Book>, databaseTextOnly: Boolean = false,
+    ): Intent = withContext(Dispatchers.IO) {
         require(books.isNotEmpty()) { tr("请先选择要分享的书籍") }
         cleanupTempShareDir(context)
         val targets = mutableListOf<ShareTarget>()
         try {
             books.distinctBy { it.id }.forEach { book ->
                 currentCoroutineContext().ensureActive()
-                try { targets += resolveShareTarget(context, book) }
+                try {
+                    targets += if (databaseTextOnly) {
+                        require(!book.isComic && hasTextChapters(context, book))
+                        rebuildTxt(context, book)
+                    } else resolveShareTarget(context, book)
+                }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { throw IllegalStateException("《${book.title}》：${e.message ?: "无法读取源文件"}", e) }
             }
@@ -384,11 +392,7 @@ object BookShareHelper {
     }
 
     private suspend fun hasTextChapters(context: Context, book: Book): Boolean {
-        val chapters = runCatching {
-            AppDatabase.getDatabase(context).bookDao().getChaptersListForBook(book.id)
-        }.getOrDefault(emptyList())
-        // 漫画章节内容是图片路径；文本书章节内容才是正文
-        return chapters.any { it.content.length > 50 }
+        return !book.isComic && AppDatabase.getDatabase(context).bookDao().hasReadableTextChapters(book.id)
     }
 
     private fun mimeForPath(path: String, book: Book): String {

@@ -117,6 +117,9 @@ interface BookDao : BookWriter {
     @Update
     override suspend fun updateBook(book: Book)
 
+    @Query("UPDATE books SET title = :title WHERE id = :id")
+    suspend fun updateBookTitle(id: Int, title: String)
+
     @Transaction
     suspend fun moveBookCategory(id: Int, path: String, added: Long, category: String): Int {
         val row = getBookById(id)?.takeIf { it.filePath == path && it.addedTime == added } ?: return 0
@@ -186,6 +189,9 @@ interface BookDao : BookWriter {
 
     @Query("SELECT EXISTS(SELECT 1 FROM chapters WHERE bookId=:bookId AND length(content)>:limit)")
     suspend fun hasOversizedChapter(bookId:Int,limit:Int): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM chapters WHERE bookId = :bookId AND title != :unsupported AND length(trim(content)) > 0)")
+    suspend fun hasReadableTextChapters(bookId: Int, unsupported: String = UNSUPPORTED_CHAPTER_TITLE): Boolean
 
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterOrder ASC")
     fun getChaptersForBook(bookId: Int): Flow<List<Chapter>>
