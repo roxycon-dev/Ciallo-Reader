@@ -1,7 +1,6 @@
 package com.example.library
 
 import android.graphics.BitmapFactory
-import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -10,7 +9,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-@SdkSuppress(minSdkVersion = 31)
 class LargeAvifDeviceTest {
     @Test fun chapterAndCoverDecodeLargeAvif() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

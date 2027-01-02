@@ -2298,6 +2298,17 @@ private fun englishDictionary(): Map<String, String> = mapOf(
     "设为默认" to "Set as default",
     "重命名" to "Rename",
     "重命名书籍" to "Rename book",
+    "重新识别目录" to "Rebuild contents",
+    "将从 TXT 原文件重新分章，保留阅读进度、书签和划线。无法准确定位时会保留原目录。" to
+        "Detect chapters again from the original TXT. Your position, bookmarks and highlights will be preserved. If they cannot be matched, the original contents will stay in place.",
+    "正在识别目录…" to "Detecting chapters…",
+    "开始识别" to "Detect chapters",
+    "请先打开本书，等正文显示后返回书架再试，以便保存滚动位置。" to
+        "Open the book, wait for the text to load, then return to the shelf and retry to preserve your scroll position.",
+    "原文或标注位置无法核对，已保留原目录和阅读记录。" to
+        "The text or annotation positions could not be matched. Your book was left unchanged.",
+    "识别失败，已保留原目录。请检查 TXT 原文件和存储权限。" to
+        "The book was left unchanged. Check the original TXT and storage permissions.",
     "未能重命名" to "Could not rename",
     "内置" to "Built-in",
     "独立设置" to "Per-comic settings",

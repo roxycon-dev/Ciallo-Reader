@@ -392,6 +392,155 @@ class LocalImportReliabilityTest {
         assertTrue(repo.importBookFromUri(document("invalid", "not a zip".toByteArray()), "bad.epub").isFailure)
     }
 
+    @Test fun rebuildTxtMovesProgressBookmarksAndTheRightRepeatedHighlight() = withLibrary { repo, dao ->
+        val body = "相同文字\n下雨了😀\n相同文字"
+        val raw = "001、开篇\n相同文字\n002、归来\n$body"
+        val file = File(app.filesDir, "shelf.TXT").apply { writeText(raw.replace("\n", "\r\n")) }
+        val start = raw.lastIndexOf("相同文字")
+        val stored = NovelTextProjection(raw, true).run { legacyOffset(display(start)) }
+        val book = dao.insertBookWithChapters(Book(title = "自定书名", filePath = Uri.fromFile(file).toString(),
+            totalChapters = 1, scrollOffset = stored, customCoverUri = "cover", isFinished = true),
+            listOf(Chapter(bookId = 0, chapterOrder = 0, title = "第 1 部分", content = raw)))
+        val before = checkNotNull(dao.getBookById(book.id))
+        dao.insertBookmark(Bookmark(bookId = book.id, chapterIndex = 0, title = "第 1 部分", snippet = "相同文字",
+            scrollOffset = stored, rawOffset = start))
+        dao.insertHighlight(Highlight(bookId = book.id, chapterIndex = 0, selectedText = "相同文字",
+            note = "末尾", colorHex = "#334455", startOffset = start, endOffset = start + 4, markStyle = "underline"))
+        val mark = dao.getBookmarksForBook(book.id).first().single()
+        val high = dao.getHighlightsForBook(book.id).first().single()
+        val target = body.lastIndexOf("相同文字")
+        val offset = NovelTextProjection(body, true).run { legacyOffset(display(target)) }
+        repeat(2) {
+            val result = repo.rebuildTxtCatalog(before, ContentMutationGate.epoch)
+            assertEquals(2, result.count)
+            assertEquals(before.copy(totalChapters = 2, currentChapterIndex = 1, scrollOffset = offset), dao.getBookById(book.id))
+            assertEquals(mark.copy(chapterIndex = 1, title = "002、归来", rawOffset = target, scrollOffset = offset),
+                dao.getBookmarksForBook(book.id).first().single())
+            assertEquals(high.copy(chapterIndex = 1, startOffset = target, endOffset = target + 4),
+                dao.getHighlightsForBook(book.id).first().single())
+        }
+        assertEquals(raw.replace("\n", "\r\n"), file.readText())
+    }
+
+    @Test fun rebuildTxtMergesFalseHeadingAndContinuationWithoutMovingLegacyMarkToFirstMatch() = withLibrary { repo, dao ->
+        val sentence = "第四章书的修士与在第三章书一样，仍需修炼观想图。"
+        val tail = "山".repeat(MAX_CHAPTER_LENGTH) + "雨过天晴"
+        val source = "第一章 开始\n雨过天晴\n$sentence\n$tail\n第二章 结束\n完"
+        val file = File(app.filesDir, "split.txt").apply { writeText(source) }
+        val book = dao.insertBookWithChapters(Book(title = "书", filePath = file.absolutePath,
+            currentChapterIndex = 1, totalChapters = 4), listOf(
+            Chapter(0, 0, 0, "第一章 开始", "雨过天晴"),
+            Chapter(0, 0, 1, sentence, tail.dropLast(4)),
+            Chapter(0, 0, 2, "$sentence (续)", "雨过天晴"),
+            Chapter(0, 0, 3, "第二章 结束", "完"),
+        ))
+        dao.insertHighlight(Highlight(bookId = book.id, chapterIndex = 1, selectedText = "雨过天晴", note = "后一次"))
+        val result = repo.rebuildTxtCatalog(book, ContentMutationGate.epoch)
+        val chapters = ChapterMerger.buildLogicalChapters(dao.getChaptersListForBook(book.id)).chapters
+        assertEquals(listOf("第一章 开始", "第二章 结束"), chapters.map { it.title })
+        val text = chapters.first().content
+        val highlight = dao.getHighlightsForBook(book.id).first().single()
+        assertEquals(0, highlight.chapterIndex)
+        assertEquals(text.lastIndexOf("雨过天晴"), highlight.startOffset)
+        assertEquals(0, result.book.currentChapterIndex)
+        assertEquals(text.indexOf("山"), result.raw)
+    }
+
+    @Test fun rebuildTxtRollsBackWhenSelectionWouldBecomeAHeadingOrSourceChanged() = withLibrary { repo, dao ->
+        val raw = "第一章 开篇\n正文\n第二章 归来\n结尾"
+        val file = File(app.filesDir, "fail.txt").apply { writeText(raw) }
+        val book = dao.insertBookWithChapters(Book(title = "书", filePath = file.absolutePath, totalChapters = 1),
+            listOf(Chapter(0, 0, 0, "第 1 部分", raw)))
+        dao.insertBookmark(Bookmark(bookId = book.id, chapterIndex = 0, title = "旧", snippet = "结尾",
+            scrollOffset = 0, rawOffset = raw.indexOf("结尾")))
+        dao.insertHighlight(Highlight(bookId = book.id, chapterIndex = 0, selectedText = "正文\n第二章 归来", note = "笔记"))
+        val old = dao.getChaptersListForBook(book.id)
+        val marks = dao.getBookmarksForBook(book.id).first()
+        val highlights = dao.getHighlightsForBook(book.id).first()
+        val epoch = ContentMutationGate.epoch
+        suspend fun rejected() {
+            assertTrue(runCatching { repo.rebuildTxtCatalog(book, epoch) }.isFailure)
+            assertEquals(old, dao.getChaptersListForBook(book.id))
+            assertEquals(marks, dao.getBookmarksForBook(book.id).first())
+            assertEquals(highlights, dao.getHighlightsForBook(book.id).first())
+            assertEquals(epoch, ContentMutationGate.epoch)
+        }
+        rejected()
+        file.writeText("第一章 开篇\n不同的内容")
+        rejected()
+        file.delete()
+        rejected()
+    }
+
+    @Test fun rebuildTxtUsesScrollAnchorAndChecksPrivacyAndEpoch() = withLibrary { repo, dao ->
+        val text = "第一章 开篇\n起风\n第二章 归来\n故事的结尾"
+        val file = File(app.filesDir, "scroll.txt").apply { writeText(text) }
+        val book = dao.insertBookWithChapters(Book(title = "书", filePath = file.absolutePath,
+            totalChapters = 1, scrollOffset = 1200), listOf(Chapter(0, 0, 0, "第 1 部分", text)))
+        val prefs = PreferencesManager(app).apply { pageTurnMode = 4 }
+        val epoch = ContentMutationGate.epoch
+        assertTrue(runCatching { repo.rebuildTxtCatalog(book, epoch) }.exceptionOrNull() is TxtPositionConflict)
+        prefs.saveTxtScrollAnchor(book, 0, 1200, text.indexOf("结尾"), rebuilt = false)
+        assertTrue(runCatching { repo.rebuildTxtCatalog(book, epoch + 1) }.exceptionOrNull() is CategoryDenied)
+        repo.categoryGrants = { CoverAccess(false, emptySet(), false, hiddenBookIds = setOf(book.id)) }
+        assertTrue(runCatching { repo.rebuildTxtCatalog(book, epoch) }.exceptionOrNull() is CategoryDenied)
+        repo.categoryGrants = null
+        val result = repo.rebuildTxtCatalog(book, epoch)
+        assertEquals(1, result.book.currentChapterIndex)
+        assertEquals(3, prefs.txtScrollAnchor(result.book, 1, rebuiltOnly = true))
+        assertFalse(book.copy(contentType = "COMIC").isLocalTxt())
+        assertFalse(book.copy(filePath = "file:///a.epub").isLocalTxt())
+        assertTrue(book.copy(filePath = "content://provider/tree/dir/document/book%2ETXT#ciallo-library").isLocalTxt())
+    }
+
+    @Test fun txtChapterReferencesStayInTheBodyAcrossContinuationRows() = withLibrary { repo, dao ->
+        val reference = "第四章书的修士与在第三章书一样，仍需修炼观想图。"
+        val body = "他翻开书。\n　　$reference\n第一回见他，还是在山里。\n" + "风".repeat(MAX_CHAPTER_LENGTH + 8)
+        val text = "第一章初见\n$body\n第二章 再见！\n雪停了。"
+        val book = repo.importBookFromUri(document("issue25", text.toByteArray()), "小说.txt").getOrThrow()
+        val rows = dao.getChaptersListForBook(book.id)
+        val chapters = ChapterMerger.buildLogicalChapters(rows).chapters
+        assertEquals(listOf("第一章初见", "第二章 再见！"), chapters.map { it.title })
+        assertEquals(body, chapters.first().content)
+        assertEquals("雪停了。", chapters.last().content)
+    }
+
+    @Test fun txtRecognizesDecoratedHeadingsWithoutSplittingNumberedLists() = withLibrary { repo, dao ->
+        val headings = listOf("正文 第　１　章 山雨", "【第二章】归途", "003章 天亮了", "第四章风起，云涌", "第二卷第一章")
+        val body = "行囊里有：\n1、衣物\n2、干粮\n第一部分的内容已经读完了。"
+        val text = headings.joinToString("\r\n") { "$it\r\n$body" }
+        val book = repo.importBookFromUri(document("decorated", text.toByteArray()), "书.txt").getOrThrow()
+        val chapters = dao.getChaptersListForBook(book.id)
+        assertEquals(headings, chapters.map { it.title })
+        assertTrue(chapters.all { it.content == body })
+    }
+
+    @Test fun txtNumberedTitlesNeedAConsistentSequenceWithBodyText() = withLibrary { repo, dao ->
+        val text = "序章\n起风了。\n001、山雨\n第四章书的修士与在第三章书一样，仍需修炼观想图\n" +
+            "002、归途\n3.14 是圆周率的近似值。\n003、重逢\n完"
+        val book = repo.importBookFromUri(document("numbered", text.toByteArray()), "数字.txt").getOrThrow()
+        val chapters = dao.getChaptersListForBook(book.id)
+        assertEquals(listOf("序章", "001、山雨", "002、归途", "003、重逢"), chapters.map { it.title })
+        assertTrue(chapters[1].content.startsWith("第四章书"))
+        assertTrue(chapters[2].content.startsWith("3.14"))
+    }
+
+    @Test fun txtWithOnlyProseAndAListDoesNotInventHeadings() = withLibrary { repo, dao ->
+        val text = "行囊里有：\n1、衣物\n2、干粮\n第四章书的修士与在第三章书一样，仍需修炼观想图。\n7. 附录"
+        val book = repo.importBookFromUri(document("list", text.toByteArray()), "清单.txt").getOrThrow()
+        assertEquals(text, dao.getChaptersListForBook(book.id).single().content)
+    }
+
+    @Test fun txtNumberedHeadingsContinueBeyondTheEncodingSample() = withLibrary { repo, dao ->
+        val titles = (1..507).map { it.toString().padStart(3, '0') + "　山雨" }
+        val body = "雨落在窗台上。".repeat(160) + "\n第四章书的修士与在第三章书一样，仍需修炼观想图。"
+        val bytes = titles.joinToString("\r\n") { "$it\r\n$body" }.toByteArray(charset("GB18030"))
+        assertTrue(bytes.size > 1 shl 20)
+        val book = repo.importBookFromUri(document("long-numbered", bytes), "长篇.txt").getOrThrow()
+        assertEquals(titles, dao.getChaptersMetadataList(book.id).map { it.title })
+        assertEquals(body, dao.getChaptersByOrders(book.id, listOf(titles.lastIndex)).single().content)
+    }
+
     @Test fun headingDetectionContinuesAfterLongPreface() = withLibrary { repo, dao ->
         val text = "前面的文字\n".repeat(20_050) + "第１２章 归来\n再次相遇\n제3화 제목\n한국어 본문"
         val book = repo.importBookFromUri(document("preface", text.toByteArray()), "长序言.txt").getOrThrow()

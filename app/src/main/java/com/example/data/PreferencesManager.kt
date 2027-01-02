@@ -9,6 +9,18 @@ class PreferencesManager(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("novel_reader_prefs", Context.MODE_PRIVATE)
 
+    // Pixel offsets are not text offsets. Only reuse an anchor for its exact saved position.
+    internal fun saveTxtScrollAnchor(book: Book, chapter: Int, offset: Int, raw: Int, rebuilt: Boolean) {
+        prefs.edit().putString("txt_scroll_${book.id}", "${book.addedTime}:$chapter:$offset:$raw:$rebuilt").apply()
+    }
+
+    internal fun txtScrollAnchor(book: Book, chapter: Int, rebuiltOnly: Boolean = false): Int? {
+        val parts = prefs.getString("txt_scroll_${book.id}", null)?.split(':') ?: return null
+        if (parts.size != 5 || parts[0].toLongOrNull() != book.addedTime || parts[1].toIntOrNull() != chapter ||
+            parts[2].toIntOrNull() != book.scrollOffset || (rebuiltOnly && parts[4] != "true")) return null
+        return parts[3].toIntOrNull()
+    }
+
 
     /** Structured keyword metadata only, separate from the reading translation engines. */
     var multiLanguageOnlineLookup: Boolean

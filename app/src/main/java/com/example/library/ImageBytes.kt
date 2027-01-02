@@ -8,6 +8,7 @@ import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -15,6 +16,8 @@ import java.util.concurrent.Semaphore
 import java.util.zip.GZIPInputStream
 import kotlin.math.min
 import kotlin.math.sqrt
+import okio.BufferedSource
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * 部分图源（禁漫天堂等）脚本自带 Accept-Encoding: gzip，
@@ -24,8 +27,11 @@ object ImageBytes {
 
     internal fun isIqtaoImageHost(host: String): Boolean = host=="webimg.iqtao.cn" || host=="f2.kkmh.com"
 
-    private const val MAX_AVIF_PIXELS = 32_000_000L
+    internal const val MAX_AVIF_PIXELS = 32_000_000L
     private const val DEFAULT_AVIF_MAX_EDGE = 4096
+    internal const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
+    private const val AVIF_HEADER_BYTES = 512
+    private val FTYP = "ftyp".encodeUtf8()
     private val avifSemaphore = Semaphore(2)
     private val expandedLimit: Long get() = minOf(32L*1024*1024,Runtime.getRuntime().maxMemory()/12)
     private val GZIP_MAGIC = byteArrayOf(0x1F.toByte(), 0x8B.toByte())
@@ -57,7 +63,7 @@ object ImageBytes {
 
     /** 图片字节统一归一化：gzip/brotli 解压 + 专有图床解封 + AVIF 转码（不透明转高质 JPEG，含透明通道转 PNG）。 */
     fun normalizeImage(bytes: ByteArray, contentEncoding: String? = null, sourceUrl: String? = null): ByteArray {
-        require(bytes.size <= 32L * 1024 * 1024) { tr("图片文件过大") }
+        require(bytes.size <= MAX_IMAGE_BYTES) { tr("图片文件过大") }
         var result = if (contentEncoding?.contains("br", ignoreCase = true) == true) {
             brotliDecompress(bytes) ?: bytes
         } else {
@@ -70,7 +76,7 @@ object ImageBytes {
             val decoded = ByteArray(result.size) { index -> (((result[index].toInt() and 255) - 47) and 255 xor 171).toByte() }
             if (MhttuImageDecryptor.imageExtension(decoded) != null && decodeOk(decoded)) result = decoded
         }
-        if (isAvif(result) && Build.VERSION.SDK_INT >= 28) {
+        if (isAvif(result)) {
             result = transcodeAvif(result)
         }
         return result
@@ -79,7 +85,7 @@ object ImageBytes {
     private fun transcodeAvif(bytes: ByteArray): ByteArray {
         avifSemaphore.acquire()
         try {
-            val bmp = decodeAvifBitmap(bytes, maxEdge = DEFAULT_AVIF_MAX_EDGE, requireSoftware = true)
+            val bmp = decodeAvifUnlocked(bytes, DEFAULT_AVIF_MAX_EDGE, requireSoftware = true)
                 ?: return bytes
             try {
                 ByteArrayOutputStream().use { out ->
@@ -100,18 +106,42 @@ object ImageBytes {
         }
     }
 
-    /**
-     * Resilient AVIF decoder for API 28+. Supports large/tiled `mif1`/`msf1` AVIFs,
-     * downscales oversized dimensions instead of throwing, and falls back from
-     * `ALLOCATOR_SOFTWARE` to `ALLOCATOR_DEFAULT` + `ARGB_8888` copy when vendor
-     * AV1/HEIF codecs reject direct software buffers (e.g. Android 12-16 devices).
-     */
+    /** Raw Coil cache hits and local pages share the transcode concurrency budget. */
     internal fun decodeAvifBitmap(
         bytes: ByteArray,
         maxEdge: Int = DEFAULT_AVIF_MAX_EDGE,
         requireSoftware: Boolean = true,
     ): Bitmap? {
-        if (Build.VERSION.SDK_INT < 28 || bytes.isEmpty()) return null
+        avifSemaphore.acquire()
+        try {
+            return decodeAvifUnlocked(bytes, maxEdge, requireSoftware)
+        } finally {
+            avifSemaphore.release()
+        }
+    }
+
+    private fun decodeAvifUnlocked(bytes: ByteArray, maxEdge: Int, requireSoftware: Boolean): Bitmap? {
+        if (bytes.size > MAX_IMAGE_BYTES || !isAvif(bytes)) return null
+        val platformFirst = Build.VERSION.SDK_INT >= 31 && AvifContainer.prefersPlatform(bytes)
+        if (Build.VERSION.SDK_INT >= 31 && platformFirst) {
+            decodePlatformAvif(bytes, maxEdge, requireSoftware)?.let { return it }
+        }
+        // ALLOCATOR_SOFTWARE only changes the destination. Use a separate AV1 codec
+        // before going through the device's HEIF stack, including on Android 16.
+        try {
+            SoftwareAvifDecoder.decode(bytes, maxEdge)?.let { return it }
+        } catch (e: LinkageError) {
+            Log.w("ImageBytes", "libavif unavailable", e)
+        } catch (e: RuntimeException) {
+            Log.w("ImageBytes", "libavif decode failed", e)
+        }
+        return if (Build.VERSION.SDK_INT >= 28 && !platformFirst) {
+            decodePlatformAvif(bytes, maxEdge, requireSoftware)
+        } else null
+    }
+
+    @RequiresApi(28)
+    private fun decodePlatformAvif(bytes: ByteArray, maxEdge: Int, requireSoftware: Boolean): Bitmap? {
         fun makeSource(): ImageDecoder.Source =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 ImageDecoder.createSource(bytes)
@@ -144,7 +174,7 @@ object ImageBytes {
                     if (pixels > MAX_AVIF_PIXELS) {
                         scale = min(scale, sqrt(MAX_AVIF_PIXELS.toDouble() / pixels))
                     }
-                    if (scale < 0.999) {
+                    if (scale < 1.0) {
                         val tw = (w * scale).toInt().coerceAtLeast(1)
                         val th = (h * scale).toInt().coerceAtLeast(1)
                         decoder.setTargetSize(tw, th)
@@ -155,12 +185,11 @@ object ImageBytes {
                 decoded.config == Bitmap.Config.RGBA_F16 ||
                 decoded.config == null
             if (!needsCopy) return decoded
-            val copied = decoded.copy(Bitmap.Config.ARGB_8888, false)
-            if (copied != null) {
-                if (copied !== decoded) decoded.recycle()
-                return copied
+            return try {
+                checkNotNull(decoded.copy(Bitmap.Config.ARGB_8888, false))
+            } finally {
+                decoded.recycle()
             }
-            return decoded
         }
 
         val firstAttempt = try {
@@ -207,6 +236,19 @@ object ImageBytes {
         }
     }
 
+    /** Peek without consuming the stream or reading an entire non-AVIF file into memory. */
+    internal fun hasAvifHeader(source: BufferedSource): Boolean {
+        if (!source.rangeEquals(4, FTYP)) return false
+        val limit = AVIF_HEADER_BYTES.toLong()
+        source.request(limit)
+        return isAvif(source.peek().readByteArray(minOf(source.buffer.size, limit)))
+    }
+
+    internal fun readAvif(source: BufferedSource): ByteArray {
+        if (source.request(MAX_IMAGE_BYTES + 1L)) throw java.io.IOException(tr("图片文件过大"))
+        return source.readByteArray()
+    }
+
     /**
      * Detect AVIF/AVIS images by checking both the ISOBMFF major brand (offset 8..11)
      * and the compatible brands list inside the `ftyp` box (offset 16..boxEnd).
@@ -234,7 +276,7 @@ object ImageBytes {
             ((bytes[2].toLong() and 0xFF) shl 8) or
             (bytes[3].toLong() and 0xFF)
         val limit = when {
-            boxSize >= 12L -> minOf(boxSize.toInt(), bytes.size, 512)
+            boxSize >= 12L -> minOf(boxSize, bytes.size.toLong(), AVIF_HEADER_BYTES.toLong()).toInt()
             else -> minOf(bytes.size, 64)
         }
         var offset = 16
@@ -268,12 +310,21 @@ object ImageBytes {
         return null
     }
 
-    /** 尝试用 BitmapFactory 解码，判断图片字节是否可用。 */
-    fun decodeOk(bytes: ByteArray): Boolean = try {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        options.outWidth > 0 && options.outHeight > 0
-    } catch (_: Exception) { false }
+    /** Some HEIF codecs return dimensions even when decoding the AV1 payload fails. */
+    fun decodeOk(bytes: ByteArray): Boolean {
+        if (isAvif(bytes)) {
+            val bitmap = try {
+                decodeAvifBitmap(bytes, maxEdge = 256) ?: return false
+            } catch (_: OutOfMemoryError) { return false }
+            bitmap.recycle()
+            return true
+        }
+        return try {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            options.outWidth > 0 && options.outHeight > 0
+        } catch (_: Exception) { false }
+    }
 
     /**
      * hitomi 类图源会返回平台解不了的 AVIF，或旧脚本将缩略图拼为 atn 子域 avifbigtn 路径的 .webp（404）；

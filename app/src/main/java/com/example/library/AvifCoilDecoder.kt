@@ -21,13 +21,7 @@ internal class AvifCoilDecoderFactory : Decoder.Factory {
         options: Options,
         imageLoader: ImageLoader,
     ): Decoder? {
-        if (Build.VERSION.SDK_INT < 28) return null
-        val peek = result.source.source().peek()
-        if (!peek.request(12)) return null
-        peek.request(64)
-        val headerSize = minOf(peek.buffer.size, 64L).toInt()
-        val header = peek.buffer.readByteArray(headerSize.toLong())
-        if (!ImageBytes.isAvif(header)) return null
+        if (!ImageBytes.hasAvifHeader(result.source.source())) return null
         return AvifCoilDecoder(result, options)
     }
 }
@@ -37,7 +31,7 @@ private class AvifCoilDecoder(
     private val options: Options,
 ) : Decoder {
     override suspend fun decode(): DecodeResult {
-        val bytes = result.source.source().readByteArray()
+        val bytes = ImageBytes.readAvif(result.source.source())
         val requestedW = options.size.width.pxOrElse { 0 }
         val requestedH = options.size.height.pxOrElse { 0 }
         val maxEdge = max(requestedW, requestedH).takeIf { it > 0 } ?: 2800

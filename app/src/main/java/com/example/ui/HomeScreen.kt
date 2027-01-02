@@ -132,6 +132,7 @@ import com.example.data.CategoryBoard
 import com.example.data.SHELF_MANUAL
 import com.example.data.FAVORITES_MANUAL
 import com.example.data.ContentMutationGate
+import com.example.data.isLocalTxt
 import com.example.data.CoverAccess
 import com.example.data.WorkInsertion
 import com.example.data.orderKey
@@ -380,6 +381,7 @@ fun HomeScreen(
     )
     var pendingRemoval by remember { mutableStateOf<PendingRemoval?>(null) }
     var bookToRename by remember { mutableStateOf<Pair<Book, Long>?>(null) }
+    var bookToRebuild by remember { mutableStateOf<Pair<Book, Long>?>(null) }
     var bookToLocate by remember { mutableStateOf<Book?>(null) }
     // Archive management unfolds into the selection grid. Keep the source posture, not the grid
     // used to display the ensuing multi-selection controls.
@@ -531,6 +533,7 @@ fun HomeScreen(
             showMoreSheet = false
             pendingRemoval = null
             bookToRename = null
+            bookToRebuild = null
             bookToLocate = null
             shelfSelection.exitSelection()
         }
@@ -913,9 +916,11 @@ fun HomeScreen(
         it.id == book.id && it.addedTime == book.addedTime && it.filePath == book.filePath
     }
     val staleRename = bookToRename?.first?.let { !stillOnShelf(it) } == true
+    val staleRebuild = bookToRebuild?.first?.let { !stillOnShelf(it) } == true
     val staleFolder = bookToLocate?.let { !stillOnShelf(it) } == true
-    LaunchedEffect(staleRename, staleFolder) {
+    LaunchedEffect(staleRename, staleFolder, staleRebuild) {
         if (staleRename) bookToRename = null
+        if (staleRebuild) bookToRebuild = null
         if (staleFolder) bookToLocate = null
     }
     if (showMoreSheet && shelfSelection.phase == ShelfPhase.SELECTING) {
@@ -938,6 +943,7 @@ fun HomeScreen(
             onMarkFinished = { booksForCards(it).forEach(onMarkFinished) },
             canRename = { book -> book.id == renameSingleBook?.id },
             onRename = ::requestRename,
+            onRebuild = { bookToRebuild = it to ContentMutationGate.epoch },
             onDismiss = { showMoreSheet = false },
         )
     }
@@ -960,6 +966,42 @@ fun HomeScreen(
                     }
                 },
             )
+        }
+    }
+
+    bookToRebuild?.takeUnless { staleRebuild }?.let { (book, epoch) ->
+        val model = categoryModel ?: return@let
+        var busy by remember(book.id) { mutableStateOf(false) }
+        var message by remember(book.id) { mutableStateOf<String?>(null) }
+        val scope = rememberCoroutineScope()
+        WenkuActionSheet(tr("重新识别目录"), { if (!busy) bookToRebuild = null }, wideMaxWidth = 420.dp) {
+            Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Text(message ?: tr("将从 TXT 原文件重新分章，保留阅读进度、书签和划线。无法准确定位时会保留原目录。"),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (message == null) {
+                WenkuTextButton(if (busy) tr("正在识别目录…") else tr("开始识别"), onClick = {
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val count = model.rebuildTxtCatalog(book, epoch)
+                                message = if (str.isEnglish) "Contents updated · $count chapters" else "目录已更新，共 ${count} 章"
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: com.example.data.TxtPositionConflict) {
+                                message = if (e.scroll) tr("请先打开本书，等正文显示后返回书架再试，以便保存滚动位置。")
+                                    else tr("原文或标注位置无法核对，已保留原目录和阅读记录。")
+                            } catch (_: Exception) {
+                                message = tr("识别失败，已保留原目录。请检查 TXT 原文件和存储权限。")
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }, enabled = !busy, selected = true, modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Refresh)
+            }
+            WenkuTextButton(if (message == null) tr("取消") else tr("完成"), paperDismiss { bookToRebuild = null },
+                enabled = !busy, modifier = Modifier.fillMaxWidth())
         }
     }
 
@@ -2761,6 +2803,7 @@ private fun ShelfSelectionMoreSheet(
     onMarkFinished: (Set<String>) -> Unit,
     canRename: (Book) -> Boolean,
     onRename: (Book) -> Unit,
+    onRebuild: (Book) -> Unit,
     globalRemovalLabel: String?,
     onGlobalRemoval: () -> Unit,
     onDismiss: () -> Unit,
@@ -2782,6 +2825,7 @@ private fun ShelfSelectionMoreSheet(
     val latestRenameBook by rememberUpdatedState(book?.takeIf(canRename))
     val edit = tr("更换封面")
     val rename = tr("重命名书籍")
+    val rebuild = tr("重新识别目录")
     val open = tr("打开")
     val finish = tr("标记为已读完")
     val clear = tr("取消全选")
@@ -2790,6 +2834,7 @@ private fun ShelfSelectionMoreSheet(
         actions = buildList {
             if (target != null && editor.canOpen(target)) add(edit to WenkuSymbol.Image)
             if (latestRenameBook != null) add(rename to WenkuSymbol.Edit)
+            if (latestRenameBook?.isLocalTxt() == true) add(rebuild to WenkuSymbol.Refresh)
             if (favorite != null) add(open to WenkuSymbol.Book)
             if (!favorites) add(finish to WenkuSymbol.Check)
             if (globalRemovalLabel != null && selection.selected.isNotEmpty())
@@ -2805,6 +2850,7 @@ private fun ShelfSelectionMoreSheet(
                         if (editor.canOpen(it)) editor.openFromShelf(it, initialSpine)
                     }
                     rename -> if (stillSingle) latestRenameBook?.let(onRename)
+                    rebuild -> if (stillSingle) latestRenameBook?.takeIf { it.isLocalTxt() }?.let(onRebuild)
                     open -> if (stillSingle) latestFavorite?.let(onOpenFavorite)
                     finish -> if (selection.scope == ShelfSelectionScope.BOOK) onMarkFinished(selection.selected)
                     globalRemovalLabel -> {

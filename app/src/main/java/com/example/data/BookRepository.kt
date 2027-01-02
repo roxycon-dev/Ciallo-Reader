@@ -506,6 +506,45 @@ class BookRepository(
         return live
     }
 
+    internal suspend fun rebuildTxtCatalog(expected: Book, epoch: Long) = withContext(Dispatchers.IO) {
+        require(expected.isLocalTxt())
+        val db = database ?: AppDatabase.getDatabase(context)
+        requireCurrent(expected)
+        val source = File.createTempFile("catalog-", ".txt", context.cacheDir)
+        try {
+            val job = coroutineContext
+            val input = if (expected.filePath.startsWith("content://")) {
+                val uri = LibraryStorage.ownedDocument(expected.filePath) ?: Uri.parse(expected.filePath)
+                context.contentResolver.openInputStream(uri)
+            } else localBookPath(expected.filePath)?.let { File(it).inputStream() }
+            requireNotNull(input).use { stream ->
+                source.outputStream().use { out ->
+                    copyLocalImportBytes(stream, out, { context.cacheDir.usableSpace }) { job.ensureActive() }
+                }
+            }
+            ImportDraft(context).use { draft ->
+                val parsed = importTextNovel(context, Uri.fromFile(source), source.name, draft, "txt")
+                ContentMutationGate.mutex.withLock {
+                    val result = db.withTransaction {
+                        if (epoch != ContentMutationGate.epoch) throw CategoryDenied()
+                        val access = grants()
+                        val live = requireCurrent(expected)
+                        if (!live.isLocalTxt() || bookDao.hasChapterFormatting(live.id)) throw CategoryDenied()
+                        val updated = bookDao.rebuildTxt(context, live, source, draft, parsed)
+                        if (access != grants()) throw CategoryDenied()
+                        updated
+                    }
+                    ContentMutationGate.invalidatePendingWrites()
+                    PreferencesManager(context).saveTxtScrollAnchor(result.book, result.logicalOrder,
+                        result.book.scrollOffset, result.raw, rebuilt = true)
+                    result
+                }
+            }
+        } finally {
+            source.delete()
+        }
+    }
+
     internal suspend fun renameShelfBook(expected: Book, name: String, epoch: Long) = withContext(Dispatchers.IO) {
         val title = requireNotNull(normalizedShelfTitle(name))
         ContentMutationGate.mutex.withLock {

@@ -1,7 +1,7 @@
 package com.example.ui.comic
 
 import com.example.i18n.tr
-import com.example.data.readImportBytes
+import com.example.library.ImageBytes
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -35,6 +35,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
+import okio.buffer
+import okio.source
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -1108,38 +1110,31 @@ class ComicPageLoader(
             } }.getOrNull()
         } else BitmapFactory.decodeFile(path, options)
 
+    private fun decodeLocalAvif(path: String, maxEdge: Int): Bitmap? {
+        val bytes = try {
+            com.example.data.LibraryStorage.openInput(path)?.source()?.buffer()?.use { source ->
+                if (!ImageBytes.hasAvifHeader(source)) return null
+                ImageBytes.readAvif(source)
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null // A document provider grant may have been revoked.
+        } ?: return null
+        return ImageBytes.decodeAvifBitmap(bytes, maxEdge, requireSoftware = true)
+    }
+
     private fun decodeLocal(path: String, maxEdge: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         decodeLocalBitmap(path, opts)
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-            if (Build.VERSION.SDK_INT >= 28) {
-                val bytes = runCatching {
-                    if (!path.startsWith("content://")) {
-                        val file = java.io.File(path)
-                        return@runCatching file.takeIf { it.isFile && it.length() in 12L..(32L * 1024 * 1024) }
-                            ?.readBytes()?.takeIf(com.example.library.ImageBytes::isAvif)
-                    }
-                    com.example.data.LibraryStorage.openInput(path)?.buffered()?.use { input ->
-                        input.mark(32)
-                        val header = ByteArray(24)
-                        val size = input.read(header)
-                        input.reset()
-                        if (size > 0 && com.example.library.ImageBytes.isAvif(header))
-                            input.readImportBytes(32 * 1024 * 1024) else null
-                    }
-                }.getOrNull()
-                if (bytes != null) {
-                    return com.example.library.ImageBytes.decodeAvifBitmap(bytes, maxEdge, requireSoftware = true)
-                }
-            }
-            return null
-        }
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return decodeLocalAvif(path, maxEdge)
         val sample = sampleSizeFor(opts.outWidth, opts.outHeight, maxEdge)
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = decodeLocalBitmap(path, decodeOpts) ?: return null
+        // Bounds can succeed even when the vendor codec rejects the actual frame.
+        val decoded = decodeLocalBitmap(path, decodeOpts) ?: return decodeLocalAvif(path, maxEdge)
         // EXIF 方向归一化：解码器不应用 orientation，此处统一转正
         // （第 4 条现象三：带 90°/270° 标签的页偶发横向显示的根因）
         val o = exifOrientationOf(path)

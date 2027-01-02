@@ -176,16 +176,27 @@ fun BookCompleteAnimation(onComplete: () -> Unit) {
 /** One-shot GIF backed by the platform decoder; keep the original artwork as a static fallback. */
 @Composable
 internal fun RoxyCelebrationImage(modifier: Modifier = Modifier, contentDescription: String = "Roxy 庆祝") {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val reduced = com.example.ui.wenku.rememberWenkuAccessibility().reduceMotion
-    val animated = remember(context, reduced) {
-        if (reduced || android.os.Build.VERSION.SDK_INT < 28) null else runCatching {
+    if (android.os.Build.VERSION.SDK_INT >= 28 && !reduced) {
+        AnimatedCelebrationImage(modifier, contentDescription)
+    } else {
+        Image(painterResource(MascotSpriteSheet.celebrateDrawable), contentDescription, modifier = modifier)
+    }
+}
+
+// Keep Compose's generated remember cast out of the pre-28 chapter transition path.
+@androidx.annotation.RequiresApi(28)
+@Composable
+private fun AnimatedCelebrationImage(modifier: Modifier, contentDescription: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val animated = remember(context) {
+        runCatching {
             android.graphics.ImageDecoder.decodeDrawable(
                 android.graphics.ImageDecoder.createSource(context.resources, com.example.R.raw.roxy_celebration)
             ) as? android.graphics.drawable.AnimatedImageDrawable
         }.getOrNull()
     }
-    if (android.os.Build.VERSION.SDK_INT < 28 || animated == null) {
+    if (animated == null) {
         Image(painterResource(MascotSpriteSheet.celebrateDrawable), contentDescription, modifier = modifier)
     } else {
         androidx.compose.ui.viewinterop.AndroidView(

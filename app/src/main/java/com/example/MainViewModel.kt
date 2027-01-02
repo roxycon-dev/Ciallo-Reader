@@ -1314,6 +1314,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun renameShelfBook(book: Book, name: String, epoch: Long) =
         repository.renameShelfBook(book, name, epoch)
 
+    internal suspend fun rebuildTxtCatalog(book: Book, epoch: Long): Int {
+        progress.awaitPending(book.id)
+        val result = repository.rebuildTxtCatalog(book, epoch)
+        if (ttsManager.state.value.chapter?.bookKey == "local:${book.id}") ttsManager.stop()
+        if (_selectedBook.value?.id == book.id) selectBook(result.book)
+        webDavSync.onAnnotationsChanged()
+        return result.count
+    }
+
     /**
      * 删书级联神回：Room 侧漫画主键是源作用域字符串（无法建 Int 外键），
      * 所以在这里显式清理 —— 先删神回记录，再删书（含其封面缓存文件）。

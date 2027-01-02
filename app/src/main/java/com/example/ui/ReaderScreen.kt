@@ -2,6 +2,8 @@
 
 package com.example.ui
 
+import com.example.data.isLocalTxt
+
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.selection.toggleable
@@ -788,6 +790,10 @@ fun ReaderScreen(
     var pendingScrollOffset by remember(readingIdentity, positionKey) {
         mutableStateOf(book?.scrollOffset?.takeIf { isScrollMode && it > 0 })
     }
+    var rebuiltRaw by remember(readingIdentity, positionKey) {
+        mutableStateOf(if (isScrollMode && onlineBookKey == null && book != null && book.scrollOffset > 0)
+            prefs.txtScrollAnchor(book, currentChapterIndex, rebuiltOnly = true) else null)
+    }
     var positionRestored by remember(book?.id, positionKey, currentChapterIndex, isScrollMode) { mutableStateOf(false) }
 
     var searchKeyword by remember { mutableStateOf("") }
@@ -1051,6 +1057,10 @@ fun ReaderScreen(
         if (book != null && canSavePosition && restoredChapter == currentChapterIndex &&
             pendingScrollOffset == null && (if (isScrollMode) scrollState.owns(restoredChapter) else currentCharOffset != Int.MAX_VALUE)) {
             val offsetToSave = positionOffset()
+                if (isScrollMode && onlineBookKey == null && !prefs.incognitoBrowsingEnabled && book.isLocalTxt()) {
+                    val raw = scrollState.currentTextOffset()?.let { prepared?.coordinates?.raw(it) }
+                    if (raw != null) prefs.saveTxtScrollAnchor(book, currentChapterIndex, offsetToSave, raw, rebuilt = false)
+                }
 
                 val isFinished = book.isFinished || reachedBookEnd ||
                     (isScrollMode && currentChapterIndex == chapters.lastIndex && currentChapter?.content?.isNotEmpty() == true &&
@@ -1349,7 +1359,8 @@ fun ReaderScreen(
                 if (!positionReady) return@LaunchedEffect
                 if (isScrollMode && formattedContent.isNotBlank()) {
                     scrollState.awaitChapter(restoredChapter)
-                    val anchor = pendingScrollAnchor
+                    val anchor = pendingScrollAnchor ?: rebuiltRaw?.let { continuous!!.current.coordinates.display(it) }
+                    rebuiltRaw = null
                     val target = pendingScrollOffset
                     if (anchor != null) {
                         if (anchor == 0) scrollState.scrollTo(0)

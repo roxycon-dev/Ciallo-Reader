@@ -10,22 +10,73 @@ import java.nio.charset.Charset
 import kotlin.coroutines.coroutineContext
 
 private const val NUMBER = "[0-9０-９零〇一二三四五六七八九十百千万萬两兩壹贰叁肆伍陆柒捌玖拾佰仟廿卅]+"
-private val heading = Regex(
-    """^(?:[【\[（(《]?\s*(?:第\s*$NUMBER\s*(?:章|回|卷|节|節|篇|部|集|话|話|幕|折|场|場|夜)|卷\s*$NUMBER)|""" +
-        """(?:序章|楔子|序言|前言|后记|後記|尾声|尾聲|终章|終章|番外|外传|外傳|引子)(?=$|[\s　：:·（(一二三四五六七八九十0-9])|""" +
+private const val ORDINAL = """第[\s　]*$NUMBER[\s　]*[章回卷节節篇部集话話幕折场場夜]"""
+private val chapterHeading = Regex(
+    """^(?:(?:正文[\s　:：]*)?[【\[（(《]?[\s　]*(?:$ORDINAL|卷[\s　]*$NUMBER|[0-9０-９]+[\s　]*章)|""" +
         """(?:chapter|part|book|volume|ch\.|vol\.)\s*(?:[0-9]+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|""" +
-        """(?:prologue|epilogue|preface)\b|제\s*[0-9]+\s*[화장권]|[0-9]+\s*화(?:\s|$))""",
+        """제\s*[0-9]+\s*[화장권]|[0-9]+\s*화(?:\s|$))""",
+    RegexOption.IGNORE_CASE
+)
+private val specialHeading = Regex(
+    """^(?:(?:序章|楔子|序言|前言|后记|後記|尾声|尾聲|终章|終章|番外|外传|外傳|引子)(?=$|[\s　：:·（(一二三四五六七八九十0-9])|""" +
+        """(?:prologue|epilogue|preface)\b)""",
     RegexOption.IGNORE_CASE
 )
 
-internal fun TextFragment.headingOrNull(): String? {
+private val ordinalReference = Regex(ORDINAL)
+
+private fun TextFragment.titleCandidate(): String? {
     if (!startsLine || text.length > 160) return null
-    val line = text.trim().removePrefix("\uFEFF").trimStart()
-    return line.takeIf { heading.containsMatchIn(it) }
+    return text.trim().removePrefix("\uFEFF").trimStart()
+}
+
+private fun String.isChapterHeading(): Boolean {
+    val prefix = chapterHeading.find(this) ?: return false
+    // A paragraph can start with an ordinal too, e.g. “第四章书的修士与在第三章书一样…”.
+    // Keep compact titles like “第一章初见” and titles with commas or question marks.
+    val end = prefix.range.last + 1
+    if (end == length) return true
+    if (any { it in "。；" }) return false
+    // An immediately adjacent ordinal can be a compound title such as 第一卷第一章.
+    return !this[end].isLetterOrDigit() || ordinalReference.find(this, end + 1) == null
+}
+
+internal fun TextFragment.headingOrNull(): String? =
+    titleCandidate()?.takeIf { it.isChapterHeading() || specialHeading.containsMatchIn(it) }
+
+// Bare numbers are ambiguous. Learn the separator and starting index from successive
+// titles separated by prose, never from a single number or adjacent list items.
+private val numberedTitle = Regex("""^([0-9０-９]{1,6})([、.．:：]|[\s　]+)[\s　]*[^\s　0-9０-９]""")
+private data class NumberedTitle(val number: Int, val separator: String)
+
+private fun TextFragment.numberedTitleOrNull(): NumberedTitle? {
+    val line = titleCandidate() ?: return null
+    if (line.length > 60 || line.firstOrNull()?.isDigit() != true || line.any { it in "。；" }) return null
+    val match = numberedTitle.find(line) ?: return null
+    return NumberedTitle(match.groupValues[1].toInt(), match.groupValues[2].trim())
+}
+
+private suspend fun Reader.detectNumberedTitles(): NumberedTitle? {
+    var previous: NumberedTitle? = null
+    var hasBody = false
+    for (fragment in textFragments()) {
+        coroutineContext.ensureActive()
+        if (fragment.titleCandidate()?.isChapterHeading() == true) return null
+        val candidate = fragment.numberedTitleOrNull()
+        if (candidate == null) {
+            if (fragment.text.isNotBlank()) hasBody = true
+            continue
+        }
+        if (hasBody && previous != null && previous.separator == candidate.separator &&
+            previous.number + 1 == candidate.number) return previous
+        previous = candidate
+        hasBody = false
+    }
+    return null
 }
 
 // Sampling a small document must not allocate a full megabyte per archive entry.
-internal fun File.novelCharset(): Charset {
+private fun File.novelSample(): ByteArray {
     val sample = ByteArray(length().coerceAtMost(1L shl 20).toInt())
     inputStream().use { input ->
         var count = 0
@@ -35,8 +86,11 @@ internal fun File.novelCharset(): Charset {
             count += read
         }
     }
-    return CharsetSniffer.detect(sample, sample.size.toLong() == length())
+    return sample
 }
+
+internal fun File.novelCharset(sample: ByteArray = novelSample()): Charset =
+    CharsetSniffer.detect(sample, sample.size.toLong() == length())
 
 /** One pass over the decoded text, including headings far beyond the first 20,000 lines. */
 private class TextChapters(private val dao: BookWriter, private val bookId: Int) {
@@ -59,8 +113,9 @@ private class TextChapters(private val dao: BookWriter, private val bookId: Int)
         }
     }
 
-    suspend fun read(reader: Reader, defaultTitle: String? = null) {
+    suspend fun read(reader: Reader, defaultTitle: String? = null, numbered: NumberedTitle? = null) {
         val buffer = StringBuilder()
+        var expected = numbered
         var title = defaultTitle
         var pendingHeading = false
         var continued = false
@@ -79,7 +134,11 @@ private class TextChapters(private val dao: BookWriter, private val bookId: Int)
         }
         for (fragment in reader.textFragments()) {
             coroutineContext.ensureActive()
-            val newTitle = fragment.headingOrNull()
+            var newTitle = fragment.headingOrNull()
+            if (expected != null && fragment.numberedTitleOrNull() == expected) {
+                newTitle = fragment.titleCandidate()
+                expected = expected.copy(number = expected.number + 1)
+            }
             if (newTitle != null) {
                 if (title == null && count == 0) title = tr("前言")
                 finishBlock()
@@ -127,7 +186,12 @@ internal suspend fun importTextNovel(
                 text.delete()
             }
         }
-        else -> source.bufferedReader(source.novelCharset()).use { chapters.read(it) }
+        else -> {
+            val sample = source.novelSample()
+            val charset = source.novelCharset(sample)
+            val numbered = sample.inputStream().reader(charset).use { it.detectNumberedTitles() }
+            source.bufferedReader(charset).use { chapters.read(it, numbered = numbered) }
+        }
     }
     require(chapters.count > 0) { tr("文件中没有可阅读的正文") }
     chapters.flush()

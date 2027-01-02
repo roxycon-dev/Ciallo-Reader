@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [更新记录](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="Ciallo Reader QQ 反馈群二维码，群号 1131953681"></a>
 
+[2.0.8.4 更新说明（340）](docs/release-2.0.8.4-2027-01-02.md) · 长按书架中的 TXT，点「更多 → 重新识别目录」可保留进度、书签和划线重新分章。改善 AVIF 漫画和 Android 7 兼容性。
+
 [2.0.8.3 更新说明（339）](docs/release-2.0.8.3-2027-01-01.md) · 优化存储与迁移界面，小说和漫画均可打开文件夹，新增书籍重命名。
 
 [2.0.8.2 更新说明（338）](docs/release-2.0.8.2-2027-01-01.md) · 阅读器跟随系统深浅色，自定义小说与漫画目录、批量迁移、打开漫画文件夹，改进发现页聚合加载。

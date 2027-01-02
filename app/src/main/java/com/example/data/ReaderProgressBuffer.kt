@@ -28,6 +28,10 @@ internal class ReaderProgressBuffer(
     private val jobs = HashMap<Int, Job>()
     private val recent = LinkedHashMap<Int, Position>()
 
+    suspend fun awaitPending(bookId: Int) {
+        synchronized(this) { jobs[bookId] }?.join()
+    }
+
     @Synchronized
     fun restore(book: Book): Book {
         val last = recent[book.id] ?: return book

@@ -89,8 +89,8 @@ android {
     applicationId = "com.aistudio.novelreader.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 339
-    versionName = "2.0.8.3"
+    versionCode = 340
+    versionName = "2.0.8.4"
     externalNativeBuild {
       cmake { arguments += "-DANDROID_STL=c++_static" }
     }
@@ -364,6 +364,8 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  // libavif + dav1d. Changing ImageDecoder's allocator still uses the device's AV1 codec.
+  implementation("org.aomedia.avif.android:avif:1.3.0.841110fd")
   implementation("androidx.exifinterface:exifinterface:1.3.7")
   implementation(libs.jsoup)
   implementation("com.caverock:androidsvg-aar:1.4")
@@ -401,6 +403,7 @@ dependencies {
   androidTestImplementation(libs.androidx.espresso.core)
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.runner)
+  androidTestImplementation(libs.mockwebserver)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)

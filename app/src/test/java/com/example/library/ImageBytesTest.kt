@@ -2,6 +2,7 @@ package com.example.library
 
 import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,6 +53,21 @@ class ImageBytesTest {
         assertFalse(ImageBytes.isAvif(ftypBox("mp42", "isom", "mp41")))
         assertFalse(ImageBytes.isAvif(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)))
         assertFalse(ImageBytes.isAvif(byteArrayOf(1, 2, 3, 4)))
+    }
+
+    @Test fun streamProbeSeesLateCompatibleBrandsAndLeavesTheInputIntact() {
+        val raw = ftypBox("mif1", *Array(20) { "miaf" }, "avif")
+        val source = Buffer().write(raw)
+        assertTrue(ImageBytes.hasAvifHeader(source))
+        assertArrayEquals(raw, ImageBytes.readAvif(source))
+
+        // An unrelated 'avif' in the next box must not hijack Coil's normal decoders.
+        for (bytes in listOf(raw.copyOf(9), ftypBox("heic", "mif1") + "avif".toByteArray(),
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte()))) {
+            val other = Buffer().write(bytes)
+            assertFalse(ImageBytes.hasAvifHeader(other))
+            assertArrayEquals(bytes, other.readByteArray())
+        }
     }
 
     @Test fun detectMimeTypeSniffsCanonicalFormats() {

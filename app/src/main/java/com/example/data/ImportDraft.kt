@@ -125,6 +125,13 @@ internal class ImportDraft(private val app: Context) : BookWriter, Closeable {
                 row.copy(bookId = id, content = content)
             })
         }
+        forEachBatch(::flush)
+        return book.copy(id = id)
+    }
+
+    internal suspend fun forEachBatch(flush: suspend (List<Chapter>) -> Unit) {
+        output?.close()
+        output = null
         if (count > memory.size) DataInputStream(spool.inputStream().buffered()).use { input ->
             val batch = ArrayList<Chapter>(PUBLISH_BATCH_SIZE)
             repeat(count - memory.size) {
@@ -136,7 +143,6 @@ internal class ImportDraft(private val app: Context) : BookWriter, Closeable {
             if (batch.isNotEmpty()) flush(batch)
         }
         for (batch in memory.chunked(PUBLISH_BATCH_SIZE)) flush(batch)
-        return book.copy(id = id)
     }
 
     override fun close() {
