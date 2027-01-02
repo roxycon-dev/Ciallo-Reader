@@ -969,39 +969,9 @@ fun HomeScreen(
         }
     }
 
-    bookToRebuild?.takeUnless { staleRebuild }?.let { (book, epoch) ->
-        val model = categoryModel ?: return@let
-        var busy by remember(book.id) { mutableStateOf(false) }
-        var message by remember(book.id) { mutableStateOf<String?>(null) }
-        val scope = rememberCoroutineScope()
-        WenkuActionSheet(tr("重新识别目录"), { if (!busy) bookToRebuild = null }, wideMaxWidth = 420.dp) {
-            Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-            Text(message ?: tr("将从 TXT 原文件重新分章，保留阅读进度、书签和划线。无法准确定位时会保留原目录。"),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (message == null) {
-                WenkuTextButton(if (busy) tr("正在识别目录…") else tr("开始识别"), onClick = {
-                    if (!busy) {
-                        busy = true
-                        scope.launch {
-                            try {
-                                val count = model.rebuildTxtCatalog(book, epoch)
-                                message = if (str.isEnglish) "Contents updated · $count chapters" else "目录已更新，共 ${count} 章"
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: com.example.data.TxtPositionConflict) {
-                                message = if (e.scroll) tr("请先打开本书，等正文显示后返回书架再试，以便保存滚动位置。")
-                                    else tr("原文或标注位置无法核对，已保留原目录和阅读记录。")
-                            } catch (_: Exception) {
-                                message = tr("识别失败，已保留原目录。请检查 TXT 原文件和存储权限。")
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    }
-                }, enabled = !busy, selected = true, modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Refresh)
-            }
-            WenkuTextButton(if (message == null) tr("取消") else tr("完成"), paperDismiss { bookToRebuild = null },
-                enabled = !busy, modifier = Modifier.fillMaxWidth())
+    if (!staleRebuild && categoryModel != null) {
+        bookToRebuild?.let { (book, epoch) ->
+            ShelfTxtCatalogSheet(categoryModel, book, epoch) { bookToRebuild = null }
         }
     }
 
@@ -2960,6 +2930,45 @@ private fun TodayReadTimeText(todaySecondsFlow: kotlinx.coroutines.flow.StateFlo
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.onSurface
     )
+}
+
+@Composable
+private fun ShelfTxtCatalogSheet(
+    model: com.example.MainViewModel, book: Book, epoch: Long, onDismiss: () -> Unit,
+) {
+    val str = com.example.i18n.LocalStrings.current
+    var busy by remember(book.id) { mutableStateOf(false) }
+    var message by remember(book.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    WenkuActionSheet(tr("重新识别目录"), { if (!busy) onDismiss() }, wideMaxWidth = 420.dp) {
+        Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        Text(message ?: tr("将从 TXT 原文件重新分章，保留阅读进度、书签和划线。无法准确定位时会保留原目录。"),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (message == null) {
+            WenkuTextButton(if (busy) tr("正在识别目录…") else tr("开始识别"), onClick = {
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val count = model.rebuildTxtCatalog(book, epoch)
+                            message = if (str.isEnglish) "Contents updated · $count chapters" else "目录已更新，共 ${count} 章"
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: com.example.data.TxtPositionConflict) {
+                            message = if (e.scroll) tr("请先打开本书，等正文显示后返回书架再试，以便保存滚动位置。")
+                                else tr("原文或标注位置无法核对，已保留原目录和阅读记录。")
+                        } catch (_: Exception) {
+                            message = tr("识别失败，已保留原目录。请检查 TXT 原文件和存储权限。")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            }, enabled = !busy, selected = true, modifier = Modifier.fillMaxWidth(), wenkuSymbol = WenkuSymbol.Refresh)
+        }
+        WenkuTextButton(if (message == null) tr("取消") else tr("完成"), paperDismiss { onDismiss() },
+            enabled = !busy, modifier = Modifier.fillMaxWidth())
+    }
 }
 
 @Composable

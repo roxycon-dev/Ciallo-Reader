@@ -18,6 +18,8 @@ Android 7.0+ · ARM64 · [Changelog](CHANGELOG.md)
 
 <a href="docs/readme-media/qq-feedback.jpg"><img src="docs/readme-media/qq-feedback.jpg" width="220" alt="QR code for the Ciallo Reader QQ feedback group, 1131953681"></a>
 
+[2.0.8.5 hotfix (341)](docs/release-2.0.8.5-2027-01-02.md) · Fixes the 2.0.8.4 startup crash. Install the APK over the existing app without uninstalling or clearing app data.
+
 [2.0.8.4 release notes (340)](docs/release-2.0.8.4-2027-01-02.md) · Long-press a TXT book and choose **More → Rebuild contents** to detect chapters again while keeping your place, bookmarks and highlights. Improved AVIF comic rendering and Android 7 compatibility.
 
 [2.0.8.3 release notes (339)](docs/release-2.0.8.3-2027-01-01.md) · Improved storage and migration UI, folder actions for both novels and comics, and book renaming.

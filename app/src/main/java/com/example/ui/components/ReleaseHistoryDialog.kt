@@ -32,6 +32,7 @@ import com.example.ui.wenku.WenkuTextButton
 
 internal data class ReleaseSummary(val version: String, val date: String, val summary: String)
 internal val releaseHistory = listOf(
+    ReleaseSummary("2.0.8.5", "01-02", "紧急修复 2.0.8.4 启动时闪退的问题。请直接覆盖安装，无需卸载或清除数据。"),
     ReleaseSummary("2.0.8.4", "01-02", "修复 TXT 目录误识别。长按书架中的 TXT，点更多可重新识别目录，保留阅读进度、书签和划线。改善部分设备的 AVIF 漫画显示，修复 Android 7 阅读器闪退。"),
     ReleaseSummary("2.0.8.3", "01-01", "优化小说与漫画存放位置及迁移界面，书架和下载管理新增小说与漫画打开文件夹入口，支持手动重命名书籍。"),
     ReleaseSummary("2.0.8.2", "01-01", "小说和漫画阅读器支持跟随系统深浅色；支持自定义存放目录、勾选或全选迁移、查看进度和失败重试；已下载漫画新增打开文件夹入口。发现页按书源陆续显示聚合结果，并改进分区切换与 Pixiv 小说发现。"),
